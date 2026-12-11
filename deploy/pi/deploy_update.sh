@@ -95,6 +95,11 @@ EOF
       sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
     fi
     sudo chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+    sudo chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
+    sudo chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
+    DISP_NAME="$(sudo grep "^MIDIO_DEVICE_NAME=" /opt/midio/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d "\r\n\"" || true)"
+    DISP_NAME="${DISP_NAME:-Midio}"
+    sudo sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /opt/midio/deploy/pi/owntone.conf 2>/dev/null || true
     sudo docker rm -f midio-owntone 2>/dev/null || true
     sudo docker run -d \
       --name midio-owntone \

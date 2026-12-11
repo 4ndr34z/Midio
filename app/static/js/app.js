@@ -24,6 +24,14 @@
   let speakerSliderBusyUntil = 0;
   let lastSpeakersSignature = "";
   let lastPresetsSignature = "";
+  let latestSpeakersCache = [];
+  let latestPresetsCache = [];
+  let latestMultiroomActive = false;
+  const pendingSpeakerOps = new Map(); // speakerId -> "connecting" | "disconnecting"
+  let pendingRoomPresetId = null; // null | 0 ("Kun Pi") | preset.id
+  let multiroomBannerTimer = null;
+  let browserAudioBuffering = false;
+  let pendingAudioSinkId = "";
   let toastTimer = null;
   let sseSource = null;
   let sseHealthy = false;
@@ -75,17 +83,109 @@
     }
   }
 
-  function showToast(message, isError = false) {
+  function createSpinnerSvg(className = "h-4 w-4 shrink-0 animate-spin text-amber-300") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", className);
+
+    const circle = document.createElementNS(ns, "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "12");
+    circle.setAttribute("r", "9");
+    circle.setAttribute("stroke", "currentColor");
+    circle.setAttribute("stroke-opacity", "0.25");
+    circle.setAttribute("stroke-width", "3");
+
+    const arc = document.createElementNS(ns, "path");
+    arc.setAttribute("d", "M21 12a9 9 0 0 0-9-9");
+    arc.setAttribute("stroke", "currentColor");
+    arc.setAttribute("stroke-width", "3");
+    arc.setAttribute("stroke-linecap", "round");
+
+    svg.appendChild(circle);
+    svg.appendChild(arc);
+    return svg;
+  }
+
+  function showToast(message, isError = false, isWorking = false) {
     const banner = document.getElementById("toast-banner");
     if (!banner) return;
+    clearChildren(banner);
+    if (isWorking) {
+      const row = el("span", "inline-flex items-center gap-2.5");
+      row.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-amber-300"));
+      row.appendChild(el("span", "", message));
+      banner.appendChild(row);
+      banner.className =
+        "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-amber-400/60 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-amber-100 shadow-2xl backdrop-blur-xl";
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      return;
+    }
+
     banner.textContent = message;
     banner.className = isError
-      ? "fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
-      : "fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-amber-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+      ? "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
+      : "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-emerald-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       banner.classList.add("hidden");
     }, 3200);
+  }
+
+  function showProgressToast(message) {
+    showToast(message, false, true);
+  }
+
+  function setMultiroomProgress(mode, titleText = "", subText = "") {
+    const box = document.getElementById("multiroom-progress-banner");
+    const spin = document.getElementById("multiroom-progress-spinner");
+    const check = document.getElementById("multiroom-progress-check");
+    const txt = document.getElementById("multiroom-progress-text");
+    const sub = document.getElementById("multiroom-progress-sub");
+    const barWrap = document.getElementById("multiroom-progress-bar-wrap");
+    if (!box) return;
+
+    if (multiroomBannerTimer) {
+      clearTimeout(multiroomBannerTimer);
+      multiroomBannerTimer = null;
+    }
+
+    if (mode === "hidden") {
+      box.classList.add("hidden");
+      return;
+    }
+
+    box.classList.remove("hidden");
+    if (txt) txt.textContent = titleText;
+    if (sub) {
+      sub.textContent = subText;
+      sub.classList.toggle("hidden", !subText);
+    }
+
+    if (mode === "working") {
+      box.className = "mt-3 rounded-xl border border-amber-400/55 bg-amber-500/12 px-3 py-2.5 shadow-[0_0_20px_rgba(245,158,11,0.12)]";
+      if (txt) txt.className = "truncate text-xs font-extrabold text-amber-200";
+      spin?.classList.remove("hidden");
+      check?.classList.add("hidden");
+      barWrap?.classList.remove("hidden");
+    } else if (mode === "done") {
+      box.className = "mt-3 rounded-xl border border-emerald-400/50 bg-emerald-500/12 px-3 py-2.5";
+      if (txt) txt.className = "truncate text-xs font-extrabold text-emerald-200";
+      spin?.classList.add("hidden");
+      check?.classList.remove("hidden");
+      barWrap?.classList.add("hidden");
+      multiroomBannerTimer = setTimeout(() => {
+        if (pendingSpeakerOps.size === 0 && pendingRoomPresetId === null) {
+          box.classList.add("hidden");
+        }
+      }, 2000);
+    }
   }
 
   async function apiRequest(url, method = "GET", payload = null) {
@@ -434,9 +534,20 @@
     return "";
   }
 
+  function setBrowserAudioProgress(isBuffering, text = "") {
+    browserAudioBuffering = isBuffering;
+    const prog = document.getElementById("browser-audio-progress");
+    const progTxt = document.getElementById("browser-audio-progress-text");
+    if (prog) prog.classList.toggle("hidden", !isBuffering);
+    if (progTxt && text) progTxt.textContent = text;
+    updateBrowserAudioUi();
+  }
+
   function stopBrowserAudioElement() {
     const audioEl = document.getElementById("browser-local-audio");
     activeBrowserStreamKey = "";
+    browserAudioBuffering = false;
+    document.getElementById("browser-audio-progress")?.classList.add("hidden");
     if (!audioEl) return;
     try {
       audioEl.pause();
@@ -450,7 +561,14 @@
   function updateBrowserAudioUi() {
     const badge = document.getElementById("browser-audio-badge");
     if (badge) {
-      if (browserAudioMode === "only") {
+      clearChildren(badge);
+      if (browserAudioBuffering) {
+        const wrap = el("span", "inline-flex items-center gap-1.5");
+        wrap.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
+        wrap.appendChild(el("span", "", "Kobler til..."));
+        badge.appendChild(wrap);
+        badge.className = "rounded-full border border-amber-400/55 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200";
+      } else if (browserAudioMode === "only") {
         badge.textContent = "Spiller kun her";
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300";
       } else if (browserAudioMode === "both") {
@@ -487,6 +605,7 @@
       if (activeBrowserStreamKey || !audioEl.paused) {
         stopBrowserAudioElement();
       }
+      setBrowserAudioProgress(false);
       if (status && status.playing && ["airplay", "spotify", "bluetooth"].includes(status.source)) {
         const badge = document.getElementById("browser-audio-badge");
         if (badge) badge.textContent = "Kun på Pi (ekstern kilde)";
@@ -496,6 +615,7 @@
 
     if (forceRestart || ident !== activeBrowserStreamKey || audioEl.paused) {
       activeBrowserStreamKey = ident;
+      setBrowserAudioProgress(true, "Buffrer direkte lydstrøm til denne enheten...");
       audioEl.src = `/api/player/browser-stream?t=${Date.now()}`;
       const startPos = status.source === "podcast" ? Math.max(0, Number(status.media_position_sec) || 0) : 0;
       if (startPos > 3) {
@@ -510,6 +630,7 @@
         audioEl.addEventListener("loadedmetadata", onMeta);
       }
       audioEl.play().catch(() => {
+        setBrowserAudioProgress(false);
         showToast("Trykk på en kanal eller «Kun her» én gang for å gi nettleseren lydtillatelse.", true);
       });
     }
@@ -521,27 +642,39 @@
     updateBrowserAudioUi();
 
     if (nextMode === "off") {
+      setBrowserAudioProgress(true, "Bytter lyd tilbake til kun Pi / AirPlay 2-rom...");
       stopBrowserAudioElement();
       if (prevMode === "only" && currentMuted) {
         await pushVolume(currentVolume, false);
       }
+      setBrowserAudioProgress(false);
       showToast("Lyd spilles nå kun på Pi / AirPlay 2-rom.");
       return;
     }
 
     if (nextMode === "only") {
+      setBrowserAudioProgress(true, "Demper Pi og starter lyd på denne enheten...");
+      showProgressToast("Kobler lyd til denne enheten...");
       await pushVolume(currentVolume, true);
       syncBrowserAudioPlayback(lastKnownStatus, true);
-      showToast("Spiller nå kun på denne enheten (Pi er dempet).");
+      if (!computeStreamIdentity(lastKnownStatus)) {
+        setBrowserAudioProgress(false);
+        showToast("Klar til å spille kun på denne enheten (velg en kanal/podkast).");
+      }
       return;
     }
 
     if (nextMode === "both") {
+      setBrowserAudioProgress(true, "Starter synkron lyd her og på Pi / rom...");
+      showProgressToast("Kobler lyd til både denne enheten og Pi / rom...");
       if (currentMuted) {
         await pushVolume(currentVolume, false);
       }
       syncBrowserAudioPlayback(lastKnownStatus, true);
-      showToast("Spiller nå både på denne enheten og på Pi / rom!");
+      if (!computeStreamIdentity(lastKnownStatus)) {
+        setBrowserAudioProgress(false);
+        showToast("Klar til å spille både her og på Pi / rom.");
+      }
     }
   }
 
@@ -560,52 +693,111 @@
   function renderRoomPresetsBar(presets, multiroomActive) {
     const bar = document.getElementById("room-presets-bar");
     if (!bar) return;
-    const sig = JSON.stringify({ presets, multiroomActive });
+    latestPresetsCache = presets;
+    latestMultiroomActive = multiroomActive;
+
+    const sig = JSON.stringify({ presets, multiroomActive, pendingRoomPresetId });
     if (sig === lastPresetsSignature) return;
     lastPresetsSignature = sig;
 
     clearChildren(bar);
+    const anyPresetBusy = pendingRoomPresetId !== null;
 
     // Alltid hurtigknapp for "Kun Pi" (kobler fra alle AirPlay 2-rom)
+    const isLocalPending = pendingRoomPresetId === 0;
     const localChip = el(
       "button",
-      !multiroomActive
-        ? "rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-extrabold text-amber-200"
-        : "rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-zinc-300 transition hover:bg-white/10",
-      "Kun Pi"
+      isLocalPending
+        ? "inline-flex items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/25 px-2.5 py-1 text-[11px] font-extrabold text-amber-100"
+        : !multiroomActive
+          ? "rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-extrabold text-amber-200"
+          : "rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-zinc-300 transition hover:bg-white/10"
     );
     localChip.type = "button";
+    localChip.disabled = anyPresetBusy;
+    if (isLocalPending) {
+      localChip.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
+      localChip.appendChild(el("span", "", "Bytter til Pi..."));
+    } else {
+      localChip.textContent = "Kun Pi";
+    }
     localChip.addEventListener("click", async () => {
+      if (pendingRoomPresetId !== null) return;
+      pendingRoomPresetId = 0;
+      lastPresetsSignature = "";
+      lastSpeakersSignature = "";
+      renderRoomPresetsBar(latestPresetsCache, latestMultiroomActive);
+      renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+      setMultiroomProgress("working", "Bytter til lokal avspilling på Pi...", "Kobler fra eksterne AirPlay 2-høyttalere");
+      showProgressToast("Bytter lyd tilbake til lokal Pi...");
       try {
-        lastSpeakersSignature = "";
-        lastPresetsSignature = "";
         const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: 0 });
+        pendingRoomPresetId = null;
+        lastPresetsSignature = "";
+        lastSpeakersSignature = "";
         if (res.status) renderStatus(res.status);
+        setMultiroomProgress("done", "Klar – spiller lokalt på Raspberry Pi", "");
         showToast("Byttet til lokal avspilling på Pi.");
       } catch (err) {
+        pendingRoomPresetId = null;
+        lastPresetsSignature = "";
+        lastSpeakersSignature = "";
+        renderRoomPresetsBar(latestPresetsCache, latestMultiroomActive);
+        renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+        setMultiroomProgress("hidden");
         showToast(err.message, true);
       }
     });
     bar.appendChild(localChip);
 
     presets.forEach((pr) => {
+      const isThisPending = pendingRoomPresetId === pr.id;
       const pill = el(
         "div",
-        "inline-flex items-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.05] transition hover:border-amber-400/50"
+        isThisPending
+          ? "inline-flex items-center overflow-hidden rounded-xl border border-amber-400/70 bg-amber-500/20"
+          : "inline-flex items-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.05] transition hover:border-amber-400/50"
       );
       const applyBtn = el(
         "button",
-        "px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:text-amber-300",
-        pr.name
+        "inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:text-amber-300"
       );
       applyBtn.type = "button";
+      applyBtn.disabled = anyPresetBusy;
+      if (isThisPending) {
+        applyBtn.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
+        applyBtn.appendChild(el("span", "text-amber-200", `Kobler «${pr.name}»...`));
+      } else {
+        applyBtn.textContent = pr.name;
+      }
       applyBtn.addEventListener("click", async () => {
+        if (pendingRoomPresetId !== null) return;
+        pendingRoomPresetId = pr.id;
+        lastPresetsSignature = "";
+        lastSpeakersSignature = "";
+        renderRoomPresetsBar(latestPresetsCache, latestMultiroomActive);
+        renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+        setMultiroomProgress(
+          "working",
+          `Aktiverer rom-scene «${pr.name}»...`,
+          "Vekker AirPlay 2-høyttalere og synkroniserer lydstrøm (2–5 sek)"
+        );
+        showProgressToast(`Aktiverer rom-scene «${pr.name}»...`);
         try {
-          lastSpeakersSignature = "";
           const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: pr.id });
+          pendingRoomPresetId = null;
+          lastPresetsSignature = "";
+          lastSpeakersSignature = "";
           if (res.status) renderStatus(res.status);
+          setMultiroomProgress("done", `Rom-scene «${pr.name}» er aktiv!`, "");
           showToast(`Aktiverte rom-scene «${pr.name}»`);
         } catch (err) {
+          pendingRoomPresetId = null;
+          lastPresetsSignature = "";
+          lastSpeakersSignature = "";
+          renderRoomPresetsBar(latestPresetsCache, latestMultiroomActive);
+          renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+          setMultiroomProgress("hidden");
           showToast(err.message, true);
         }
       });
@@ -616,12 +808,13 @@
         "×"
       );
       delBtn.type = "button";
+      delBtn.disabled = anyPresetBusy;
       delBtn.title = `Slett scenen ${pr.name}`;
       delBtn.addEventListener("click", async () => {
         try {
           await apiRequest(`/api/player/presets/${pr.id}`, "DELETE");
           lastPresetsSignature = "";
-          await refreshPlayerStatus();
+          await refreshPlayerStatus(true);
           showToast(`Slettet rom-scene «${pr.name}»`);
         } catch (err) {
           showToast(err.message, true);
@@ -640,9 +833,20 @@
     const wrap = document.getElementById("airplay-speakers-list");
     if (!wrap) return;
 
+    latestSpeakersCache = speakers;
+    latestMultiroomActive = multiroomActive;
+
+    const isBusy = pendingSpeakerOps.size > 0 || pendingRoomPresetId !== null;
     const selectedRemote = speakers.filter((s) => s.selected && s.type === "AirPlay 2").length;
     if (badge) {
-      if (selectedRemote > 0) {
+      clearChildren(badge);
+      if (isBusy) {
+        const bRow = el("span", "inline-flex items-center gap-1.5");
+        bRow.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
+        bRow.appendChild(el("span", "", "Jobber..."));
+        badge.appendChild(bRow);
+        badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
+      } else if (selectedRemote > 0) {
         badge.textContent = `${selectedRemote} rom på`;
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
       } else {
@@ -651,11 +855,12 @@
       }
     }
     if (mobRoomsBtn) {
-      mobRoomsBtn.textContent = selectedRemote > 0 ? `Rom (${selectedRemote})` : "Rom";
+      mobRoomsBtn.textContent = isBusy ? "Rom..." : selectedRemote > 0 ? `Rom (${selectedRemote})` : "Rom";
     }
 
-    if (Date.now() < speakerSliderBusyUntil) return;
-    const sig = JSON.stringify(speakers);
+    if (Date.now() < speakerSliderBusyUntil && !isBusy) return;
+    const pendingArr = Array.from(pendingSpeakerOps.entries());
+    const sig = JSON.stringify({ speakers, pendingArr, pendingRoomPresetId });
     if (sig === lastSpeakersSignature) return;
     lastSpeakersSignature = sig;
 
@@ -668,60 +873,118 @@
     }
 
     speakers.forEach((sp) => {
+      const pendingAction = pendingSpeakerOps.get(sp.id) || "";
+      const isRowBusy = Boolean(pendingAction);
+
       const card = el(
         "div",
-        sp.selected
-          ? "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
-          : "rounded-2xl border border-white/[0.06] bg-white/[0.025] px-3.5 py-2 transition hover:border-white/15 hover:bg-white/[0.05]"
+        isRowBusy
+          ? "rounded-2xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2.5 shadow-[0_0_20px_rgba(245,158,11,0.14)] transition"
+          : sp.selected
+            ? "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+            : "rounded-2xl border border-white/[0.06] bg-white/[0.025] px-3.5 py-2 transition hover:border-white/15 hover:bg-white/[0.05]"
       );
 
       const topRow = el("div", "flex items-center justify-between gap-2.5");
-      const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-3 text-left");
+      const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none");
       toggleBtn.type = "button";
+      toggleBtn.disabled = isRowBusy || pendingRoomPresetId !== null;
 
-      const switchTrack = el(
-        "span",
-        sp.selected
-          ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
-          : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-zinc-800 p-0.5 ring-1 ring-white/10 transition"
-      );
-      const switchKnob = el(
-        "span",
-        sp.selected
-          ? "h-4 w-4 translate-x-4 rounded-full bg-zinc-950 shadow transition"
-          : "h-4 w-4 translate-x-0 rounded-full bg-zinc-400 transition"
-      );
-      switchTrack.appendChild(switchKnob);
+      let indicatorNode;
+      if (isRowBusy) {
+        indicatorNode = el(
+          "span",
+          "inline-flex h-5 w-9 shrink-0 items-center justify-center rounded-full border border-amber-400/50 bg-amber-500/20"
+        );
+        indicatorNode.appendChild(createSpinnerSvg("h-3.5 w-3.5 animate-spin text-amber-300"));
+      } else {
+        const switchTrack = el(
+          "span",
+          sp.selected
+            ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
+            : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-zinc-800 p-0.5 ring-1 ring-white/10 transition"
+        );
+        const switchKnob = el(
+          "span",
+          sp.selected
+            ? "h-4 w-4 translate-x-4 rounded-full bg-zinc-950 shadow transition"
+            : "h-4 w-4 translate-x-0 rounded-full bg-zinc-400 transition"
+        );
+        switchTrack.appendChild(switchKnob);
+        indicatorNode = switchTrack;
+      }
 
       const nameWrap = el("div", "min-w-0 flex-1");
       nameWrap.appendChild(el("p", "truncate text-xs font-bold text-white", sp.name));
-      nameWrap.appendChild(
-        el(
-          "p",
-          sp.selected ? "text-[10px] font-semibold text-amber-300" : "text-[10px] text-zinc-500",
-          sp.selected ? `${sp.type} • Aktiv` : sp.type
-        )
-      );
 
-      toggleBtn.appendChild(switchTrack);
+      let subText = sp.selected ? `${sp.type} • Aktiv` : sp.type;
+      let subClass = sp.selected ? "text-[10px] font-semibold text-amber-300" : "text-[10px] text-zinc-500";
+      if (pendingAction === "connecting") {
+        subText = "Kobler til AirPlay 2 og synkroniserer lyd...";
+        subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
+      } else if (pendingAction === "disconnecting") {
+        subText = "Kobler fra høyttaler...";
+        subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
+      }
+      nameWrap.appendChild(el("p", subClass, subText));
+
+      toggleBtn.appendChild(indicatorNode);
       toggleBtn.appendChild(nameWrap);
       toggleBtn.addEventListener("click", async () => {
+        if (pendingSpeakerOps.has(sp.id) || pendingRoomPresetId !== null) return;
+        const targetSelected = !sp.selected;
+        pendingSpeakerOps.set(sp.id, targetSelected ? "connecting" : "disconnecting");
+        lastSpeakersSignature = "";
+        renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+
+        if (targetSelected) {
+          setMultiroomProgress(
+            "working",
+            `Kobler til «${sp.name}»...`,
+            "AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)"
+          );
+          showProgressToast(`Kobler til «${sp.name}»...`);
+        } else {
+          setMultiroomProgress("working", `Kobler fra «${sp.name}»...`, "Oppdaterer aktiv lydruting");
+          showProgressToast(`Kobler fra «${sp.name}»...`);
+        }
+
         try {
-          lastSpeakersSignature = "";
           const res = await apiRequest("/api/player/speakers", "POST", {
             speaker_id: sp.id,
-            selected: !sp.selected,
+            selected: targetSelected,
           });
+          pendingSpeakerOps.delete(sp.id);
+          lastSpeakersSignature = "";
           if (res.status) renderStatus(res.status);
-          showToast(!sp.selected ? `Koblet til ${sp.name}` : `Koblet fra ${sp.name}`);
+          if (pendingSpeakerOps.size === 0) {
+            setMultiroomProgress(
+              "done",
+              targetSelected ? `Tilkoblet «${sp.name}»!` : `Koblet fra «${sp.name}»`,
+              ""
+            );
+          }
+          showToast(targetSelected ? `Koblet til «${sp.name}»` : `Koblet fra «${sp.name}»`);
         } catch (err) {
+          pendingSpeakerOps.delete(sp.id);
+          lastSpeakersSignature = "";
+          renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+          if (pendingSpeakerOps.size === 0) setMultiroomProgress("hidden");
           showToast(err.message, true);
         }
       });
 
       topRow.appendChild(toggleBtn);
 
-      if (sp.requires_auth) {
+      if (isRowBusy) {
+        topRow.appendChild(
+          el(
+            "span",
+            "shrink-0 rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200",
+            pendingAction === "connecting" ? "Kobler..." : "Stopper..."
+          )
+        );
+      } else if (sp.requires_auth) {
         const pinBtn = el(
           "button",
           "shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300",
@@ -731,10 +994,11 @@
         pinBtn.addEventListener("click", async () => {
           const pin = window.prompt(`Skriv inn 4-sifret AirPlay-kode som vises på ${sp.name}:`);
           if (!pin) return;
+          showProgressToast(`Parer med «${sp.name}»...`);
           try {
             await apiRequest("/api/admin/speakers/pin", "POST", { speaker_id: sp.id, pin: pin.trim() });
             lastSpeakersSignature = "";
-            await refreshPlayerStatus();
+            await refreshPlayerStatus(true);
             showToast(`Paret med ${sp.name}!`);
           } catch (err) {
             showToast(err.message, true);
@@ -755,7 +1019,7 @@
 
       card.appendChild(topRow);
 
-      if (sp.selected) {
+      if (sp.selected && !isRowBusy) {
         const volRow = el("div", "mt-2.5 flex items-center gap-2 pl-1");
         const slider = document.createElement("input");
         slider.type = "range";
@@ -1715,32 +1979,58 @@
     if (!wrap) return;
     clearChildren(wrap);
     (outputs || []).forEach((out) => {
+      const isPending = pendingAudioSinkId === out.id;
       const btn = el(
         "button",
-        out.active
-          ? "flex items-center justify-between rounded-xl border border-amber-500 bg-amber-500/10 px-4 py-3 text-left"
-          : "flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-left hover:border-zinc-700"
+        isPending
+          ? "flex items-center justify-between rounded-xl border border-amber-400/70 bg-amber-500/15 px-4 py-3 text-left"
+          : out.active
+            ? "flex items-center justify-between rounded-xl border border-amber-500 bg-amber-500/10 px-4 py-3 text-left"
+            : "flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-left hover:border-zinc-700"
       );
       btn.type = "button";
+      btn.disabled = Boolean(pendingAudioSinkId);
       const info = el("div", "min-w-0 pr-2");
       info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", out.label || out.id));
-      info.appendChild(el("p", "mt-0.5 text-[11px] uppercase text-zinc-400", out.type || "audio"));
-      btn.appendChild(info);
-      btn.appendChild(
+      info.appendChild(
         el(
-          "span",
-          out.active
-            ? "rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-950"
-            : "rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400",
-          out.active ? "Aktiv" : "Velg"
+          "p",
+          isPending ? "mt-0.5 text-[11px] font-semibold text-amber-300" : "mt-0.5 text-[11px] uppercase text-zinc-400",
+          isPending ? "Bytter fysisk lydutgang..." : out.type || "audio"
         )
       );
+      btn.appendChild(info);
+
+      if (isPending) {
+        const pill = el("span", "inline-flex items-center gap-1.5 rounded-full bg-amber-500/25 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200");
+        pill.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
+        pill.appendChild(el("span", "", "Bytter..."));
+        btn.appendChild(pill);
+      } else {
+        btn.appendChild(
+          el(
+            "span",
+            out.active
+              ? "rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-950"
+              : "rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400",
+            out.active ? "Aktiv" : "Velg"
+          )
+        );
+      }
+
       btn.addEventListener("click", async () => {
+        if (pendingAudioSinkId) return;
+        pendingAudioSinkId = out.id;
+        renderAdminAudioOutputs(outputs);
+        showProgressToast(`Bytter lydutgang til «${out.label || out.id}»...`);
         try {
           const res = await apiRequest("/api/admin/output", "POST", { sink_id: out.id });
+          pendingAudioSinkId = "";
           renderAdminAudioOutputs(res.audio_outputs);
           showToast(`Byttet lydutgang til ${out.label}`);
         } catch (err) {
+          pendingAudioSinkId = "";
+          renderAdminAudioOutputs(outputs);
           showToast(err.message, true);
         }
       });
@@ -2323,6 +2613,30 @@
       });
     });
 
+    const browserAudioEl = document.getElementById("browser-local-audio");
+    if (browserAudioEl) {
+      browserAudioEl.addEventListener("playing", () => {
+        if (browserAudioMode !== "off") {
+          setBrowserAudioProgress(false);
+          showToast(
+            browserAudioMode === "only"
+              ? "Spiller nå kun på denne enheten!"
+              : "Spiller nå både på denne enheten og på Pi / rom!"
+          );
+        }
+      });
+      browserAudioEl.addEventListener("waiting", () => {
+        if (browserAudioMode !== "off" && activeBrowserStreamKey) {
+          setBrowserAudioProgress(true, "Buffrer lydstrøm...");
+        }
+      });
+      browserAudioEl.addEventListener("error", () => {
+        if (browserAudioBuffering) {
+          setBrowserAudioProgress(false);
+        }
+      });
+    }
+
     // Sleep-timer knapper
     document.querySelectorAll(".sleep-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2677,24 +2991,46 @@
 
     document.getElementById("tv-toggle-uxplay")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
+      if (btn.disabled) return;
       const wantOn = btn.dataset.active !== "1";
+      btn.disabled = true;
+      clearChildren(btn);
+      const wrap = el("span", "inline-flex items-center gap-1.5");
+      wrap.appendChild(createSpinnerSvg("h-3.5 w-3.5 animate-spin text-amber-300"));
+      wrap.appendChild(el("span", "", wantOn ? "Starter..." : "Stopper..."));
+      btn.appendChild(wrap);
+      showProgressToast(wantOn ? "Starter AirPlay TV-mottaker..." : "Stopper AirPlay TV-mottaker...");
       try {
         const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "uxplay", enabled: wantOn });
+        btn.disabled = false;
         if (res.tv) renderTvStatus(res.tv);
         showToast(wantOn ? "AirPlay TV («Midio TV») er nå synlig for iPhone/iPad/Mac!" : "AirPlay TV deaktivert (frigjorde RAM).");
       } catch (err) {
+        btn.disabled = false;
+        btn.textContent = wantOn ? "Av" : "På";
         showToast(err.message, true);
       }
     });
 
     document.getElementById("tv-toggle-dlna")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
+      if (btn.disabled) return;
       const wantOn = btn.dataset.active !== "1";
+      btn.disabled = true;
+      clearChildren(btn);
+      const wrap = el("span", "inline-flex items-center gap-1.5");
+      wrap.appendChild(createSpinnerSvg("h-3.5 w-3.5 animate-spin text-amber-300"));
+      wrap.appendChild(el("span", "", wantOn ? "Starter..." : "Stopper..."));
+      btn.appendChild(wrap);
+      showProgressToast(wantOn ? "Starter DLNA/UPnP-mottaker..." : "Stopper DLNA-mottaker...");
       try {
         const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "dlna", enabled: wantOn });
+        btn.disabled = false;
         if (res.tv) renderTvStatus(res.tv);
         showToast(wantOn ? "DLNA/UPnP TV-mottaker aktiv for Android og Windows!" : "DLNA-mottaker deaktivert.");
       } catch (err) {
+        btn.disabled = false;
+        btn.textContent = wantOn ? "Av" : "På";
         showToast(err.message, true);
       }
     });

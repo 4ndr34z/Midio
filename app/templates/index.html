@@ -570,6 +570,12 @@
               class="browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
             >Her + Pi/Rom</button>
           </div>
+          <div id="browser-audio-progress" class="mt-2.5 hidden space-y-1.5">
+            <div class="midio-indeterminate-track">
+              <div class="midio-indeterminate-fill"></div>
+            </div>
+            <p id="browser-audio-progress-text" class="text-[11px] font-semibold text-amber-300">Buffrer direkte lydstrøm til denne enheten...</p>
+          </div>
           <audio id="browser-local-audio" preload="none" class="hidden"></audio>
         </div>
 
@@ -600,6 +606,31 @@
               >+ Lagre aktive rom</button>
             </div>
             <div id="room-presets-bar" class="mt-2 flex flex-wrap gap-1.5"></div>
+          </div>
+
+          <!-- Sanntids fremdriftsindikator når AirPlay 2-høyttalere kobles til/synkroniseres -->
+          <div
+            id="multiroom-progress-banner"
+            role="status"
+            aria-live="polite"
+            class="mt-3 hidden rounded-xl border border-amber-400/45 bg-amber-500/10 px-3 py-2.5"
+          >
+            <div class="flex items-center gap-2.5">
+              <svg id="multiroom-progress-spinner" class="h-4 w-4 shrink-0 animate-spin text-amber-300" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3"></circle>
+                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
+              </svg>
+              <svg id="multiroom-progress-check" class="hidden h-4 w-4 shrink-0 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+              <div class="min-w-0 flex-1">
+                <p id="multiroom-progress-text" class="truncate text-xs font-extrabold text-amber-200">Kobler til AirPlay 2-høyttaler...</p>
+                <p id="multiroom-progress-sub" class="truncate text-[10px] text-zinc-300">Vekker høyttaler og synkroniserer lydstrøm</p>
+              </div>
+            </div>
+            <div id="multiroom-progress-bar-wrap" class="midio-indeterminate-track mt-2">
+              <div class="midio-indeterminate-fill"></div>
+            </div>
           </div>
 
           <div id="airplay-speakers-list" class="midio-scroll mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">

@@ -50,6 +50,8 @@ class MidioStateEngine:
         self._lock = threading.RLock()
         self._playback_io_lock = threading.Lock()
         self._state_cond = threading.Condition(self._lock)
+        self._aux_cache_ts = 0.0
+        self._aux_cache_data: dict[str, Any] = {}
         self.state_rev = 1
         self._fade_generation = 0
         self._stop_event = threading.Event()
@@ -450,11 +452,13 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         if is_stream and has_remote and not was_multi:
-            self.backend.stop_radio()
-            self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+            with self._playback_io_lock:
+                self.backend.stop_radio()
+                self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
         elif is_stream and not has_remote and was_multi:
-            self.airplay_sender.stop()
-            self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=pos)
+            with self._playback_io_lock:
+                self.airplay_sender.stop()
+                self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=pos)
         return {"ok": True, "airplay_speakers": speakers, "status": self.get_status()}
 
     def update_airplay_speaker(
@@ -467,23 +471,26 @@ class MidioStateEngine:
         if not ok:
             return {"ok": False, "error": "Kunne ikke oppdatere AirPlay 2-høyttaler.", "airplay_speakers": speakers}
 
-        # Sømløs overlevering mellom lokal mpv og AirPlay 2 multi-rom mens radio spiller
+        # Sømløs overlevering mellom lokal mpv og AirPlay 2 multi-rom mens radio eller podkast spiller
         if selected is not None:
             has_remote = any(sp["selected"] and sp["type"] == "AirPlay 2" for sp in speakers)
             with self._lock:
-                is_radio = self.source == "radio" and self.playing and bool(self.active_stream_url)
+                is_stream = self.source in {"radio", "podcast"} and self.playing and bool(self.active_stream_url)
                 url = self.active_stream_url
                 was_multi = self.using_airplay_sender
                 vol, muted = self.volume, self.muted
-                if is_radio:
+                pos = self.media_position_sec if self.source == "podcast" else 0
+                if is_stream:
                     self.using_airplay_sender = has_remote
 
-            if is_radio and has_remote and not was_multi:
-                self.backend.stop_radio()
-                self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-            elif is_radio and not has_remote and was_multi:
-                self.airplay_sender.stop()
-                self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+            if is_stream and has_remote and not was_multi:
+                with self._playback_io_lock:
+                    self.backend.stop_radio()
+                    self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+            elif is_stream and not has_remote and was_multi:
+                with self._playback_io_lock:
+                    self.airplay_sender.stop()
+                    self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=pos)
 
         with self._lock:
             self._bump_rev_locked()
@@ -817,7 +824,25 @@ class MidioStateEngine:
                 self._state_cond.wait(timeout=wait_max)
             return self.get_status()
 
+    def _invalidate_aux_cache(self) -> None:
+        self._aux_cache_ts = 0.0
+
+    def _get_cached_aux_status(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self._aux_cache_data and (now - self._aux_cache_ts) < 4.0:
+            return self._aux_cache_data
+        fresh = {
+            "tv": self.video.status(),
+            "audio_outputs": self.backend.list_audio_outputs(),
+            "bluetooth": self.backend.bluetooth_status(),
+        }
+        self._aux_cache_data = fresh
+        self._aux_cache_ts = now
+        return fresh
+
     def get_status(self) -> dict[str, Any]:
+        speakers = self.airplay_sender.list_speakers()
+        aux = self._get_cached_aux_status()
         with self._lock:
             return {
                 "state_rev": self.state_rev,
@@ -841,13 +866,13 @@ class MidioStateEngine:
                 "alarm_fallback_active": self.alarm_fallback_active,
                 "sleep_remaining_sec": self._sleep_remaining_sec(),
                 "multiroom_active": self.using_airplay_sender,
-                "airplay_speakers": self.airplay_sender.list_speakers(),
+                "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
                 "cec": self.backend.get_cec_status(),
-                "tv": self.video.status(),
+                "tv": aux["tv"],
                 "hardware_knob": self.hw_controls.status(),
-                "audio_outputs": self.backend.list_audio_outputs(),
-                "bluetooth": self.backend.bluetooth_status(),
+                "audio_outputs": aux["audio_outputs"],
+                "bluetooth": aux["bluetooth"],
                 "homekit": self.homekit.status(),
             }
 
@@ -933,6 +958,7 @@ class MidioStateEngine:
                 receiver=str(req.get("receiver", "")),
                 enabled=bool(req.get("enabled", False)),
             )
+            self._invalidate_aux_cache()
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok, "tv": self.video.status(), "status": self.get_status()}
@@ -975,13 +1001,17 @@ class MidioStateEngine:
         if cmd == "select_output":
             sink_id = str(req.get("sink_id", ""))
             ok = self.backend.select_audio_output(sink_id)
+            self._invalidate_aux_cache()
             return {"ok": ok, "audio_outputs": self.backend.list_audio_outputs()}
         if cmd == "bt_pair_start":
+            self._invalidate_aux_cache()
             return {"ok": True, "bluetooth": self.backend.start_bluetooth_pairing(int(req.get("duration_sec", 120)))}
         if cmd == "bt_pair_stop":
+            self._invalidate_aux_cache()
             return {"ok": True, "bluetooth": self.backend.stop_bluetooth_pairing()}
         if cmd == "bt_remove":
             ok = self.backend.remove_bluetooth_device(str(req.get("mac", "")))
+            self._invalidate_aux_cache()
             return {"ok": ok, "bluetooth": self.backend.bluetooth_status()}
         if cmd == "sync_catalog":
             return self.sync_catalog(
