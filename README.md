@@ -30,11 +30,16 @@
 
 Midio har innebygd maskinvaretest (`deploy/pi/hw_check.sh`) som automatisk tilpasser minnebruk, swap, PostgreSQL og Gunicorn etter hvilken modell du bruker:
 
-| Enhet | Støtte | Automatisk profil |
+| Enhet | Wi-Fi-støtte | Automatisk Midio-profil |
 | :--- | :--- | :--- |
-| **Raspberry Pi 4 / 5** (2–8 GB RAM) | Full støtte | `standard` (Full Hi-Fi-profil) |
-| **Raspberry Pi 3B / 3B+ / 3A+ / Zero 2 W** | Full støtte | `rpi3_lowmem` (Auto-swap 1,5 GB + lavminne-tuning ~420 MB RAM) |
-| **Windows, macOS og Linux** (Docker) | Simulator / Test | Kjører hele grensesnittet lokalt på `http://127.0.0.1:8080` |
+| **Raspberry Pi 4 / 5** (2–8 GB RAM) | **2,4 GHz + 5 GHz** (Wi-Fi 5 / `802.11ac`) | `standard` (Full Hi-Fi-profil) |
+| **Raspberry Pi 3B+ / 3A+** | **2,4 GHz + 5 GHz** (Wi-Fi 5 / `802.11ac`) | `rpi3_lowmem` (Auto-swap 1,5 GB + ~420 MB RAM) |
+| **Raspberry Pi 3 Model B** *(uten +)* **& Zero 2 W** | **Kun 2,4 GHz** (Wi-Fi 4 / `802.11n`) | `rpi3_lowmem` (Auto-swap 1,5 GB + ~420 MB RAM) |
+| **Windows, macOS og Linux** (Docker) | Maskinens nettverk | Simulator lokalt på `http://127.0.0.1:8080` |
+
+> **Viktig om Wi-Fi på Raspberry Pi:**
+> - Har du en vanlig **Raspberry Pi 3 Model B** (fra 2016, uten `+`) eller **Pi Zero 2 W**, støtter radioen **kun 2,4 GHz** og **WPA2**. Hvis Wi-Fi-nettverket (SSID) kun sender på **5 GHz** (eller krever ren **WPA3**), vil Pi-en ikke se nettverket i det hele tatt.
+> - **RPi 3B+, 4 og 5** støtter 5 GHz (Wi-Fi 5), men ingen Raspberry Pi støtter 6 GHz ennå, og på 5 GHz anbefales **WPA2** (eller *WPA2/WPA3* blandet modus) samt standardkanaler (`36–48`) fremfor høye DFS-radarkanaler.
 
 *Lydutganger som støttes ut av boksen:* I2S DAC HAT (HiFiBerry, IQaudio, Allo), USB-DAC, HDMI (med HDMI-CEC) og 3,5 mm analog utgang.
 

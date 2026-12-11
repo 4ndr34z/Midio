@@ -100,6 +100,11 @@ PY
 echo "=============================================================================="
 echo "  Midio – Forhåndskonfigurasjon av Wi-Fi, Nettverk og Headless SD-kort-bilde"
 echo "=============================================================================="
+echo "  TIPS OM WI-FI PÅ RASPBERRY PI:"
+echo "   - RPi 3 Model B (uten +) og Pi Zero 2 W støtter KUN 2,4 GHz (Wi-Fi 4) + WPA2!"
+echo "   - RPi 3B+, RPi 4 og RPi 5 støtter både 2,4 GHz og 5 GHz (Wi-Fi 5 / 802.11ac),"
+echo "     men IKKE 6 GHz eller ren WPA3-only. Bruk gjerne et SSID med 2,4 GHz + WPA2."
+echo "------------------------------------------------------------------------------"
 
 # --- 1. Wi-Fi SSID og Passord ---
 WIFI_SSID=""
