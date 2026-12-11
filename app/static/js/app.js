@@ -555,7 +555,8 @@
       }
     }
 
-    // Synkroniser lokal lyd i nettleseren på denne enheten (hvis aktivert)
+    // Synkroniser etiketter og lokal lyd i nettleseren på denne enheten (hvis aktivert)
+    updateBrowserAudioUi();
     syncBrowserAudioPlayback(status);
   }
 
@@ -601,7 +602,12 @@
     }
   }
 
+  function hasActiveRemoteRooms() {
+    return Array.isArray(latestSpeakersCache) && latestSpeakersCache.some((s) => s.selected && s.type === "AirPlay 2");
+  }
+
   function updateBrowserAudioUi() {
+    const roomsOn = hasActiveRemoteRooms();
     const badge = document.getElementById("browser-audio-badge");
     if (badge) {
       clearChildren(badge);
@@ -615,7 +621,7 @@
         badge.textContent = tx("Spiller kun her", "Playing here only");
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300";
       } else if (browserAudioMode === "both") {
-        badge.textContent = tx("Her + Pi/Rom", "Here + Pi/Rooms");
+        badge.textContent = roomsOn ? tx("Her + Pi/Rom", "Here + Pi/Rooms") : tx("Her + Pi", "Here + Pi");
         badge.className = "rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300";
       } else {
         badge.textContent = tx("Av", "Off");
@@ -625,6 +631,13 @@
     document.querySelectorAll(".browser-audio-btn").forEach((btn) => {
       const mode = btn.getAttribute("data-browser-audio");
       const active = mode === browserAudioMode;
+      if (mode === "off") {
+        btn.textContent = roomsOn ? tx("Pi + Rom", "Pi + Rooms") : tx("Kun Pi", "Pi Only");
+      } else if (mode === "only") {
+        btn.textContent = tx("Kun her", "Here Only");
+      } else if (mode === "both") {
+        btn.textContent = roomsOn ? tx("Her + Pi/Rom", "Here + Pi/Rooms") : tx("Her + Pi", "Here + Pi");
+      }
       btn.className = active
         ? "browser-audio-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
         : "browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white";
@@ -681,17 +694,27 @@
 
   async function setBrowserAudioMode(nextMode) {
     const prevMode = browserAudioMode;
+    const roomsOn = hasActiveRemoteRooms();
     browserAudioMode = nextMode;
     updateBrowserAudioUi();
 
     if (nextMode === "off") {
-      setBrowserAudioProgress(true, tx("Bytter lyd tilbake til kun Pi / AirPlay 2-rom...", "Switching audio back to Pi / AirPlay 2 rooms only..."));
+      setBrowserAudioProgress(
+        true,
+        roomsOn
+          ? tx("Bytter lyd tilbake til Pi og valgte rom...", "Switching audio back to Pi and selected rooms...")
+          : tx("Bytter lyd tilbake til kun Pi...", "Switching audio back to Pi only...")
+      );
       stopBrowserAudioElement();
       if (prevMode === "only" && currentMuted) {
         await pushVolume(currentVolume, false);
       }
       setBrowserAudioProgress(false);
-      showToast(tx("Lyd spilles nå kun på Pi / AirPlay 2-rom.", "Audio now plays on Pi / AirPlay 2 rooms only."));
+      showToast(
+        roomsOn
+          ? tx("Lyd spilles nå på Pi og valgte rom.", "Audio now plays on Pi and selected rooms.")
+          : tx("Lyd spilles nå kun på Pi.", "Audio now plays on Pi only.")
+      );
       return;
     }
 
@@ -708,15 +731,28 @@
     }
 
     if (nextMode === "both") {
-      setBrowserAudioProgress(true, tx("Starter synkron lyd her og på Pi / rom...", "Starting audio here and on Pi / rooms..."));
-      showProgressToast(tx("Kobler lyd til både denne enheten og Pi / rom...", "Routing audio to both this device and Pi / rooms..."));
+      setBrowserAudioProgress(
+        true,
+        roomsOn
+          ? tx("Starter lyd her, på Pi og i valgte rom...", "Starting audio here, on Pi, and in selected rooms...")
+          : tx("Starter lyd både her og på Pi...", "Starting audio both here and on Pi...")
+      );
+      showProgressToast(
+        roomsOn
+          ? tx("Kobler lyd til denne enheten, Pi og valgte rom...", "Routing audio to this device, Pi, and selected rooms...")
+          : tx("Kobler lyd til både denne enheten og Pi...", "Routing audio to both this device and Pi...")
+      );
       if (currentMuted) {
         await pushVolume(currentVolume, false);
       }
       syncBrowserAudioPlayback(lastKnownStatus, true);
       if (!computeStreamIdentity(lastKnownStatus)) {
         setBrowserAudioProgress(false);
-        showToast(tx("Klar til å spille både her og på Pi / rom.", "Ready to play both here and on Pi / rooms."));
+        showToast(
+          roomsOn
+            ? tx("Klar til å spille her, på Pi og i valgte rom.", "Ready to play here, on Pi, and in selected rooms.")
+            : tx("Klar til å spille både her og på Pi.", "Ready to play both here and on Pi.")
+        );
       }
     }
   }
@@ -2920,11 +2956,14 @@
     if (browserAudioEl) {
       browserAudioEl.addEventListener("playing", () => {
         if (browserAudioMode !== "off") {
+          const roomsOn = hasActiveRemoteRooms();
           setBrowserAudioProgress(false);
           showToast(
             browserAudioMode === "only"
               ? tx("Spiller nå kun på denne enheten!", "Now playing on this device only!")
-              : tx("Spiller nå både på denne enheten og på Pi / rom!", "Now playing both on this device and on Pi / rooms!")
+              : roomsOn
+                ? tx("Spiller nå både her, på Pi og i valgte rom!", "Now playing here, on Pi, and in selected rooms!")
+                : tx("Spiller nå både på denne enheten og på Pi!", "Now playing both on this device and on Pi!")
           );
         }
       });
