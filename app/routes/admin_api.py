@@ -122,6 +122,8 @@ def admin_overview():
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
+    hw_resp = hostd_rpc({"cmd": "hw_test"})
+    hw_report = hw_resp.get("hardware", {}) if hw_resp.get("ok") else {}
 
     return jsonify({
         "ok": True,
@@ -131,6 +133,7 @@ def admin_overview():
         "alarms": alarms,
         "room_presets": room_presets,
         "podcast_feeds": podcast_feeds,
+        "hardware": hw_report,
         "dsp": host_status.get("dsp", {}),
         "cec": host_status.get("cec", {}),
         "hardware_knob": host_status.get("hardware_knob", {}),
@@ -716,3 +719,13 @@ def admin_configure_knob():
         conn.commit()
     log_audit_event("hardware_knob_updated", _client_ip(), cfg)
     return jsonify({"ok": True, "hardware_knob": resp.get("hardware_knob")})
+
+
+@admin_api_bp.get("/hw-test")
+@admin_required
+def admin_hardware_test():
+    """Kjører sanntids maskinvare- og RPi 3/4/5 kompatibilitetstest."""
+    resp = hostd_rpc({"cmd": "hw_test"})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke kjøre maskinvaretest."}), 502
+    return jsonify({"ok": True, "hardware": resp.get("hardware", {})})

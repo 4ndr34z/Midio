@@ -73,6 +73,15 @@ class MpvIpcController:
                 except OSError:
                     pass
 
+            low_mem = False
+            try:
+                for ln in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                    if ln.startswith("MemTotal:"):
+                        low_mem = (int(ln.split()[1]) // 1024) < 1800
+                        break
+            except (OSError, ValueError):
+                pass
+
             cmd = [
                 "mpv",
                 "--no-video",
@@ -80,7 +89,8 @@ class MpvIpcController:
                 "--idle=yes",
                 "--keep-open=no",
                 "--cache=yes",
-                "--demuxer-max-bytes=16MiB",
+                "--cache-secs=4",
+                "--demuxer-max-bytes=8MiB" if low_mem else "--demuxer-max-bytes=16MiB",
                 f"--input-ipc-server={self.ipc_sock}",
             ]
             self._proc = subprocess.Popen(

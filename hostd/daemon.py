@@ -24,6 +24,7 @@ if str(ROOT_DIR) not in sys.path:
 from hostd.backends.airplay_sender import OwnToneMultiroomController
 from hostd.backends.hardware_controls import HardwareControlsManager
 from hostd.backends.homekit_bridge import HomeKitBridgeManager
+from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.simulator import SimulatorBackend
 
@@ -812,6 +813,12 @@ class MidioStateEngine:
             return {"ok": True, "tracks": self.airplay_sender.list_local_library(str(req.get("query", "")))}
         if cmd == "library_rescan":
             return {"ok": self.airplay_sender.rescan_local_library()}
+        if cmd == "hw_test":
+            report = run_hardware_diagnostics(
+                is_simulator=bool(self.backend.is_simulator),
+                owntone_available=self.airplay_sender.is_available(),
+            )
+            return {"ok": True, "hardware": report}
         if cmd == "set_dsp":
             ok = self.backend.set_dsp_profile(str(req.get("profile", "flat")))
             with self._lock:

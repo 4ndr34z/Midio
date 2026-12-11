@@ -7,6 +7,14 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-midio}
       POSTGRES_USER: ${POSTGRES_USER:-midio}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Sett POSTGRES_PASSWORD i .env}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=${MIDIO_PG_SHARED_BUFFERS:-128MB}"
+      - "-c"
+      - "max_connections=${MIDIO_PG_MAX_CONN:-50}"
+      - "-c"
+      - "work_mem=4MB"
     volumes:
       - midio_pgdata:/var/lib/postgresql/data
     networks:
@@ -64,7 +72,7 @@ services:
       - ALL
     command: >
       sh -c "cp -r /app/app/static/* /srv/midio/static/ &&
-             exec gunicorn --bind 0.0.0.0:8000 --workers 2 --threads 8 --timeout 60 wsgi:app"
+             exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-8} --timeout 60 wsgi:app"
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.27-alpine

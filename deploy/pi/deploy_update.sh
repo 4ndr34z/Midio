@@ -25,6 +25,9 @@ tar -C "${MIDIO_ROOT}" \
     sudo tar -C /opt/midio -xzf -
     sudo chmod +x /opt/midio/deploy/pi/*.sh /opt/midio/hostd/hooks/*.py
 
+    echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
+    sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
+
     echo "==> Sikrer v2 maskinvarepakker (HDMI-CEC v4l-utils, GPIO gpiod og input-tilgang)..."
     if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true

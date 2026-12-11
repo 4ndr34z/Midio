@@ -19,6 +19,18 @@ MIDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DETECTED_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd || true)"
 PI_USER="${MIDIO_PI_USER:-${SUDO_USER:-${DETECTED_USER:-pi}}}"
 PI_UID="$(id -u "${PI_USER}")"
+DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo arm64)"
+MEM_MB="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)"
+if [[ "${MEM_MB}" -lt 700 ]]; then
+  MAKE_JOBS=1
+elif [[ "${MEM_MB}" -lt 1800 ]]; then
+  MAKE_JOBS=2
+else
+  MAKE_JOBS="$(nproc)"
+fi
+
+echo "==> [0/7] Kjører maskinvaretest og aktiverer RPi 3 / 4 / 5 tilpasning..."
+bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env"
 
 # Aktiver SSH umiddelbart og skru av Wi-Fi strømsparing så Pi-en aldri mister Wi-Fi
 systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
@@ -91,7 +103,7 @@ if ! command -v nqptp >/dev/null 2>&1; then
   pushd /tmp/nqptp-build
   autoreconf -fi
   ./configure --with-systemd-startup
-  make -j"$(nproc)"
+  make -j"${MAKE_JOBS}"
   make install
   popd
   rm -rf /tmp/nqptp-build
@@ -106,7 +118,7 @@ if ! shairport-sync -V 2>/dev/null | grep -q "AirPlay2"; then
   ./configure --sysconfdir=/etc --with-alsa --with-pipewire --with-pulseaudio --with-avahi \
     --with-ssl=openssl --with-soxr --with-metadata --with-dbus-interface \
     --with-airplay-2 --with-systemd-startup
-  make -j"$(nproc)"
+  make -j"${MAKE_JOBS}"
   make install
   popd
   rm -rf /tmp/shairport-build
@@ -163,26 +175,35 @@ fi
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
 
 docker rm -f midio-owntone 2>/dev/null || true
-docker run -d \
-  --name midio-owntone \
-  --restart unless-stopped \
-  --network host \
-  --security-opt no-new-privileges:true \
-  -v "${MIDIO_ROOT}/deploy/pi/owntone.conf:/etc/owntone.conf:ro" \
-  -v /var/lib/midio/owntone-cache:/var/cache/owntone \
-  -v /var/lib/midio/owntone-media:/srv/media:ro \
-  -v /run/dbus:/run/dbus:ro \
-  -v /run/avahi-daemon:/run/avahi-daemon:ro \
-  --entrypoint /usr/sbin/owntone \
-  owntone/owntone:latest -f -c /etc/owntone.conf
+if [[ "${DEB_ARCH}" == "armhf" ]]; then
+  # 32-bit OS fallback på eldre RPi 3-installasjoner (bruker Debian sin innebygde owntone-pakke)
+  apt-get install "${APT_OPTS[@]}" owntone || true
+  cp -f "${MIDIO_ROOT}/deploy/pi/owntone.conf" /etc/owntone.conf
+  sed -i 's|/srv/media|/var/lib/midio/owntone-media|g' /etc/owntone.conf
+  systemctl enable --now owntone || true
+else
+  docker run -d \
+    --name midio-owntone \
+    --restart unless-stopped \
+    --network host \
+    --security-opt no-new-privileges:true \
+    -v "${MIDIO_ROOT}/deploy/pi/owntone.conf:/etc/owntone.conf:ro" \
+    -v /var/lib/midio/owntone-cache:/var/cache/owntone \
+    -v /var/lib/midio/owntone-media:/srv/media:ro \
+    -v /run/dbus:/run/dbus:ro \
+    -v /run/avahi-daemon:/run/avahi-daemon:ro \
+    --entrypoint /usr/sbin/owntone \
+    owntone/owntone:latest -f -c /etc/owntone.conf
+fi
 
 if ! command -v librespot >/dev/null 2>&1; then
-  DEB_URL="$(curl -fsSL https://api.github.com/repos/dtcooper/raspotify/releases/latest | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets",[]) if "raspotify" in a["name"] and "arm64.deb" in a["name"]), ""))' || true)"
+  RASPOTIFY_ARCH_SUFFIX="${DEB_ARCH}.deb"
+  DEB_URL="$(curl -fsSL https://api.github.com/repos/dtcooper/raspotify/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['browser_download_url'] for a in d.get('assets',[]) if 'raspotify' in a['name'] and '${RASPOTIFY_ARCH_SUFFIX}' in a['name']), ''))" || true)"
   if [[ -n "${DEB_URL}" ]]; then
-    curl -fsSL "${DEB_URL}" -o /tmp/raspotify_arm64.deb
-    apt-get install "${APT_OPTS[@]}" /tmp/raspotify_arm64.deb || true
+    curl -fsSL "${DEB_URL}" -o "/tmp/raspotify_${DEB_ARCH}.deb"
+    apt-get install "${APT_OPTS[@]}" "/tmp/raspotify_${DEB_ARCH}.deb" || true
     systemctl disable --now raspotify.service 2>/dev/null || true
-    rm -f /tmp/raspotify_arm64.deb
+    rm -f "/tmp/raspotify_${DEB_ARCH}.deb"
   fi
 fi
 
@@ -263,6 +284,8 @@ EOF
   chmod 600 "${MIDIO_ROOT}/.env"
   chown "${PI_USER}:${PI_USER}" "${MIDIO_ROOT}/.env"
 fi
+# Oppdater .env med maskinvareprofilens Gunicorn- og PostgreSQL-grenser (RPi 3 vs RPi 4/5)
+bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" >/dev/null
 
 echo "==> [7/7] Bygger og starter herdet Docker Compose-stakk (Flask, PostgreSQL, Nginx)..."
 pushd "${MIDIO_ROOT}"

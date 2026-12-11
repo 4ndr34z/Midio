@@ -1653,6 +1653,44 @@
     });
   }
 
+  function renderAdminHardwareReport(hw) {
+    const badge = document.getElementById("hw-profile-badge");
+    const summary = document.getElementById("hw-model-summary");
+    const grid = document.getElementById("hw-checks-grid");
+    if (!hw || !grid) return;
+
+    if (badge) {
+      badge.textContent = hw.profile_label || (hw.compatible ? "Kompatibel" : "Avvik");
+      badge.className = hw.compatible
+        ? "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300"
+        : "rounded-full border border-rose-400/45 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-300";
+    }
+    if (summary) {
+      const tempPart = hw.cpu_temp_c ? ` • ${hw.cpu_temp_c} °C` : "";
+      summary.textContent = `${hw.model || "Linux"} • ${hw.arch || ""} (${hw.cores || 1} kjerner) • ${hw.ram_total_mb || 0} MB RAM${tempPart}`;
+    }
+
+    clearChildren(grid);
+    (hw.checks || []).forEach((chk) => {
+      const box = el(
+        "div",
+        "flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-zinc-900/90 px-3 py-2"
+      );
+      const dotColor =
+        chk.status === "ok"
+          ? "mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+          : chk.status === "warn"
+            ? "mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-400"
+            : "mt-1 h-2 w-2 shrink-0 rounded-full bg-rose-400";
+      box.appendChild(el("span", dotColor));
+      const txt = el("div", "min-w-0 flex-1");
+      txt.appendChild(el("p", "text-xs font-bold text-zinc-100", chk.name));
+      txt.appendChild(el("p", "text-[11px] text-zinc-400", chk.detail));
+      box.appendChild(txt);
+      grid.appendChild(box);
+    });
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
@@ -1672,6 +1710,7 @@
           : "Ingen favorittkanaler eksponert ennå.";
       }
 
+      renderAdminHardwareReport(data.hardware);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -1750,6 +1789,27 @@
     });
     document.getElementById("close-podcast-episodes")?.addEventListener("click", () => {
       document.getElementById("podcast-episodes-panel")?.classList.add("hidden");
+    });
+
+    // Kjør maskinvare- og RPi 3/4/5 kompatibilitetstest på nytt
+    document.getElementById("run-hw-test-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("run-hw-test-btn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Tester...";
+      }
+      try {
+        const res = await apiRequest("/api/admin/hw-test");
+        if (res.hardware) renderAdminHardwareReport(res.hardware);
+        showToast("Maskinvare- og RPi 3/4/5-sjekk fullført!");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Kjør maskinvaretest";
+        }
+      }
     });
 
     // Gjenopprett standardkanaler i Admin

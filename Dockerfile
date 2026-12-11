@@ -1,5 +1,6 @@
-# --- Steg 1: Kompiler 100 % lokal Tailwind CSS (ingen CDN i runtime) ---
+# --- Steg 1: Kompiler 100 % lokal Tailwind CSS (ingen CDN i runtime, lavminne-sikret for RPi 3 1 GB) ---
 FROM node:20-alpine AS ui-builder
+ENV NODE_OPTIONS="--max-old-space-size=384"
 WORKDIR /build
 
 COPY package.json tailwind.config.js ./

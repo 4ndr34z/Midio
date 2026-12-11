@@ -1,6 +1,6 @@
-# Midio – Webbasert Trådløst Hi-Fi-senter for Raspberry Pi 4 / 5
+# Midio – Webbasert Trådløst Hi-Fi-senter for Raspberry Pi 3 / 4 / 5
 
-Et headless, selvhostet lydsenter for **Raspberry Pi 4 / 5**, styrt fra mobil, nettbrett, PC og **Apple HomeKit**.
+Et headless, selvhostet lydsenter for **Raspberry Pi 3 (3B / 3B+ / 3A+), Pi Zero 2 W, Pi 4 og Pi 5**, styrt fra mobil, nettbrett, PC og **Apple HomeKit**. Inkluderer automatisk maskinvaretest (`deploy/pi/hw_check.sh` og i Admin-panelet) som selvjusterer minne, swap, PostgreSQL og Gunicorn etter om den kjører på en 1 GB RPi 3 eller en 4/8 GB RPi 4/5.
 
 ## Funksjoner
 
