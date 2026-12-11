@@ -49,7 +49,7 @@ def create_app() -> Flask:
     def apply_security_headers(response):
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; "
+            "default-src 'self'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; "
             "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; "
             "form-action 'self'; frame-ancestors 'none'",
         )

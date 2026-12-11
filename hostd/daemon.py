@@ -64,6 +64,7 @@ class MidioStateEngine:
         self.media_position_sec = 0
         self.media_duration_sec = 0
         self.active_stream_url = ""
+        self.current_library_path = ""
         self.using_airplay_sender = False
         self.track_title = ""
         self.track_artist = ""
@@ -214,6 +215,8 @@ class MidioStateEngine:
         self.alarm_fallback_active = False
         if next_source != "podcast":
             self.current_podcast = None
+        if next_source != "library":
+            self.current_library_path = ""
         if next_source not in {"podcast", "library"}:
             self.media_position_sec = 0
             self.media_duration_sec = 0
@@ -325,6 +328,7 @@ class MidioStateEngine:
             self.source = "library"
             self.playing = True
             self.active_stream_url = play_target
+            self.current_library_path = local_path
             self.using_airplay_sender = use_multiroom
             self.current_station = None
             self.media_position_sec = 0
@@ -488,6 +492,7 @@ class MidioStateEngine:
         with self._lock:
             self.using_airplay_sender = False
             self.active_stream_url = ""
+            self.current_library_path = ""
             self.current_podcast = None
             self.media_position_sec = 0
             self.media_duration_sec = 0
@@ -767,6 +772,21 @@ class MidioStateEngine:
         cmd = str(req.get("cmd", ""))
         if cmd == "status":
             return {"ok": True, "status": self.get_status()}
+        if cmd == "get_browser_stream_target":
+            with self._lock:
+                st_url = self.active_stream_url
+                if self.source == "alarm" and not st_url and self.current_station:
+                    st_url = str(self.current_station.get("stream_url") or "")
+                return {
+                    "ok": True,
+                    "playing": self.playing,
+                    "source": self.source,
+                    "stream_url": st_url,
+                    "library_path": self.current_library_path,
+                    "alarm_fallback_active": self.alarm_fallback_active,
+                    "position_sec": self.media_position_sec,
+                    "state_rev": self.state_rev,
+                }
         if cmd == "wait_status":
             return {
                 "ok": True,

@@ -16,6 +16,9 @@
   let currentPlayingSlug = "";
   let currentOpenPodcastFeedId = 0;
   let currentOpenPodcastTitle = "";
+  let browserAudioMode = "off"; // off | only | both
+  let activeBrowserStreamKey = "";
+  let lastKnownStatus = null;
   let volumeDebounce = null;
   let librarySearchDebounce = null;
   let speakerSliderBusyUntil = 0;
@@ -166,6 +169,7 @@
   // --- Oppdater UI med fersk spillerstatus ---
   function renderStatus(status) {
     if (!status) return;
+    lastKnownStatus = status;
 
     const devTitle = document.getElementById("device-title");
     if (devTitle && status.device_name) devTitle.textContent = status.device_name;
@@ -396,6 +400,138 @@
     // AirPlay 2 Multi-rom høyttalere
     if (Array.isArray(status.airplay_speakers)) {
       renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
+    }
+
+    // Synkroniser lokal lyd i nettleseren på denne enheten (hvis aktivert)
+    syncBrowserAudioPlayback(status);
+  }
+
+  function computeStreamIdentity(status) {
+    if (!status || !status.playing) return "";
+    const src = status.source || "idle";
+    if (!["radio", "podcast", "library", "alarm"].includes(src)) return "";
+    if (src === "radio" || src === "alarm") {
+      const slug = (status.station && status.station.slug) || "alarm";
+      return `${src}:${slug}:${status.alarm_fallback_active ? "fb" : "live"}`;
+    }
+    if (src === "podcast") {
+      const uid = (status.podcast && status.podcast.episode_uid) || (status.track && status.track.title) || "ep";
+      return `podcast:${uid}`;
+    }
+    if (src === "library") {
+      return `library:${(status.track && status.track.title) || "track"}`;
+    }
+    return "";
+  }
+
+  function stopBrowserAudioElement() {
+    const audioEl = document.getElementById("browser-local-audio");
+    activeBrowserStreamKey = "";
+    if (!audioEl) return;
+    try {
+      audioEl.pause();
+      audioEl.removeAttribute("src");
+      audioEl.load();
+    } catch (_e) {
+      // Stille
+    }
+  }
+
+  function updateBrowserAudioUi() {
+    const badge = document.getElementById("browser-audio-badge");
+    if (badge) {
+      if (browserAudioMode === "only") {
+        badge.textContent = "Spiller kun her";
+        badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300";
+      } else if (browserAudioMode === "both") {
+        badge.textContent = "Her + Pi/Rom";
+        badge.className = "rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300";
+      } else {
+        badge.textContent = "Av";
+        badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400";
+      }
+    }
+    document.querySelectorAll(".browser-audio-btn").forEach((btn) => {
+      const mode = btn.getAttribute("data-browser-audio");
+      const active = mode === browserAudioMode;
+      btn.className = active
+        ? "browser-audio-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
+        : "browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white";
+    });
+  }
+
+  function syncBrowserAudioPlayback(status, forceRestart = false) {
+    const audioEl = document.getElementById("browser-local-audio");
+    if (!audioEl) return;
+    audioEl.volume = Math.max(0, Math.min(1, currentVolume / 100));
+
+    if (browserAudioMode === "off") {
+      if (activeBrowserStreamKey || !audioEl.paused) {
+        stopBrowserAudioElement();
+      }
+      return;
+    }
+
+    const ident = computeStreamIdentity(status);
+    if (!ident) {
+      if (activeBrowserStreamKey || !audioEl.paused) {
+        stopBrowserAudioElement();
+      }
+      if (status && status.playing && ["airplay", "spotify", "bluetooth"].includes(status.source)) {
+        const badge = document.getElementById("browser-audio-badge");
+        if (badge) badge.textContent = "Kun på Pi (ekstern kilde)";
+      }
+      return;
+    }
+
+    if (forceRestart || ident !== activeBrowserStreamKey || audioEl.paused) {
+      activeBrowserStreamKey = ident;
+      audioEl.src = `/api/player/browser-stream?t=${Date.now()}`;
+      const startPos = status.source === "podcast" ? Math.max(0, Number(status.media_position_sec) || 0) : 0;
+      if (startPos > 3) {
+        const onMeta = () => {
+          try {
+            audioEl.currentTime = startPos;
+          } catch (_e) {
+            // Stille hvis strømmen ikke støtter seek ennå
+          }
+          audioEl.removeEventListener("loadedmetadata", onMeta);
+        };
+        audioEl.addEventListener("loadedmetadata", onMeta);
+      }
+      audioEl.play().catch(() => {
+        showToast("Trykk på en kanal eller «Kun her» én gang for å gi nettleseren lydtillatelse.", true);
+      });
+    }
+  }
+
+  async function setBrowserAudioMode(nextMode) {
+    const prevMode = browserAudioMode;
+    browserAudioMode = nextMode;
+    updateBrowserAudioUi();
+
+    if (nextMode === "off") {
+      stopBrowserAudioElement();
+      if (prevMode === "only" && currentMuted) {
+        await pushVolume(currentVolume, false);
+      }
+      showToast("Lyd spilles nå kun på Pi / AirPlay 2-rom.");
+      return;
+    }
+
+    if (nextMode === "only") {
+      await pushVolume(currentVolume, true);
+      syncBrowserAudioPlayback(lastKnownStatus, true);
+      showToast("Spiller nå kun på denne enheten (Pi er dempet).");
+      return;
+    }
+
+    if (nextMode === "both") {
+      if (currentMuted) {
+        await pushVolume(currentVolume, false);
+      }
+      syncBrowserAudioPlayback(lastKnownStatus, true);
+      showToast("Spiller nå både på denne enheten og på Pi / rom!");
     }
   }
 
@@ -829,6 +965,14 @@
   async function seekMedia(deltaSec) {
     try {
       const data = await apiRequest("/api/player/seek", "POST", { delta_sec: deltaSec });
+      const audioEl = document.getElementById("browser-local-audio");
+      if (browserAudioMode !== "off" && audioEl && !audioEl.paused) {
+        try {
+          audioEl.currentTime = Math.max(0, (audioEl.currentTime || 0) + Number(deltaSec));
+        } catch (_e) {
+          // Stille
+        }
+      }
       if (data.status) renderStatus(data.status);
     } catch (err) {
       showToast(err.message, true);
@@ -841,12 +985,19 @@
     const slider = document.getElementById("volume-slider");
     const volVal = document.getElementById("volume-value");
     const mobVol = document.getElementById("mobile-vol-label");
+    const audioEl = document.getElementById("browser-local-audio");
     if (slider) slider.value = String(clamped);
     if (volVal) volVal.textContent = `${clamped} %`;
     if (mobVol) mobVol.textContent = `${clamped}%`;
+    if (audioEl) audioEl.volume = clamped / 100;
 
     const payload = { volume: clamped };
-    if (muted !== null) payload.muted = Boolean(muted);
+    if (muted !== null) {
+      payload.muted = Boolean(muted);
+    } else if (browserAudioMode === "only") {
+      // Hold Pi-utgangen dempet mens brukeren justerer volumet i «Kun her»-modus
+      payload.muted = true;
+    }
     try {
       await apiRequest("/api/player/volume", "POST", payload);
     } catch (err) {
@@ -1921,7 +2072,15 @@
     document.querySelectorAll("[data-vol-step]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const step = Number(btn.getAttribute("data-vol-step") || "0");
-        pushVolume(currentVolume + step, false);
+        pushVolume(currentVolume + step, browserAudioMode === "only" ? true : false);
+      });
+    });
+
+    // Lokal avspilling på denne enheten (Nettleser: Av / Kun her / Her + Pi)
+    document.querySelectorAll(".browser-audio-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-browser-audio") || "off";
+        setBrowserAudioMode(mode);
       });
     });
 

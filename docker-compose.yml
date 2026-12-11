@@ -57,6 +57,7 @@ services:
       MIDIO_LOGOS_DIR: /var/lib/midio/logos
     volumes:
       - /run/midio:/run/midio
+      - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media:ro
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
     networks:

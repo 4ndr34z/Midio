@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Generator
+from pathlib import Path
 from typing import Any
 
-from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, send_file, stream_with_context
 
 from app.auth import lan_session_required
 from app.db import get_db_conn
@@ -24,6 +27,7 @@ from app.validators import (
     SINK_ID_RE,
     SLUG_RE,
     ValidationError,
+    _SafeRedirectHandler,
     slugify_name,
     validate_public_stream_url,
 )
@@ -768,3 +772,106 @@ def player_set_dsp():
             )
         conn.commit()
     return jsonify({"ok": True, "dsp": resp.get("dsp")})
+
+
+# --- 6. Direktelytting på enheten du sitter på (Nettleser-lydstrøm under 'self') ---
+_LOCAL_AUDIO_MIMES = {
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+}
+
+
+@player_api_bp.get("/browser-stream")
+def player_browser_stream():
+    """Strømmer aktiv radio, podkast eller lokal lydfil direkte til nettleseren på brukerens enhet (100 % 'self' CSP)."""
+    target = hostd_rpc({"cmd": "get_browser_stream_target"}, timeout=3.0)
+    if not target.get("ok") or not target.get("playing"):
+        return jsonify({"ok": False, "error": "Ingen aktiv avspilling å strømme til nettleseren."}), 404
+
+    source = str(target.get("source") or "")
+    if source not in {"radio", "podcast", "library", "alarm"}:
+        return jsonify({
+            "ok": False,
+            "error": "Eksterne kilder (AirPlay 2 / Spotify / Bluetooth) spilles kun direkte på Pi-utgangen.",
+        }), 409
+
+    # 1. Lokal lydfil (FLAC / WAV / MP3 fra bibliotek eller lokal fallback-vekketone)
+    if source == "library" or (source == "alarm" and target.get("alarm_fallback_active")):
+        raw_path = (
+            "/app/hostd/assets/fallback_alarm.wav"
+            if (source == "alarm" and target.get("alarm_fallback_active"))
+            else str(target.get("library_path") or "").strip()
+        )
+        if not raw_path:
+            return jsonify({"ok": False, "error": "Fant ikke lokal lydfil."}), 404
+
+        resolved = Path(raw_path).resolve()
+        allowed_roots = (
+            Path("/var/lib/midio/owntone-media").resolve(),
+            Path("/app/hostd/assets").resolve(),
+        )
+        if not any(root == resolved or root in resolved.parents for root in allowed_roots) or not resolved.is_file():
+            return jsonify({"ok": False, "error": "Lokal lydfil er ikke tilgjengelig."}), 404
+
+        mime = _LOCAL_AUDIO_MIMES.get(resolved.suffix.lower(), "application/octet-stream")
+        return send_file(resolved, mimetype=mime, conditional=True, max_age=0)
+
+    # 2. Direkteradio eller Podkast (kun Midios egen autoriserte strøm, SSRF-validert)
+    raw_url = str(target.get("stream_url") or "").strip()
+    try:
+        validated_url = validate_public_stream_url(raw_url)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    req_headers = {
+        "User-Agent": "Midio/2.0 (+SelfHosted BrowserRelay)",
+        "Accept": "audio/*, */*;q=0.8",
+        "Icy-MetaData": "0",
+    }
+    client_range = request.headers.get("Range")
+    if source == "podcast" and client_range and client_range.startswith("bytes="):
+        req_headers["Range"] = client_range[:64]
+
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    upstream_req = urllib.request.Request(validated_url, headers=req_headers)
+    try:
+        upstream = opener.open(upstream_req, timeout=8.0)
+    except urllib.error.URLError:
+        return jsonify({"ok": False, "error": "Kunne ikke koble til lydstrøm."}), 502
+
+    content_type = (upstream.headers.get("Content-Type") or "audio/mpeg").split(";")[0].strip()
+    if content_type in {"text/plain", "text/html", "application/octet-stream"}:
+        content_type = "audio/mpeg"
+
+    status_code = getattr(upstream, "status", 200) or 200
+    resp_headers = {
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+    }
+    for passthrough_hdr in ("Content-Range", "Accept-Ranges", "Content-Length"):
+        # Ikke send Content-Length på uendelige direkteradiostrømmer
+        if source == "podcast" and upstream.headers.get(passthrough_hdr):
+            resp_headers[passthrough_hdr] = upstream.headers[passthrough_hdr]
+
+    @stream_with_context
+    def relay_chunks() -> Generator[bytes, None, None]:
+        try:
+            while True:
+                chunk = upstream.read(16384)
+                if not chunk:
+                    break
+                yield chunk
+        except (OSError, GeneratorExit):
+            pass
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+    return Response(relay_chunks(), status=status_code, mimetype=content_type, headers=resp_headers)

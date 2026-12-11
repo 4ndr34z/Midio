@@ -423,6 +423,38 @@
           </div>
         </div>
 
+        <!-- Lytt direkte på denne enheten (Nettleser på mobil / PC) -->
+        <div class="glass-inset mt-4 rounded-2xl p-3.5">
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <div class="flex items-center gap-2">
+              <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+              </svg>
+              <span class="text-xs font-extrabold uppercase tracking-wider text-zinc-100">Lyd på denne enheten</span>
+            </div>
+            <span id="browser-audio-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400">Av</span>
+          </div>
+          <div class="mt-2.5 grid grid-cols-3 gap-1.5 rounded-xl bg-black/40 p-1">
+            <button
+              type="button"
+              data-browser-audio="off"
+              class="browser-audio-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
+            >Kun Pi / Rom</button>
+            <button
+              type="button"
+              data-browser-audio="only"
+              class="browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+            >Kun her</button>
+            <button
+              type="button"
+              data-browser-audio="both"
+              class="browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
+            >Her + Pi/Rom</button>
+          </div>
+          <audio id="browser-local-audio" preload="none" class="hidden"></audio>
+        </div>
+
         <!-- AirPlay 2 Multi-rom Utsending (OwnTone) -->
         <div class="glass-inset mt-4 rounded-2xl p-4">
           <div class="flex items-center justify-between gap-2">
