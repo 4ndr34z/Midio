@@ -1,0 +1,185 @@
+"""AirPlay 2 Multi-rom Utsendingsmotor via OwnTone JSON REST API (med PC-simulator i dev-modus)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+logger = logging.getLogger("midio.airplay_sender")
+
+SPEAKER_ID_RE = re.compile(r"^[0-9a-zA-Z_.:-]{1,80}$")
+PIN_CODE_RE = re.compile(r"^[0-9]{4}$")
+
+
+class OwnToneMultiroomController:
+    """Styrer ekte synkronisert AirPlay 2 multi-rom-strømming via lokal OwnTone-tjeneste (127.0.0.1:3689)."""
+
+    def __init__(self, env_mode: str, own_device_name: str = "Midio") -> None:
+        self.env_mode = env_mode
+        self.own_device_name = own_device_name.strip().lower()
+        self.base_url = os.environ.get("MIDIO_OWNTONE_URL", "http://127.0.0.1:3689").rstrip("/")
+        self._is_sim = env_mode == "dev" and os.environ.get("MIDIO_USE_REAL_OWNTONE") != "1"
+
+        # Realistiske simulerte AirPlay 2-rom for lokal PC-testing
+        self._sim_speakers: list[dict[str, Any]] = [
+            {"id": "sim_kjokken_hp", "name": "Kjøkken (HomePod)", "type": "AirPlay 2", "selected": False, "volume": 50, "requires_auth": False},
+            {"id": "sim_lampe", "name": "Lampehøytaler (Sonos)", "type": "AirPlay 2", "selected": False, "volume": 45, "requires_auth": False},
+            {"id": "sim_soverom", "name": "Soverom (Sonos)", "type": "AirPlay 2", "selected": False, "volume": 40, "requires_auth": False},
+            {"id": "sim_trening", "name": "Høytaler - Treningsrommet", "type": "AirPlay 2", "selected": False, "volume": 60, "requires_auth": False},
+            {"id": "sim_soundbar", "name": "Soundbar", "type": "AirPlay 2", "selected": False, "volume": 50, "requires_auth": False},
+        ]
+        self._sim_playing_url = ""
+
+    def _api(self, path: str, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 3.0) -> tuple[int, Any]:
+        url = f"{self.base_url}{path}"
+        data = None
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw:
+                    return resp.status, {}
+                return resp.status, json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            return exc.code, {}
+        except (urllib.error.URLError, ValueError, OSError) as exc:
+            logger.debug("OwnTone API utilgjengelig på %s: %s", path, exc)
+            return 0, {}
+
+    def is_available(self) -> bool:
+        if self._is_sim:
+            return True
+        code, _ = self._api("/api/config", timeout=1.5)
+        return code == 200
+
+    def list_speakers(self) -> list[dict[str, Any]]:
+        if self._is_sim:
+            return [dict(s) for s in self._sim_speakers]
+
+        code, data = self._api("/api/outputs", timeout=2.0)
+        if code != 200 or not isinstance(data, dict):
+            return []
+
+        outputs = data.get("outputs")
+        if not isinstance(outputs, list):
+            return []
+
+        result: list[dict[str, Any]] = []
+        for item in outputs:
+            if not isinstance(item, dict):
+                continue
+            out_id = str(item.get("id") or "").strip()
+            name = str(item.get("name") or "").strip()
+            out_type = str(item.get("type") or "").strip()
+            if not out_id or not name:
+                continue
+
+            # Forhindre lydsløyfe: filtrer bort Midio sin egen Shairport-Sync AirPlay-mottaker!
+            lowered = name.lower()
+            if out_type.lower().startswith("airplay") and lowered in {self.own_device_name, "midio", "midio.local"}:
+                continue
+            if out_type.lower() in {"fifo", "rcp", "chromecast"}:
+                continue
+
+            display_type = "Lokal Pi" if out_type.lower() in {"alsa", "pulse", "pulseaudio", "pipewire"} else "AirPlay 2"
+            result.append({
+                "id": out_id,
+                "name": "Raspberry Pi (Lokal utgang)" if display_type == "Lokal Pi" else name,
+                "type": display_type,
+                "selected": bool(item.get("selected", False)),
+                "volume": max(0, min(100, int(item.get("volume", 50)))),
+                "requires_auth": bool(item.get("requires_auth", False)),
+            })
+
+        # Sorter slik at Lokal Pi eller valgte rom vises øverst, deretter alfabetisk
+        result.sort(key=lambda x: (0 if x["type"] == "Lokal Pi" else 1, not x["selected"], x["name"].lower()))
+        return result
+
+    def has_selected_remote_speakers(self) -> bool:
+        for sp in self.list_speakers():
+            if sp["selected"] and sp["type"] == "AirPlay 2":
+                return True
+        return False
+
+    def set_speaker_state(
+        self,
+        speaker_id: str,
+        selected: bool | None = None,
+        volume: int | None = None,
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        if not SPEAKER_ID_RE.match(speaker_id or ""):
+            return False, self.list_speakers()
+
+        if self._is_sim:
+            found = False
+            for sp in self._sim_speakers:
+                if sp["id"] == speaker_id:
+                    if selected is not None:
+                        sp["selected"] = bool(selected)
+                    if volume is not None:
+                        sp["volume"] = max(0, min(100, int(volume)))
+                    found = True
+                    break
+            return found, self.list_speakers()
+
+        payload: dict[str, Any] = {}
+        if selected is not None:
+            payload["selected"] = bool(selected)
+        if volume is not None:
+            payload["volume"] = max(0, min(100, int(volume)))
+        if not payload:
+            return True, self.list_speakers()
+
+        code, _ = self._api(f"/api/outputs/{urllib.parse.quote(speaker_id)}", method="PUT", payload=payload)
+        return (200 <= code < 300), self.list_speakers()
+
+    def pair_speaker_pin(self, speaker_id: str, pin: str) -> bool:
+        if not SPEAKER_ID_RE.match(speaker_id or "") or not PIN_CODE_RE.match(pin or ""):
+            return False
+        if self._is_sim:
+            return True
+        code, _ = self._api(
+            f"/api/outputs/{urllib.parse.quote(speaker_id)}",
+            method="PUT",
+            payload={"pin": pin},
+            timeout=5.0,
+        )
+        return 200 <= code < 300
+
+    def play_stream(self, stream_url: str, volume: int | None = None) -> bool:
+        if self._is_sim:
+            self._sim_playing_url = stream_url
+            return True
+
+        encoded = urllib.parse.quote(stream_url, safe="")
+        code, _ = self._api(
+            f"/api/queue/items/add?uris={encoded}&clear=true&playback=start",
+            method="POST",
+            timeout=6.0,
+        )
+        if 200 <= code < 300 and volume is not None:
+            self.set_master_volume(volume)
+        return 200 <= code < 300
+
+    def stop(self) -> None:
+        if self._is_sim:
+            self._sim_playing_url = ""
+            return
+        self._api("/api/player/stop", method="PUT", timeout=2.5)
+        self._api("/api/queue/clear", method="PUT", timeout=2.5)
+
+    def set_master_volume(self, volume: int, muted: bool = False) -> None:
+        vol = 0 if muted else max(0, min(100, int(volume)))
+        if self._is_sim:
+            return
+        self._api(f"/api/player/volume?volume={vol}", method="PUT", timeout=2.0)

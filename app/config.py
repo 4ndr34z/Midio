@@ -1,0 +1,28 @@
+"""Konfigurasjon for Midio Flask-applikasjon."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+class Config:
+    ENV_MODE = os.environ.get("MIDIO_ENV", "prod").strip().lower()
+    SECRET_KEY = os.environ.get("SECRET_KEY") or (
+        secrets.token_hex(32) if ENV_MODE == "dev" else ""
+    )
+    DATABASE_URL = os.environ.get("DATABASE_URL", "")
+    HOSTD_SOCK = os.environ.get("MIDIO_HOSTD_SOCK", "/run/midio/hostd.sock")
+    RUN_DIR = Path(os.environ.get("MIDIO_RUN_DIR", "/run/midio"))
+    LOGOS_DIR = Path(os.environ.get("MIDIO_LOGOS_DIR", str(BASE_DIR / "app" / "static" / "logos")))
+
+    # Sesjons- og cookie-herding
+    SESSION_COOKIE_NAME = "midio_session"
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Strict"
+    SESSION_COOKIE_SECURE = os.environ.get("MIDIO_COOKIE_SECURE", "0") == "1"
+    PERMANENT_SESSION_LIFETIME = 60 * 60 * 12  # 12 timer for admin-sesjon
+    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MB maks payload

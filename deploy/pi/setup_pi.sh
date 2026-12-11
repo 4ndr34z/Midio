@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Midio – Idempotent Oppsettsskript for Raspberry Pi 4 / 5 (Raspberry Pi OS 64-bit)
+# Konfigurerer: PipeWire, BlueZ A2DP, Avahi (midio.local), AirPlay 2 (nqptp +
+# shairport-sync), Spotify Connect (librespot), Apple HomeKit (HAP-python),
+# midio-hostd systemd-tjeneste og herdet Docker Compose (Flask + PostgreSQL + Nginx).
+# ==============================================================================
+set -euo pipefail
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Kjør dette skriptet med sudo: sudo bash deploy/pi/setup_pi.sh"
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=l
+export NEEDRESTART_SUSPEND=1
+MIDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DETECTED_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd || true)"
+PI_USER="${MIDIO_PI_USER:-${SUDO_USER:-${DETECTED_USER:-pi}}}"
+PI_UID="$(id -u "${PI_USER}")"
+
+# Aktiver SSH umiddelbart og skru av Wi-Fi strømsparing så Pi-en aldri mister Wi-Fi
+systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
+if [[ -d /etc/NetworkManager ]]; then
+  mkdir -p /etc/NetworkManager/conf.d
+  printf "[connection]\nwifi.powersave = 2\n" >/etc/NetworkManager/conf.d/99-midio-wifi-powersave-off.conf
+fi
+
+# Sikre at Docker-nettverk alltid bruker 172.24.0.0/14 og aldri kolliderer med 192.168.x.0/24 LAN
+mkdir -p /etc/docker
+if [[ ! -f /etc/docker/daemon.json ]]; then
+  cat >/etc/docker/daemon.json <<'JSON'
+{
+  "default-address-pools": [
+    { "base": "172.24.0.0/14", "size": 24 }
+  ]
+}
+JSON
+fi
+
+APT_OPTS=(-y -o DPkg::Lock::Timeout=180 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold")
+
+echo "==> [1/7] Installerer systempakker (PipeWire, Bluetooth, mpv, Avahi, byggeverktøy)..."
+apt-get -o DPkg::Lock::Timeout=180 update -y
+apt-get install "${APT_OPTS[@]}" \
+  avahi-daemon avahi-utils \
+  pipewire pipewire-audio-client-libraries pipewire-pulse wireplumber libspa-0.2-bluetooth \
+  bluez bluez-tools \
+  mpv python3-venv python3-dev \
+  build-essential git autoconf automake libtool pkg-config \
+  libpopt-dev libconfig-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
+  libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libplist-utils \
+  libsodium-dev libavutil-dev libavcodec-dev libavformat-dev uuid-dev \
+  libgcrypt-dev xxd libglib2.0-dev xmltoman libsystemd-dev
+
+# Debian Trixie flyttet systemd.pc til en egen pakke 'systemd-dev'
+apt-get install "${APT_OPTS[@]}" systemd-dev 2>/dev/null || true
+
+echo "==> Kontrollerer Docker Engine & Docker Compose (støtter både Debian Trixie og Bookworm)..."
+if ! command -v docker >/dev/null 2>&1; then
+  apt-get install "${APT_OPTS[@]}" docker.io
+fi
+if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then
+  apt-get install "${APT_OPTS[@]}" docker-compose \
+    || apt-get install "${APT_OPTS[@]}" docker-compose-plugin
+fi
+systemctl enable --now docker
+usermod -aG docker,audio,bluetooth "${PI_USER}" || true
+loginctl enable-linger "${PI_USER}" || true
+
+echo "==> [2/7] Konfigurerer Avahi mDNS (http://${MIDIO_HOSTNAME:-midio}.local), SSH og Bluetooth Zero-Trust..."
+hostnamectl set-hostname "${MIDIO_HOSTNAME:-midio}" || true
+systemctl enable --now avahi-daemon
+systemctl enable --now ssh || true
+
+if [[ -f /etc/bluetooth/main.conf ]]; then
+  sed -i 's/^#*DiscoverableTimeout.*/DiscoverableTimeout = 120/' /etc/bluetooth/main.conf
+  sed -i 's/^#*PairableTimeout.*/PairableTimeout = 120/' /etc/bluetooth/main.conf
+fi
+systemctl enable --now bluetooth
+bluetoothctl discoverable off || true
+bluetoothctl pairable off || true
+
+echo "==> [3/7] Bygger og installerer nqptp + shairport-sync (AirPlay 2)..."
+if ! command -v nqptp >/dev/null 2>&1; then
+  rm -rf /tmp/nqptp-build
+  git clone --depth 1 https://github.com/mikebrady/nqptp.git /tmp/nqptp-build
+  pushd /tmp/nqptp-build
+  autoreconf -fi
+  ./configure --with-systemd-startup
+  make -j"$(nproc)"
+  make install
+  popd
+  rm -rf /tmp/nqptp-build
+fi
+systemctl enable --now nqptp
+
+if ! shairport-sync -V 2>/dev/null | grep -q "AirPlay2"; then
+  rm -rf /tmp/shairport-build
+  git clone --depth 1 https://github.com/mikebrady/shairport-sync.git /tmp/shairport-build
+  pushd /tmp/shairport-build
+  autoreconf -fi
+  ./configure --sysconfdir=/etc --with-alsa --with-pipewire --with-pulseaudio --with-avahi \
+    --with-ssl=openssl --with-soxr --with-metadata --with-dbus-interface \
+    --with-airplay-2 --with-systemd-startup
+  make -j"$(nproc)"
+  make install
+  popd
+  rm -rf /tmp/shairport-build
+fi
+
+mkdir -p /run/midio /var/lib/midio
+[[ -p /run/midio/shairport-meta ]] || mkfifo /run/midio/shairport-meta
+chmod +x "${MIDIO_ROOT}/hostd/hooks/shairport_event.py" "${MIDIO_ROOT}/hostd/hooks/librespot_event.py"
+
+cat >/etc/shairport-sync.conf <<EOF
+general = {
+  name = "Midio";
+  output_backend = "pipewire";
+};
+sessioncontrol = {
+  run_this_before_entering_active_state = "${MIDIO_ROOT}/hostd/hooks/shairport_event.py start";
+  run_this_after_exiting_active_state = "${MIDIO_ROOT}/hostd/hooks/shairport_event.py stop";
+  allow_session_interruption = "yes";
+};
+metadata = {
+  enabled = "yes";
+  include_cover_art = "yes";
+  pipe_name = "/run/midio/shairport-meta";
+};
+diagnostics = {
+  log_verbosity = 0;
+};
+EOF
+
+if [[ -f /etc/dbus-1/system.d/shairport-sync-dbus.conf ]] && ! grep -q "user=\"${PI_USER}\"" /etc/dbus-1/system.d/shairport-sync-dbus.conf; then
+  sed -i "/<policy user=\"root\">/i \  <policy user=\"${PI_USER}\"><allow own_prefix=\"org.gnome.ShairportSync\"/></policy>" /etc/dbus-1/system.d/shairport-sync-dbus.conf
+  systemctl reload dbus 2>/dev/null || true
+fi
+
+systemctl --machine="${PI_USER}@" --user enable --now pipewire pipewire-pulse wireplumber 2>/dev/null || true
+
+mkdir -p /etc/systemd/system/shairport-sync.service.d
+cat >/etc/systemd/system/shairport-sync.service.d/midio.conf <<EOF
+[Service]
+User=${PI_USER}
+Group=audio
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+EOF
+systemctl daemon-reload
+systemctl reset-failed shairport-sync 2>/dev/null || true
+systemctl enable --now shairport-sync
+
+echo "==> [4/7] Setter opp Spotify Connect (librespot) og OwnTone (AirPlay 2 Multi-rom Utsender)..."
+mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+
+docker rm -f midio-owntone 2>/dev/null || true
+docker run -d \
+  --name midio-owntone \
+  --restart unless-stopped \
+  --network host \
+  --security-opt no-new-privileges:true \
+  -v "${MIDIO_ROOT}/deploy/pi/owntone.conf:/etc/owntone.conf:ro" \
+  -v /var/lib/midio/owntone-cache:/var/cache/owntone \
+  -v /var/lib/midio/owntone-media:/srv/media:ro \
+  -v /run/dbus:/run/dbus:ro \
+  -v /run/avahi-daemon:/run/avahi-daemon:ro \
+  --entrypoint /usr/sbin/owntone \
+  owntone/owntone:latest -f -c /etc/owntone.conf
+
+if ! command -v librespot >/dev/null 2>&1; then
+  DEB_URL="$(curl -fsSL https://api.github.com/repos/dtcooper/raspotify/releases/latest | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets",[]) if "raspotify" in a["name"] and "arm64.deb" in a["name"]), ""))' || true)"
+  if [[ -n "${DEB_URL}" ]]; then
+    curl -fsSL "${DEB_URL}" -o /tmp/raspotify_arm64.deb
+    apt-get install "${APT_OPTS[@]}" /tmp/raspotify_arm64.deb || true
+    systemctl disable --now raspotify.service 2>/dev/null || true
+    rm -f /tmp/raspotify_arm64.deb
+  fi
+fi
+
+if command -v librespot >/dev/null 2>&1; then
+  cat >/etc/systemd/system/midio-librespot.service <<EOF
+[Unit]
+Description=Midio Spotify Connect (librespot)
+After=network-online.target sound.target
+
+[Service]
+User=${PI_USER}
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+Environment=MIDIO_HOSTD_SOCK=/run/midio/hostd.sock
+ExecStart=$(command -v librespot) --name "Midio" --backend pulseaudio --bitrate 320 --device-type speaker --onevent ${MIDIO_ROOT}/hostd/hooks/librespot_event.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now midio-librespot.service
+fi
+
+echo "==> [5/7] Oppretter Python-miljø for midio-hostd og Apple HomeKit (HAP-python)..."
+python3 -m venv /opt/midio-hostd-venv
+/opt/midio-hostd-venv/bin/pip install --upgrade pip
+/opt/midio-hostd-venv/bin/pip install "HAP-python[QRCode]"
+
+cat >/etc/tmpfiles.d/midio.conf <<EOF
+d /run/midio 0775 ${PI_USER} ${PI_USER} -
+p /run/midio/shairport-meta 0664 ${PI_USER} ${PI_USER} -
+EOF
+systemd-tmpfiles --create /etc/tmpfiles.d/midio.conf
+chown -R "${PI_USER}:${PI_USER}" /var/lib/midio
+
+cat >/etc/systemd/system/midio-hostd.service <<EOF
+[Unit]
+Description=Midio Host Audio, Bluetooth & HomeKit Daemon
+After=network-online.target bluetooth.service avahi-daemon.service
+
+[Service]
+User=${PI_USER}
+Group=${PI_USER}
+WorkingDirectory=${MIDIO_ROOT}
+Environment=MIDIO_ENV=prod
+Environment=MIDIO_DEVICE_NAME=Midio
+Environment=MIDIO_RUN_DIR=/run/midio
+Environment=MIDIO_STATE_DIR=/var/lib/midio
+Environment=MIDIO_HOSTD_SOCK=/run/midio/hostd.sock
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+ExecStart=/opt/midio-hostd-venv/bin/python ${MIDIO_ROOT}/hostd/daemon.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+loginctl enable-linger "${PI_USER}" || true
+systemctl daemon-reload
+systemctl enable --now midio-hostd.service
+
+echo "==> [6/7] Klargjør .env med kryptografiske nøkler..."
+if [[ ! -f "${MIDIO_ROOT}/.env" ]]; then
+  RAND_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  RAND_DBPASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  cat >"${MIDIO_ROOT}/.env" <<EOF
+MIDIO_DEVICE_NAME=Midio
+SECRET_KEY=${RAND_SECRET}
+POSTGRES_DB=midio
+POSTGRES_USER=midio
+POSTGRES_PASSWORD=${RAND_DBPASS}
+MIDIO_ADMIN_PIN=1234
+MIDIO_COOKIE_SECURE=0
+MIDIO_HTTP_BIND=0.0.0.0
+EOF
+  chmod 600 "${MIDIO_ROOT}/.env"
+  chown "${PI_USER}:${PI_USER}" "${MIDIO_ROOT}/.env"
+fi
+
+echo "==> [7/7] Bygger og starter herdet Docker Compose-stakk (Flask, PostgreSQL, Nginx)..."
+pushd "${MIDIO_ROOT}"
+if docker compose version >/dev/null 2>&1; then
+  docker compose up -d --build
+else
+  docker-compose up -d --build
+fi
+popd
+# Restart midio-hostd én gang etter første DB-seed slik at favorittkanaler lastes inn i HomeKit-broen
+systemctl restart midio-hostd.service || true
+
+echo "=============================================================================="
+echo "Midio er ferdig installert og kjører!"
+echo "  Web-grensesnitt (Mobil/PC): http://midio.local"
+echo "  Standard Admin-PIN:         1234 (bytt under Admin -> Sikkerhet)"
+echo "  HomeKit Paringskode:        Se Admin -> Lyd, BT & HomeKit"
+echo "=============================================================================="

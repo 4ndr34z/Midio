@@ -1,0 +1,12 @@
+{
+  "name": "midio-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lokalt bygget Tailwind CSS for Midio (null CDN)",
+  "scripts": {
+    "build:css": "tailwindcss -i ./app/static/src/input.css -o ./app/static/css/main.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

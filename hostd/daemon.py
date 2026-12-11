@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""midio-hostd: Autoritativ lyd-, kilde-, alarm- og HomeKit-daemon over lokal UNIX-socket."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import signal
+import socket
+import socketserver
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+# Sørg for at pakkeroten er importerbar ved direkte kjøring
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from hostd.backends.airplay_sender import OwnToneMultiroomController
+from hostd.backends.homekit_bridge import HomeKitBridgeManager
+from hostd.backends.linux_pi import LinuxPiBackend
+from hostd.backends.simulator import SimulatorBackend
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("midio.hostd")
+
+
+class MidioStateEngine:
+    """Trådsikker tilstandsmaskin («Sist startet vinner»), sleep-timer og vekkerklokke."""
+
+    def __init__(self, run_dir: Path, state_dir: Path, env_mode: str) -> None:
+        self.run_dir = run_dir
+        self.state_dir = state_dir
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_file = self.state_dir / "schedules_cache.json"
+        self.fallback_wav = ROOT_DIR / "hostd" / "assets" / "fallback_alarm.wav"
+
+        self._lock = threading.RLock()
+        self._fade_generation = 0
+        self._stop_event = threading.Event()
+
+        self.device_name = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
+        self.source = "idle"  # idle | radio | airplay | spotify | bluetooth | alarm
+        self.playing = False
+        self.volume = 55
+        self.pre_fade_volume = 55
+        self.muted = False
+
+        self.current_station: dict[str, Any] | None = None
+        self.active_stream_url = ""
+        self.using_airplay_sender = False
+        self.track_title = ""
+        self.track_artist = ""
+        self.track_album = ""
+        self.artwork_file = ""
+        self.alarm_fallback_active = False
+
+        self.sleep_until_ts = 0.0
+        self.sleep_fade_active = False
+
+        self.stations_by_slug: dict[str, dict[str, Any]] = {}
+        self.alarms: list[dict[str, Any]] = []
+        self._fired_alarms: dict[int, str] = {}
+        self._load_cached_schedules()
+
+        if env_mode == "dev":
+            self.backend: LinuxPiBackend | SimulatorBackend = SimulatorBackend(
+                run_dir=self.run_dir,
+                fallback_wav_path=self.fallback_wav,
+                on_external_metadata=self._on_external_metadata,
+            )
+        else:
+            self.backend = LinuxPiBackend(
+                run_dir=self.run_dir,
+                fallback_wav_path=self.fallback_wav,
+                on_external_metadata=self._on_external_metadata,
+            )
+
+        self.airplay_sender = OwnToneMultiroomController(
+            env_mode=env_mode,
+            own_device_name=self.device_name,
+        )
+
+        self.homekit = HomeKitBridgeManager(
+            state_dir=self.state_dir,
+            device_name=self.device_name,
+            on_play_favorite=self._homekit_play_slug,
+            on_stop=self.stop_all,
+        )
+        favorites = [s for s in self.stations_by_slug.values() if s.get("is_favorite")]
+        self.homekit.start(favorites)
+
+        self._scheduler_thread = threading.Thread(
+            target=self._background_loop,
+            name="midio-scheduler",
+            daemon=True,
+        )
+        self._scheduler_thread.start()
+
+    def _load_cached_schedules(self) -> None:
+        if not self.cache_file.exists():
+            return
+        try:
+            data = json.loads(self.cache_file.read_text(encoding="utf-8"))
+            for st in data.get("stations", []):
+                if isinstance(st, dict) and st.get("slug"):
+                    self.stations_by_slug[str(st["slug"])] = st
+            if isinstance(data.get("alarms"), list):
+                self.alarms = data["alarms"]
+        except (OSError, ValueError):
+            pass
+
+    def sync_catalog(self, stations: list[dict[str, Any]], alarms: list[dict[str, Any]]) -> dict[str, Any]:
+        with self._lock:
+            self.stations_by_slug = {
+                str(s["slug"]): s for s in stations if isinstance(s, dict) and s.get("slug")
+            }
+            self.alarms = [a for a in alarms if isinstance(a, dict)]
+            favorites = sorted(
+                [s for s in self.stations_by_slug.values() if s.get("is_favorite")],
+                key=lambda x: int(x.get("favorite_order", 100)),
+            )
+            self.homekit.favorites = favorites[:8]
+            try:
+                self.cache_file.write_text(
+                    json.dumps({"stations": stations, "alarms": alarms}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+        return {"ok": True, "stations_synced": len(self.stations_by_slug), "alarms_synced": len(self.alarms)}
+
+    def _homekit_play_slug(self, slug: str) -> None:
+        st = self.stations_by_slug.get(slug)
+        if st:
+            self.play_station(st)
+
+    # --- Kildebytte («Sist startet vinner») ---
+    def _interrupt_previous_locked(self, next_source: str) -> None:
+        self._fade_generation += 1
+        prev = self.source
+        if prev in {"radio", "alarm"} and next_source not in {"radio", "alarm"}:
+            self.backend.stop_radio()
+            if self.using_airplay_sender:
+                self.airplay_sender.stop()
+                self.using_airplay_sender = False
+        elif prev in {"airplay", "spotify", "bluetooth"} and prev != next_source:
+            self.backend.interrupt_external_source(prev)
+        self.alarm_fallback_active = False
+
+    def play_station(self, station: dict[str, Any]) -> dict[str, Any]:
+        url = str(station.get("stream_url", "")).strip()
+        if not url:
+            return {"ok": False, "error": "Mangler strømme-URL"}
+
+        use_multiroom = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+
+        with self._lock:
+            self._interrupt_previous_locked("radio")
+            self.source = "radio"
+            self.playing = True
+            self.active_stream_url = url
+            self.using_airplay_sender = use_multiroom
+            self.current_station = {
+                "id": station.get("id"),
+                "slug": station.get("slug", ""),
+                "name": station.get("name", "Nettradio"),
+                "subtitle": station.get("subtitle", ""),
+                "category": station.get("category", "nrk"),
+                "region": station.get("region", ""),
+                "nrk_channel_id": station.get("nrk_channel_id", ""),
+                "logo_filename": station.get("logo_filename", ""),
+                "accent_color": station.get("accent_color", "#f59e0b"),
+                "codec": station.get("codec", "AAC"),
+                "bitrate": station.get("bitrate", 192),
+            }
+            self.track_title = str(station.get("subtitle", "")).strip() or "Kobler til strøm..."
+            self.track_artist = str(station.get("name", ""))
+            self.track_album = str(station.get("region", ""))
+            self.artwork_file = ""
+            vol = self.volume
+            muted = self.muted
+
+        if use_multiroom:
+            self.backend.stop_radio()
+            ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+        else:
+            self.airplay_sender.stop()
+            ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+        return {"ok": ok, "status": self.get_status()}
+
+    def update_airplay_speaker(
+        self,
+        speaker_id: str,
+        selected: bool | None = None,
+        volume: int | None = None,
+    ) -> dict[str, Any]:
+        ok, speakers = self.airplay_sender.set_speaker_state(speaker_id, selected=selected, volume=volume)
+        if not ok:
+            return {"ok": False, "error": "Kunne ikke oppdatere AirPlay 2-høyttaler.", "airplay_speakers": speakers}
+
+        # Sømløs overlevering mellom lokal mpv og AirPlay 2 multi-rom mens radio spiller
+        if selected is not None:
+            has_remote = any(sp["selected"] and sp["type"] == "AirPlay 2" for sp in speakers)
+            with self._lock:
+                is_radio = self.source == "radio" and self.playing and bool(self.active_stream_url)
+                url = self.active_stream_url
+                was_multi = self.using_airplay_sender
+                vol, muted = self.volume, self.muted
+                if is_radio:
+                    self.using_airplay_sender = has_remote
+
+            if is_radio and has_remote and not was_multi:
+                self.backend.stop_radio()
+                self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+            elif is_radio and not has_remote and was_multi:
+                self.airplay_sender.stop()
+                self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+
+        return {"ok": True, "airplay_speakers": speakers, "status": self.get_status()}
+
+    def handle_external_event(
+        self,
+        source: str,
+        event: str,
+        title: str = "",
+        artist: str = "",
+        album: str = "",
+    ) -> dict[str, Any]:
+        if source not in {"airplay", "spotify", "bluetooth"}:
+            return {"ok": False, "error": "Ukjent kilde"}
+
+        with self._lock:
+            if event == "start":
+                self._interrupt_previous_locked(source)
+                self.source = source
+                self.playing = True
+                self.current_station = None
+                labels = {
+                    "airplay": ("AirPlay 2", "Strømmer fra Apple-enhet"),
+                    "spotify": ("Spotify Connect", "Strømmer via Spotify"),
+                    "bluetooth": ("Bluetooth Audio", "Tilkoblet via Bluetooth A2DP"),
+                }
+                default_artist, default_title = labels[source]
+                self.track_title = title or default_title
+                self.track_artist = artist or default_artist
+                self.track_album = album
+                if source == "bluetooth" and isinstance(self.backend, SimulatorBackend):
+                    self.backend.set_simulated_bt_connected(True)
+            elif event == "stop":
+                if self.source == source:
+                    self.source = "idle"
+                    self.playing = False
+                    self.track_title = ""
+                    self.track_artist = ""
+                    self.track_album = ""
+                    self.artwork_file = ""
+                if source == "bluetooth" and isinstance(self.backend, SimulatorBackend):
+                    self.backend.set_simulated_bt_connected(False)
+
+        return {"ok": True, "status": self.get_status()}
+
+    def _on_external_metadata(self, source: str, meta: dict[str, str]) -> None:
+        with self._lock:
+            if self.source != source:
+                # Hvis metadata ankommer fra aktiv shairport-pipe, marker AirPlay som aktiv
+                if source == "airplay" and (meta.get("title") or meta.get("artist")):
+                    self._interrupt_previous_locked("airplay")
+                    self.source = "airplay"
+                    self.playing = True
+                    self.current_station = None
+                else:
+                    return
+            if meta.get("title"):
+                self.track_title = meta["title"]
+            if meta.get("artist"):
+                self.track_artist = meta["artist"]
+            if meta.get("album"):
+                self.track_album = meta["album"]
+            if meta.get("artwork"):
+                self.artwork_file = meta["artwork"]
+
+    def stop_all(self) -> dict[str, Any]:
+        with self._lock:
+            prev = self.source
+            self._fade_generation += 1
+            self.source = "idle"
+            self.playing = False
+            self.current_station = None
+            self.track_title = ""
+            self.track_artist = ""
+            self.track_album = ""
+            self.artwork_file = ""
+            self.alarm_fallback_active = False
+            if self.sleep_fade_active:
+                self.volume = self.pre_fade_volume
+                self.sleep_fade_active = False
+
+        self.backend.stop_radio()
+        self.airplay_sender.stop()
+        with self._lock:
+            self.using_airplay_sender = False
+            self.active_stream_url = ""
+        if prev in {"airplay", "spotify", "bluetooth"}:
+            self.backend.interrupt_external_source(prev)
+        return {"ok": True, "status": self.get_status()}
+
+    def set_volume(self, volume: int | None = None, muted: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            if volume is not None:
+                self.volume = max(0, min(100, int(volume)))
+                if not self.sleep_fade_active:
+                    self.pre_fade_volume = self.volume
+            if muted is not None:
+                self.muted = bool(muted)
+            vol, is_muted, use_multi = self.volume, self.muted, self.using_airplay_sender
+
+        self.backend.set_master_volume(vol, is_muted)
+        if use_multi:
+            self.airplay_sender.set_master_volume(vol, is_muted)
+        return {"ok": True, "volume": vol, "muted": is_muted}
+
+    def set_sleep_timer(self, minutes: int) -> dict[str, Any]:
+        mins = max(0, min(240, int(minutes)))
+        with self._lock:
+            if mins == 0:
+                self.sleep_until_ts = 0.0
+                if self.sleep_fade_active:
+                    self.volume = self.pre_fade_volume
+                    self.sleep_fade_active = False
+                    self.backend.set_master_volume(self.volume, self.muted)
+            else:
+                self.sleep_until_ts = time.time() + (mins * 60)
+                self.pre_fade_volume = self.volume
+                self.sleep_fade_active = False
+        return {"ok": True, "sleep_remaining_sec": self._sleep_remaining_sec()}
+
+    def _sleep_remaining_sec(self) -> int:
+        if self.sleep_until_ts <= 0:
+            return 0
+        return max(0, int(self.sleep_until_ts - time.time()))
+
+    # --- Vekkerklokke med Fade-In og Offline Fallback ---
+    def trigger_alarm(self, alarm: dict[str, Any], force_fallback: bool = False) -> dict[str, Any]:
+        station_slug = str(alarm.get("station_slug", ""))
+        station = self.stations_by_slug.get(station_slug)
+        if not station and self.stations_by_slug:
+            station = next(iter(self.stations_by_slug.values()))
+
+        target_vol = max(10, min(100, int(alarm.get("target_volume", 55))))
+        fade_sec = max(0, min(300, int(alarm.get("fade_in_sec", 45))))
+        label = str(alarm.get("label", "Vekkerklokke"))
+
+        with self._lock:
+            self._interrupt_previous_locked("alarm")
+            self._fade_generation += 1
+            gen = self._fade_generation
+            self.source = "alarm"
+            self.playing = True
+            self.muted = False
+            start_vol = 8 if fade_sec > 0 else target_vol
+            self.volume = start_vol
+            self.pre_fade_volume = target_vol
+            self.current_station = station
+            self.track_artist = f"Alarm: {label}"
+            self.track_title = station["name"] if station else "Lokal vekketone"
+            self.track_album = "Myk oppvåkning aktiv" if fade_sec > 0 else ""
+
+        self.backend.set_master_volume(start_vol, False)
+        if force_fallback or not station:
+            with self._lock:
+                self.alarm_fallback_active = True
+                self.track_title = "Lokal fallback-vekketone (nettverksreserve)"
+            self.backend.play_fallback_alarm(start_vol)
+        else:
+            self.backend.play_stream(str(station["stream_url"]), volume=start_vol, muted=False, loop=False)
+
+        threading.Thread(
+            target=self._run_alarm_fade_and_watchdog,
+            args=(gen, start_vol, target_vol, fade_sec, force_fallback),
+            name="alarm-fade-watchdog",
+            daemon=True,
+        ).start()
+        return {"ok": True, "status": self.get_status()}
+
+    def _run_alarm_fade_and_watchdog(
+        self,
+        generation: int,
+        start_vol: int,
+        target_vol: int,
+        fade_sec: int,
+        already_fallback: bool,
+    ) -> None:
+        started = time.time()
+        checked_fallback = already_fallback
+        steps = max(1, fade_sec)
+
+        while not self._stop_event.is_set():
+            time.sleep(1.0)
+            with self._lock:
+                if self._fade_generation != generation or self.source != "alarm" or not self.playing:
+                    return
+            elapsed = time.time() - started
+
+            # Offline-sikring etter 10 sekunder hvis radiostrømmen feiler
+            if not checked_fallback and elapsed >= 10.0:
+                checked_fallback = True
+                if not self.backend.is_stream_healthy():
+                    logger.warning("Radiostrøm svarte ikke innen 10s under alarm – bytter til lokal vekketone!")
+                    with self._lock:
+                        if self._fade_generation == generation and self.source == "alarm":
+                            self.alarm_fallback_active = True
+                            self.track_title = "Lokal fallback-vekketone (strøm utilgjengelig)"
+                            cur_vol = self.volume
+                        else:
+                            return
+                    self.backend.play_fallback_alarm(cur_vol)
+
+            if fade_sec > 0 and elapsed <= fade_sec:
+                ratio = min(1.0, elapsed / float(steps))
+                new_vol = int(round(start_vol + (target_vol - start_vol) * ratio))
+                with self._lock:
+                    if self._fade_generation == generation and self.source == "alarm":
+                        self.volume = new_vol
+                self.backend.set_master_volume(new_vol, False)
+            elif elapsed > max(fade_sec, 11.0):
+                with self._lock:
+                    if self._fade_generation == generation and self.source == "alarm":
+                        self.volume = target_vol
+                        self.track_album = ""
+                self.backend.set_master_volume(target_vol, False)
+                return
+
+    def _background_loop(self) -> None:
+        while not self._stop_event.is_set():
+            time.sleep(1.0)
+            try:
+                self._tick_sleep_timer()
+                self._tick_alarms()
+                self._tick_icy_metadata()
+            except Exception as exc:
+                logger.debug("Bakgrunnssjekk-feil: %s", exc)
+
+    def _tick_sleep_timer(self) -> None:
+        with self._lock:
+            if self.sleep_until_ts <= 0:
+                return
+            rem = self.sleep_until_ts - time.time()
+            if rem <= 0:
+                self.sleep_until_ts = 0.0
+                restore_vol = self.pre_fade_volume
+                self.sleep_fade_active = False
+            elif rem <= 15.0 and self.playing:
+                self.sleep_fade_active = True
+                faded = max(3, int(round(self.pre_fade_volume * (rem / 15.0))))
+                self.volume = faded
+                self.backend.set_master_volume(faded, self.muted)
+                return
+            else:
+                return
+
+        self.stop_all()
+        self.set_volume(volume=restore_vol)
+
+    def _tick_alarms(self) -> None:
+        now = dt.datetime.now()
+        today_iso = now.date().isoformat()
+        hhmm = now.strftime("%H:%M")
+        weekday_bit = 1 << now.weekday()  # Man=1, Tir=2, ..., Søn=64
+
+        with self._lock:
+            alarms_snapshot = list(self.alarms)
+
+        for alarm in alarms_snapshot:
+            if not alarm.get("is_enabled"):
+                continue
+            alarm_id = int(alarm.get("id", 0))
+            alarm_time = str(alarm.get("alarm_time", ""))[:5]
+            days_mask = int(alarm.get("days_bitmask", 0))
+            if alarm_time == hhmm and (days_mask & weekday_bit):
+                if self._fired_alarms.get(alarm_id) != today_iso:
+                    self._fired_alarms[alarm_id] = today_iso
+                    logger.info("Utløser planlagt alarm #%s (%s)", alarm_id, alarm.get("label"))
+                    self.trigger_alarm(alarm)
+
+    def _tick_icy_metadata(self) -> None:
+        with self._lock:
+            if self.source != "radio" or not self.playing:
+                return
+        icy = self.backend.get_radio_icy_title()
+        if icy:
+            with self._lock:
+                if self.source == "radio" and icy != self.track_title:
+                    self.track_title = icy
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "device_name": self.device_name,
+                "is_simulator": self.backend.is_simulator,
+                "mpv_installed": self.backend.mpv.is_available(),
+                "source": self.source,
+                "playing": self.playing,
+                "volume": self.volume,
+                "muted": self.muted,
+                "station": self.current_station,
+                "track": {
+                    "title": self.track_title,
+                    "artist": self.track_artist,
+                    "album": self.track_album,
+                    "artwork_file": self.artwork_file,
+                },
+                "alarm_fallback_active": self.alarm_fallback_active,
+                "sleep_remaining_sec": self._sleep_remaining_sec(),
+                "multiroom_active": self.using_airplay_sender,
+                "airplay_speakers": self.airplay_sender.list_speakers(),
+                "audio_outputs": self.backend.list_audio_outputs(),
+                "bluetooth": self.backend.bluetooth_status(),
+                "homekit": self.homekit.status(),
+            }
+
+    def handle_rpc(self, req: dict[str, Any]) -> dict[str, Any]:
+        cmd = str(req.get("cmd", ""))
+        if cmd == "status":
+            return {"ok": True, "status": self.get_status()}
+        if cmd == "airplay_speaker_set":
+            return self.update_airplay_speaker(
+                speaker_id=str(req.get("speaker_id", "")),
+                selected=req.get("selected"),
+                volume=req.get("volume"),
+            )
+        if cmd == "airplay_speaker_pin":
+            ok = self.airplay_sender.pair_speaker_pin(
+                speaker_id=str(req.get("speaker_id", "")),
+                pin=str(req.get("pin", "")),
+            )
+            return {"ok": ok, "airplay_speakers": self.airplay_sender.list_speakers()}
+        if cmd == "play_station":
+            station = req.get("station")
+            if not isinstance(station, dict):
+                return {"ok": False, "error": "Ugyldig stasjonsobjekt"}
+            return self.play_station(station)
+        if cmd == "stop":
+            return self.stop_all()
+        if cmd == "set_volume":
+            return self.set_volume(req.get("volume"), req.get("muted"))
+        if cmd == "set_sleep_timer":
+            return self.set_sleep_timer(int(req.get("minutes", 0)))
+        if cmd == "select_output":
+            sink_id = str(req.get("sink_id", ""))
+            ok = self.backend.select_audio_output(sink_id)
+            return {"ok": ok, "audio_outputs": self.backend.list_audio_outputs()}
+        if cmd == "bt_pair_start":
+            return {"ok": True, "bluetooth": self.backend.start_bluetooth_pairing(int(req.get("duration_sec", 120)))}
+        if cmd == "bt_pair_stop":
+            return {"ok": True, "bluetooth": self.backend.stop_bluetooth_pairing()}
+        if cmd == "bt_remove":
+            ok = self.backend.remove_bluetooth_device(str(req.get("mac", "")))
+            return {"ok": ok, "bluetooth": self.backend.bluetooth_status()}
+        if cmd == "sync_catalog":
+            return self.sync_catalog(
+                req.get("stations") or [],
+                req.get("alarms") or [],
+            )
+        if cmd == "test_alarm":
+            alarm = req.get("alarm")
+            if not isinstance(alarm, dict):
+                return {"ok": False, "error": "Ugyldig alarmdata"}
+            return self.trigger_alarm(alarm, force_fallback=bool(req.get("force_fallback", False)))
+        if cmd == "external_event":
+            return self.handle_external_event(
+                source=str(req.get("source", "")),
+                event=str(req.get("event", "start")),
+                title=str(req.get("title", ""))[:200],
+                artist=str(req.get("artist", ""))[:200],
+                album=str(req.get("album", ""))[:200],
+            )
+        return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        self.homekit.stop()
+        self.backend.shutdown()
+
+
+class ThreadedUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHandler]:
+    class RpcHandler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            raw = self.rfile.readline(65536)
+            if not raw:
+                return
+            try:
+                req = json.loads(raw.decode("utf-8"))
+                if not isinstance(req, dict):
+                    resp = {"ok": False, "error": "Forventet JSON-objekt"}
+                else:
+                    resp = engine.handle_rpc(req)
+            except Exception as exc:
+                logger.warning("RPC-feil: %s", exc)
+                resp = {"ok": False, "error": "Intern RPC-feil"}
+            self.wfile.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    return RpcHandler
+
+
+def main() -> int:
+    env_mode = os.environ.get("MIDIO_ENV", "prod").strip().lower()
+    run_dir = Path(os.environ.get("MIDIO_RUN_DIR", "/run/midio"))
+    state_dir = Path(os.environ.get("MIDIO_STATE_DIR", "/var/lib/midio"))
+    sock_path = Path(os.environ.get("MIDIO_HOSTD_SOCK", str(run_dir / "hostd.sock")))
+
+    sock_path.parent.mkdir(parents=True, exist_ok=True)
+    if sock_path.exists():
+        sock_path.unlink()
+
+    engine = MidioStateEngine(run_dir=run_dir, state_dir=state_dir, env_mode=env_mode)
+    server = ThreadedUnixStreamServer(str(sock_path), make_handler(engine))
+    os.chmod(sock_path, 0o666)
+
+    def _handle_sig(_signum: int, _frame: Any) -> None:
+        logger.info("Avslutter midio-hostd...")
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+
+    logger.info("midio-hostd klar på %s (modus=%s)", sock_path, env_mode)
+    try:
+        server.serve_forever()
+    finally:
+        engine.shutdown()
+        if sock_path.exists():
+            try:
+                sock_path.unlink()
+            except OSError:
+                pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,49 @@
+# --- Steg 1: Kompiler 100 % lokal Tailwind CSS (ingen CDN i runtime) ---
+FROM node:20-alpine AS ui-builder
+WORKDIR /build
+
+COPY package.json tailwind.config.js ./
+RUN npm install --no-audit --no-fund
+
+COPY app/templates ./app/templates
+COPY app/static/js ./app/static/js
+COPY app/static/src ./app/static/src
+RUN npm run build:css
+
+
+# --- Steg 2: Herdet Python runtime med dedikert non-root bruker ---
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN groupadd --gid 10001 midio \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin midio \
+    && mkdir -p /app /var/lib/midio/logos /run/midio /srv/midio/static \
+    && chown -R midio:midio /app /var/lib/midio /run/midio /srv/midio
+
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY --chown=midio:midio app ./app
+COPY --chown=midio:midio hostd ./hostd
+COPY --chown=midio:midio migrations ./migrations
+COPY --chown=midio:midio wsgi.py ./
+COPY --from=ui-builder --chown=midio:midio /build/app/static/css/main.css ./app/static/css/main.css
+
+# Generer lokale SVG-kanallogoer og fallback-vekketone under build
+RUN python3 hostd/assets/generate_fallback_wav.py \
+    && python3 migrations/seed_norwegian_radio.py \
+    && chown -R midio:midio /app/app/static/logos /app/hostd/assets
+
+USER midio
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "30", "wsgi:app"]

@@ -1,0 +1,1 @@
+"""Tjenestelag for Midio."""

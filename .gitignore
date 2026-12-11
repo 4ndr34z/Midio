@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+build/
+*.img
+*.img.xz
+.env
+*.dump
+app/static/logos/*.png
+app/static/logos/*.jpg
+app/static/logos/*.webp

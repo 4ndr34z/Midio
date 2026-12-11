@@ -1,0 +1,1072 @@
+/* Midio Frontend Controller – 100 % lokal Vanilla ES6+, null innerHTML, strengt CSRF-vern */
+
+(() => {
+  "use strict";
+
+  const metaCsrf = document.querySelector('meta[name="csrf-token"]');
+  let csrfToken = metaCsrf ? metaCsrf.getAttribute("content") || "" : "";
+  let isAdmin = document.body.dataset.isAdmin === "1";
+  const isDev = document.body.dataset.isDev === "1";
+  let defaultPinWarning = document.body.dataset.defaultPin === "1";
+
+  let currentVolume = 55;
+  let currentMuted = false;
+  let activeCategory = "all";
+  let volumeDebounce = null;
+  let speakerSliderBusyUntil = 0;
+  let lastSpeakersSignature = "";
+  let toastTimer = null;
+
+  const SOURCE_LABELS = {
+    idle: "Klar",
+    radio: "Nettradio",
+    airplay: "AirPlay 2",
+    spotify: "Spotify Connect",
+    bluetooth: "Bluetooth",
+    alarm: "Vekkerklokke",
+  };
+
+  const DAY_NAMES = [
+    [1, "Ma"],
+    [2, "Ti"],
+    [4, "On"],
+    [8, "To"],
+    [16, "Fr"],
+    [32, "Lø"],
+    [64, "Sø"],
+  ];
+
+  function el(tag, className = "", text = "") {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== "") node.textContent = text;
+    return node;
+  }
+
+  function clearChildren(node) {
+    while (node && node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function showToast(message, isError = false) {
+    const banner = document.getElementById("toast-banner");
+    if (!banner) return;
+    banner.textContent = message;
+    banner.className = isError
+      ? "fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
+      : "fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-amber-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      banner.classList.add("hidden");
+    }, 3200);
+  }
+
+  async function apiRequest(url, method = "GET", payload = null) {
+    const opts = {
+      method,
+      headers: {
+        Accept: "application/json",
+      },
+      credentials: "same-origin",
+    };
+    if (method !== "GET") {
+      opts.headers["X-CSRF-Token"] = csrfToken;
+      if (payload !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(payload);
+      }
+    }
+    const resp = await fetch(url, opts);
+    const data = await resp.json().catch(() => ({ ok: false, error: "Ugyldig svar fra server." }));
+    if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+      csrfToken = data.csrf_token;
+      if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
+    }
+    if (!resp.ok || data.ok === false) {
+      const err = new Error(data.error || `Feilkode ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function formatDaysBitmask(mask) {
+    if (mask === 127) return "Alle dager";
+    if (mask === 31) return "Man–Fre";
+    if (mask === 96) return "Helg";
+    return DAY_NAMES.filter(([bit]) => (mask & bit) !== 0)
+      .map(([, label]) => label)
+      .join(", ");
+  }
+
+  // --- Oppdater UI med fersk spillerstatus ---
+  function renderStatus(status) {
+    if (!status) return;
+
+    const devTitle = document.getElementById("device-title");
+    if (devTitle && status.device_name) devTitle.textContent = status.device_name;
+
+    const source = status.source || "idle";
+    const playing = Boolean(status.playing) && source !== "idle";
+
+    const sourceLabel = document.getElementById("source-label");
+    const sourceDot = document.getElementById("source-dot");
+    const heroEq = document.getElementById("hero-eq");
+    if (sourceLabel) sourceLabel.textContent = SOURCE_LABELS[source] || source;
+    if (sourceDot) {
+      sourceDot.className = playing
+        ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+        : "h-2 w-2 rounded-full bg-zinc-500";
+    }
+    if (heroEq) {
+      heroEq.className = playing
+        ? "eq-playing flex h-4 items-end gap-0.5"
+        : "eq-idle flex h-4 items-end gap-0.5";
+    }
+
+    const techBadge = document.getElementById("stream-tech-badge");
+    const nowArtist = document.getElementById("now-artist");
+    const nowTitle = document.getElementById("now-title");
+    const nowAlbum = document.getElementById("now-album");
+    const nowImg = document.getElementById("now-playing-img");
+    const nowPh = document.getElementById("now-playing-placeholder");
+    const mobArtist = document.getElementById("mobile-now-artist");
+    const mobTitle = document.getElementById("mobile-now-title");
+
+    const station = status.station;
+    const track = status.track || {};
+
+    let activeSlug = "";
+    if (playing) {
+      if ((source === "radio" || source === "alarm") && station) {
+        activeSlug = station.slug || "";
+        const stName = station.name || "Nettradio";
+        const progTitle = track.title || station.subtitle || "Spiller direkte";
+        const desc = track.album || station.region || "";
+        if (nowArtist) nowArtist.textContent = source === "alarm" ? `Vekkerklokke • ${stName}` : stName;
+        if (nowTitle) nowTitle.textContent = progTitle;
+        if (nowAlbum) nowAlbum.textContent = desc;
+        if (mobArtist) mobArtist.textContent = stName;
+        if (mobTitle) mobTitle.textContent = progTitle;
+        if (techBadge) techBadge.textContent = `${station.codec || "AAC"} • ${station.bitrate || 192} kbps`;
+
+        if (nowImg && station.logo_filename) {
+          nowImg.src = `/logos/${encodeURIComponent(station.logo_filename)}`;
+          nowImg.classList.remove("hidden");
+          if (nowPh) nowPh.classList.add("hidden");
+        }
+      } else {
+        const extArtist = track.artist || SOURCE_LABELS[source] || "Trådløs lyd";
+        const extTitle = track.title || "Aktiv strømming";
+        const extAlbum = track.album || "";
+        if (nowArtist) nowArtist.textContent = extArtist;
+        if (nowTitle) nowTitle.textContent = extTitle;
+        if (nowAlbum) nowAlbum.textContent = extAlbum;
+        if (mobArtist) mobArtist.textContent = extArtist;
+        if (mobTitle) mobTitle.textContent = extTitle;
+        if (techBadge) techBadge.textContent = SOURCE_LABELS[source] || "Trådløs";
+
+        if (nowImg && track.artwork_file) {
+          nowImg.src = "/artwork/current";
+          nowImg.classList.remove("hidden");
+          if (nowPh) nowPh.classList.add("hidden");
+        } else if (nowImg && nowPh) {
+          nowImg.classList.add("hidden");
+          nowPh.classList.remove("hidden");
+        }
+      }
+    } else {
+      if (nowArtist) nowArtist.textContent = "Ingen aktiv avspilling";
+      if (nowTitle) nowTitle.textContent = "Velg en radiokanal eller start AirPlay 2";
+      if (nowAlbum) nowAlbum.textContent = "Sist startet kilde tar automatisk over";
+      if (mobArtist) mobArtist.textContent = "Midio Klar";
+      if (mobTitle) mobTitle.textContent = "Trykk på en radiokanal for å starte";
+      if (techBadge) techBadge.textContent = "Klar";
+      if (nowImg && nowPh) {
+        nowImg.classList.add("hidden");
+        nowPh.classList.remove("hidden");
+      }
+    }
+
+    // Marker aktiv kanal i kortene
+    document.querySelectorAll("[data-playing-dot]").forEach((dot) => {
+      const slug = dot.getAttribute("data-playing-dot");
+      if (slug && slug === activeSlug) {
+        dot.classList.remove("hidden");
+        dot.classList.add("flex");
+      } else {
+        dot.classList.add("hidden");
+        dot.classList.remove("flex");
+      }
+    });
+    document.querySelectorAll("[data-station-card]").forEach((card) => {
+      const slug = card.getAttribute("data-station-card");
+      if (slug && slug === activeSlug) {
+        card.classList.add("station-active-ring");
+      } else {
+        card.classList.remove("station-active-ring");
+      }
+    });
+
+    // Volum og mute
+    if (typeof status.volume === "number" && !volumeDebounce) {
+      currentVolume = status.volume;
+      const slider = document.getElementById("volume-slider");
+      const volVal = document.getElementById("volume-value");
+      const mobVol = document.getElementById("mobile-vol-label");
+      if (slider) slider.value = String(currentVolume);
+      if (volVal) volVal.textContent = `${currentVolume} %`;
+      if (mobVol) mobVol.textContent = `${currentVolume}%`;
+    }
+    currentMuted = Boolean(status.muted);
+    const muteLabel = document.getElementById("mute-label");
+    if (muteLabel) muteLabel.textContent = currentMuted ? "Dempet" : "Lyd på";
+
+    // Sleep-timer badge
+    const sleepRem = Number(status.sleep_remaining_sec) || 0;
+    const sleepBadge = document.getElementById("sleep-badge");
+    const sleepCount = document.getElementById("sleep-countdown");
+    if (sleepBadge && sleepCount) {
+      if (sleepRem > 0) {
+        sleepBadge.classList.remove("hidden");
+        sleepBadge.classList.add("inline-flex");
+        sleepCount.textContent = formatCountdown(sleepRem);
+      } else {
+        sleepBadge.classList.add("hidden");
+        sleepBadge.classList.remove("inline-flex");
+      }
+    }
+
+    // AirPlay 2 Multi-rom høyttalere
+    if (Array.isArray(status.airplay_speakers)) {
+      renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
+    }
+  }
+
+  function renderMultiroomSpeakers(speakers, multiroomActive) {
+    const badge = document.getElementById("multiroom-count-badge");
+    const mobRoomsBtn = document.getElementById("open-mobile-rooms-btn");
+    const wrap = document.getElementById("airplay-speakers-list");
+    if (!wrap) return;
+
+    const selectedRemote = speakers.filter((s) => s.selected && s.type === "AirPlay 2").length;
+    if (badge) {
+      if (selectedRemote > 0) {
+        badge.textContent = `${selectedRemote} rom på`;
+        badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+      } else {
+        badge.textContent = multiroomActive ? "Multi-rom" : "Kun Pi";
+        badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
+      }
+    }
+    if (mobRoomsBtn) {
+      mobRoomsBtn.textContent = selectedRemote > 0 ? `Rom (${selectedRemote})` : "Rom";
+    }
+
+    // Unngå å bygge om DOM mens brukeren drar i en rom-volumslider
+    if (Date.now() < speakerSliderBusyUntil) return;
+    const sig = JSON.stringify(speakers);
+    if (sig === lastSpeakersSignature) return;
+    lastSpeakersSignature = sig;
+
+    clearChildren(wrap);
+    if (!speakers.length) {
+      wrap.appendChild(
+        el("p", "text-xs text-zinc-500", "Ingen eksterne AirPlay 2-høyttalere funnet ennå.")
+      );
+      return;
+    }
+
+    speakers.forEach((sp) => {
+      const card = el(
+        "div",
+        sp.selected
+          ? "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+          : "rounded-2xl border border-white/[0.06] bg-white/[0.025] px-3.5 py-2 transition hover:border-white/15 hover:bg-white/[0.05]"
+      );
+
+      const topRow = el("div", "flex items-center justify-between gap-2.5");
+      const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-3 text-left");
+      toggleBtn.type = "button";
+
+      // Moderne iOS/Hi-Fi vippebryter
+      const switchTrack = el(
+        "span",
+        sp.selected
+          ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
+          : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-zinc-800 p-0.5 ring-1 ring-white/10 transition"
+      );
+      const switchKnob = el(
+        "span",
+        sp.selected
+          ? "h-4 w-4 translate-x-4 rounded-full bg-zinc-950 shadow transition"
+          : "h-4 w-4 translate-x-0 rounded-full bg-zinc-400 transition"
+      );
+      switchTrack.appendChild(switchKnob);
+
+      const nameWrap = el("div", "min-w-0 flex-1");
+      nameWrap.appendChild(el("p", "truncate text-xs font-bold text-white", sp.name));
+      nameWrap.appendChild(
+        el(
+          "p",
+          sp.selected ? "text-[10px] font-semibold text-amber-300" : "text-[10px] text-zinc-500",
+          sp.selected ? `${sp.type} • Aktiv` : sp.type
+        )
+      );
+
+      toggleBtn.appendChild(switchTrack);
+      toggleBtn.appendChild(nameWrap);
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          lastSpeakersSignature = "";
+          const res = await apiRequest("/api/player/speakers", "POST", {
+            speaker_id: sp.id,
+            selected: !sp.selected,
+          });
+          if (res.status) renderStatus(res.status);
+          showToast(!sp.selected ? `Koblet til ${sp.name}` : `Koblet fra ${sp.name}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      topRow.appendChild(toggleBtn);
+
+      if (sp.requires_auth) {
+        const pinBtn = el(
+          "button",
+          "shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300",
+          "PIN"
+        );
+        pinBtn.type = "button";
+        pinBtn.addEventListener("click", async () => {
+          const pin = window.prompt(`Skriv inn 4-sifret AirPlay-kode som vises på ${sp.name}:`);
+          if (!pin) return;
+          try {
+            await apiRequest("/api/admin/speakers/pin", "POST", { speaker_id: sp.id, pin: pin.trim() });
+            lastSpeakersSignature = "";
+            await refreshPlayerStatus();
+            showToast(`Paret med ${sp.name}!`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        topRow.appendChild(pinBtn);
+      } else {
+        topRow.appendChild(
+          el(
+            "span",
+            sp.selected
+              ? "shrink-0 font-mono text-[11px] font-extrabold text-amber-300"
+              : "shrink-0 font-mono text-[11px] text-zinc-500",
+            `${sp.volume}%`
+          )
+        );
+      }
+
+      card.appendChild(topRow);
+
+      // Vis egen taktil volumslider for valgte høyttalere
+      if (sp.selected) {
+        const volRow = el("div", "mt-2.5 flex items-center gap-2 pl-1");
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0";
+        slider.max = "100";
+        slider.value = String(sp.volume);
+        slider.className = "hifi-range w-full";
+        let spDebounce = null;
+        slider.addEventListener("input", () => {
+          speakerSliderBusyUntil = Date.now() + 1800;
+          const v = Number(slider.value);
+          if (topRow.lastChild) topRow.lastChild.textContent = `${v}%`;
+          if (spDebounce) clearTimeout(spDebounce);
+          spDebounce = setTimeout(async () => {
+            try {
+              await apiRequest("/api/player/speakers", "POST", {
+                speaker_id: sp.id,
+                volume: v,
+              });
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          }, 160);
+        });
+        volRow.appendChild(slider);
+        card.appendChild(volRow);
+      }
+
+      wrap.appendChild(card);
+    });
+  }
+
+  async function refreshPlayerStatus() {
+    if (document.hidden) return;
+    try {
+      const data = await apiRequest("/api/player/status");
+      if (data.status) renderStatus(data.status);
+    } catch (_err) {
+      // Stille ved kortvarig nettverksglipp
+    }
+  }
+
+  // --- Avspillingshandlinger ---
+  async function playStation(slug) {
+    try {
+      const data = await apiRequest("/api/player/play", "POST", { slug });
+      renderStatus(data.status);
+      showToast("Starter avspilling...");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function stopPlayback() {
+    try {
+      const data = await apiRequest("/api/player/stop", "POST", {});
+      renderStatus(data.status);
+      showToast("Avspilling stoppet.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function pushVolume(vol, muted = null) {
+    const clamped = Math.max(0, Math.min(100, vol));
+    currentVolume = clamped;
+    const slider = document.getElementById("volume-slider");
+    const volVal = document.getElementById("volume-value");
+    const mobVol = document.getElementById("mobile-vol-label");
+    if (slider) slider.value = String(clamped);
+    if (volVal) volVal.textContent = `${clamped} %`;
+    if (mobVol) mobVol.textContent = `${clamped}%`;
+
+    const payload = { volume: clamped };
+    if (muted !== null) payload.muted = Boolean(muted);
+    try {
+      await apiRequest("/api/player/volume", "POST", payload);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --- Filtrering av kanalliste ---
+  function applyStationFilter() {
+    const q = (document.getElementById("station-search")?.value || "").trim().toLowerCase();
+    let visibleCount = 0;
+    document.querySelectorAll(".station-row").forEach((row) => {
+      const cat = row.getAttribute("data-category") || "";
+      const hay = row.getAttribute("data-search") || "";
+      const catOk = activeCategory === "all" || cat === activeCategory;
+      const qOk = !q || hay.includes(q);
+      if (catOk && qOk) {
+        row.classList.remove("hidden");
+        visibleCount += 1;
+      } else {
+        row.classList.add("hidden");
+      }
+    });
+    const emptyMsg = document.getElementById("no-stations-match");
+    if (emptyMsg) {
+      emptyMsg.classList.toggle("hidden", visibleCount > 0);
+    }
+  }
+
+  // --- Admin-panel opptegning (100 % DOM API, null innerHTML) ---
+  function openModal(id) {
+    const m = document.getElementById(id);
+    if (m) {
+      m.classList.remove("hidden");
+      m.classList.add("flex");
+    }
+  }
+
+  function closeModal(id) {
+    const m = document.getElementById(id);
+    if (m) {
+      m.classList.add("hidden");
+      m.classList.remove("flex");
+    }
+  }
+
+  function renderAdminAudioOutputs(outputs) {
+    const wrap = document.getElementById("audio-outputs-list");
+    if (!wrap) return;
+    clearChildren(wrap);
+    (outputs || []).forEach((out) => {
+      const btn = el(
+        "button",
+        out.active
+          ? "flex items-center justify-between rounded-xl border border-amber-500 bg-amber-500/10 px-4 py-3 text-left"
+          : "flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-left hover:border-zinc-700"
+      );
+      btn.type = "button";
+      const info = el("div", "min-w-0 pr-2");
+      info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", out.label || out.id));
+      info.appendChild(el("p", "mt-0.5 text-[11px] uppercase text-zinc-400", out.type || "audio"));
+      btn.appendChild(info);
+      btn.appendChild(
+        el(
+          "span",
+          out.active
+            ? "rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-950"
+            : "rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400",
+          out.active ? "Aktiv" : "Velg"
+        )
+      );
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest("/api/admin/output", "POST", { sink_id: out.id });
+          renderAdminAudioOutputs(res.audio_outputs);
+          showToast(`Byttet lydutgang til ${out.label}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      wrap.appendChild(btn);
+    });
+  }
+
+  function renderAdminBluetooth(bt) {
+    const statusText = document.getElementById("bt-pair-status");
+    const startBtn = document.getElementById("bt-start-pair-btn");
+    const stopBtn = document.getElementById("bt-stop-pair-btn");
+    const list = document.getElementById("bt-devices-list");
+
+    const active = Boolean(bt && bt.pairing_active);
+    if (statusText) {
+      statusText.textContent = active
+        ? `Synlig for ny Bluetooth-paring nå (${bt.pairing_remaining_sec} sek gjenstår)`
+        : "Paringsmodus er låst (kun allerede parede enheter kan spille).";
+    }
+    if (startBtn && stopBtn) {
+      startBtn.classList.toggle("hidden", active);
+      stopBtn.classList.toggle("hidden", !active);
+    }
+
+    if (!list) return;
+    clearChildren(list);
+    const devices = (bt && bt.devices) || [];
+    if (!devices.length) {
+      list.appendChild(el("p", "text-xs text-zinc-500", "Ingen parede Bluetooth-enheter registrert ennå."));
+      return;
+    }
+    devices.forEach((dev) => {
+      const row = el("div", "flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5");
+      const left = el("div");
+      left.appendChild(el("p", "text-xs font-bold text-zinc-100", dev.name || dev.mac));
+      left.appendChild(
+        el(
+          "p",
+          dev.connected ? "text-[11px] text-emerald-400" : "text-[11px] text-zinc-400",
+          `${dev.mac} • ${dev.connected ? "Tilkoblet" : "Frakoblet"}`
+        )
+      );
+      const rmBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10", "Fjern");
+      rmBtn.type = "button";
+      rmBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest("/api/admin/bluetooth/remove", "POST", { mac: dev.mac });
+          renderAdminBluetooth(res.bluetooth);
+          showToast("Bluetooth-enhet fjernet.");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      row.appendChild(left);
+      row.appendChild(rmBtn);
+      list.appendChild(row);
+    });
+  }
+
+  function renderAdminAlarms(alarms, stations) {
+    const select = document.getElementById("alarm-station");
+    if (select) {
+      clearChildren(select);
+      (stations || []).forEach((st) => {
+        const opt = el("option", "", st.name);
+        opt.value = String(st.id);
+        select.appendChild(opt);
+      });
+    }
+
+    const list = document.getElementById("alarms-list");
+    if (!list) return;
+    clearChildren(list);
+    if (!alarms || !alarms.length) {
+      list.appendChild(el("p", "text-xs text-zinc-500", "Ingen alarmer opprettet ennå."));
+      return;
+    }
+
+    alarms.forEach((al) => {
+      const row = el("div", "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3");
+      const left = el("div");
+      const titleLine = el("div", "flex items-center gap-2");
+      titleLine.appendChild(el("span", "font-mono text-base font-extrabold text-amber-400", al.alarm_time));
+      titleLine.appendChild(el("span", "text-xs font-bold text-zinc-100", al.label));
+      left.appendChild(titleLine);
+      left.appendChild(
+        el(
+          "p",
+          "mt-0.5 text-xs text-zinc-400",
+          `${al.station_name} • ${formatDaysBitmask(al.days_bitmask)} • Volum ${al.target_volume}% (fade ${al.fade_in_sec}s)`
+        )
+      );
+
+      const actions = el("div", "flex flex-wrap items-center gap-1.5");
+
+      const toggleBtn = el(
+        "button",
+        al.is_enabled
+          ? "rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300"
+          : "rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-400",
+        al.is_enabled ? "På" : "Av"
+      );
+      toggleBtn.type = "button";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/alarms/${al.id}/toggle`, "POST", { is_enabled: !al.is_enabled });
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const testBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800", "Test radio");
+      testBtn.type = "button";
+      testBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest(`/api/admin/alarms/${al.id}/test`, "POST", { force_fallback: false });
+          renderStatus(res.status);
+          showToast("Tester vekkerklokke med fade-in...");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const fbBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-zinc-800", "Test fallback");
+      fbBtn.type = "button";
+      fbBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiRequest(`/api/admin/alarms/${al.id}/test`, "POST", { force_fallback: true });
+          renderStatus(res.status);
+          showToast("Tester innebygd lokal vekketone...");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const delBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10", "Slett");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/alarms/${al.id}`, "DELETE");
+          await loadAdminOverview();
+          showToast("Vekkerklokke slettet.");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      actions.appendChild(toggleBtn);
+      actions.appendChild(testBtn);
+      actions.appendChild(fbBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(left);
+      row.appendChild(actions);
+      list.appendChild(row);
+    });
+  }
+
+  function renderAdminStations(stations) {
+    const list = document.getElementById("admin-stations-list");
+    if (!list) return;
+    clearChildren(list);
+    (stations || []).forEach((st) => {
+      const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2");
+      const left = el("div", "min-w-0 flex-1");
+      left.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", st.name));
+      left.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${st.category.toUpperCase()} • ${st.region}`));
+
+      const right = el("div", "flex shrink-0 items-center gap-1.5");
+      const favBtn = el(
+        "button",
+        st.is_favorite
+          ? "rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-extrabold text-zinc-950"
+          : "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-300",
+        st.is_favorite ? "★ Favoritt" : "☆ Favoritt"
+      );
+      favBtn.type = "button";
+      favBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/stations/${st.id}/favorite`, "POST", { is_favorite: !st.is_favorite });
+          await loadAdminOverview();
+          showToast("Oppdaterte favorittstatus (oppdater siden for å se nytt rutenett).");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const delBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/10", "Fjern");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/stations/${st.id}`, "DELETE");
+          await loadAdminOverview();
+          showToast("Kanal fjernet.");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      right.appendChild(favBtn);
+      right.appendChild(delBtn);
+      row.appendChild(left);
+      row.appendChild(right);
+      list.appendChild(row);
+    });
+  }
+
+  async function loadAdminOverview() {
+    try {
+      const data = await apiRequest("/api/admin/overview");
+      defaultPinWarning = Boolean(data.default_pin_warning);
+      const pinAlert = document.getElementById("default-pin-alert");
+      if (pinAlert) pinAlert.classList.toggle("hidden", !defaultPinWarning);
+
+      const simBox = document.getElementById("dev-simulator-box");
+      if (simBox) simBox.classList.toggle("hidden", !(isDev || data.is_simulator));
+
+      const hkPin = document.getElementById("homekit-pincode");
+      const hkFav = document.getElementById("homekit-favorites-info");
+      if (hkPin && data.homekit) hkPin.textContent = data.homekit.pincode || "Ikke aktiv";
+      if (hkFav && data.homekit && Array.isArray(data.homekit.exposed_favorites)) {
+        hkFav.textContent = data.homekit.exposed_favorites.length
+          ? `Eksponerte kanaler i Hjem: ${data.homekit.exposed_favorites.join(", ")}`
+          : "Ingen favorittkanaler eksponert ennå.";
+      }
+
+      renderAdminAudioOutputs(data.audio_outputs);
+      renderAdminBluetooth(data.bluetooth);
+      renderAdminAlarms(data.alarms, data.stations);
+      renderAdminStations(data.stations);
+    } catch (err) {
+      if (err.status === 401) {
+        isAdmin = false;
+        closeModal("admin-modal");
+        openModal("login-modal");
+      } else {
+        showToast(err.message, true);
+      }
+    }
+  }
+
+  // --- Event Listeners ---
+  document.addEventListener("DOMContentLoaded", () => {
+    // Klikk på kanal-kort
+    document.querySelectorAll('[data-action="play-station"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const slug = btn.getAttribute("data-slug");
+        if (slug) playStation(slug);
+      });
+    });
+
+    // Søk og kategorifiltre
+    document.getElementById("station-search")?.addEventListener("input", applyStationFilter);
+    document.querySelectorAll(".cat-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        activeCategory = tab.getAttribute("data-filter-cat") || "all";
+        document.querySelectorAll(".cat-tab").forEach((t) => {
+          const selected = t === tab;
+          t.className = selected
+            ? "cat-tab rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow-md"
+            : "cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white";
+        });
+        applyStationFilter();
+      });
+    });
+
+    // Mobil Cockpit / Multi-rom-skuff åpne og lukke
+    const cockpitDrawer = document.getElementById("player-cockpit-drawer");
+    const openMobileCockpit = () => {
+      if (cockpitDrawer) cockpitDrawer.classList.remove("hidden");
+    };
+    const closeMobileCockpit = () => {
+      if (cockpitDrawer) cockpitDrawer.classList.add("hidden");
+    };
+    document.getElementById("open-mobile-cockpit")?.addEventListener("click", openMobileCockpit);
+    document.getElementById("open-mobile-rooms-btn")?.addEventListener("click", openMobileCockpit);
+    document.getElementById("close-mobile-cockpit")?.addEventListener("click", closeMobileCockpit);
+
+    // Stopp og mute
+    document.getElementById("btn-stop-playback")?.addEventListener("click", stopPlayback);
+    document.getElementById("mobile-stop-btn")?.addEventListener("click", stopPlayback);
+    document.getElementById("btn-mute-toggle")?.addEventListener("click", async () => {
+      await pushVolume(currentVolume, !currentMuted);
+      await refreshPlayerStatus();
+    });
+
+    // Volumslider og +/- knapper
+    const volSlider = document.getElementById("volume-slider");
+    volSlider?.addEventListener("input", () => {
+      const val = Number(volSlider.value);
+      const volVal = document.getElementById("volume-value");
+      const mobVol = document.getElementById("mobile-vol-label");
+      if (volVal) volVal.textContent = `${val} %`;
+      if (mobVol) mobVol.textContent = `${val}%`;
+      if (volumeDebounce) clearTimeout(volumeDebounce);
+      volumeDebounce = setTimeout(async () => {
+        await pushVolume(val);
+        volumeDebounce = null;
+      }, 140);
+    });
+
+    document.querySelectorAll("[data-vol-step]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const step = Number(btn.getAttribute("data-vol-step") || "0");
+        pushVolume(currentVolume + step, false);
+      });
+    });
+
+    // Sleep-timer knapper
+    document.querySelectorAll(".sleep-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mins = Number(btn.getAttribute("data-sleep-min") || "0");
+        try {
+          await apiRequest("/api/player/sleep", "POST", { minutes: mins });
+          await refreshPlayerStatus();
+          showToast(mins > 0 ? `Sleep-timer satt til ${mins} minutter.` : "Sleep-timer deaktivert.");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    // Admin åpne/lukke modaler
+    document.getElementById("open-admin-btn")?.addEventListener("click", async () => {
+      if (isAdmin) {
+        openModal("admin-modal");
+        await loadAdminOverview();
+      } else {
+        openModal("login-modal");
+        document.getElementById("admin-pin-input")?.focus();
+      }
+    });
+
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-close-modal");
+        if (target) closeModal(target);
+      });
+    });
+
+    // Admin login
+    document.getElementById("admin-login-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById("admin-pin-input");
+      const errEl = document.getElementById("login-error-msg");
+      if (errEl) errEl.classList.add("hidden");
+      try {
+        await apiRequest("/api/admin/login", "POST", { pin: input ? input.value : "" });
+        isAdmin = true;
+        if (input) input.value = "";
+        const btnText = document.getElementById("admin-btn-text");
+        if (btnText) btnText.textContent = "Innstillinger";
+        closeModal("login-modal");
+        openModal("admin-modal");
+        await loadAdminOverview();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.classList.remove("hidden");
+        }
+      }
+    });
+
+    // Admin logout
+    document.getElementById("admin-logout-btn")?.addEventListener("click", async () => {
+      await apiRequest("/api/admin/logout", "POST", {});
+      isAdmin = false;
+      const btnText = document.getElementById("admin-btn-text");
+      if (btnText) btnText.textContent = "Admin";
+      closeModal("admin-modal");
+      showToast("Admin-modus låst.");
+    });
+
+    // Admin faner
+    document.querySelectorAll(".admin-tab-btn").forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => {
+        const targetId = tabBtn.getAttribute("data-admin-tab");
+        document.querySelectorAll(".admin-tab-btn").forEach((b) => {
+          b.className =
+            b === tabBtn
+              ? "admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950"
+              : "admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]";
+        });
+        document.querySelectorAll(".admin-tab-panel").forEach((panel) => {
+          panel.classList.toggle("hidden", panel.id !== targetId);
+        });
+      });
+    });
+
+    // Bluetooth paring
+    document.getElementById("bt-start-pair-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "start" });
+        renderAdminBluetooth(res.bluetooth);
+        showToast("Bluetooth-paring åpen i 2 minutter.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("bt-stop-pair-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "stop" });
+        renderAdminBluetooth(res.bluetooth);
+        showToast("Bluetooth-paring lukket.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Simulator-knapper (kun dev)
+    document.querySelectorAll("[data-sim-source]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const src = btn.getAttribute("data-sim-source");
+        try {
+          const res = await apiRequest("/api/admin/simulator/event", "POST", { source: src, event: "start" });
+          renderStatus(res.status);
+          showToast(`Simulerte innkommende ${SOURCE_LABELS[src] || src}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    // Opprett alarm
+    document.getElementById("alarm-create-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      let bitmask = 0;
+      document.querySelectorAll('#alarm-days input[type="checkbox"]:checked').forEach((cb) => {
+        bitmask |= Number(cb.value);
+      });
+      try {
+        await apiRequest("/api/admin/alarms", "POST", {
+          alarm_time: document.getElementById("alarm-time")?.value || "07:00",
+          station_id: Number(document.getElementById("alarm-station")?.value || "0"),
+          label: document.getElementById("alarm-label")?.value || "Morgenradio",
+          target_volume: Number(document.getElementById("alarm-volume")?.value || "55"),
+          fade_in_sec: Number(document.getElementById("alarm-fade")?.value || "45"),
+          days_bitmask: bitmask,
+        });
+        await loadAdminOverview();
+        showToast("Vekkerklokke lagret.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Radio-Browser søk og import
+    document.getElementById("rb-search-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const q = document.getElementById("rb-query")?.value || "";
+      const box = document.getElementById("rb-results");
+      if (!box) return;
+      clearChildren(box);
+      box.appendChild(el("p", "text-xs text-zinc-400", "Søker i norske radiokanaler..."));
+      try {
+        const data = await apiRequest(`/api/admin/radiobrowser?q=${encodeURIComponent(q)}`);
+        clearChildren(box);
+        if (!data.results || !data.results.length) {
+          box.appendChild(el("p", "text-xs text-zinc-500", "Ingen treff i Radio-Browser."));
+          return;
+        }
+        data.results.forEach((item) => {
+          const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2");
+          const info = el("div", "min-w-0 flex-1");
+          info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", item.name));
+          info.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${item.region} • ${item.codec} ${item.bitrate} kbps`));
+          const impBtn = el("button", "shrink-0 rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400", "Importer");
+          impBtn.type = "button";
+          impBtn.addEventListener("click", async () => {
+            impBtn.disabled = true;
+            try {
+              await apiRequest("/api/admin/stations", "POST", {
+                name: item.name,
+                stream_url: item.stream_url,
+                category: "lokal",
+                region: item.region,
+                subtitle: item.subtitle,
+                codec: item.codec,
+                bitrate: item.bitrate,
+                favicon_url: item.favicon_url,
+                source: "radiobrowser",
+              });
+              impBtn.textContent = "Lagt til";
+              await loadAdminOverview();
+              showToast(`Importerte ${item.name} (oppdater forsiden for å vise i listen).`);
+            } catch (err) {
+              impBtn.disabled = false;
+              showToast(err.message, true);
+            }
+          });
+          row.appendChild(info);
+          row.appendChild(impBtn);
+          box.appendChild(row);
+        });
+      } catch (err) {
+        clearChildren(box);
+        showToast(err.message, true);
+      }
+    });
+
+    // Manuell strømme-URL
+    document.getElementById("custom-station-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest("/api/admin/stations", "POST", {
+          name: document.getElementById("cust-name")?.value || "",
+          stream_url: document.getElementById("cust-url")?.value || "",
+          region: document.getElementById("cust-region")?.value || "Norge",
+          category: document.getElementById("cust-category")?.value || "custom",
+          source: "custom",
+        });
+        ev.target.reset();
+        await loadAdminOverview();
+        showToast("Kanal lagt til! Oppdater siden for å se den i hovedlisten.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Bytt Admin-PIN
+    document.getElementById("change-pin-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById("new-admin-pin");
+      try {
+        await apiRequest("/api/admin/pin", "POST", { new_pin: input ? input.value : "" });
+        if (input) input.value = "";
+        defaultPinWarning = false;
+        document.getElementById("default-pin-alert")?.classList.add("hidden");
+        showToast("Ny Admin-PIN er lagret!");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Start sanntidssynkronisering av status
+    refreshPlayerStatus();
+    setInterval(refreshPlayerStatus, 2500);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshPlayerStatus();
+    });
+  });
+})();

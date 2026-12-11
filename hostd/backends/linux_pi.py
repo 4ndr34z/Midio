@@ -1,0 +1,420 @@
+"""Produksjons-backend for Raspberry Pi 4 / 5 (mpv IPC, PipeWire, BlueZ, shairport-sync, librespot)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+logger = logging.getLogger("midio.backend.pi")
+
+MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+SINK_ID_RE = re.compile(r"^[a-zA-Z0-9_.:@-]{1,120}$")
+SHAIRPORT_ITEM_RE = re.compile(
+    r"<item><type>([0-9a-fA-F]{8})</type><code>([0-9a-fA-F]{8})</code><length>\d+</length>"
+    r"(?:\s*<data encoding=\"base64\">(.*?)</data>)?</item>",
+    re.DOTALL,
+)
+
+
+class MpvIpcController:
+    """Styrer headless mpv-instans over lokal JSON IPC UNIX-socket (uten shell=True)."""
+
+    def __init__(self, ipc_sock: Path) -> None:
+        self.ipc_sock = ipc_sock
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._lock = threading.Lock()
+
+    def is_available(self) -> bool:
+        return shutil.which("mpv") is not None
+
+    def ensure_started(self) -> bool:
+        if not self.is_available():
+            return False
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None and self.ipc_sock.exists():
+                return True
+            self.ipc_sock.parent.mkdir(parents=True, exist_ok=True)
+            if self.ipc_sock.exists():
+                try:
+                    self.ipc_sock.unlink()
+                except OSError:
+                    pass
+
+            cmd = [
+                "mpv",
+                "--no-video",
+                "--no-terminal",
+                "--idle=yes",
+                "--keep-open=no",
+                "--cache=yes",
+                "--demuxer-max-bytes=16MiB",
+                f"--input-ipc-server={self.ipc_sock}",
+            ]
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        for _ in range(25):
+            if self.ipc_sock.exists():
+                return True
+            time.sleep(0.1)
+        return self.ipc_sock.exists()
+
+    def command(self, args: list[Any]) -> dict[str, Any]:
+        if not self.ensure_started():
+            return {"error": "mpv_unavailable"}
+        payload = json.dumps({"command": args}) + "\n"
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(1.5)
+                sock.connect(str(self.ipc_sock))
+                sock.sendall(payload.encode("utf-8"))
+                buf = b""
+                while b"\n" not in buf:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                for line in buf.decode("utf-8", errors="replace").splitlines():
+                    msg = json.loads(line)
+                    if "error" in msg:
+                        return msg
+        except (OSError, ValueError) as exc:
+            return {"error": str(exc)}
+        return {"error": "empty_response"}
+
+    def play_url(self, stream_url: str, loop: bool = False) -> bool:
+        res = self.command(["loadfile", stream_url, "replace"])
+        self.command(["set_property", "loop-file", "inf" if loop else "no"])
+        self.command(["set_property", "pause", False])
+        return res.get("error") == "success"
+
+    def stop(self) -> None:
+        if self.ipc_sock.exists():
+            self.command(["stop"])
+
+    def set_volume(self, volume: int, muted: bool = False) -> None:
+        vol = max(0, min(100, int(volume)))
+        if self.ipc_sock.exists():
+            self.command(["set_property", "volume", vol])
+            self.command(["set_property", "mute", bool(muted)])
+
+    def get_icy_title(self) -> str:
+        if not self.ipc_sock.exists():
+            return ""
+        meta = self.command(["get_property", "metadata"])
+        data = meta.get("data")
+        if isinstance(data, dict):
+            for key in ("icy-title", "ICY-TITLE", "title", "TITLE"):
+                val = str(data.get(key, "")).strip()
+                if val:
+                    return val
+        return ""
+
+    def is_actively_playing(self) -> bool:
+        if not self.ipc_sock.exists():
+            return False
+        idle_resp = self.command(["get_property", "idle-active"])
+        return idle_resp.get("error") == "success" and idle_resp.get("data") is False
+
+    def shutdown(self) -> None:
+        if self.ipc_sock.exists():
+            self.command(["quit"])
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+
+
+class LinuxPiBackend:
+    """Maskinvare-backend for Raspberry Pi OS (PipeWire, BlueZ, shairport-sync, librespot og mpv)."""
+
+    is_simulator = False
+
+    def __init__(
+        self,
+        run_dir: Path,
+        fallback_wav_path: Path,
+        on_external_metadata: Callable[[str, dict[str, str]], None],
+    ) -> None:
+        self.run_dir = run_dir
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.artwork_dir = self.run_dir / "artwork"
+        self.artwork_dir.mkdir(parents=True, exist_ok=True)
+        self.fallback_wav_path = fallback_wav_path
+        self.on_external_metadata = on_external_metadata
+        self.mpv = MpvIpcController(self.run_dir / "mpv.sock")
+        self._selected_sink = "auto"
+        self._bt_pairing_until = 0.0
+        self._bt_timer: threading.Timer | None = None
+        self._stop_event = threading.Event()
+
+        self._meta_pipe = Path(os.environ.get("MIDIO_SHAIRPORT_PIPE", str(self.run_dir / "shairport-meta")))
+        self._meta_thread = threading.Thread(
+            target=self._read_shairport_metadata_loop,
+            name="shairport-meta-reader",
+            daemon=True,
+        )
+        self._meta_thread.start()
+
+    # --- Radio & Alarm via mpv ---
+    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False) -> bool:
+        ok = self.mpv.play_url(url, loop=loop)
+        self.mpv.set_volume(volume, muted)
+        return ok
+
+    def play_fallback_alarm(self, volume: int) -> bool:
+        return self.play_stream(str(self.fallback_wav_path), volume=volume, muted=False, loop=True)
+
+    def stop_radio(self) -> None:
+        self.mpv.stop()
+
+    def is_stream_healthy(self) -> bool:
+        return self.mpv.is_actively_playing()
+
+    def get_radio_icy_title(self) -> str:
+        return self.mpv.get_icy_title()
+
+    # --- Avbryt andre kilder («Sist startet vinner») ---
+    def interrupt_external_source(self, source_to_stop: str) -> None:
+        if source_to_stop == "airplay":
+            # Frigi aktiv AirPlay 2-strøm via D-Bus RemoteControl eller lett tjeneste-reload
+            self._run_quiet([
+                "dbus-send", "--system", "--type=method_call",
+                "--dest=org.gnome.ShairportSync",
+                "/org/gnome/ShairportSync",
+                "org.gnome.ShairportSync.RemoteControl.Pause",
+            ])
+        elif source_to_stop == "spotify":
+            self._run_quiet(["systemctl", "restart", "midio-librespot.service"])
+        elif source_to_stop == "bluetooth":
+            # Pause eventuelle aktive BlueZ MediaPlayer1-enheter
+            self._pause_bluetooth_players()
+
+    def _pause_bluetooth_players(self) -> None:
+        out = self._run_capture(["busctl", "--system", "tree", "--list", "org.bluez"])
+        for line in out.splitlines():
+            path = line.strip()
+            if "/player" in path:
+                self._run_quiet([
+                    "dbus-send", "--system", "--type=method_call",
+                    "--dest=org.bluez", path,
+                    "org.bluez.MediaPlayer1.Pause",
+                ])
+
+    # --- Volum & Lydutganger (PipeWire / PulseAudio / ALSA) ---
+    def set_master_volume(self, volume: int, muted: bool) -> None:
+        vol = max(0, min(100, int(volume)))
+        self.mpv.set_volume(vol, muted)
+        if shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{vol / 100.0:.2f}"])
+            self._run_quiet(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"])
+        elif shutil.which("pactl"):
+            self._run_quiet(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"])
+            self._run_quiet(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"])
+
+    def list_audio_outputs(self) -> list[dict[str, Any]]:
+        outputs: list[dict[str, Any]] = []
+        if shutil.which("pactl"):
+            raw = self._run_capture(["pactl", "-f", "json", "list", "sinks"])
+            default_sink = self._run_capture(["pactl", "get-default-sink"]).strip()
+            if raw:
+                try:
+                    sinks = json.loads(raw)
+                    for s in sinks:
+                        name = str(s.get("name", ""))
+                        desc = str(s.get("description") or name)
+                        outputs.append({
+                            "id": name,
+                            "label": desc,
+                            "type": self._classify_sink(name, desc),
+                            "active": name == default_sink or name == self._selected_sink,
+                        })
+                except ValueError:
+                    pass
+        if not outputs and shutil.which("wpctl"):
+            status = self._run_capture(["wpctl", "status"])
+            in_sinks = False
+            for line in status.splitlines():
+                if "Sinks:" in line:
+                    in_sinks = True
+                    continue
+                if in_sinks and ("Sources:" in line or "Filters:" in line or "Streams:" in line):
+                    break
+                if in_sinks:
+                    m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:|$)", line)
+                    if m:
+                        is_def = bool(m.group(1))
+                        sink_id = m.group(2)
+                        desc = m.group(3).strip()
+                        outputs.append({
+                            "id": sink_id,
+                            "label": desc,
+                            "type": self._classify_sink(sink_id, desc),
+                            "active": is_def,
+                        })
+        if not outputs:
+            outputs.append({
+                "id": "alsa_default",
+                "label": "Systemstandard lydutgang (ALSA/PipeWire)",
+                "type": "dac",
+                "active": True,
+            })
+        return outputs
+
+    def select_audio_output(self, sink_id: str) -> bool:
+        if not SINK_ID_RE.match(sink_id):
+            return False
+        self._selected_sink = sink_id
+        if shutil.which("pactl") and not sink_id.isdigit():
+            return self._run_quiet(["pactl", "set-default-sink", sink_id])
+        if shutil.which("wpctl") and sink_id.isdigit():
+            return self._run_quiet(["wpctl", "set-default", sink_id])
+        return True
+
+    @staticmethod
+    def _classify_sink(name: str, desc: str) -> str:
+        combined = f"{name} {desc}".lower()
+        if any(k in combined for k in ("hifiberry", "iqaudio", "allo", "dac", "i2s")):
+            return "i2s_dac"
+        if "usb" in combined:
+            return "usb_dac"
+        if "hdmi" in combined:
+            return "hdmi"
+        if any(k in combined for k in ("headphone", "bcm2835", "analog", "3.5")):
+            return "minijack"
+        return "audio"
+
+    # --- Bluetooth A2DP (BlueZ) ---
+    def start_bluetooth_pairing(self, duration_sec: int = 120) -> dict[str, Any]:
+        dur = max(30, min(300, int(duration_sec)))
+        self._bt_pairing_until = time.time() + dur
+        if shutil.which("bluetoothctl"):
+            self._run_quiet(["bluetoothctl", "power", "on"])
+            self._run_quiet(["bluetoothctl", "pairable", "on"])
+            self._run_quiet(["bluetoothctl", "discoverable", "on"])
+
+        if self._bt_timer is not None:
+            self._bt_timer.cancel()
+        self._bt_timer = threading.Timer(dur, self.stop_bluetooth_pairing)
+        self._bt_timer.daemon = True
+        self._bt_timer.start()
+        return self.bluetooth_status()
+
+    def stop_bluetooth_pairing(self) -> dict[str, Any]:
+        self._bt_pairing_until = 0.0
+        if shutil.which("bluetoothctl"):
+            self._run_quiet(["bluetoothctl", "discoverable", "off"])
+            self._run_quiet(["bluetoothctl", "pairable", "off"])
+        return self.bluetooth_status()
+
+    def bluetooth_status(self) -> dict[str, Any]:
+        remaining = max(0, int(self._bt_pairing_until - time.time()))
+        devices: list[dict[str, Any]] = []
+        if shutil.which("bluetoothctl"):
+            raw = self._run_capture(["bluetoothctl", "devices", "Paired"])
+            if not raw:
+                raw = self._run_capture(["bluetoothctl", "devices"])
+            for line in raw.splitlines():
+                parts = line.strip().split(" ", 2)
+                if len(parts) >= 3 and parts[0] == "Device" and MAC_RE.match(parts[1]):
+                    mac = parts[1]
+                    name = parts[2].strip()
+                    info = self._run_capture(["bluetoothctl", "info", mac])
+                    connected = "Connected: yes" in info
+                    devices.append({"mac": mac, "name": name, "connected": connected})
+        return {
+            "pairing_active": remaining > 0,
+            "pairing_remaining_sec": remaining,
+            "devices": devices,
+        }
+
+    def remove_bluetooth_device(self, mac: str) -> bool:
+        if not MAC_RE.match(mac):
+            return False
+        if shutil.which("bluetoothctl"):
+            return self._run_quiet(["bluetoothctl", "remove", mac])
+        return False
+
+    # --- AirPlay 2 shairport-sync metadata-leser ---
+    def _read_shairport_metadata_loop(self) -> None:
+        current: dict[str, str] = {"title": "", "artist": "", "album": ""}
+        while not self._stop_event.is_set():
+            if not self._meta_pipe.exists():
+                time.sleep(2.0)
+                continue
+            try:
+                with open(self._meta_pipe, "r", encoding="utf-8", errors="replace") as pipe:
+                    buf = ""
+                    for line in pipe:
+                        if self._stop_event.is_set():
+                            break
+                        buf += line
+                        if "</item>" in buf:
+                            for m in SHAIRPORT_ITEM_RE.finditer(buf):
+                                code_hex, b64_data = m.group(2), (m.group(3) or "").strip()
+                                code = bytes.fromhex(code_hex).decode("ascii", errors="ignore")
+                                raw = base64.b64decode(b64_data) if b64_data else b""
+                                if code == "minm":
+                                    current["title"] = raw.decode("utf-8", errors="replace")
+                                elif code == "asar":
+                                    current["artist"] = raw.decode("utf-8", errors="replace")
+                                elif code == "asal":
+                                    current["album"] = raw.decode("utf-8", errors="replace")
+                                elif code == "PICT" and 16 < len(raw) < 4_000_000:
+                                    art_file = self.artwork_dir / "airplay_cover.bin"
+                                    art_file.write_bytes(raw)
+                                    current["artwork"] = "airplay_cover.bin"
+                                if code in {"minm", "asar", "PICT"}:
+                                    self.on_external_metadata("airplay", dict(current))
+                            buf = ""
+            except OSError:
+                time.sleep(2.0)
+
+    @staticmethod
+    def _run_quiet(cmd: list[str]) -> bool:
+        try:
+            res = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
+    def _run_capture(cmd: list[str]) -> str:
+        try:
+            res = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+                check=False,
+                text=True,
+            )
+            return res.stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        if self._bt_timer is not None:
+            self._bt_timer.cancel()
+        self.mpv.shutdown()
