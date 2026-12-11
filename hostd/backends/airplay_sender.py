@@ -84,9 +84,13 @@ class OwnToneMultiroomController:
             if not out_id or not name:
                 continue
 
-            # Forhindre lydsløyfe: filtrer bort Midio sin egen Shairport-Sync AirPlay-mottaker!
+            # Forhindre lydsløyfe: filtrer kun bort denne Pi-ens egen Shairport-Sync / UxPlay-mottaker!
             lowered = name.lower()
-            if out_type.lower().startswith("airplay") and lowered in {self.own_device_name, "midio", "midio.local"}:
+            if out_type.lower().startswith("airplay") and lowered in {
+                self.own_device_name,
+                f"{self.own_device_name}.local",
+                f"{self.own_device_name} tv",
+            }:
                 continue
             if out_type.lower() in {"fifo", "rcp", "chromecast"}:
                 continue
