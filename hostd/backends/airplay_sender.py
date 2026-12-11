@@ -183,3 +183,102 @@ class OwnToneMultiroomController:
         if self._is_sim:
             return
         self._api(f"/api/player/volume?volume={vol}", method="PUT", timeout=2.0)
+
+    def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Aktiverer en lagret rom-scene (og kobler fra rom som ikke inngår i scenen)."""
+        by_id = {str(p.get("speaker_id") or ""): p for p in preset_speakers if isinstance(p, dict)}
+        by_name = {str(p.get("name") or "").strip().lower(): p for p in preset_speakers if isinstance(p, dict)}
+
+        current = self.list_speakers()
+        for sp in current:
+            if sp["type"] != "AirPlay 2":
+                continue
+            match = by_id.get(sp["id"]) or by_name.get(sp["name"].strip().lower())
+            if match is not None:
+                target_vol = max(0, min(100, int(match.get("volume", sp["volume"]))))
+                self.set_speaker_state(sp["id"], selected=True, volume=target_vol)
+            elif sp["selected"]:
+                self.set_speaker_state(sp["id"], selected=False)
+        return self.list_speakers()
+
+    def seek_relative(self, delta_sec: int) -> bool:
+        if self._is_sim:
+            return True
+        seek_ms = int(delta_sec) * 1000
+        code, _ = self._api(f"/api/player/seek?seek_ms={seek_ms}", method="PUT", timeout=2.5)
+        return 200 <= code < 300
+
+    def get_player_progress(self) -> tuple[int, int]:
+        if self._is_sim:
+            return 0, 0
+        code, data = self._api("/api/player", timeout=1.5)
+        if code != 200 or not isinstance(data, dict):
+            return 0, 0
+        pos_sec = int(data.get("item_progress_ms") or 0) // 1000
+        dur_sec = int(data.get("item_length_ms") or 0) // 1000
+        return max(0, pos_sec), max(0, dur_sec)
+
+    def rescan_local_library(self) -> bool:
+        if self._is_sim:
+            return True
+        code, _ = self._api("/api/update", method="PUT", timeout=3.0)
+        return 200 <= code < 300
+
+    def list_local_library(self, query: str = "") -> list[dict[str, Any]]:
+        cleaned_q = (query or "").strip()
+        if self._is_sim:
+            demo_tracks = [
+                {
+                    "uri": "sim:track:1",
+                    "path": "/app/hostd/assets/fallback_alarm.wav",
+                    "title": "Nordisk Morgenakkord (Demo WAV)",
+                    "artist": "Midio Studio",
+                    "album": "Lokalt Hi-Fi Testbibliotek",
+                    "duration_sec": 8,
+                    "codec": "WAV 16-bit/44.1kHz",
+                },
+                {
+                    "uri": "sim:track:2",
+                    "path": "/app/hostd/assets/fallback_alarm.wav",
+                    "title": "Quiet Winter Fjord (FLAC 24/96)",
+                    "artist": "Nils Petter Molvær (Demo)",
+                    "album": "NAS /srv/media/FLAC",
+                    "duration_sec": 8,
+                    "codec": "FLAC",
+                },
+            ]
+            if not cleaned_q:
+                return demo_tracks
+            low = cleaned_q.lower()
+            return [t for t in demo_tracks if low in t["title"].lower() or low in t["artist"].lower()]
+
+        if cleaned_q:
+            enc = urllib.parse.quote(cleaned_q, safe="")
+            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=60", timeout=3.0)
+            items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
+        else:
+            code, data = self._api("/api/library/tracks?limit=60", timeout=3.0)
+            items = data.get("items", []) if code == 200 and isinstance(data, dict) else []
+
+        results: list[dict[str, Any]] = []
+        if isinstance(items, list):
+            for tr in items:
+                if not isinstance(tr, dict):
+                    continue
+                uri = str(tr.get("uri") or "").strip()
+                if not uri:
+                    continue
+                host_path = str(tr.get("path") or "").strip()
+                # Map OwnTone container /srv/media til vertens /var/lib/midio/owntone-media for lokal mpv
+                if host_path.startswith("/srv/media/"):
+                    host_path = "/var/lib/midio/owntone-media/" + host_path[len("/srv/media/"):]
+                results.append({
+                    "uri": uri,
+                    "path": host_path,
+                    "title": str(tr.get("title") or "Ukjent spor")[:200],
+                    "artist": str(tr.get("artist") or "Ukjent artist")[:160],
+                    "album": str(tr.get("album") or "")[:160],
+                    "duration_sec": max(0, int(tr.get("length_ms") or 0) // 1000),
+                    "codec": str(tr.get("type") or "FLAC").upper()[:20],
+                })
+        return results

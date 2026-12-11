@@ -5,12 +5,17 @@ Et headless, selvhostet lydsenter for **Raspberry Pi 4 / 5**, styrt fra mobil, n
 ## Funksjoner
 
 - **Norsk Nettradio:** Ferdig kuratert katalog med 40+ verifiserte norske kanaler (NRK riks- og distriktssendinger med sanntids programinfo, P4-gruppen, Bauer Media og lokalradio) + ett-klikks søk og import fra **Radio-Browser** med lokal logocache.
-- **AirPlay 2:** Full støtte for multi-rom og metadata/albumcover via `nqptp` + `shairport-sync`.
+- **AirPlay 2 Mottaker & Multi-rom Utsender:** Mottar AirPlay 2 med albumcover (`nqptp` + `shairport-sync`) og kan strømme radio, podkaster og lokalt bibliotek synkront ut til andre AirPlay 2-høyttalere i huset (`OwnTone`) med **ett-klikks Rom-scener** (f.eks. *Kjøkken + Stue*, *Hele huset*).
+- **Norske Podkaster med «Fortsett der du slapp»:** Innebygd NRK-podkastkatalog + egne RSS-strømmer med `-15s` / `+30s` spoling og automatisk lagret lytteposisjon i PostgreSQL.
+- **Lokalt Lossless Musikkbibliotek:** Spill FLAC, ALAC, WAV og MP3 direkte fra USB-disk eller NAS montert i `/var/lib/midio/owntone-media` – lokalt på DAC eller ut på AirPlay 2 Multi-rom.
+- **Fullskjerms Mobil-PWA, Sanntids Push (SSE) & Låseskjerm:** Installerbar som app på iOS/Android (`/manifest.webmanifest`), øyeblikkelig statusoppdatering uten polling (`/api/player/events`) og Media Session-kontroller på låseskjermen.
+- **DSP Equalizer / Nattmodus & HDMI-CEC:** 5 innebygde lydprofiler (*Direkte*, *Varm*, *Tale*, *Nattmodus*, *Fylde*) via `mpv` Lavfi, samt automatisk HDMI-CEC vekking/standby av tilkoblet forsterker eller TV (`cec-ctl`).
+- **Fysisk Volumhjul & Hurtigknapp:** Plug-and-play støtte for USB- og Bluetooth HID-volumhjul (`/dev/input/event*`) samt konfigurerbar GPIO Rotary Encoder (`KY-040`) på Raspberry Pi 40-pins header.
 - **Apple HomeKit:** Vises både som AirPlay 2-høyttaler og som `Midio Bro` (`HAP-python`) i Apple Hjem-appen, slik at Hjem-automatiseringer kan skru av/på radio og velge favorittkanaler.
 - **Spotify Connect:** Direkte strømming fra Spotify-appen via `librespot`.
 - **Bluetooth A2DP (Zero Trust):** Usynlig til vanlig – kun parede enheter kan spille, mens nye mobiler kobles til via et tidsbegrenset 2-minutters paringsvindu i Admin-panelet.
-- **«Sist startet vinner»:** Automatisk overtakelse og frigjøring mellom Nettradio, AirPlay 2, Spotify Connect, Bluetooth og Vekkerklokke.
-- **Vekkerklokke & Sleep-timer:** Ukedagsalarmer med myk volum-opptrapping (`fade-in`) og innebygd lokal vekketone dersom internett skulle være nede om morgenen, samt nedtellingsbasert sleep-timer (`15/30/60/90 min`).
+- **«Sist startet vinner»:** Automatisk overtakelse og frigjøring mellom Nettradio, Podkast, Lokalt Bibliotek, AirPlay 2, Spotify Connect, Bluetooth og Vekkerklokke.
+- **Vekkerklokke (med Rom-scene) & Sleep-timer:** Ukedagsalarmer som kan vekke enten lokal Pi eller en valgt AirPlay 2 Rom-scene med myk volum-opptrapping (`fade-in`) og lokal WAV-reserve ved nettverksbrudd, samt nedtellingsbasert sleep-timer (`15/30/60/90 min`).
 - **Fleksibel lydutgang:** Bytt mellom I2S DAC HAT (HiFiBerry/IQaudio), USB-DAC, HDMI og 3,5 mm utgang direkte i Admin-panelet.
 - **100 % Self-Hosted & Herdet:** Python (Flask), PostgreSQL 16, Nginx med streng CSP (`'self'`) og 100 % lokalt kompilert Tailwind CSS (null CDN, null Bootstrap, null eksterne fonter).
 

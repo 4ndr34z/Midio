@@ -96,7 +96,7 @@ services:
       - ALL
     command: >
       sh -c "cp -r /app/app/static/* /srv/midio/static/ &&
-             exec gunicorn --bind 0.0.0.0:8000 --workers 2 --threads 4 --timeout 30 wsgi:app"
+             exec gunicorn --bind 0.0.0.0:8000 --workers 2 --threads 8 --timeout 60 wsgi:app"
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.27-alpine

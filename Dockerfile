@@ -34,10 +34,10 @@ COPY --chown=midio:midio migrations ./migrations
 COPY --chown=midio:midio wsgi.py ./
 COPY --from=ui-builder --chown=midio:midio /build/app/static/css/main.css ./app/static/css/main.css
 
-# Generer lokale SVG-kanallogoer og fallback-vekketone under build
+# Generer lokale SVG-kanallogoer, PWA-ikon og fallback-vekketone under build
 RUN python3 hostd/assets/generate_fallback_wav.py \
     && python3 migrations/seed_norwegian_radio.py \
-    && chown -R midio:midio /app/app/static/logos /app/hostd/assets
+    && chown -R midio:midio /app/app/static/logos /app/app/static/icons /app/hostd/assets
 
 USER midio
 
@@ -46,4 +46,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
 
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "30", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "8", "--timeout", "60", "wsgi:app"]

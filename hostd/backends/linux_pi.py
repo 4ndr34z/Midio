@@ -17,6 +17,29 @@ from typing import Any, Callable
 
 logger = logging.getLogger("midio.backend.pi")
 
+DSP_PROFILES: dict[str, dict[str, str]] = {
+    "flat": {
+        "label": "Direkte (Pure Hi-Fi)",
+        "af": "",
+    },
+    "warm": {
+        "label": "Varm Stue",
+        "af": "lavfi=[equalizer=f=75:t=q:w=1.1:g=3.5,equalizer=f=9000:t=q:w=1.5:g=2.0]",
+    },
+    "voice": {
+        "label": "Tale & Podkast",
+        "af": "lavfi=[highpass=f=85,equalizer=f=2400:t=q:w=1.2:g=4.5]",
+    },
+    "night": {
+        "label": "Nattmodus (Loudness)",
+        "af": "lavfi=[highpass=f=75,acompressor=threshold=-18dB:ratio=3.5:attack=15:release=250:makeup=3dB]",
+    },
+    "bass": {
+        "label": "Ekstra Fylde",
+        "af": "lavfi=[equalizer=f=65:t=q:w=1.0:g=5.0,equalizer=f=140:t=q:w=1.3:g=2.5]",
+    },
+}
+
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 SINK_ID_RE = re.compile(r"^[a-zA-Z0-9_.:@-]{1,120}$")
 SHAIRPORT_ITEM_RE = re.compile(
@@ -96,11 +119,36 @@ class MpvIpcController:
             return {"error": str(exc)}
         return {"error": "empty_response"}
 
-    def play_url(self, stream_url: str, loop: bool = False) -> bool:
-        res = self.command(["loadfile", stream_url, "replace"])
+    def play_url(self, stream_url: str, loop: bool = False, start_sec: int = 0, af_filter: str = "") -> bool:
+        if start_sec > 0:
+            res = self.command(["loadfile", stream_url, "replace", -1, {"start": f"+{int(start_sec)}"}])
+            if res.get("error") != "success":
+                res = self.command(["loadfile", stream_url, "replace"])
+        else:
+            res = self.command(["loadfile", stream_url, "replace"])
         self.command(["set_property", "loop-file", "inf" if loop else "no"])
+        self.command(["set_property", "af", af_filter])
         self.command(["set_property", "pause", False])
         return res.get("error") == "success"
+
+    def seek_relative(self, delta_sec: int) -> bool:
+        if not self.ipc_sock.exists():
+            return False
+        res = self.command(["seek", int(delta_sec), "relative"])
+        return res.get("error") == "success"
+
+    def get_position_and_duration(self) -> tuple[int, int]:
+        if not self.ipc_sock.exists():
+            return 0, 0
+        pos_r = self.command(["get_property", "time-pos"])
+        dur_r = self.command(["get_property", "duration"])
+        pos = int(float(pos_r["data"])) if pos_r.get("error") == "success" and isinstance(pos_r.get("data"), (int, float)) else 0
+        dur = int(float(dur_r["data"])) if dur_r.get("error") == "success" and isinstance(dur_r.get("data"), (int, float)) else 0
+        return max(0, pos), max(0, dur)
+
+    def set_dsp_filter(self, af_filter: str) -> None:
+        if self.ipc_sock.exists():
+            self.command(["set_property", "af", af_filter])
 
     def stop(self) -> None:
         if self.ipc_sock.exists():
@@ -156,6 +204,8 @@ class LinuxPiBackend:
         self.on_external_metadata = on_external_metadata
         self.mpv = MpvIpcController(self.run_dir / "mpv.sock")
         self._selected_sink = "auto"
+        self._dsp_profile = "flat"
+        self.cec_auto_wake = False
         self._bt_pairing_until = 0.0
         self._bt_timer: threading.Timer | None = None
         self._stop_event = threading.Event()
@@ -168,11 +218,47 @@ class LinuxPiBackend:
         )
         self._meta_thread.start()
 
-    # --- Radio & Alarm via mpv ---
-    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False) -> bool:
-        ok = self.mpv.play_url(url, loop=loop)
+    # --- Radio, Podkast, DSP & HDMI-CEC via mpv ---
+    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
+        if self.cec_auto_wake:
+            self.cec_power(True)
+        af_str = DSP_PROFILES.get(self._dsp_profile, DSP_PROFILES["flat"])["af"]
+        ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
         self.mpv.set_volume(volume, muted)
         return ok
+
+    def seek_relative(self, delta_sec: int) -> bool:
+        return self.mpv.seek_relative(delta_sec)
+
+    def get_playback_progress(self) -> tuple[int, int]:
+        return self.mpv.get_position_and_duration()
+
+    def set_dsp_profile(self, profile: str) -> bool:
+        if profile not in DSP_PROFILES:
+            return False
+        self._dsp_profile = profile
+        self.mpv.set_dsp_filter(DSP_PROFILES[profile]["af"])
+        return True
+
+    def get_dsp_status(self) -> dict[str, Any]:
+        return {
+            "profile": self._dsp_profile,
+            "active": self._dsp_profile,
+            "profiles": [{"id": k, "label": v["label"]} for k, v in DSP_PROFILES.items()],
+        }
+
+    def cec_power(self, turn_on: bool) -> bool:
+        if shutil.which("cec-ctl"):
+            if turn_on:
+                return self._run_quiet(["cec-ctl", "--playback", "--image-view-on"])
+            return self._run_quiet(["cec-ctl", "--playback", "--standby", "--to", "0"])
+        return False
+
+    def get_cec_status(self) -> dict[str, Any]:
+        return {
+            "available": shutil.which("cec-ctl") is not None,
+            "auto_wake": self.cec_auto_wake,
+        }
 
     def play_fallback_alarm(self, volume: int) -> bool:
         return self.play_stream(str(self.fallback_wav_path), volume=volume, muted=False, loop=True)

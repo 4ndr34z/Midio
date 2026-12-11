@@ -18,8 +18,19 @@ from app.auth import (
 )
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
-from app.services.radio_catalog import search_norwegian_radiobrowser, validate_and_prepare_station
-from app.validators import MAC_RE, SINK_ID_RE, TIME_HHMM_RE, ValidationError
+from app.services.radio_catalog import (
+    create_or_cache_station_logo,
+    search_norwegian_radiobrowser,
+    validate_and_prepare_station,
+)
+from app.validators import (
+    MAC_RE,
+    SINK_ID_RE,
+    TIME_HHMM_RE,
+    ValidationError,
+    slugify_name,
+    validate_public_stream_url,
+)
 
 admin_api_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
 
@@ -78,14 +89,36 @@ def admin_overview():
                 """
                 SELECT a.id, a.label, TO_CHAR(a.alarm_time, 'HH24:MI') AS alarm_time,
                        a.days_bitmask, a.station_id, a.target_volume,
-                       a.fade_in_sec, a.is_enabled,
+                       a.fade_in_sec, a.is_enabled, a.room_preset_id,
+                       rp.name AS room_preset_name,
                        s.name AS station_name, s.slug AS station_slug
                 FROM alarms a
                 JOIN stations s ON s.id = a.station_id
+                LEFT JOIN room_presets rp ON rp.id = a.room_preset_id
                 ORDER BY a.alarm_time ASC, a.id ASC
                 """
             )
             alarms = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT id, name, speakers_json
+                FROM room_presets
+                ORDER BY sort_order ASC, name ASC
+                """
+            )
+            room_presets = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT id, slug, title, author, description, feed_type,
+                       nrk_series_id, rss_url, logo_filename
+                FROM podcast_feeds
+                WHERE is_active = TRUE
+                ORDER BY sort_order ASC, title ASC
+                """
+            )
+            podcast_feeds = cur.fetchall()
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
@@ -96,6 +129,11 @@ def admin_overview():
         "default_pin_warning": is_default_pin_active(),
         "stations": stations,
         "alarms": alarms,
+        "room_presets": room_presets,
+        "podcast_feeds": podcast_feeds,
+        "dsp": host_status.get("dsp", {}),
+        "cec": host_status.get("cec", {}),
+        "hardware_knob": host_status.get("hardware_knob", {}),
         "audio_outputs": host_status.get("audio_outputs", []),
         "bluetooth": host_status.get("bluetooth", {"pairing_active": False, "pairing_remaining_sec": 0, "devices": []}),
         "homekit": host_status.get("homekit", {}),
@@ -341,19 +379,35 @@ def admin_create_alarm():
     if not 0 <= fade_in_sec <= 300:
         return jsonify({"ok": False, "error": "Fade-in må være mellom 0 og 300 sekunder."}), 400
 
+    raw_preset = body.get("room_preset_id")
+    room_preset_id: int | None = None
+    if raw_preset not in (None, "", 0, "0"):
+        try:
+            room_preset_id = int(raw_preset)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig rom-scene for alarm."}), 400
+
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM stations WHERE id = %s AND is_active = TRUE", (station_id,))
             if not cur.fetchone():
                 return jsonify({"ok": False, "error": "Valgt radiokanal finnes ikke."}), 404
 
+            if room_preset_id is not None:
+                cur.execute("SELECT id FROM room_presets WHERE id = %s", (room_preset_id,))
+                if not cur.fetchone():
+                    return jsonify({"ok": False, "error": "Valgt rom-scene finnes ikke."}), 404
+
             cur.execute(
                 """
-                INSERT INTO alarms (label, alarm_time, days_bitmask, station_id, target_volume, fade_in_sec, is_enabled)
-                VALUES (%s, %s::time, %s, %s, %s, %s, TRUE)
+                INSERT INTO alarms (
+                    label, alarm_time, days_bitmask, station_id,
+                    target_volume, fade_in_sec, room_preset_id, is_enabled
+                )
+                VALUES (%s, %s::time, %s, %s, %s, %s, %s, TRUE)
                 RETURNING id
                 """,
-                (label, alarm_time, days_bitmask, station_id, target_volume, fade_in_sec),
+                (label, alarm_time, days_bitmask, station_id, target_volume, fade_in_sec, room_preset_id),
             )
             created = cur.fetchone()
         conn.commit()
@@ -399,9 +453,12 @@ def admin_test_alarm(alarm_id: int):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT a.id, a.label, a.target_volume, a.fade_in_sec, s.slug AS station_slug
+                SELECT a.id, a.label, a.target_volume, a.fade_in_sec,
+                       a.room_preset_id, rp.speakers_json AS room_preset_speakers,
+                       s.slug AS station_slug
                 FROM alarms a
                 JOIN stations s ON s.id = a.station_id
+                LEFT JOIN room_presets rp ON rp.id = a.room_preset_id
                 WHERE a.id = %s
                 """,
                 (alarm_id,),
@@ -478,3 +535,153 @@ def admin_speaker_pin():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "AirPlay PIN-paring feilet."}), 502
     return jsonify(resp)
+
+
+@admin_api_bp.post("/podcasts")
+@admin_required
+def admin_add_podcast():
+    body = request.get_json(silent=True) or {}
+    title = str(body.get("title") or "").strip()
+    feed_type = str(body.get("feed_type") or "rss").strip().lower()
+    if len(title) < 2 or len(title) > 160 or feed_type not in {"nrk", "rss"}:
+        return jsonify({"ok": False, "error": "Oppgi gyldig podkasttittel og kilde."}), 400
+
+    nrk_series_id = ""
+    rss_url = ""
+    if feed_type == "nrk":
+        nrk_series_id = slugify_name(str(body.get("nrk_series_id") or "")).replace("-", "_")
+        if len(nrk_series_id) < 2:
+            return jsonify({"ok": False, "error": "Oppgi gyldig NRK-serie-ID."}), 400
+    else:
+        try:
+            rss_url = validate_public_stream_url(str(body.get("rss_url") or ""))
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    slug = f"pod-{slugify_name(title)}"
+    logo_filename = create_or_cache_station_logo(
+        logos_dir=current_app.config["LOGOS_DIR"],
+        slug=slug,
+        name=title,
+        category="nrk" if feed_type == "nrk" else "custom",
+        accent_color="#38bdf8",
+    )
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO podcast_feeds (
+                    slug, title, author, description, feed_type,
+                    nrk_series_id, rss_url, logo_filename, accent_color, is_active
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, '#38bdf8', TRUE)
+                ON CONFLICT (slug) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    feed_type = EXCLUDED.feed_type,
+                    nrk_series_id = EXCLUDED.nrk_series_id,
+                    rss_url = EXCLUDED.rss_url,
+                    is_active = TRUE
+                RETURNING id, slug, title
+                """,
+                (
+                    slug,
+                    title,
+                    str(body.get("author") or ("NRK" if feed_type == "nrk" else "RSS"))[:120],
+                    str(body.get("description") or "")[:240],
+                    feed_type,
+                    nrk_series_id,
+                    rss_url,
+                    logo_filename,
+                ),
+            )
+            created = cur.fetchone()
+        conn.commit()
+    log_audit_event("podcast_added", _client_ip(), {"slug": slug})
+    return jsonify({"ok": True, "podcast": created}), 201
+
+
+@admin_api_bp.delete("/podcasts/<int:feed_id>")
+@admin_required
+def admin_delete_podcast(feed_id: int):
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE podcast_feeds SET is_active = FALSE WHERE id = %s RETURNING id", (feed_id,))
+            removed = cur.fetchone()
+        conn.commit()
+    if not removed:
+        return jsonify({"ok": False, "error": "Fant ikke podkasten."}), 404
+    return jsonify({"ok": True})
+
+
+@admin_api_bp.post("/library/rescan")
+@admin_required
+def admin_library_rescan():
+    resp = hostd_rpc({"cmd": "library_rescan"})
+    log_audit_event("library_rescan", _client_ip())
+    return jsonify({"ok": bool(resp.get("ok"))})
+
+
+@admin_api_bp.post("/cec")
+@admin_required
+def admin_cec_control():
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "").strip().lower()
+    if action and action not in {"wake", "standby"}:
+        return jsonify({"ok": False, "error": "Ugyldig HDMI-CEC-kommando."}), 400
+
+    payload: dict[str, object] = {"cmd": "cec_control", "action": action}
+    if "auto_wake" in body:
+        auto_wake = bool(body["auto_wake"])
+        payload["auto_wake"] = auto_wake
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO app_settings (key, value_json, updated_at)
+                    VALUES ('hdmi_cec', %s::jsonb, NOW())
+                    ON CONFLICT (key) DO UPDATE SET
+                        value_json = EXCLUDED.value_json,
+                        updated_at = NOW()
+                    """,
+                    (json.dumps({"auto_wake": auto_wake}),),
+                )
+            conn.commit()
+
+    resp = hostd_rpc(payload)
+    return jsonify({"ok": bool(resp.get("ok")), "cec": resp.get("cec")})
+
+
+@admin_api_bp.post("/knob")
+@admin_required
+def admin_configure_knob():
+    body = request.get_json(silent=True) or {}
+    try:
+        cfg = {
+            "usb_hid_enabled": bool(body.get("usb_hid_enabled", True)),
+            "gpio_enabled": bool(body.get("gpio_enabled", False)),
+            "pin_clk": int(body.get("pin_clk", 17)),
+            "pin_dt": int(body.get("pin_dt", 27)),
+            "pin_sw": int(body.get("pin_sw", 22)),
+        }
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldige GPIO-tallverdier."}), 400
+
+    resp = hostd_rpc({"cmd": "configure_knob", "config": cfg})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre volumhjul-oppsett.")}), 400
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('hardware_knob', %s::jsonb, NOW())
+                ON CONFLICT (key) DO UPDATE SET
+                    value_json = EXCLUDED.value_json,
+                    updated_at = NOW()
+                """,
+                (json.dumps(cfg),),
+            )
+        conn.commit()
+    log_audit_event("hardware_knob_updated", _client_ip(), cfg)
+    return jsonify({"ok": True, "hardware_knob": resp.get("hardware_knob")})

@@ -1,16 +1,104 @@
-"""Åpne LAN-endepunkter for avspilling, volum og sleep-timer (CSRF-beskyttet)."""
+"""Åpne LAN-endepunkter for avspilling, SSE-push, rom-scener, podkaster, bibliotek og DSP (CSRF-beskyttet)."""
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request
+import json
+import time
+from collections.abc import Generator
+from typing import Any
+
+from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from app.auth import lan_session_required
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc
 from app.services.nrk_metadata import get_nrk_live_program
-from app.validators import SINK_ID_RE, SLUG_RE
+from app.services.podcasts import fetch_feed_episodes, resolve_nrk_episode_audio_url
+from app.validators import SINK_ID_RE, SLUG_RE, ValidationError, validate_public_stream_url
 
 player_api_bp = Blueprint("player_api", __name__, url_prefix="/api/player")
+
+ALLOWED_DSP_PROFILES = {"flat", "warm", "voice", "night", "bass"}
+
+
+def _persist_podcast_progress_if_playing(status: dict[str, Any]) -> None:
+    if status.get("source") != "podcast" or not status.get("playing"):
+        return
+    pod = status.get("podcast")
+    if not isinstance(pod, dict) or not pod.get("episode_uid"):
+        return
+    pos = max(0, int(status.get("media_position_sec") or 0))
+    dur = max(0, int(status.get("media_duration_sec") or 0))
+    if pos < 5:
+        return
+    completed = bool(dur > 60 and pos >= (dur - 20))
+    try:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO podcast_progress (
+                        episode_uid, feed_id, episode_title, feed_title,
+                        audio_url, position_sec, duration_sec, completed, updated_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    ON CONFLICT (episode_uid) DO UPDATE SET
+                        position_sec = EXCLUDED.position_sec,
+                        duration_sec = GREATEST(podcast_progress.duration_sec, EXCLUDED.duration_sec),
+                        completed = EXCLUDED.completed,
+                        updated_at = NOW()
+                    """,
+                    (
+                        str(pod["episode_uid"])[:200],
+                        pod.get("feed_id"),
+                        str(pod.get("episode_title") or "Episode")[:240],
+                        str(pod.get("feed_title") or "Podkast")[:180],
+                        str(pod.get("audio_url") or "")[:1000],
+                        pos,
+                        dur,
+                        completed,
+                    ),
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
+    station = status.get("station")
+    if status.get("source") == "radio" and isinstance(station, dict):
+        nrk_id = str(station.get("nrk_channel_id") or "")
+        if nrk_id:
+            nrk_live = get_nrk_live_program(nrk_id)
+            if nrk_live.get("program_title"):
+                cur_title = str(status["track"].get("title") or "")
+                sub_title = str(station.get("subtitle") or "")
+                if not cur_title or cur_title in {sub_title, "Kobler til strøm..."}:
+                    status["track"]["title"] = nrk_live["program_title"]
+                if nrk_live.get("program_description"):
+                    status["track"]["album"] = nrk_live["program_description"]
+
+    _persist_podcast_progress_if_playing(status)
+
+    try:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, name, speakers_json
+                    FROM room_presets
+                    ORDER BY sort_order ASC, name ASC
+                    """
+                )
+                status["room_presets"] = cur.fetchall()
+    except Exception:
+        status["room_presets"] = []
+
+    if isinstance(status.get("homekit"), dict):
+        status["homekit"] = {
+            "enabled": status["homekit"].get("enabled", True),
+            "paired": status["homekit"].get("paired", False),
+        }
+    return status
 
 
 @player_api_bp.get("/status")
@@ -32,28 +120,41 @@ def player_status():
             },
         }), 200
 
-    status = resp["status"]
-    station = status.get("station")
-    if status.get("source") == "radio" and isinstance(station, dict):
-        nrk_id = str(station.get("nrk_channel_id") or "")
-        if nrk_id:
-            nrk_live = get_nrk_live_program(nrk_id)
-            if nrk_live.get("program_title"):
-                cur_title = str(status["track"].get("title") or "")
-                sub_title = str(station.get("subtitle") or "")
-                if not cur_title or cur_title in {sub_title, "Kobler til strøm..."}:
-                    status["track"]["title"] = nrk_live["program_title"]
-                if nrk_live.get("program_description"):
-                    status["track"]["album"] = nrk_live["program_description"]
+    return jsonify({"ok": True, "status": _enrich_status(resp["status"])})
 
-    # Ikke eksponer Admin HomeKit-paringskode på det åpne LAN-statusendepunktet
-    if isinstance(status.get("homekit"), dict):
-        status["homekit"] = {
-            "enabled": status["homekit"].get("enabled", True),
-            "paired": status["homekit"].get("paired", False),
-        }
 
-    return jsonify({"ok": True, "status": status})
+@player_api_bp.get("/events")
+def player_events_sse():
+    """Sanntids Server-Sent Events (SSE) push-strøm med begrenset tilkoblingstid for rotasjon."""
+
+    @stream_with_context
+    def event_stream() -> Generator[str, None, None]:
+        started = time.time()
+        last_rev = 0
+        # Hold hver SSE-forbindelse åpen i maks 24 sek før klientens EventSource automatisk ruller videre
+        while (time.time() - started) < 24.0:
+            if last_rev == 0:
+                resp = hostd_rpc({"cmd": "status"}, timeout=3.0)
+            else:
+                resp = hostd_rpc(
+                    {"cmd": "wait_status", "since_rev": last_rev, "timeout_sec": 10.0},
+                    timeout=13.0,
+                )
+            if not resp.get("ok") or not isinstance(resp.get("status"), dict):
+                yield "event: ping\ndata: {}\n\n"
+                time.sleep(3.0)
+                continue
+            st = _enrich_status(resp["status"])
+            last_rev = int(st.get("state_rev") or (last_rev + 1))
+            payload = json.dumps({"ok": True, "status": st}, ensure_ascii=False)
+            yield f"data: {payload}\n\n"
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    }
+    return Response(event_stream(), mimetype="text/event-stream", headers=headers)
 
 
 @player_api_bp.post("/play")
@@ -83,7 +184,7 @@ def player_play():
     resp = hostd_rpc({"cmd": "play_station", "station": station})
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte avspilling.")}), 502
-    return jsonify({"ok": True, "status": resp.get("status")})
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
 @player_api_bp.post("/stop")
@@ -92,7 +193,7 @@ def player_stop():
     resp = hostd_rpc({"cmd": "stop"})
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke stoppe avspilling.")}), 502
-    return jsonify({"ok": True, "status": resp.get("status")})
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
 @player_api_bp.post("/volume")
@@ -162,4 +263,339 @@ def player_update_speaker():
     resp = hostd_rpc(payload)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere høyttaler.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)
+
+
+# --- 1. Ett-klikks Rom-grupper / Scener ---
+@player_api_bp.post("/presets/apply")
+@lan_session_required
+def player_apply_room_preset():
+    body = request.get_json(silent=True) or {}
+    try:
+        preset_id = int(body.get("preset_id", 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig rom-scene-ID."}), 400
+
+    if preset_id == 0:
+        speakers_list: list[dict[str, Any]] = []
+    else:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT speakers_json FROM room_presets WHERE id = %s", (preset_id,))
+                row = cur.fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "Fant ikke rom-scenen."}), 404
+        speakers_list = row["speakers_json"] if isinstance(row["speakers_json"], list) else []
+
+    resp = hostd_rpc({"cmd": "apply_room_preset", "speakers": speakers_list})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke aktivere rom-scene."}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/presets/save")
+@lan_session_required
+def player_save_room_preset():
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()
+    if len(name) < 2 or len(name) > 60:
+        return jsonify({"ok": False, "error": "Scenenavn må være mellom 2 og 60 tegn."}), 400
+
+    st_resp = hostd_rpc({"cmd": "status"})
+    speakers = st_resp.get("status", {}).get("airplay_speakers", []) if st_resp.get("ok") else []
+    selected = [
+        {"speaker_id": str(s["id"]), "name": str(s["name"]), "volume": int(s["volume"])}
+        for s in speakers
+        if isinstance(s, dict) and s.get("selected") and s.get("type") == "AirPlay 2"
+    ]
+    if not selected:
+        return jsonify({"ok": False, "error": "Huk av minst ett AirPlay 2-rom før du lagrer en scene."}), 400
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM room_presets")
+            if int((cur.fetchone() or {}).get("cnt", 0)) >= 16:
+                return jsonify({"ok": False, "error": "Maks 16 rom-scener er lagret. Slett en gammel først."}), 400
+
+            cur.execute(
+                """
+                INSERT INTO room_presets (name, speakers_json)
+                VALUES (%s, %s::jsonb)
+                ON CONFLICT (name) DO UPDATE SET
+                    speakers_json = EXCLUDED.speakers_json
+                RETURNING id, name, speakers_json
+                """,
+                (name, json.dumps(selected, ensure_ascii=False)),
+            )
+            saved = cur.fetchone()
+        conn.commit()
+
+    return jsonify({"ok": True, "preset": saved}), 201
+
+
+@player_api_bp.delete("/presets/<int:preset_id>")
+@lan_session_required
+def player_delete_room_preset(preset_id: int):
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM room_presets WHERE id = %s RETURNING id", (preset_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        return jsonify({"ok": False, "error": "Fant ikke rom-scenen."}), 404
+    return jsonify({"ok": True})
+
+
+# --- 2. Norske Podkaster & Fortsett der du slapp ---
+@player_api_bp.get("/podcasts")
+def player_list_podcasts():
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, slug, title, author, description, feed_type,
+                       nrk_series_id, logo_filename, accent_color
+                FROM podcast_feeds
+                WHERE is_active = TRUE
+                ORDER BY sort_order ASC, title ASC
+                """
+            )
+            feeds = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT p.episode_uid, p.feed_id, p.episode_title, p.feed_title,
+                       p.audio_url, p.position_sec, p.duration_sec, p.completed,
+                       f.slug AS feed_slug, f.logo_filename
+                FROM podcast_progress p
+                LEFT JOIN podcast_feeds f ON f.id = p.feed_id
+                WHERE p.completed = FALSE AND p.position_sec >= 10
+                ORDER BY p.updated_at DESC
+                LIMIT 6
+                """
+            )
+            continue_listening = cur.fetchall()
+
+    return jsonify({"ok": True, "feeds": feeds, "continue_listening": continue_listening})
+
+
+@player_api_bp.get("/podcasts/<int:feed_id>/episodes")
+def player_podcast_episodes(feed_id: int):
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, slug, title, author, description, feed_type,
+                       nrk_series_id, rss_url, logo_filename
+                FROM podcast_feeds
+                WHERE id = %s AND is_active = TRUE
+                """,
+                (feed_id,),
+            )
+            feed = cur.fetchone()
+            if not feed:
+                return jsonify({"ok": False, "error": "Fant ikke valgt podkast."}), 404
+
+            cur.execute(
+                """
+                SELECT episode_uid, position_sec, duration_sec, completed
+                FROM podcast_progress
+                WHERE feed_id = %s
+                """,
+                (feed_id,),
+            )
+            prog_rows = {r["episode_uid"]: r for r in cur.fetchall()}
+
+    try:
+        episodes = fetch_feed_episodes(feed, prog_rows)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    return jsonify({"ok": True, "feed": feed, "episodes": episodes})
+
+
+@player_api_bp.post("/podcasts/play")
+@lan_session_required
+def player_play_podcast():
+    body = request.get_json(silent=True) or {}
+    try:
+        feed_id = int(body.get("feed_id") or 0)
+    except (TypeError, ValueError):
+        feed_id = 0
+
+    episode_uid = str(body.get("episode_uid") or "").strip()[:200]
+    title = str(body.get("title") or "Episode").strip()[:220]
+    subtitle = str(body.get("subtitle") or "").strip()[:240]
+    nrk_series_id = str(body.get("nrk_series_id") or "").strip()
+    nrk_episode_id = str(body.get("nrk_episode_id") or "").strip()
+    raw_audio_url = str(body.get("audio_url") or "").strip()
+    resume = bool(body.get("resume", True))
+    duration_sec = max(0, int(body.get("duration_sec") or 0))
+
+    if not episode_uid:
+        return jsonify({"ok": False, "error": "Mangler episode-ID."}), 400
+
+    feed_title = str(body.get("feed_title") or "Norsk Podkast").strip()[:180]
+    feed_slug = "pod-oppdatert"
+    logo_filename = "pod-oppdatert.svg"
+
+    start_sec = 0
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            if feed_id > 0:
+                cur.execute(
+                    "SELECT id, slug, title, logo_filename FROM podcast_feeds WHERE id = %s AND is_active = TRUE",
+                    (feed_id,),
+                )
+                frow = cur.fetchone()
+                if frow:
+                    feed_title = frow["title"]
+                    feed_slug = frow["slug"]
+                    logo_filename = frow["logo_filename"]
+
+            if resume:
+                cur.execute(
+                    "SELECT position_sec, completed, audio_url FROM podcast_progress WHERE episode_uid = %s",
+                    (episode_uid,),
+                )
+                prow = cur.fetchone()
+                if prow and not prow["completed"] and int(prow["position_sec"]) > 5:
+                    start_sec = int(prow["position_sec"])
+                if prow and not raw_audio_url and prow.get("audio_url"):
+                    raw_audio_url = str(prow["audio_url"])
+
+    try:
+        if nrk_series_id and nrk_episode_id:
+            audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id)
+        else:
+            audio_url = validate_public_stream_url(raw_audio_url)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO podcast_progress (
+                    episode_uid, feed_id, episode_title, feed_title,
+                    audio_url, position_sec, duration_sec, completed, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, FALSE, NOW())
+                ON CONFLICT (episode_uid) DO UPDATE SET
+                    audio_url = EXCLUDED.audio_url,
+                    updated_at = NOW()
+                """,
+                (
+                    episode_uid,
+                    feed_id if feed_id > 0 else None,
+                    title,
+                    feed_title,
+                    audio_url,
+                    start_sec,
+                    duration_sec,
+                ),
+            )
+        conn.commit()
+
+    resp = hostd_rpc({
+        "cmd": "play_podcast",
+        "episode": {
+            "episode_uid": episode_uid,
+            "feed_id": feed_id if feed_id > 0 else None,
+            "feed_slug": feed_slug,
+            "feed_title": feed_title,
+            "logo_filename": logo_filename,
+            "title": title,
+            "subtitle": subtitle,
+            "audio_url": audio_url,
+            "start_sec": start_sec,
+            "duration_sec": duration_sec,
+        },
+    })
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte podkast.")}), 502
+    return jsonify({"ok": True, "resumed_at_sec": start_sec, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/seek")
+@lan_session_required
+def player_seek():
+    body = request.get_json(silent=True) or {}
+    try:
+        delta = int(body.get("delta_sec", 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig spoleverdi."}), 400
+
+    resp = hostd_rpc({"cmd": "seek_media", "delta_sec": delta})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke spole i nåværende kilde."}), 502
+    st = _enrich_status(resp.get("status", {}))
+    return jsonify({"ok": True, "status": st})
+
+
+# --- 3. Lokalt FLAC/MP3-musikkbibliotek (OwnTone / NAS / USB) ---
+@player_api_bp.get("/library")
+def player_list_library():
+    q = str(request.args.get("q") or "").strip()[:100]
+    resp = hostd_rpc({"cmd": "library_list", "query": q})
+    return jsonify({"ok": True, "tracks": resp.get("tracks", []) if resp.get("ok") else []})
+
+
+@player_api_bp.post("/library/play")
+@lan_session_required
+def player_play_library():
+    body = request.get_json(silent=True) or {}
+    uri = str(body.get("uri") or "").strip()[:200]
+    path = str(body.get("path") or "").strip()[:500]
+    if not uri:
+        return jsonify({"ok": False, "error": "Ugyldig biblioteks-URI."}), 400
+    if path and (".." in path or not path.startswith(("/var/lib/midio/owntone-media/", "/app/hostd/assets/"))):
+        path = ""
+
+    resp = hostd_rpc({
+        "cmd": "play_library_track",
+        "track": {
+            "uri": uri,
+            "path": path,
+            "title": str(body.get("title") or "Lydspor")[:200],
+            "artist": str(body.get("artist") or "Lokalt Bibliotek")[:160],
+            "album": str(body.get("album") or "")[:160],
+            "codec": str(body.get("codec") or "FLAC")[:24],
+            "duration_sec": max(0, int(body.get("duration_sec") or 0)),
+        },
+    })
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke spille av lydfil.")}), 502
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+# --- 5. DSP Equalizer & Nattmodus ---
+@player_api_bp.post("/dsp")
+@lan_session_required
+def player_set_dsp():
+    body = request.get_json(silent=True) or {}
+    profile = str(body.get("profile") or "flat").strip().lower()
+    if profile not in ALLOWED_DSP_PROFILES:
+        return jsonify({"ok": False, "error": "Ugyldig EQ/DSP-profil."}), 400
+
+    resp = hostd_rpc({"cmd": "set_dsp", "profile": profile})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke aktivere EQ-profil."}), 502
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('dsp_eq', %s::jsonb, NOW())
+                ON CONFLICT (key) DO UPDATE SET
+                    value_json = EXCLUDED.value_json,
+                    updated_at = NOW()
+                """,
+                (json.dumps({"profile": profile}),),
+            )
+        conn.commit()
+    return jsonify({"ok": True, "dsp": resp.get("dsp")})

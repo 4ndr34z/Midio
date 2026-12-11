@@ -25,8 +25,22 @@ tar -C "${MIDIO_ROOT}" \
     sudo tar -C /opt/midio -xzf -
     sudo chmod +x /opt/midio/deploy/pi/*.sh /opt/midio/hostd/hooks/*.py
 
+    echo "==> Sikrer v2 maskinvarepakker (HDMI-CEC v4l-utils, GPIO gpiod og input-tilgang)..."
+    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1; then
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y v4l-utils gpiod || true
+    fi
+    PI_U="$(whoami)"
+    for grp in docker audio bluetooth input gpio video; do
+      getent group "${grp}" >/dev/null 2>&1 && sudo usermod -aG "${grp}" "${PI_U}" || true
+    done
+
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."
     sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+    sudo python3 /opt/midio/hostd/assets/generate_fallback_wav.py >/dev/null 2>&1 || true
+    if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f /opt/midio/hostd/assets/fallback_alarm.wav ]]; then
+      sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
+    fi
     sudo chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
     sudo docker rm -f midio-owntone 2>/dev/null || true
     sudo docker run -d \

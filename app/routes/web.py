@@ -32,6 +32,26 @@ def index():
             )
             stations = cur.fetchall()
 
+            cur.execute(
+                """
+                SELECT id, name, speakers_json, sort_order
+                FROM room_presets
+                ORDER BY sort_order ASC, name ASC
+                """
+            )
+            room_presets = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT id, slug, title, author, description, feed_type,
+                       nrk_series_id, logo_filename, accent_color
+                FROM podcast_feeds
+                WHERE is_active = TRUE
+                ORDER BY sort_order ASC, title ASC
+                """
+            )
+            podcast_feeds = cur.fetchall()
+
     favorites = [s for s in stations if s["is_favorite"]]
     host_resp = hostd_rpc({"cmd": "status"})
     initial_status = host_resp.get("status") if host_resp.get("ok") else None
@@ -40,12 +60,40 @@ def index():
         "index.html",
         stations=stations,
         favorites=favorites,
+        room_presets=room_presets,
+        podcast_feeds=podcast_feeds,
         initial_status=initial_status,
         is_admin=is_admin_authenticated(),
         default_pin_warning=is_default_pin_active(),
         is_dev=(current_app.config["ENV_MODE"] == "dev"),
         csrf_token=get_csrf_token(),
     )
+
+
+@web_bp.get("/manifest.webmanifest")
+def pwa_manifest():
+    manifest = {
+        "name": "Midio – Hi-Fi Multi-rom & Norsk Radio",
+        "short_name": "Midio",
+        "description": "Selvhostet Hi-Fi streamer med AirPlay 2 Multi-rom, norsk nettradio, podkaster og lokalt bibliotek.",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "any",
+        "background_color": "#06070b",
+        "theme_color": "#06070b",
+        "icons": [
+            {
+                "src": "/static/icons/midio-icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+    }
+    resp = jsonify(manifest)
+    resp.mimetype = "application/manifest+json"
+    return resp
 
 
 @web_bp.get("/logos/<string:filename>")

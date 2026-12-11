@@ -1,4 +1,4 @@
-/* Midio Frontend Controller – 100 % lokal Vanilla ES6+, null innerHTML, strengt CSRF-vern */
+/* Midio v2 Frontend Controller – 100 % lokal Vanilla ES6+, SSE, MediaSession, null innerHTML, strengt CSRF-vern */
 
 (() => {
   "use strict";
@@ -12,18 +12,33 @@
   let currentVolume = 55;
   let currentMuted = false;
   let activeCategory = "all";
+  let activeMainView = "radio";
   let volumeDebounce = null;
+  let librarySearchDebounce = null;
   let speakerSliderBusyUntil = 0;
   let lastSpeakersSignature = "";
+  let lastPresetsSignature = "";
   let toastTimer = null;
+  let sseSource = null;
+  let sseHealthy = false;
 
   const SOURCE_LABELS = {
     idle: "Klar",
     radio: "Nettradio",
+    podcast: "Podkast",
+    library: "Lokalt Bibliotek",
     airplay: "AirPlay 2",
     spotify: "Spotify Connect",
     bluetooth: "Bluetooth",
     alarm: "Vekkerklokke",
+  };
+
+  const DSP_LABELS = {
+    flat: "Direkte",
+    warm: "Varm",
+    voice: "Tale",
+    night: "Nattmodus",
+    bass: "Fylde",
   };
 
   const DAY_NAMES = [
@@ -92,9 +107,13 @@
   }
 
   function formatCountdown(sec) {
-    const s = Math.max(0, Number(sec) || 0);
-    const m = Math.floor(s / 60);
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
     const r = s % 60;
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
@@ -105,6 +124,40 @@
     return DAY_NAMES.filter(([bit]) => (mask & bit) !== 0)
       .map(([, label]) => label)
       .join(", ");
+  }
+
+  // --- Media Session API for Låseskjerm på iOS, Android og PC ---
+  function updateMediaSession(playing, artist, title, album, artworkSrc, seekable) {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      if (!playing) {
+        navigator.mediaSession.playbackState = "none";
+        return;
+      }
+      navigator.mediaSession.playbackState = "playing";
+      if (typeof MediaMetadata !== "undefined") {
+        const artwork = artworkSrc
+          ? [{ src: artworkSrc, sizes: "512x512", type: artworkSrc.endsWith(".svg") ? "image/svg+xml" : "image/png" }]
+          : [{ src: "/static/icons/midio-icon.svg", sizes: "512x512", type: "image/svg+xml" }];
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: title || "Midio",
+          artist: artist || "Midio Hi-Fi",
+          album: album || "",
+          artwork,
+        });
+      }
+      navigator.mediaSession.setActionHandler("stop", () => stopPlayback());
+      navigator.mediaSession.setActionHandler("pause", () => stopPlayback());
+      if (seekable) {
+        navigator.mediaSession.setActionHandler("seekbackward", () => seekMedia(-15));
+        navigator.mediaSession.setActionHandler("seekforward", () => seekMedia(30));
+      } else {
+        navigator.mediaSession.setActionHandler("seekbackward", null);
+        navigator.mediaSession.setActionHandler("seekforward", null);
+      }
+    } catch (_err) {
+      // Ignorer nettleserspesifikke MediaSession-begrensninger
+    }
   }
 
   // --- Oppdater UI med fersk spillerstatus ---
@@ -143,15 +196,25 @@
 
     const station = status.station;
     const track = status.track || {};
+    const isSeekable = playing && (source === "podcast" || source === "library");
 
     let activeSlug = "";
+    let mediaArtUrl = "";
+    let mediaArtist = "";
+    let mediaTitle = "";
+    let mediaAlbum = "";
+
     if (playing) {
       if ((source === "radio" || source === "alarm") && station) {
         activeSlug = station.slug || "";
         const stName = station.name || "Nettradio";
         const progTitle = track.title || station.subtitle || "Spiller direkte";
         const desc = track.album || station.region || "";
-        if (nowArtist) nowArtist.textContent = source === "alarm" ? `Vekkerklokke • ${stName}` : stName;
+        mediaArtist = source === "alarm" ? `Vekkerklokke • ${stName}` : stName;
+        mediaTitle = progTitle;
+        mediaAlbum = desc;
+
+        if (nowArtist) nowArtist.textContent = mediaArtist;
         if (nowTitle) nowTitle.textContent = progTitle;
         if (nowAlbum) nowAlbum.textContent = desc;
         if (mobArtist) mobArtist.textContent = stName;
@@ -159,7 +222,29 @@
         if (techBadge) techBadge.textContent = `${station.codec || "AAC"} • ${station.bitrate || 192} kbps`;
 
         if (nowImg && station.logo_filename) {
-          nowImg.src = `/logos/${encodeURIComponent(station.logo_filename)}`;
+          mediaArtUrl = `/logos/${encodeURIComponent(station.logo_filename)}`;
+          nowImg.src = mediaArtUrl;
+          nowImg.classList.remove("hidden");
+          if (nowPh) nowPh.classList.add("hidden");
+        }
+      } else if (source === "podcast" && station) {
+        const podSeries = station.name || track.artist || "Podkast";
+        const epTitle = track.title || "Episode";
+        const epDesc = track.album || station.subtitle || "";
+        mediaArtist = podSeries;
+        mediaTitle = epTitle;
+        mediaAlbum = epDesc;
+
+        if (nowArtist) nowArtist.textContent = podSeries;
+        if (nowTitle) nowTitle.textContent = epTitle;
+        if (nowAlbum) nowAlbum.textContent = epDesc;
+        if (mobArtist) mobArtist.textContent = podSeries;
+        if (mobTitle) mobTitle.textContent = epTitle;
+        if (techBadge) techBadge.textContent = "PODKAST";
+
+        if (nowImg && station.logo_filename) {
+          mediaArtUrl = `/logos/${encodeURIComponent(station.logo_filename)}`;
+          nowImg.src = mediaArtUrl;
           nowImg.classList.remove("hidden");
           if (nowPh) nowPh.classList.add("hidden");
         }
@@ -167,15 +252,25 @@
         const extArtist = track.artist || SOURCE_LABELS[source] || "Trådløs lyd";
         const extTitle = track.title || "Aktiv strømming";
         const extAlbum = track.album || "";
+        mediaArtist = extArtist;
+        mediaTitle = extTitle;
+        mediaAlbum = extAlbum;
+
         if (nowArtist) nowArtist.textContent = extArtist;
         if (nowTitle) nowTitle.textContent = extTitle;
         if (nowAlbum) nowAlbum.textContent = extAlbum;
         if (mobArtist) mobArtist.textContent = extArtist;
         if (mobTitle) mobTitle.textContent = extTitle;
-        if (techBadge) techBadge.textContent = SOURCE_LABELS[source] || "Trådløs";
+        if (techBadge) {
+          techBadge.textContent =
+            source === "library" && station && station.codec
+              ? `${station.codec} • Lossless`
+              : SOURCE_LABELS[source] || "Trådløs";
+        }
 
         if (nowImg && track.artwork_file) {
-          nowImg.src = "/artwork/current";
+          mediaArtUrl = "/artwork/current";
+          nowImg.src = mediaArtUrl;
           nowImg.classList.remove("hidden");
           if (nowPh) nowPh.classList.add("hidden");
         } else if (nowImg && nowPh) {
@@ -185,14 +280,41 @@
       }
     } else {
       if (nowArtist) nowArtist.textContent = "Ingen aktiv avspilling";
-      if (nowTitle) nowTitle.textContent = "Velg en radiokanal eller start AirPlay 2";
+      if (nowTitle) nowTitle.textContent = "Velg radio, podkast eller lokalt bibliotek";
       if (nowAlbum) nowAlbum.textContent = "Sist startet kilde tar automatisk over";
       if (mobArtist) mobArtist.textContent = "Midio Klar";
-      if (mobTitle) mobTitle.textContent = "Trykk på en radiokanal for å starte";
+      if (mobTitle) mobTitle.textContent = "Trykk for spiller & multi-rom";
       if (techBadge) techBadge.textContent = "Klar";
       if (nowImg && nowPh) {
         nowImg.classList.add("hidden");
         nowPh.classList.remove("hidden");
+      }
+    }
+
+    updateMediaSession(playing, mediaArtist, mediaTitle, mediaAlbum, mediaArtUrl, isSeekable);
+
+    // Spoling og fremdriftslinje for podkast / lokale filer
+    const seekBox = document.getElementById("seek-controls");
+    const progBox = document.getElementById("media-progress-box");
+    const progBar = document.getElementById("now-progress-bar");
+    const posText = document.getElementById("now-pos-text");
+    const durText = document.getElementById("now-dur-text");
+
+    if (seekBox) {
+      seekBox.classList.toggle("hidden", !isSeekable);
+      seekBox.classList.toggle("grid", isSeekable);
+    }
+    if (progBox && progBar && posText && durText) {
+      const pos = Math.max(0, Number(status.media_position_sec) || 0);
+      const dur = Math.max(0, Number(status.media_duration_sec) || 0);
+      if (isSeekable && (dur > 0 || pos > 0)) {
+        progBox.classList.remove("hidden");
+        progBar.max = dur > 0 ? dur : Math.max(100, pos + 60);
+        progBar.value = Math.min(progBar.max, pos);
+        posText.textContent = formatCountdown(pos);
+        durText.textContent = dur > 0 ? formatCountdown(dur) : "--:--";
+      } else {
+        progBox.classList.add("hidden");
       }
     }
 
@@ -245,10 +367,109 @@
       }
     }
 
+    // DSP / EQ aktiv profil
+    if (status.dsp && status.dsp.profile) {
+      renderDspState(status.dsp.profile);
+    }
+
+    // Rom-scener
+    if (Array.isArray(status.room_presets)) {
+      renderRoomPresetsBar(status.room_presets, Boolean(status.multiroom_active));
+    }
+
     // AirPlay 2 Multi-rom høyttalere
     if (Array.isArray(status.airplay_speakers)) {
       renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
     }
+  }
+
+  function renderDspState(activeProfile) {
+    const label = document.getElementById("dsp-active-label");
+    if (label) label.textContent = DSP_LABELS[activeProfile] || activeProfile;
+    document.querySelectorAll(".dsp-btn").forEach((btn) => {
+      const prof = btn.getAttribute("data-dsp-profile");
+      const active = prof === activeProfile;
+      btn.className = active
+        ? "dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
+        : "dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white";
+    });
+  }
+
+  function renderRoomPresetsBar(presets, multiroomActive) {
+    const bar = document.getElementById("room-presets-bar");
+    if (!bar) return;
+    const sig = JSON.stringify({ presets, multiroomActive });
+    if (sig === lastPresetsSignature) return;
+    lastPresetsSignature = sig;
+
+    clearChildren(bar);
+
+    // Alltid hurtigknapp for "Kun Pi" (kobler fra alle AirPlay 2-rom)
+    const localChip = el(
+      "button",
+      !multiroomActive
+        ? "rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-extrabold text-amber-200"
+        : "rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-zinc-300 transition hover:bg-white/10",
+      "Kun Pi"
+    );
+    localChip.type = "button";
+    localChip.addEventListener("click", async () => {
+      try {
+        lastSpeakersSignature = "";
+        lastPresetsSignature = "";
+        const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: 0 });
+        if (res.status) renderStatus(res.status);
+        showToast("Byttet til lokal avspilling på Pi.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    bar.appendChild(localChip);
+
+    presets.forEach((pr) => {
+      const pill = el(
+        "div",
+        "inline-flex items-center overflow-hidden rounded-xl border border-white/10 bg-white/[0.05] transition hover:border-amber-400/50"
+      );
+      const applyBtn = el(
+        "button",
+        "px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:text-amber-300",
+        pr.name
+      );
+      applyBtn.type = "button";
+      applyBtn.addEventListener("click", async () => {
+        try {
+          lastSpeakersSignature = "";
+          const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: pr.id });
+          if (res.status) renderStatus(res.status);
+          showToast(`Aktiverte rom-scene «${pr.name}»`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const delBtn = el(
+        "button",
+        "border-l border-white/10 px-1.5 py-1 text-[11px] text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300",
+        "×"
+      );
+      delBtn.type = "button";
+      delBtn.title = `Slett scenen ${pr.name}`;
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/player/presets/${pr.id}`, "DELETE");
+          lastPresetsSignature = "";
+          await refreshPlayerStatus();
+          showToast(`Slettet rom-scene «${pr.name}»`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      pill.appendChild(applyBtn);
+      pill.appendChild(delBtn);
+      bar.appendChild(pill);
+    });
   }
 
   function renderMultiroomSpeakers(speakers, multiroomActive) {
@@ -271,7 +492,6 @@
       mobRoomsBtn.textContent = selectedRemote > 0 ? `Rom (${selectedRemote})` : "Rom";
     }
 
-    // Unngå å bygge om DOM mens brukeren drar i en rom-volumslider
     if (Date.now() < speakerSliderBusyUntil) return;
     const sig = JSON.stringify(speakers);
     if (sig === lastSpeakersSignature) return;
@@ -297,7 +517,6 @@
       const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-3 text-left");
       toggleBtn.type = "button";
 
-      // Moderne iOS/Hi-Fi vippebryter
       const switchTrack = el(
         "span",
         sp.selected
@@ -374,7 +593,6 @@
 
       card.appendChild(topRow);
 
-      // Vis egen taktil volumslider for valgte høyttalere
       if (sp.selected) {
         const volRow = el("div", "mt-2.5 flex items-center gap-2 pl-1");
         const slider = document.createElement("input");
@@ -408,8 +626,42 @@
     });
   }
 
-  async function refreshPlayerStatus() {
-    if (document.hidden) return;
+  // --- Sanntids Server-Sent Events (SSE) med automatisk polling-reserve ---
+  function connectRealtimeSSE() {
+    if (typeof EventSource === "undefined") return;
+    if (sseSource) {
+      try {
+        sseSource.close();
+      } catch (_e) {
+        // Stille
+      }
+    }
+    try {
+      sseSource = new EventSource("/api/player/events");
+      sseSource.onopen = () => {
+        sseHealthy = true;
+      };
+      sseSource.onmessage = (ev) => {
+        sseHealthy = true;
+        try {
+          const parsed = JSON.parse(ev.data);
+          if (parsed && parsed.status) {
+            renderStatus(parsed.status);
+          }
+        } catch (_e) {
+          // Ignorer ufullstendig linje
+        }
+      };
+      sseSource.onerror = () => {
+        sseHealthy = false;
+      };
+    } catch (_err) {
+      sseHealthy = false;
+    }
+  }
+
+  async function refreshPlayerStatus(force = false) {
+    if (!force && (document.hidden || sseHealthy)) return;
     try {
       const data = await apiRequest("/api/player/status");
       if (data.status) renderStatus(data.status);
@@ -423,7 +675,7 @@
     try {
       const data = await apiRequest("/api/player/play", "POST", { slug });
       renderStatus(data.status);
-      showToast("Starter avspilling...");
+      showToast("Starter direkteradio...");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -434,6 +686,15 @@
       const data = await apiRequest("/api/player/stop", "POST", {});
       renderStatus(data.status);
       showToast("Avspilling stoppet.");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function seekMedia(deltaSec) {
+    try {
+      const data = await apiRequest("/api/player/seek", "POST", { delta_sec: deltaSec });
+      if (data.status) renderStatus(data.status);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -453,6 +714,286 @@
     if (muted !== null) payload.muted = Boolean(muted);
     try {
       await apiRequest("/api/player/volume", "POST", payload);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --- Hovedvisning: Direkteradio / Podkaster / Lokalt Bibliotek ---
+  function switchMainView(viewName) {
+    activeMainView = viewName;
+    document.querySelectorAll(".main-view-tab").forEach((tab) => {
+      const v = tab.getAttribute("data-main-view");
+      const active = v === viewName;
+      tab.className = active
+        ? "main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 shadow-md sm:text-sm"
+        : "main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:text-sm";
+    });
+    document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
+    document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
+    document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
+
+    if (viewName === "podcasts") {
+      loadPodcastsOverview();
+    } else if (viewName === "library") {
+      loadLocalLibrary("");
+    }
+  }
+
+  // --- Podkast-oversikt og episoder ---
+  async function loadPodcastsOverview() {
+    try {
+      const data = await apiRequest("/api/player/podcasts");
+      renderContinueListening(data.continue_listening || []);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderContinueListening(items) {
+    const sec = document.getElementById("podcast-continue-section");
+    const wrap = document.getElementById("podcast-continue-list");
+    if (!sec || !wrap) return;
+    clearChildren(wrap);
+    if (!items.length) {
+      sec.classList.add("hidden");
+      return;
+    }
+    sec.classList.remove("hidden");
+
+    items.forEach((item) => {
+      const card = el("div", "glass-card flex flex-col justify-between gap-3 rounded-2xl p-4");
+      const top = el("div", "flex items-center gap-3");
+      if (item.logo_filename) {
+        const img = document.createElement("img");
+        img.src = `/logos/${encodeURIComponent(item.logo_filename)}`;
+        img.alt = item.feed_title || "Podkast";
+        img.className = "h-12 w-12 shrink-0 rounded-xl border border-white/10 object-cover";
+        top.appendChild(img);
+      }
+      const txt = el("div", "min-w-0 flex-1");
+      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-emerald-400", item.feed_title || "Podkast"));
+      txt.appendChild(el("p", "mt-0.5 truncate text-xs font-extrabold text-white", item.episode_title));
+      top.appendChild(txt);
+      card.appendChild(top);
+
+      const bottom = el("div", "space-y-2");
+      const prog = document.createElement("progress");
+      prog.className = "midio-progress h-1.5 w-full";
+      prog.max = Math.max(100, Number(item.duration_sec) || 1800);
+      prog.value = Math.min(prog.max, Number(item.position_sec) || 0);
+      bottom.appendChild(prog);
+
+      const row = el("div", "flex items-center justify-between");
+      row.appendChild(
+        el(
+          "span",
+          "font-mono text-[11px] text-zinc-400",
+          `Ved ${formatCountdown(item.position_sec)}${item.duration_sec ? " / " + formatCountdown(item.duration_sec) : ""}`
+        )
+      );
+      const playBtn = el(
+        "button",
+        "rounded-xl bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+        "Fortsett"
+      );
+      playBtn.type = "button";
+      playBtn.addEventListener("click", () => {
+        playPodcastEpisode({
+          feed_id: item.feed_id || 0,
+          feed_title: item.feed_title,
+          episode_uid: item.episode_uid,
+          title: item.episode_title,
+          audio_url: item.audio_url,
+          duration_sec: item.duration_sec || 0,
+          resume: true,
+        });
+      });
+      row.appendChild(playBtn);
+      bottom.appendChild(row);
+      card.appendChild(bottom);
+      wrap.appendChild(card);
+    });
+  }
+
+  async function openPodcastFeed(feedId) {
+    const panel = document.getElementById("podcast-episodes-panel");
+    const titleEl = document.getElementById("podcast-episodes-title");
+    const listEl = document.getElementById("podcast-episodes-list");
+    if (!panel || !listEl) return;
+
+    panel.classList.remove("hidden");
+    clearChildren(listEl);
+    listEl.appendChild(el("p", "text-xs text-zinc-400", "Henter ferske episoder..."));
+
+    try {
+      const data = await apiRequest(`/api/player/podcasts/${feedId}/episodes`);
+      const feed = data.feed || {};
+      if (titleEl) titleEl.textContent = feed.title || "Episoder";
+      clearChildren(listEl);
+
+      const episodes = data.episodes || [];
+      if (!episodes.length) {
+        listEl.appendChild(el("p", "text-xs text-zinc-500", "Fant ingen episoder i denne strømmen."));
+        return;
+      }
+
+      episodes.forEach((ep) => {
+        const row = el(
+          "div",
+          "flex flex-col justify-between gap-2.5 rounded-2xl border border-white/[0.06] bg-white/[0.03] p-3.5 sm:flex-row sm:items-center"
+        );
+        const info = el("div", "min-w-0 flex-1");
+        info.appendChild(el("h4", "text-xs font-extrabold text-white sm:text-sm", ep.title));
+        if (ep.subtitle) {
+          info.appendChild(el("p", "mt-0.5 line-clamp-2 text-xs text-zinc-400", ep.subtitle));
+        }
+        const metaParts = [];
+        if (ep.duration_sec > 0) metaParts.push(`Varighet ${formatCountdown(ep.duration_sec)}`);
+        if (ep.position_sec > 10 && !ep.completed) {
+          metaParts.push(`Lyttet til ${formatCountdown(ep.position_sec)}`);
+        } else if (ep.completed) {
+          metaParts.push("Ferdig lyttet");
+        }
+        if (metaParts.length) {
+          info.appendChild(el("p", "mt-1 font-mono text-[11px] text-amber-300/90", metaParts.join(" • ")));
+        }
+
+        const actions = el("div", "flex shrink-0 items-center gap-1.5");
+        const hasResume = ep.position_sec > 10 && !ep.completed;
+        const playBtn = el(
+          "button",
+          "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+          hasResume ? `Fortsett (${formatCountdown(ep.position_sec)})` : "Spill"
+        );
+        playBtn.type = "button";
+        playBtn.addEventListener("click", () => {
+          playPodcastEpisode({
+            feed_id: feed.id,
+            feed_title: feed.title,
+            episode_uid: ep.episode_uid,
+            title: ep.title,
+            subtitle: ep.subtitle,
+            nrk_series_id: ep.nrk_series_id || "",
+            nrk_episode_id: ep.nrk_episode_id || "",
+            audio_url: ep.audio_url || "",
+            duration_sec: ep.duration_sec || 0,
+            resume: true,
+          });
+        });
+        actions.appendChild(playBtn);
+
+        if (hasResume) {
+          const restartBtn = el(
+            "button",
+            "rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10",
+            "Fra start"
+          );
+          restartBtn.type = "button";
+          restartBtn.addEventListener("click", () => {
+            playPodcastEpisode({
+              feed_id: feed.id,
+              feed_title: feed.title,
+              episode_uid: ep.episode_uid,
+              title: ep.title,
+              subtitle: ep.subtitle,
+              nrk_series_id: ep.nrk_series_id || "",
+              nrk_episode_id: ep.nrk_episode_id || "",
+              audio_url: ep.audio_url || "",
+              duration_sec: ep.duration_sec || 0,
+              resume: false,
+            });
+          });
+          actions.appendChild(restartBtn);
+        }
+
+        row.appendChild(info);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      });
+    } catch (err) {
+      clearChildren(listEl);
+      listEl.appendChild(el("p", "text-xs text-rose-400", err.message));
+    }
+  }
+
+  async function playPodcastEpisode(payload) {
+    try {
+      const res = await apiRequest("/api/player/podcasts/play", "POST", payload);
+      if (res.status) renderStatus(res.status);
+      if (res.resumed_at_sec && res.resumed_at_sec > 5) {
+        showToast(`Fortsetter podkast fra ${formatCountdown(res.resumed_at_sec)}`);
+      } else {
+        showToast("Starter podkastepisode...");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --- Lokalt FLAC / ALAC / MP3-musikkbibliotek ---
+  async function loadLocalLibrary(query = "") {
+    const wrap = document.getElementById("library-tracks-list");
+    if (!wrap) return;
+    try {
+      const data = await apiRequest(`/api/player/library?q=${encodeURIComponent(query)}`);
+      clearChildren(wrap);
+      const tracks = data.tracks || [];
+      if (!tracks.length) {
+        wrap.appendChild(
+          el(
+            "p",
+            "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
+            "Ingen lokale lydfiler funnet ennå. Legg FLAC/ALAC/WAV/MP3 i /var/lib/midio/owntone-media (eller monter NAS) og trykk «Skann bibliotek på nytt» under Innstillinger."
+          )
+        );
+        return;
+      }
+
+      tracks.forEach((tr) => {
+        const row = el(
+          "div",
+          "glass-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3 transition"
+        );
+        const left = el("div", "min-w-0 flex-1");
+        left.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
+        left.appendChild(
+          el(
+            "p",
+            "mt-0.5 truncate text-xs text-zinc-400",
+            `${tr.artist}${tr.album ? " • " + tr.album : ""}`
+          )
+        );
+
+        const right = el("div", "flex shrink-0 items-center gap-2.5");
+        right.appendChild(
+          el(
+            "span",
+            "hidden rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 sm:inline",
+            `${tr.codec || "FLAC"}${tr.duration_sec ? " • " + formatCountdown(tr.duration_sec) : ""}`
+          )
+        );
+        const playBtn = el(
+          "button",
+          "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+          "Spill"
+        );
+        playBtn.type = "button";
+        playBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest("/api/player/library/play", "POST", tr);
+            if (res.status) renderStatus(res.status);
+            showToast(`Spiller «${tr.title}»`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        right.appendChild(playBtn);
+
+        row.appendChild(left);
+        row.appendChild(right);
+        wrap.appendChild(row);
+      });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -587,7 +1128,46 @@
     });
   }
 
-  function renderAdminAlarms(alarms, stations) {
+  function renderAdminCecAndKnob(cec, knob) {
+    const cecBadge = document.getElementById("cec-status-badge");
+    const cecAutoCb = document.getElementById("cec-autowake-cb");
+    if (cecBadge && cec) {
+      cecBadge.textContent = cec.available ? "CEC klar" : "CEC (ingen adapter)";
+    }
+    if (cecAutoCb && cec) {
+      cecAutoCb.checked = Boolean(cec.auto_wake);
+    }
+
+    const knobBadge = document.getElementById("knob-status-text");
+    const usbCb = document.getElementById("knob-usb-cb");
+    const gpioCb = document.getElementById("knob-gpio-cb");
+    const pinClk = document.getElementById("knob-pin-clk");
+    const pinDt = document.getElementById("knob-pin-dt");
+    const pinSw = document.getElementById("knob-pin-sw");
+
+    if (knob) {
+      if (usbCb) usbCb.checked = Boolean(knob.usb_hid_enabled);
+      if (gpioCb) gpioCb.checked = Boolean(knob.gpio_enabled);
+      if (pinClk && knob.pin_clk) pinClk.value = String(knob.pin_clk);
+      if (pinDt && knob.pin_dt) pinDt.value = String(knob.pin_dt);
+      if (pinSw && knob.pin_sw) pinSw.value = String(knob.pin_sw);
+      if (knobBadge) {
+        const devs = Array.isArray(knob.detected_input_devices) ? knob.detected_input_devices : [];
+        if (devs.length > 0) {
+          knobBadge.textContent = `${devs.length} HID-enhet aktiv`;
+          knobBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+        } else if (knob.gpio_enabled && knob.gpiomon_available) {
+          knobBadge.textContent = "GPIO Encoder aktiv";
+          knobBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+        } else {
+          knobBadge.textContent = knob.usb_hid_enabled ? "Lytter etter USB/BT-hjul" : "Av";
+          knobBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300";
+        }
+      }
+    }
+  }
+
+  function renderAdminAlarms(alarms, stations, roomPresets) {
     const select = document.getElementById("alarm-station");
     if (select) {
       clearChildren(select);
@@ -595,6 +1175,19 @@
         const opt = el("option", "", st.name);
         opt.value = String(st.id);
         select.appendChild(opt);
+      });
+    }
+
+    const presetSelect = document.getElementById("alarm-room-preset");
+    if (presetSelect) {
+      clearChildren(presetSelect);
+      const localOpt = el("option", "", "Kun lokal Pi");
+      localOpt.value = "";
+      presetSelect.appendChild(localOpt);
+      (roomPresets || []).forEach((rp) => {
+        const opt = el("option", "", `Rom-scene: ${rp.name}`);
+        opt.value = String(rp.id);
+        presetSelect.appendChild(opt);
       });
     }
 
@@ -609,9 +1202,18 @@
     alarms.forEach((al) => {
       const row = el("div", "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3");
       const left = el("div");
-      const titleLine = el("div", "flex items-center gap-2");
+      const titleLine = el("div", "flex flex-wrap items-center gap-2");
       titleLine.appendChild(el("span", "font-mono text-base font-extrabold text-amber-400", al.alarm_time));
       titleLine.appendChild(el("span", "text-xs font-bold text-zinc-100", al.label));
+      if (al.room_preset_name) {
+        titleLine.appendChild(
+          el(
+            "span",
+            "rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300",
+            `Rom: ${al.room_preset_name}`
+          )
+        );
+      }
       left.appendChild(titleLine);
       left.appendChild(
         el(
@@ -686,6 +1288,31 @@
     });
   }
 
+  function renderAdminPodcasts(feeds) {
+    const list = document.getElementById("admin-podcasts-list");
+    if (!list) return;
+    clearChildren(list);
+    (feeds || []).forEach((pf) => {
+      const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5");
+      const left = el("div", "min-w-0 flex-1");
+      left.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", `${pf.title} (${pf.feed_type.toUpperCase()})`));
+      const rmBtn = el("button", "rounded-lg border border-zinc-700 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/10", "Fjern");
+      rmBtn.type = "button";
+      rmBtn.addEventListener("click", async () => {
+        try {
+          await apiRequest(`/api/admin/podcasts/${pf.id}`, "DELETE");
+          await loadAdminOverview();
+          showToast("Podkast fjernet (oppdater siden for å oppdatere rutenettet).");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      row.appendChild(left);
+      row.appendChild(rmBtn);
+      list.appendChild(row);
+    });
+  }
+
   function renderAdminStations(stations) {
     const list = document.getElementById("admin-stations-list");
     if (!list) return;
@@ -756,7 +1383,9 @@
 
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
-      renderAdminAlarms(data.alarms, data.stations);
+      renderAdminCecAndKnob(data.cec, data.hardware_knob);
+      renderAdminAlarms(data.alarms, data.stations, data.room_presets);
+      renderAdminPodcasts(data.podcast_feeds);
       renderAdminStations(data.stations);
     } catch (err) {
       if (err.status === 401) {
@@ -771,6 +1400,34 @@
 
   // --- Event Listeners ---
   document.addEventListener("DOMContentLoaded", () => {
+    // Hoved-navigasjon (Radio / Podkast / Bibliotek)
+    document.querySelectorAll(".main-view-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const view = tab.getAttribute("data-main-view") || "radio";
+        switchMainView(view);
+      });
+    });
+
+    // Klikk på podkast-kort
+    document.querySelectorAll("[data-podcast-feed-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fid = Number(btn.getAttribute("data-podcast-feed-id") || "0");
+        if (fid > 0) openPodcastFeed(fid);
+      });
+    });
+    document.getElementById("close-podcast-episodes")?.addEventListener("click", () => {
+      document.getElementById("podcast-episodes-panel")?.classList.add("hidden");
+    });
+
+    // Søk i lokalt bibliotek
+    const libSearch = document.getElementById("library-search");
+    libSearch?.addEventListener("input", () => {
+      if (librarySearchDebounce) clearTimeout(librarySearchDebounce);
+      librarySearchDebounce = setTimeout(() => {
+        loadLocalLibrary(libSearch.value.trim());
+      }, 220);
+    });
+
     // Klikk på kanal-kort
     document.querySelectorAll('[data-action="play-station"]').forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -779,7 +1436,7 @@
       });
     });
 
-    // Søk og kategorifiltre
+    // Søk og kategorifiltre for radio
     document.getElementById("station-search")?.addEventListener("input", applyStationFilter);
     document.querySelectorAll(".cat-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
@@ -806,12 +1463,44 @@
     document.getElementById("open-mobile-rooms-btn")?.addEventListener("click", openMobileCockpit);
     document.getElementById("close-mobile-cockpit")?.addEventListener("click", closeMobileCockpit);
 
+    // Spoling (-15s / +30s)
+    document.getElementById("btn-seek-back")?.addEventListener("click", () => seekMedia(-15));
+    document.getElementById("btn-seek-fwd")?.addEventListener("click", () => seekMedia(30));
+
     // Stopp og mute
     document.getElementById("btn-stop-playback")?.addEventListener("click", stopPlayback);
     document.getElementById("mobile-stop-btn")?.addEventListener("click", stopPlayback);
     document.getElementById("btn-mute-toggle")?.addEventListener("click", async () => {
       await pushVolume(currentVolume, !currentMuted);
-      await refreshPlayerStatus();
+      await refreshPlayerStatus(true);
+    });
+
+    // Lagre ny rom-scene
+    document.getElementById("btn-save-room-preset")?.addEventListener("click", async () => {
+      const name = window.prompt("Navn på rom-scene (f.eks. Morgen, Kjøkken + Stue, Hele huset):");
+      if (!name || !name.trim()) return;
+      try {
+        await apiRequest("/api/player/presets/save", "POST", { name: name.trim() });
+        lastPresetsSignature = "";
+        await refreshPlayerStatus(true);
+        showToast(`Lagret rom-scenen «${name.trim()}»!`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // DSP / EQ knapper
+    document.querySelectorAll(".dsp-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const profile = btn.getAttribute("data-dsp-profile") || "flat";
+        try {
+          const res = await apiRequest("/api/player/dsp", "POST", { profile });
+          if (res.dsp && res.dsp.profile) renderDspState(res.dsp.profile);
+          showToast(`Lydprofil satt til ${DSP_LABELS[profile] || profile}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
     });
 
     // Volumslider og +/- knapper
@@ -842,7 +1531,7 @@
         const mins = Number(btn.getAttribute("data-sleep-min") || "0");
         try {
           await apiRequest("/api/player/sleep", "POST", { minutes: mins });
-          await refreshPlayerStatus();
+          await refreshPlayerStatus(true);
           showToast(mins > 0 ? `Sleep-timer satt til ${mins} minutter.` : "Sleep-timer deaktivert.");
         } catch (err) {
           showToast(err.message, true);
@@ -937,6 +1626,66 @@
       }
     });
 
+    // HDMI-CEC kontroll
+    document.getElementById("cec-wake-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { action: "wake" });
+        renderAdminCecAndKnob(res.cec, null);
+        showToast("Sendte HDMI-CEC vekkekommando til forsterker/TV.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cec-standby-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { action: "standby" });
+        renderAdminCecAndKnob(res.cec, null);
+        showToast("Sendte HDMI-CEC standby til forsterker/TV.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cec-autowake-cb")?.addEventListener("change", async (ev) => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { auto_wake: Boolean(ev.target.checked) });
+        renderAdminCecAndKnob(res.cec, null);
+        showToast(ev.target.checked ? "HDMI-CEC auto-vekk aktivert." : "HDMI-CEC auto-vekk deaktivert.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Fysisk Volumhjul & GPIO Rotary Encoder
+    document.getElementById("knob-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await apiRequest("/api/admin/knob", "POST", {
+          usb_hid_enabled: Boolean(document.getElementById("knob-usb-cb")?.checked),
+          gpio_enabled: Boolean(document.getElementById("knob-gpio-cb")?.checked),
+          pin_clk: Number(document.getElementById("knob-pin-clk")?.value || "17"),
+          pin_dt: Number(document.getElementById("knob-pin-dt")?.value || "27"),
+          pin_sw: Number(document.getElementById("knob-pin-sw")?.value || "22"),
+        });
+        renderAdminCecAndKnob(null, res.hardware_knob);
+        showToast("Volumhjul-innstillinger lagret!");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Skann lokalt musikkbibliotek på nytt
+    document.getElementById("library-rescan-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/admin/library/rescan", "POST", {});
+        showToast("Skanner /var/lib/midio/owntone-media i bakgrunnen...");
+        if (activeMainView === "library") {
+          setTimeout(() => loadLocalLibrary(""), 1500);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     // Simulator-knapper (kun dev)
     document.querySelectorAll("[data-sim-source]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -951,13 +1700,14 @@
       });
     });
 
-    // Opprett alarm
+    // Opprett alarm (med valgfri rom-scene)
     document.getElementById("alarm-create-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       let bitmask = 0;
       document.querySelectorAll('#alarm-days input[type="checkbox"]:checked').forEach((cb) => {
         bitmask |= Number(cb.value);
       });
+      const roomPresetRaw = document.getElementById("alarm-room-preset")?.value || "";
       try {
         await apiRequest("/api/admin/alarms", "POST", {
           alarm_time: document.getElementById("alarm-time")?.value || "07:00",
@@ -965,10 +1715,33 @@
           label: document.getElementById("alarm-label")?.value || "Morgenradio",
           target_volume: Number(document.getElementById("alarm-volume")?.value || "55"),
           fade_in_sec: Number(document.getElementById("alarm-fade")?.value || "45"),
+          room_preset_id: roomPresetRaw ? Number(roomPresetRaw) : null,
           days_bitmask: bitmask,
         });
         await loadAdminOverview();
         showToast("Vekkerklokke lagret.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Legg til norsk podkast
+    document.getElementById("custom-podcast-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const feedType = document.getElementById("pod-type")?.value || "rss";
+      const srcVal = (document.getElementById("pod-source")?.value || "").trim();
+      try {
+        await apiRequest("/api/admin/podcasts", "POST", {
+          title: document.getElementById("pod-title")?.value || "",
+          feed_type: feedType,
+          rss_url: feedType === "rss" ? srcVal : "",
+          nrk_series_id: feedType === "nrk" ? srcVal : "",
+          author: document.getElementById("pod-author")?.value || "",
+          description: document.getElementById("pod-desc")?.value || "",
+        });
+        ev.target.reset();
+        await loadAdminOverview();
+        showToast("Podkast lagt til! Oppdater siden for å vise den i podkastrutenettet.");
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1062,11 +1835,15 @@
       }
     });
 
-    // Start sanntidssynkronisering av status
-    refreshPlayerStatus();
-    setInterval(refreshPlayerStatus, 2500);
+    // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
+    refreshPlayerStatus(true);
+    connectRealtimeSSE();
+    setInterval(() => refreshPlayerStatus(false), 3500);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) refreshPlayerStatus();
+      if (!document.hidden) {
+        refreshPlayerStatus(true);
+        if (!sseHealthy) connectRealtimeSSE();
+      }
     });
   });
 })();

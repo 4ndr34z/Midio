@@ -23,7 +23,7 @@
             <span id="source-label">Klar</span>
           </span>
         </div>
-        <p class="hidden text-xs text-zinc-400 sm:block">Hi-Fi Streamer &bull; AirPlay 2 Multi-rom &bull; Norsk Radio &bull; Spotify &bull; HomeKit</p>
+        <p class="hidden text-xs text-zinc-400 sm:block">Hi-Fi Streamer &bull; AirPlay 2 Multi-rom &bull; Norsk Radio &amp; Podkast &bull; FLAC &bull; HomeKit</p>
       </div>
     </div>
 
@@ -55,9 +55,49 @@
   <!-- Hovedoppsett: Katalog til venstre, Hi-Fi Cockpit til høyre på PC -->
   <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
 
-    <!-- Venstre kolonne: Favoritter + Norsk Radiokatalog -->
-    <main class="space-y-7 lg:col-span-7 xl:col-span-8">
+    <!-- Venstre kolonne: Kildevelger + Radio / Podkaster / Lokalt Bibliotek -->
+    <main class="space-y-6 lg:col-span-7 xl:col-span-8">
 
+      <!-- Hoved-navigasjon mellom Direkteradio, Norske Podkaster og Lokalt Bibliotek -->
+      <nav aria-label="Mediekilder" class="glass-panel flex flex-wrap gap-1.5 rounded-2xl p-1.5">
+        <button
+          type="button"
+          data-main-view="radio"
+          class="main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 shadow-md sm:text-sm"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="12" cy="12" r="2" />
+            <path stroke-linecap="round" d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
+          </svg>
+          <span>Direkteradio</span>
+        </button>
+        <button
+          type="button"
+          data-main-view="podcasts"
+          class="main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:text-sm"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
+          </svg>
+          <span>Podkaster</span>
+        </button>
+        <button
+          type="button"
+          data-main-view="library"
+          class="main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:text-sm"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+          <span>Lokalt Bibliotek</span>
+        </button>
+      </nav>
+
+      <!-- VISNING 1: Direkteradio -->
+      <div id="view-radio" class="space-y-7">
       <!-- Husets Favoritter -->
       <section aria-labelledby="favorites-heading">
         <div class="mb-3.5 flex items-center justify-between px-1">
@@ -119,6 +159,90 @@
           Ingen kanaler samsvarer med søket. Du kan importere flere hundre norske lokalradioer under Admin &rarr; Kanaler &amp; Import.
         </p>
       </section>
+      </div>
+
+      <!-- VISNING 2: Norske Podkaster med «Fortsett der du slapp» -->
+      <div id="view-podcasts" class="hidden space-y-6">
+        <section id="podcast-continue-section" class="hidden">
+          <div class="mb-3 flex items-center justify-between px-1">
+            <div class="flex items-center gap-2">
+              <span class="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
+              <h2 class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200">Fortsett der du slapp</h2>
+            </div>
+            <span class="text-[11px] text-zinc-400">Synkronisert på tvers av rom</span>
+          </div>
+          <div id="podcast-continue-list" class="grid grid-cols-1 gap-3 sm:grid-cols-2"></div>
+        </section>
+
+        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">Norske podkaster</h2>
+              <p class="mt-0.5 text-xs text-zinc-400">NRK Radio &amp; egne RSS-strømmer &bull; Spiller lokalt eller på AirPlay 2 Multi-rom</p>
+            </div>
+          </div>
+
+          <div id="podcast-feeds-grid" class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {% for pf in podcast_feeds %}
+            <button
+              type="button"
+              data-podcast-feed-id="{{ pf.id }}"
+              class="podcast-feed-card glass-card group flex items-center gap-3.5 rounded-2xl p-3.5 text-left transition"
+            >
+              <img
+                src="{{ url_for('web.serve_logo', filename=pf.logo_filename) }}"
+                alt="{{ pf.title }}"
+                class="h-14 w-14 shrink-0 rounded-xl border border-white/10 object-cover shadow-md"
+              />
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-400">{{ pf.author }}</p>
+                <h3 class="mt-0.5 truncate text-sm font-extrabold text-white group-hover:text-amber-300">{{ pf.title }}</h3>
+                <p class="mt-0.5 line-clamp-1 text-xs text-zinc-400">{{ pf.description }}</p>
+              </div>
+            </button>
+            {% endfor %}
+          </div>
+
+          <!-- Valgt podkast episodeliste -->
+          <div id="podcast-episodes-panel" class="glass-inset mt-5 hidden rounded-2xl p-4">
+            <div class="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">Episoder</p>
+                <h3 id="podcast-episodes-title" class="text-base font-extrabold text-white">Velg en podkast</h3>
+              </div>
+              <button type="button" id="close-podcast-episodes" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:bg-white/10">Skjul</button>
+            </div>
+            <div id="podcast-episodes-list" class="midio-scroll mt-3 max-h-[28rem] space-y-2.5 overflow-y-auto pr-1"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- VISNING 3: Lokalt Hi-Fi Musikkbibliotek (FLAC / ALAC / WAV / MP3) -->
+      <div id="view-library" class="hidden space-y-6">
+        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">Lokalt Musikkbibliotek</h2>
+              <p class="mt-0.5 text-xs text-zinc-400">Lossless FLAC, ALAC, WAV &amp; MP3 fra <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
+            </div>
+            <div class="relative w-full sm:w-72">
+              <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path stroke-linecap="round" d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                type="search"
+                id="library-search"
+                placeholder="Søk artist, låt eller album..."
+                autocomplete="off"
+                class="glass-inset w-full rounded-2xl py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
+              />
+            </div>
+          </div>
+
+          <div id="library-tracks-list" class="mt-4 space-y-2"></div>
+        </section>
+      </div>
     </main>
 
     <!-- Høyre kolonne (PC) / Oppglidende Cockpit-skuff (Mobil): Hi-Fi «Spiller nå» & Multi-rom -->
@@ -177,6 +301,29 @@
               <p id="now-album" class="mt-1 truncate text-xs text-zinc-400">Sist startet kilde tar automatisk over</p>
             </div>
           </div>
+
+          <!-- Fremdriftslinje for podkast & lokale lydfiler -->
+          <div id="media-progress-box" class="mt-3.5 hidden border-t border-white/10 pt-3">
+            <progress id="now-progress-bar" max="100" value="0" class="midio-progress h-1.5 w-full"></progress>
+            <div class="mt-1 flex items-center justify-between font-mono text-[11px] text-zinc-400">
+              <span id="now-pos-text">00:00</span>
+              <span id="now-dur-text">00:00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hurtigspoling (-15s / +30s) ved podkast eller lokal fil -->
+        <div id="seek-controls" class="mt-3 hidden grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            id="btn-seek-back"
+            class="flex items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
+          >&larr; 15 sek</button>
+          <button
+            type="button"
+            id="btn-seek-fwd"
+            class="flex items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
+          >30 sek &rarr;</button>
         </div>
 
         <!-- Transport- og Mute-knapper -->
@@ -250,8 +397,37 @@
             </div>
             <span id="multiroom-count-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">Kun Pi</span>
           </div>
+
+          <!-- Ett-klikks Rom-grupper / Scener -->
+          <div class="mt-3 border-b border-white/[0.07] pb-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Rom-scener</span>
+              <button
+                type="button"
+                id="btn-save-room-preset"
+                class="rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-extrabold text-amber-300 transition hover:bg-amber-500/20"
+              >+ Lagre aktive rom</button>
+            </div>
+            <div id="room-presets-bar" class="mt-2 flex flex-wrap gap-1.5"></div>
+          </div>
+
           <div id="airplay-speakers-list" class="midio-scroll mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
             <p class="text-xs text-zinc-500">Søker etter AirPlay 2-høyttalere...</p>
+          </div>
+        </div>
+
+        <!-- DSP Lydprofil & Nattmodus -->
+        <div class="mt-4">
+          <div class="flex items-center justify-between px-0.5">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Lydprofil (DSP / EQ)</span>
+            <span id="dsp-active-label" class="text-[11px] font-semibold text-amber-400">Direkte</span>
+          </div>
+          <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
+            <button type="button" data-dsp-profile="flat" class="dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950">Direkte</button>
+            <button type="button" data-dsp-profile="warm" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Varm</button>
+            <button type="button" data-dsp-profile="voice" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Tale</button>
+            <button type="button" data-dsp-profile="night" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Natt</button>
+            <button type="button" data-dsp-profile="bass" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Fylde</button>
           </div>
         </div>
 
@@ -425,6 +601,69 @@
         </div>
       </section>
 
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">HDMI-CEC Forsterker / TV-styring</h3>
+            <p class="mt-0.5 text-xs text-zinc-400">Vekk eller sett tilkoblet receiver/TV i standby over HDMI-kabelen.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="cec-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">CEC</span>
+            <button type="button" id="cec-wake-btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Vekk nå</button>
+            <button type="button" id="cec-standby-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10">Standby</button>
+          </div>
+        </div>
+        <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-200">
+          <input type="checkbox" id="cec-autowake-cb" class="accent-amber-500" />
+          <span>Vekk forsterker/TV automatisk når avspilling starter lokalt på Pi-en</span>
+        </label>
+      </section>
+
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Fysisk Volumhjul &amp; Hurtigknapp</h3>
+            <p class="mt-0.5 text-xs text-zinc-400">Støtter trådløse/kablede USB/Bluetooth HID-volumhjul automatisk, samt valgfri GPIO Rotary Encoder (KY-040).</p>
+          </div>
+          <span id="knob-status-text" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">Lytter</span>
+        </div>
+        <form id="knob-config-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-3">
+            <input type="checkbox" id="knob-usb-cb" checked class="accent-amber-500" />
+            <span>Aktiver USB / Bluetooth HID-mediehjul (Volum opp/ned, Mute &amp; Play/Pause)</span>
+          </label>
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-3">
+            <input type="checkbox" id="knob-gpio-cb" class="accent-amber-500" />
+            <span>Aktiver fysisk GPIO Rotary Encoder på Raspberry Pi 40-pins header</span>
+          </label>
+          <div>
+            <label for="knob-pin-clk" class="block text-[11px] font-semibold text-zinc-400">BCM Pin CLK</label>
+            <input id="knob-pin-clk" type="number" min="2" max="27" value="17" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label for="knob-pin-dt" class="block text-[11px] font-semibold text-zinc-400">BCM Pin DT</label>
+            <input id="knob-pin-dt" type="number" min="2" max="27" value="27" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label for="knob-pin-sw" class="block text-[11px] font-semibold text-zinc-400">BCM Pin Trykknapp (SW)</label>
+            <input id="knob-pin-sw" type="number" min="2" max="27" value="22" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div class="sm:col-span-3">
+            <button type="submit" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Lagre volumhjul-oppsett</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Lokalt Musikkbibliotek (FLAC / ALAC / NAS / USB)</h3>
+            <p class="mt-0.5 text-xs text-zinc-400">Monter SMB/NFS eller legg lydfiler i <code class="font-mono text-amber-300">/var/lib/midio/owntone-media</code> på Pi-en.</p>
+          </div>
+          <button type="button" id="library-rescan-btn" class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25">Skann bibliotek på nytt</button>
+        </div>
+      </section>
+
       <section id="dev-simulator-box" class="hidden rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-4">
         <h3 class="text-sm font-bold text-emerald-300">PC-Simulator: Test «Sist startet vinner»</h3>
         <p class="mt-0.5 text-xs text-zinc-400">Simuler at en telefon starter AirPlay 2, Spotify Connect eller Bluetooth mens radioen spiller.</p>
@@ -462,7 +701,13 @@
             <label for="alarm-fade" class="block text-xs font-semibold text-zinc-300">Myk fade-in (sekunder)</label>
             <input id="alarm-fade" type="number" min="0" max="300" value="45" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white" />
           </div>
-          <div class="sm:col-span-2 lg:col-span-1">
+          <div>
+            <label for="alarm-room-preset" class="block text-xs font-semibold text-zinc-300">Rom-scene (Multi-rom)</label>
+            <select id="alarm-room-preset" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white">
+              <option value="">Kun lokal Pi</option>
+            </select>
+          </div>
+          <div class="sm:col-span-2 lg:col-span-3">
             <span class="block text-xs font-semibold text-zinc-300">Ukedager</span>
             <div id="alarm-days" class="mt-1.5 flex flex-wrap gap-1">
               <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="1" checked class="mr-1 accent-amber-500" />Ma</label>
@@ -513,6 +758,23 @@
           </select>
           <button type="submit" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Legg til kanal</button>
         </form>
+      </section>
+
+      <section class="glass-inset rounded-2xl p-4">
+        <h3 class="text-sm font-bold text-white">Legg til norsk podkast (NRK-serie eller RSS-strøm)</h3>
+        <form id="custom-podcast-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input id="pod-title" type="text" required placeholder="Podkastnavn" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <select id="pod-type" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white">
+            <option value="rss">RSS-feed URL</option>
+            <option value="nrk">NRK Serie-ID</option>
+          </select>
+          <input id="pod-source" type="text" required placeholder="https://.../rss.xml eller f.eks. trygdekontoret" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
+          <input id="pod-author" type="text" placeholder="Utgiver (valgfritt)" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
+          <input id="pod-desc" type="text" placeholder="Kort beskrivelse (valgfritt)" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <button type="submit" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Legg til podkast</button>
+        </form>
+        <div id="admin-podcasts-list" class="midio-scroll mt-3 max-h-48 space-y-1.5 overflow-y-auto"></div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">

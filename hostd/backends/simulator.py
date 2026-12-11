@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from hostd.backends.linux_pi import MAC_RE, SINK_ID_RE, MpvIpcController
+from hostd.backends.linux_pi import DSP_PROFILES, MAC_RE, SINK_ID_RE, MpvIpcController
 
 
 class SimulatorBackend:
@@ -30,6 +30,10 @@ class SimulatorBackend:
 
         self._simulated_playing = False
         self._active_url = ""
+        self._sim_started_at = 0.0
+        self._sim_offset_sec = 0
+        self._dsp_profile = "flat"
+        self.cec_auto_wake = False
         self._selected_sink = "hifiberry_dacplus_i2s"
         self._sinks = [
             {"id": "hifiberry_dacplus_i2s", "label": "HiFiBerry DAC+ Pro (I2S HAT)", "type": "i2s_dac"},
@@ -43,14 +47,55 @@ class SimulatorBackend:
             {"mac": "DC:A6:32:8F:04:55", "name": "MacBook Pro", "connected": False},
         ]
 
-    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False) -> bool:
+    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
         self._active_url = url
         self._simulated_playing = True
+        self._sim_started_at = time.time()
+        self._sim_offset_sec = max(0, int(start_sec))
         if self.mpv.is_available():
-            ok = self.mpv.play_url(url, loop=loop)
+            af_str = DSP_PROFILES.get(self._dsp_profile, DSP_PROFILES["flat"])["af"]
+            ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
             self.mpv.set_volume(volume, muted)
             return ok
         return True
+
+    def seek_relative(self, delta_sec: int) -> bool:
+        self._sim_offset_sec = max(0, self._sim_offset_sec + int(delta_sec))
+        if self.mpv.is_available():
+            return self.mpv.seek_relative(delta_sec)
+        return True
+
+    def get_playback_progress(self) -> tuple[int, int]:
+        if self.mpv.is_available():
+            return self.mpv.get_position_and_duration()
+        if not self._simulated_playing:
+            return 0, 0
+        pos = max(0, int(time.time() - self._sim_started_at) + self._sim_offset_sec)
+        return pos, 1200
+
+    def set_dsp_profile(self, profile: str) -> bool:
+        if profile not in DSP_PROFILES:
+            return False
+        self._dsp_profile = profile
+        if self.mpv.is_available():
+            self.mpv.set_dsp_filter(DSP_PROFILES[profile]["af"])
+        return True
+
+    def get_dsp_status(self) -> dict[str, Any]:
+        return {
+            "profile": self._dsp_profile,
+            "active": self._dsp_profile,
+            "profiles": [{"id": k, "label": v["label"]} for k, v in DSP_PROFILES.items()],
+        }
+
+    def cec_power(self, turn_on: bool) -> bool:
+        return True
+
+    def get_cec_status(self) -> dict[str, Any]:
+        return {
+            "available": True,
+            "auto_wake": self.cec_auto_wake,
+        }
 
     def play_fallback_alarm(self, volume: int) -> bool:
         return self.play_stream(str(self.fallback_wav_path), volume=volume, muted=False, loop=True)

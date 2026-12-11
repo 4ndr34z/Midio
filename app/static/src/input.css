@@ -159,3 +159,24 @@ input[type="range"].hifi-range::-moz-range-thumb {
 .midio-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(245, 158, 11, 0.45);
 }
+
+/* CSP-sikker fremdriftslinje (bruker native <progress> uten inline style="") */
+progress.midio-progress {
+  -webkit-appearance: none;
+  appearance: none;
+  overflow: hidden;
+  border-radius: 9999px;
+  background-color: rgba(63, 63, 70, 0.55);
+}
+progress.midio-progress::-webkit-progress-bar {
+  background-color: rgba(63, 63, 70, 0.55);
+  border-radius: 9999px;
+}
+progress.midio-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+  border-radius: 9999px;
+}
+progress.midio-progress::-moz-progress-bar {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+  border-radius: 9999px;
+}

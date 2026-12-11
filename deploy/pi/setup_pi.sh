@@ -47,7 +47,7 @@ apt-get install "${APT_OPTS[@]}" \
   avahi-daemon avahi-utils \
   pipewire pipewire-audio-client-libraries pipewire-pulse wireplumber libspa-0.2-bluetooth \
   bluez bluez-tools \
-  mpv python3-venv python3-dev \
+  mpv v4l-utils gpiod python3-venv python3-dev \
   build-essential git autoconf automake libtool pkg-config \
   libpopt-dev libconfig-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
   libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libplist-utils \
@@ -66,7 +66,9 @@ if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev
     || apt-get install "${APT_OPTS[@]}" docker-compose-plugin
 fi
 systemctl enable --now docker
-usermod -aG docker,audio,bluetooth "${PI_USER}" || true
+for grp in docker audio bluetooth input gpio video; do
+  getent group "${grp}" >/dev/null 2>&1 && usermod -aG "${grp}" "${PI_USER}" || true
+done
 loginctl enable-linger "${PI_USER}" || true
 
 echo "==> [2/7] Konfigurerer Avahi mDNS (http://${MIDIO_HOSTNAME:-midio}.local), SSH og Bluetooth Zero-Trust..."
@@ -154,6 +156,10 @@ systemctl enable --now shairport-sync
 
 echo "==> [4/7] Setter opp Spotify Connect (librespot) og OwnTone (AirPlay 2 Multi-rom Utsender)..."
 mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+python3 "${MIDIO_ROOT}/hostd/assets/generate_fallback_wav.py" || true
+if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" ]]; then
+  cp "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
+fi
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
 
 docker rm -f midio-owntone 2>/dev/null || true

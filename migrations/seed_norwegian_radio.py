@@ -11,7 +11,84 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_UP_PATH = BASE_DIR / "migrations" / "001_initial_schema.up.sql"
+SCHEMA_V2_UP_PATH = BASE_DIR / "migrations" / "002_v2_features.up.sql"
 DEFAULT_LOGOS_DIR = BASE_DIR / "app" / "static" / "logos"
+DEFAULT_ICONS_DIR = BASE_DIR / "app" / "static" / "icons"
+
+CURATED_PODCASTS: list[dict[str, Any]] = [
+    {
+        "slug": "pod-oppdatert",
+        "title": "Oppdatert",
+        "author": "NRK",
+        "description": "En historie fra nyhetsbildet forklart på 15–20 minutter hver hverdag.",
+        "feed_type": "nrk",
+        "nrk_series_id": "oppdatert",
+        "badge_top": "PODKAST",
+        "badge_main": "OPPD",
+        "accent_color": "#38bdf8",
+        "sort_order": 1,
+    },
+    {
+        "slug": "pod-dagsnytt-atten",
+        "title": "Dagsnytt 18",
+        "author": "NRK",
+        "description": "Norges viktigste debattprogram med dagens sentrale aktører.",
+        "feed_type": "nrk",
+        "nrk_series_id": "dagsnytt_atten",
+        "badge_top": "NRK DEBATT",
+        "badge_main": "DN18",
+        "accent_color": "#ef4444",
+        "sort_order": 2,
+    },
+    {
+        "slug": "pod-abels-taarn",
+        "title": "Abels tårn",
+        "author": "NRK",
+        "description": "Forskere svarer på lytternes nysgjerrige vitenskapsspørsmål.",
+        "feed_type": "nrk",
+        "nrk_series_id": "abels_taarn",
+        "badge_top": "VITENSKAP",
+        "badge_main": "ABEL",
+        "accent_color": "#34d399",
+        "sort_order": 3,
+    },
+    {
+        "slug": "pod-hele-historien",
+        "title": "Hele historien",
+        "author": "NRK",
+        "description": "Dramatiske hendelser fra virkeligheten fortalt av dem som var der.",
+        "feed_type": "nrk",
+        "nrk_series_id": "hele_historien",
+        "badge_top": "DOKUMENTAR",
+        "badge_main": "HIST",
+        "accent_color": "#f59e0b",
+        "sort_order": 4,
+    },
+    {
+        "slug": "pod-berrum-beyer",
+        "title": "Berrum & Beyer snakker om greier",
+        "author": "NRK",
+        "description": "Humor, digresjoner og dypdykk i uventede temaer.",
+        "feed_type": "nrk",
+        "nrk_series_id": "berrum_beyer_snakker_om_greier",
+        "badge_top": "HUMOR",
+        "badge_main": "B&B",
+        "accent_color": "#a78bfa",
+        "sort_order": 5,
+    },
+    {
+        "slug": "pod-urix-paa-loerdag",
+        "title": "Urix på lørdag",
+        "author": "NRK",
+        "description": "Bakgrunn og fordypning i ukens viktigste internasjonale hendelser.",
+        "feed_type": "nrk",
+        "nrk_series_id": "urix_paa_loerdag",
+        "badge_top": "UTENRIKS",
+        "badge_main": "URIX",
+        "accent_color": "#06b6d4",
+        "sort_order": 6,
+    },
+]
 
 # Komplett kuratert norsk basiskatalog (NRK riks + distrikt, P4-gruppen, Bauer Media og lokalradio)
 CURATED_STATIONS: list[dict[str, Any]] = [
@@ -750,6 +827,37 @@ def generate_station_logos(logos_dir: Path | None = None) -> None:
         svg_path = target_dir / f"{st['slug']}.svg"
         svg_content = render_svg_logo(st["badge_top"], st["badge_main"], st["accent_color"])
         svg_path.write_text(svg_content, encoding="utf-8")
+    for pod in CURATED_PODCASTS:
+        svg_path = target_dir / f"{pod['slug']}.svg"
+        svg_content = render_svg_logo(pod["badge_top"], pod["badge_main"], pod["accent_color"])
+        svg_path.write_text(svg_content, encoding="utf-8")
+
+    pwa_icon = DEFAULT_ICONS_DIR / "midio-icon.svg"
+    if not pwa_icon.is_file():
+        try:
+            DEFAULT_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+            pwa_icon.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="mbg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a1d28"/>
+      <stop offset="100%" stop-color="#06070b"/>
+    </linearGradient>
+    <linearGradient id="macc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fcd34d"/>
+      <stop offset="50%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#mbg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="108" fill="none" stroke="#f59e0b" stroke-opacity="0.35" stroke-width="6"/>
+  <path d="M 88 264 H 142 L 194 136 L 274 376 L 342 192 L 386 264 H 424" fill="none" stroke="url(#macc)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
 
 
 def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None:
@@ -758,89 +866,142 @@ def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None
 
     generate_station_logos(logos_dir)
     schema_sql = SCHEMA_UP_PATH.read_text(encoding="utf-8")
+    schema_v2_sql = SCHEMA_V2_UP_PATH.read_text(encoding="utf-8")
 
     initial_pin = os.environ.get("MIDIO_ADMIN_PIN", "1234").strip() or "1234"
     device_name = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
 
     with psycopg.connect(database_url) as conn:
         with conn.cursor() as cur:
-            # Transaksjonslås så parallelle Gunicorn-workers aldri kolliderer ved første oppstart
-            cur.execute("SELECT pg_advisory_xact_lock(948271)")
-            cur.execute(schema_sql)
+            # Sesjonsnivå advisory lock (overlever BEGIN/COMMIT i SQL-migreringene) så parallelle workers aldri kolliderer
+            cur.execute("SELECT pg_advisory_lock(948271)")
+            try:
+                cur.execute(schema_sql)
+                cur.execute(schema_v2_sql)
 
-            for st in CURATED_STATIONS:
-                logo_filename = f"{st['slug']}.svg"
-                cur.execute(
-                    """
-                    INSERT INTO stations (
-                        slug, name, subtitle, stream_url, homepage_url,
-                        category, region, nrk_channel_id, logo_filename,
-                        accent_color, is_favorite, favorite_order,
-                        codec, bitrate, source, is_active
-                    ) VALUES (
-                        %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s,
-                        %s, %s, 'curated', TRUE
+                for st in CURATED_STATIONS:
+                    logo_filename = f"{st['slug']}.svg"
+                    cur.execute(
+                        """
+                        INSERT INTO stations (
+                            slug, name, subtitle, stream_url, homepage_url,
+                            category, region, nrk_channel_id, logo_filename,
+                            accent_color, is_favorite, favorite_order,
+                            codec, bitrate, source, is_active
+                        ) VALUES (
+                            %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s, 'curated', TRUE
+                        )
+                        ON CONFLICT (slug) DO UPDATE SET
+                            name = EXCLUDED.name,
+                            subtitle = EXCLUDED.subtitle,
+                            stream_url = EXCLUDED.stream_url,
+                            homepage_url = EXCLUDED.homepage_url,
+                            category = EXCLUDED.category,
+                            region = EXCLUDED.region,
+                            nrk_channel_id = EXCLUDED.nrk_channel_id,
+                            logo_filename = EXCLUDED.logo_filename,
+                            accent_color = EXCLUDED.accent_color,
+                            codec = EXCLUDED.codec,
+                            bitrate = EXCLUDED.bitrate
+                        """,
+                        (
+                            st["slug"],
+                            st["name"],
+                            st["subtitle"],
+                            st["stream_url"],
+                            st["homepage_url"],
+                            st["category"],
+                            st["region"],
+                            st["nrk_channel_id"],
+                            logo_filename,
+                            st["accent_color"],
+                            st["is_favorite"],
+                            st["favorite_order"],
+                            st["codec"],
+                            st["bitrate"],
+                        ),
                     )
-                    ON CONFLICT (slug) DO UPDATE SET
-                        name = EXCLUDED.name,
-                        subtitle = EXCLUDED.subtitle,
-                        stream_url = EXCLUDED.stream_url,
-                        homepage_url = EXCLUDED.homepage_url,
-                        category = EXCLUDED.category,
-                        region = EXCLUDED.region,
-                        nrk_channel_id = EXCLUDED.nrk_channel_id,
-                        logo_filename = EXCLUDED.logo_filename,
-                        accent_color = EXCLUDED.accent_color,
-                        codec = EXCLUDED.codec,
-                        bitrate = EXCLUDED.bitrate
-                    """,
-                    (
-                        st["slug"],
-                        st["name"],
-                        st["subtitle"],
-                        st["stream_url"],
-                        st["homepage_url"],
-                        st["category"],
-                        st["region"],
-                        st["nrk_channel_id"],
-                        logo_filename,
-                        st["accent_color"],
-                        st["is_favorite"],
-                        st["favorite_order"],
-                        st["codec"],
-                        st["bitrate"],
-                    ),
-                )
 
-            # Opprett standardinnstillinger kun dersom de ikke finnes fra før
-            default_settings = {
-                "admin_pin_hash": {
-                    "hash": generate_password_hash(initial_pin, method="scrypt"),
-                    "is_default": initial_pin == "1234",
-                },
-                "device_profile": {
-                    "name": device_name,
-                    "airplay_enabled": True,
-                    "spotify_enabled": True,
-                    "bluetooth_enabled": True,
-                    "homekit_enabled": True,
-                },
-                "audio_output": {
-                    "selected_sink": "auto",
-                },
-            }
-            for key, val in default_settings.items():
-                cur.execute(
-                    """
-                    INSERT INTO app_settings (key, value_json, updated_at)
-                    VALUES (%s, %s::jsonb, NOW())
-                    ON CONFLICT (key) DO NOTHING
-                    """,
-                    (key, json.dumps(val)),
-                )
-        conn.commit()
+                for pod in CURATED_PODCASTS:
+                    cur.execute(
+                        """
+                        INSERT INTO podcast_feeds (
+                            slug, title, author, description, feed_type,
+                            nrk_series_id, rss_url, logo_filename, accent_color,
+                            sort_order, is_active
+                        ) VALUES (
+                            %s, %s, %s, %s, %s,
+                            %s, '', %s, %s,
+                            %s, TRUE
+                        )
+                        ON CONFLICT (slug) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            author = EXCLUDED.author,
+                            description = EXCLUDED.description,
+                            nrk_series_id = EXCLUDED.nrk_series_id,
+                            logo_filename = EXCLUDED.logo_filename,
+                            accent_color = EXCLUDED.accent_color
+                        """,
+                        (
+                            pod["slug"],
+                            pod["title"],
+                            pod["author"],
+                            pod["description"],
+                            pod["feed_type"],
+                            pod["nrk_series_id"],
+                            f"{pod['slug']}.svg",
+                            pod["accent_color"],
+                            pod["sort_order"],
+                        ),
+                    )
+
+                # Opprett standardinnstillinger kun dersom de ikke finnes fra før
+                default_settings = {
+                    "admin_pin_hash": {
+                        "hash": generate_password_hash(initial_pin, method="scrypt"),
+                        "is_default": initial_pin == "1234",
+                    },
+                    "device_profile": {
+                        "name": device_name,
+                        "airplay_enabled": True,
+                        "spotify_enabled": True,
+                        "bluetooth_enabled": True,
+                        "homekit_enabled": True,
+                    },
+                    "audio_output": {
+                        "selected_sink": "auto",
+                    },
+                    "dsp_eq": {
+                        "profile": "flat",
+                    },
+                    "hdmi_cec": {
+                        "auto_wake": False,
+                        "auto_standby": False,
+                    },
+                    "hardware_knob": {
+                        "usb_hid_enabled": True,
+                        "gpio_enabled": False,
+                        "pin_clk": 17,
+                        "pin_dt": 27,
+                        "pin_sw": 22,
+                    },
+                }
+                for key, val in default_settings.items():
+                    cur.execute(
+                        """
+                        INSERT INTO app_settings (key, value_json, updated_at)
+                        VALUES (%s, %s::jsonb, NOW())
+                        ON CONFLICT (key) DO NOTHING
+                        """,
+                        (key, json.dumps(val)),
+                    )
+                conn.commit()
+            finally:
+                cur.execute("SELECT pg_advisory_unlock(948271)")
+                conn.commit()
 
 
 if __name__ == "__main__":
