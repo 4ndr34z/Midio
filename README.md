@@ -4,8 +4,8 @@
 
 <h1 align="center">Midio</h1>
 <p align="center">
-  <strong>Selvhostet Trådløst Hi-Fi- og Multi-romsenter for Raspberry Pi 3, 4 og 5</strong><br/>
-  AirPlay 2 ( inn &amp; ut til alle rom ) &bull; Norsk Nettradio &bull; Apple Podcasts &bull; Lossless FLAC &bull; Spotify Connect &bull; HomeKit
+  <strong>Selvhostet Trådløst Hi-Fi-, TV- og Multi-romsenter for Raspberry Pi 3, 4 og 5</strong><br/>
+  AirPlay 2 (Lyd + TV-skjermdeling) &bull; Norsk Nettradio &bull; Apple Podcasts &bull; YouTube/DLNA/PC-skjermdeling &bull; FLAC &bull; HomeKit
 </p>
 
 ---
@@ -21,6 +21,11 @@
 - **Apple Podcasts & NRK-podkaster:** Søk direkte i hele **Apple Podcasts-katalogen** (eller lim inn en delingslenke fra iPhone), spol `-15s` / `+30s` og bruk **«Fortsett der du slapp»** på tvers av enheter og rom.
 - **Lytt også på enheten du sitter på:** Velg mellom **`Kun Pi / Rom`**, **`Kun her`** (spiller rett i hodetelefonene på mobilen/PC-en du sitter på) eller **`Her + Pi/Rom`**.
 - **Lokalt Lossless Musikkbibliotek:** Spill `FLAC`, `ALAC`, `WAV` og `MP3` fra USB-disk eller NAS (`/var/lib/midio/owntone-media`).
+- **TV, Video & Trådløs Skjermdeling (HDMI):**
+  - *Apple AirPlay TV (`UxPlay`):* Speil skjerm og video fra iPhone, iPad og Mac til HDMI-TV (`Midio TV`).
+  - *Android & Windows Cast (DLNA / UPnP):* Send video og lyd fra VLC, BubbleUPnP og Windows *«Cast to Device»* (`gmediarender`).
+  - *Send til TV (`yt-dlp` + `mpv` DRM/KMS):* Spill YouTube, åpne NRK/HLS-strømmer (`.m3u8`), Twitch og lokale `.mp4`/`.mkv`-filmer fra NAS i fullskjerm på TV-en (automatisk skalert til `720p H.264` på RPi 3 og `1080p60` på RPi 4/5 – og `0 MB` ekstra RAM når ingen HDMI-skjerm er koblet til).
+  - *Trådløs PC/Mac/Linux-skjermdeling i nettleseren:* Del hele skjermen eller et vindu med lyd via `https://midio.local/#tv` uten drivere (erstatter ustabil Wi-Fi Direct Miracast).
 - **Spotify Connect, Bluetooth A2DP & Apple HomeKit:** Innebygd `librespot`, låst Bluetooth med 2-minutters paringsvindu og HomeKit-bro for automatiseringer i Apple Hjem.
 - **Vekkerklokke, Sleep-timer, DSP & Maskinvare:** Ukedagsalarmer (med myk `fade-in`, valgfri Rom-scene og lokal WAV-reserve ved nettbrudd), 5 DSP/EQ-profiler (inkl. *Nattmodus*), **HDMI-CEC** forsterkerstyring og støtte for fysisk **USB/Bluetooth/GPIO-volumhjul**.
 

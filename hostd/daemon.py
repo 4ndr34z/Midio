@@ -27,6 +27,7 @@ from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.simulator import SimulatorBackend
+from hostd.backends.video_player import VideoController
 
 logging.basicConfig(
     level=logging.INFO,
@@ -96,6 +97,11 @@ class MidioStateEngine:
         self.airplay_sender = OwnToneMultiroomController(
             env_mode=env_mode,
             own_device_name=self.device_name,
+        )
+        self.video = VideoController(
+            run_dir=self.run_dir,
+            media_dir=Path("/var/lib/midio/owntone-media"),
+            is_simulator=self.backend.is_simulator,
         )
 
         self.homekit = HomeKitBridgeManager(
@@ -210,6 +216,8 @@ class MidioStateEngine:
             if self.using_airplay_sender:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
+        elif prev in {"video", "screencast"} and next_source != prev:
+            self.video.stop()
         elif prev in {"airplay", "spotify", "bluetooth"} and prev != next_source:
             self.backend.interrupt_external_source(prev)
         self.alarm_fallback_active = False
@@ -351,11 +359,71 @@ class MidioStateEngine:
     def seek_media(self, delta_sec: int) -> dict[str, Any]:
         clamped = max(-600, min(600, int(delta_sec)))
         with self._lock:
+            cur_src = self.source
             use_multi = self.using_airplay_sender
             self.media_position_sec = max(0, self.media_position_sec + clamped)
             self._bump_rev_locked()
-        ok = self.airplay_sender.seek_relative(clamped) if use_multi else self.backend.seek_relative(clamped)
+        if cur_src == "video":
+            ok = self.video.seek_relative(clamped)
+        elif use_multi:
+            ok = self.airplay_sender.seek_relative(clamped)
+        else:
+            ok = self.backend.seek_relative(clamped)
         return {"ok": ok, "position_sec": self.media_position_sec, "status": self.get_status()}
+
+    def play_tv_video(self, target: str, title: str, subtitle: str = "Fullskjerms HDMI-video") -> dict[str, Any]:
+        if self.backend.cec_auto_wake:
+            self.backend.cec_power(True)
+        with self._lock:
+            self._interrupt_previous_locked("video")
+            self.source = "video"
+            self.playing = True
+            self.active_stream_url = ""
+            self.using_airplay_sender = False
+            self.current_station = None
+            self.media_position_sec = 0
+            self.media_duration_sec = 0
+            self.track_artist = "Midio TV (HDMI)"
+            self.track_title = title[:200] or "HDMI-video"
+            self.track_album = subtitle[:200]
+            self.artwork_file = ""
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        ok = self.video.play_video(target, volume=vol, muted=muted)
+        return {"ok": ok, "status": self.get_status()}
+
+    def start_tv_screencast(self, label: str = "PC / Nettleser Skjermdeling") -> dict[str, Any]:
+        if self.backend.cec_auto_wake:
+            self.backend.cec_power(True)
+        with self._lock:
+            self._interrupt_previous_locked("screencast")
+            self.source = "screencast"
+            self.playing = True
+            self.active_stream_url = ""
+            self.using_airplay_sender = False
+            self.current_station = None
+            self.track_artist = "Trådløs Skjermdeling"
+            self.track_title = label[:160]
+            self.track_album = "Direktestrøm til HDMI-TV"
+            self.artwork_file = ""
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        ok, pipe_path = self.video.start_screencast_receiver(volume=vol, muted=muted)
+        return {"ok": ok, "pipe_path": pipe_path, "status": self.get_status()}
+
+    def control_tv_playback(self, action: str) -> dict[str, Any]:
+        if action == "toggle_pause":
+            paused = self.video.toggle_pause()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "paused": paused, "status": self.get_status()}
+        if action == "subtitles":
+            return {"ok": self.video.cycle_subtitles(), "status": self.get_status()}
+        if action == "audio_track":
+            return {"ok": self.video.cycle_audio_track(), "status": self.get_status()}
+        return {"ok": False, "error": "Ukjent TV-handling"}
 
     def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> dict[str, Any]:
         speakers = self.airplay_sender.apply_room_preset(preset_speakers)
@@ -489,6 +557,7 @@ class MidioStateEngine:
 
         self.backend.stop_radio()
         self.airplay_sender.stop()
+        self.video.stop()
         with self._lock:
             self.using_airplay_sender = False
             self.active_stream_url = ""
@@ -513,6 +582,7 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         self.backend.set_master_volume(vol, is_muted)
+        self.video.set_volume(vol, is_muted)
         if use_multi:
             self.airplay_sender.set_master_volume(vol, is_muted)
         return {"ok": True, "volume": vol, "muted": is_muted}
@@ -762,6 +832,7 @@ class MidioStateEngine:
                 "airplay_speakers": self.airplay_sender.list_speakers(),
                 "dsp": self.backend.get_dsp_status(),
                 "cec": self.backend.get_cec_status(),
+                "tv": self.video.status(),
                 "hardware_knob": self.hw_controls.status(),
                 "audio_outputs": self.backend.list_audio_outputs(),
                 "bluetooth": self.backend.bluetooth_status(),
@@ -833,6 +904,26 @@ class MidioStateEngine:
             return {"ok": True, "tracks": self.airplay_sender.list_local_library(str(req.get("query", "")))}
         if cmd == "library_rescan":
             return {"ok": self.airplay_sender.rescan_local_library()}
+        if cmd == "tv_list_videos":
+            return {"ok": True, "videos": self.video.list_local_videos(), "tv": self.video.status()}
+        if cmd == "tv_play_video":
+            return self.play_tv_video(
+                target=str(req.get("target", "")),
+                title=str(req.get("title", "HDMI-video")),
+                subtitle=str(req.get("subtitle", "Fullskjerms HDMI-video")),
+            )
+        if cmd == "tv_control":
+            return self.control_tv_playback(str(req.get("action", "")))
+        if cmd == "tv_screencast_start":
+            return self.start_tv_screencast(str(req.get("label", "PC / Nettleser Skjermdeling")))
+        if cmd == "tv_receiver_set":
+            ok = self.video.set_receiver_service(
+                receiver=str(req.get("receiver", "")),
+                enabled=bool(req.get("enabled", False)),
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok, "tv": self.video.status(), "status": self.get_status()}
         if cmd == "hw_test":
             report = run_hardware_diagnostics(
                 is_simulator=bool(self.backend.is_simulator),
@@ -905,6 +996,7 @@ class MidioStateEngine:
         with self._state_cond:
             self._state_cond.notify_all()
         self.hw_controls.shutdown()
+        self.video.stop()
         self.homekit.stop()
         self.backend.shutdown()
 

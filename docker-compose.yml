@@ -60,6 +60,7 @@ services:
       - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media:ro
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
+      - midio_tls:/srv/midio/tls
     networks:
       - db_net
       - frontend_net
@@ -73,6 +74,7 @@ services:
       - ALL
     command: >
       sh -c "cp -r /app/app/static/* /srv/midio/static/ &&
+             cp -rn /app/tls-default/* /srv/midio/tls/ 2>/dev/null || true &&
              exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-8} --timeout 60 wsgi:app"
 
   nginx:
@@ -85,9 +87,12 @@ services:
     ports:
       - "${MIDIO_HTTP_BIND:-0.0.0.0}:80:8080"
       - "${MIDIO_HTTP_BIND_V6:-[::]}:80:8080"
+      - "${MIDIO_HTTPS_BIND:-0.0.0.0}:443:8443"
+      - "${MIDIO_HTTPS_BIND_V6:-[::]}:443:8443"
     volumes:
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - midio_static:/srv/midio/static:ro
+      - midio_tls:/etc/nginx/tls:ro
     networks:
       - frontend_net
     read_only: true
@@ -116,3 +121,4 @@ volumes:
   midio_pgdata:
   midio_logos:
   midio_static:
+  midio_tls:

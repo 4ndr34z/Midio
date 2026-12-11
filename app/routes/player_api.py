@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Generator
 from pathlib import Path
@@ -28,6 +31,7 @@ from app.validators import (
     SLUG_RE,
     ValidationError,
     _SafeRedirectHandler,
+    resolve_contained_path,
     slugify_name,
     validate_public_stream_url,
 )
@@ -875,3 +879,174 @@ def player_browser_stream():
                 pass
 
     return Response(relay_chunks(), status=status_code, mimetype=content_type, headers=resp_headers)
+
+
+# --- 7. Midio TV / HDMI-Video, Trådløs PC-Skjermdeling, AirPlay TV (UxPlay) & DLNA ---
+_ALLOWED_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
+
+
+@player_api_bp.get("/tv/videos")
+def player_tv_list_videos():
+    """Henter lokale filmer fra /var/lib/midio/owntone-media samt HDMI-, AirPlay TV- og DLNA-status."""
+    resp = hostd_rpc({"cmd": "tv_list_videos"})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "TV/Video-motor er ikke tilgjengelig."}), 502
+    return jsonify({
+        "ok": True,
+        "videos": resp.get("videos", []),
+        "tv": resp.get("tv", {}),
+    })
+
+
+@player_api_bp.post("/tv/play-url")
+@lan_session_required
+def player_tv_play_url():
+    """Sender nettvideo (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) til HDMI-TV via yt-dlp + mpv."""
+    body = request.get_json(silent=True) or {}
+    raw_url = str(body.get("url") or "").strip()
+    try:
+        validated_url = validate_public_stream_url(raw_url)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    host_label = urllib.parse.urlsplit(validated_url).hostname or "Nettvideo"
+    custom_title = str(body.get("title") or "").strip()[:160]
+    title = custom_title or f"Video fra {host_label}"
+
+    resp = hostd_rpc({
+        "cmd": "tv_play_video",
+        "target": validated_url,
+        "title": title,
+        "subtitle": f"HDMI Fullskjerm • {host_label}",
+    })
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke starte video på HDMI-utgangen."}), 502
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/tv/play-local")
+@lan_session_required
+def player_tv_play_local():
+    """Spiller av en lokal film (.mp4/.mkv/.mov/.webm) fra /var/lib/midio/owntone-media på HDMI-TV."""
+    body = request.get_json(silent=True) or {}
+    raw_path = str(body.get("path") or "").strip()
+    if not raw_path or ".." in raw_path:
+        return jsonify({"ok": False, "error": "Ugyldig videofilsti."}), 400
+
+    is_dev = current_app.config["ENV_MODE"] == "dev"
+    media_root = Path("/var/lib/midio/owntone-media").resolve()
+    resolved = Path(raw_path).resolve()
+
+    if media_root not in resolved.parents or resolved.suffix.lower() not in _ALLOWED_VIDEO_EXTS:
+        return jsonify({"ok": False, "error": "Filen ligger utenfor tillatt mediemappe eller har ugyldig format."}), 400
+    if not is_dev and not resolved.is_file():
+        return jsonify({"ok": False, "error": "Fant ikke valgt videofil på disken."}), 404
+
+    title = str(body.get("title") or resolved.stem)[:160]
+    resp = hostd_rpc({
+        "cmd": "tv_play_video",
+        "target": str(resolved),
+        "title": title,
+        "subtitle": f"Lokal film ({resolved.suffix.lstrip('.').upper()}) • HDMI",
+    })
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke starte lokal film på HDMI."}), 502
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/tv/control")
+@lan_session_required
+def player_tv_control():
+    """Fjernkontroll for aktiv HDMI-video (pause/fortsett, undertekster, lydspor)."""
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "").strip().lower()
+    if action not in {"toggle_pause", "subtitles", "audio_track"}:
+        return jsonify({"ok": False, "error": "Ugyldig TV-kontrollkommando."}), 400
+
+    resp = hostd_rpc({"cmd": "tv_control", "action": action})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke utføre TV-kommando."}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/tv/receivers")
+@lan_session_required
+def player_tv_toggle_receiver():
+    """Skrur AirPlay TV-skjermdeling (UxPlay) eller Android/Windows DLNA-mottaker av eller på."""
+    body = request.get_json(silent=True) or {}
+    receiver = str(body.get("receiver") or "").strip().lower()
+    if receiver not in {"uxplay", "dlna"}:
+        return jsonify({"ok": False, "error": "Ugyldig TV-mottaker."}), 400
+
+    enabled = bool(body.get("enabled", True))
+    resp = hostd_rpc({"cmd": "tv_receiver_set", "receiver": receiver, "enabled": enabled})
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": "Kunne ikke endre status for TV-mottaker (sjekk at pakken er installert på Pi-en).",
+        }), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/tv/screencast/start")
+@lan_session_required
+def player_tv_screencast_start():
+    """Starter lav-latens mottaker på HDMI for trådløs PC/Mac/Linux skjermdeling fra nettleseren."""
+    body = request.get_json(silent=True) or {}
+    label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
+    resp = hostd_rpc({"cmd": "tv_screencast_start", "label": label})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke klargjøre HDMI-skjermdeling."}), 502
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/tv/screencast/chunk")
+@lan_session_required
+def player_tv_screencast_chunk():
+    """Mottar 250ms binære WebM/fMP4-skjermdelingspakker og mater dem rett inn i HDMI-mpv FIFO."""
+    chunk = request.get_data(cache=False)
+    if not chunk:
+        return jsonify({"ok": True, "bytes": 0})
+    if len(chunk) > 2_800_000:
+        return jsonify({"ok": False, "error": "Videopakke er for stor."}), 413
+
+    run_dir: Path = current_app.config["RUN_DIR"]
+    try:
+        pipe_path = resolve_contained_path(run_dir, "screencast.pipe")
+        st_mode = pipe_path.stat().st_mode
+    except (ValidationError, OSError):
+        return jsonify({"ok": False, "error": "Skjermdelingskanal er ikke aktiv."}), 409
+
+    if not stat.S_ISFIFO(st_mode):
+        return jsonify({"ok": False, "error": "Ugyldig mottakerrør."}), 409
+
+    if current_app.config["ENV_MODE"] == "dev":
+        return jsonify({"ok": True, "bytes": len(chunk)})
+
+    fd = -1
+    try:
+        fd = os.open(str(pipe_path), os.O_WRONLY | os.O_NONBLOCK)
+        written = os.write(fd, chunk)
+        return jsonify({"ok": True, "bytes": written})
+    except BlockingIOError:
+        # Hvis mpv-bufferen er midlertidig full på en tregere Pi 3, slipp enkeltpakke uten å låse tråd
+        return jsonify({"ok": True, "bytes": 0, "dropped": True})
+    except OSError:
+        return jsonify({"ok": False, "error": "Skjermdelingsrør ble lukket."}), 409
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+@player_api_bp.post("/tv/screencast/stop")
+@lan_session_required
+def player_tv_screencast_stop():
+    resp = hostd_rpc({"cmd": "stop"})
+    return jsonify({"ok": bool(resp.get("ok")), "status": _enrich_status(resp.get("status", {}))})

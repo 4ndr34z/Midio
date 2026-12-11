@@ -94,7 +94,18 @@
             <circle cx="6" cy="18" r="3" />
             <circle cx="18" cy="16" r="3" />
           </svg>
-          <span>Lokalt Bibliotek</span>
+          <span>Bibliotek</span>
+        </button>
+        <button
+          type="button"
+          data-main-view="tv"
+          class="main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:text-sm"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="13" rx="2.5" />
+            <path stroke-linecap="round" d="M8 21h8M12 17v4" />
+          </svg>
+          <span>TV &amp; Video</span>
         </button>
       </nav>
 
@@ -278,6 +289,113 @@
           </div>
 
           <div id="library-tracks-list" class="mt-4 space-y-2"></div>
+        </section>
+      </div>
+
+      <!-- VISNING 4: Midio TV, Video & Trådløs Skjermdeling (HDMI) -->
+      <div id="view-tv" class="hidden space-y-6">
+        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">TV, Video &amp; Trådløs Skjermdeling</h2>
+              <p class="mt-0.5 text-xs text-zinc-400">HDMI-utgang for AirPlay Skjermdeling, YouTube/HLS, DLNA (Android/Windows) og PC-skjermdeling</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span id="tv-hdmi-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-bold text-zinc-300">Sjekker HDMI...</span>
+              <span id="tv-res-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 font-mono text-[10px] font-extrabold text-amber-300">1080p</span>
+            </div>
+          </div>
+
+          <!-- 1. Trådløse TV-mottakere (Apple AirPlay TV + Android/Windows DLNA) -->
+          <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="glass-inset flex items-center justify-between gap-3 rounded-2xl p-4">
+              <div class="min-w-0">
+                <p class="text-xs font-extrabold text-white">Apple AirPlay TV («Midio TV»)</p>
+                <p class="mt-0.5 text-[11px] text-zinc-400">Skjermdublering &amp; video fra iPhone, iPad og Mac via UxPlay</p>
+              </div>
+              <button
+                type="button"
+                id="tv-toggle-uxplay"
+                class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50"
+              >Av</button>
+            </div>
+
+            <div class="glass-inset flex items-center justify-between gap-3 rounded-2xl p-4">
+              <div class="min-w-0">
+                <p class="text-xs font-extrabold text-white">Android &amp; Windows Cast (DLNA)</p>
+                <p class="mt-0.5 text-[11px] text-zinc-400">Motta video/lyd fra VLC, BubbleUPnP &amp; Windows «Cast to Device»</p>
+              </div>
+              <button
+                type="button"
+                id="tv-toggle-dlna"
+                class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50"
+              >Av</button>
+            </div>
+          </div>
+
+          <!-- 2. Send nettvideo direkte til TV (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) -->
+          <div class="glass-inset mt-5 rounded-2xl p-4">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Send nettvideo til HDMI-TV</h3>
+            <p class="mt-0.5 text-xs text-zinc-400">Lim inn YouTube-lenke, åpen NRK/HLS (<code class="font-mono text-zinc-300">.m3u8</code>), Twitch eller direkte <code class="font-mono text-zinc-300">.mp4</code>-adresse.</p>
+            <form id="tv-url-form" class="mt-3 flex flex-col gap-2.5 sm:flex-row">
+              <input
+                type="url"
+                id="tv-video-url"
+                required
+                placeholder="https://www.youtube.com/watch?v=... eller https://.../stream.m3u8"
+                class="flex-1 rounded-xl border border-white/10 bg-zinc-950/80 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+              />
+              <button
+                type="submit"
+                class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400 sm:text-sm"
+              >Spill på TV</button>
+            </form>
+
+            <!-- TV-fjernkontroll (Pause, Spoling, Undertekster, Lydspor) -->
+            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3">
+              <button type="button" id="tv-btn-pause" class="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-white hover:border-amber-400/50">Pause / Fortsett</button>
+              <button type="button" id="tv-btn-back30" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">&larr; 30s</button>
+              <button type="button" id="tv-btn-fwd30" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">30s &rarr;</button>
+              <button type="button" id="tv-btn-subs" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">Undertekst</button>
+              <button type="button" id="tv-btn-audio" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">Lydspor</button>
+            </div>
+          </div>
+
+          <!-- 3. Trådløs PC / Mac / Linux Skjermdeling i nettleseren (Erstatter Miracast / HDMI-kabel) -->
+          <div class="glass-inset mt-5 rounded-2xl p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">Trådløs Skjermdeling fra Windows, Mac &amp; Linux</h3>
+                <p class="mt-0.5 text-xs text-zinc-400">Del hele skjermen, et programvindu eller en nettleserfane (med lyd) rett opp på TV-en uten drivere.</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  id="tv-start-screencast-btn"
+                  class="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:bg-emerald-400"
+                >Del skjerm til TV</button>
+                <button
+                  type="button"
+                  id="tv-stop-screencast-btn"
+                  class="hidden rounded-xl border border-rose-400/50 bg-rose-500/20 px-4 py-2.5 text-xs font-extrabold text-rose-200 hover:bg-rose-500/30"
+                >Stopp deling</button>
+              </div>
+            </div>
+            <p id="tv-screencast-status" class="mt-2 hidden text-xs font-semibold text-emerald-300"></p>
+            <div id="tv-https-helper" class="mt-3 hidden rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <span>Nettleseren krever sikker tilkobling (<code class="font-mono">https://</code>) for skjermopptak over lokalnett:</span>
+              <button type="button" id="tv-open-https-btn" class="ml-2 rounded-lg bg-amber-500 px-3 py-1 font-extrabold text-zinc-950 hover:bg-amber-400">Åpne https-modus nå</button>
+            </div>
+          </div>
+
+          <!-- 4. Lokale filmer på USB / NAS (/var/lib/midio/owntone-media) -->
+          <div class="mt-5">
+            <div class="flex items-center justify-between px-1">
+              <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300">Lokale filmer (MP4 / MKV / NAS)</h3>
+              <span class="text-[11px] text-zinc-400">/var/lib/midio/owntone-media</span>
+            </div>
+            <div id="tv-local-videos-list" class="mt-3 space-y-2"></div>
+          </div>
         </section>
       </div>
     </main>

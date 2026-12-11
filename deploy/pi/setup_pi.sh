@@ -62,6 +62,9 @@ apt-get install "${APT_OPTS[@]}" \
   pipewire pipewire-audio-client-libraries pipewire-pulse wireplumber libspa-0.2-bluetooth \
   bluez bluez-tools \
   mpv v4l-utils gpiod python3-venv python3-dev \
+  uxplay gmediarender \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  gstreamer1.0-libav gstreamer1.0-alsa \
   build-essential git autoconf automake libtool pkg-config \
   libpopt-dev libconfig-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
   libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libplist-utils \
@@ -69,7 +72,7 @@ apt-get install "${APT_OPTS[@]}" \
   libgcrypt-dev xxd libglib2.0-dev xmltoman libsystemd-dev
 
 # Debian Trixie flyttet systemd.pc til en egen pakke 'systemd-dev'
-apt-get install "${APT_OPTS[@]}" systemd-dev 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null || true
 
 echo "==> Kontrollerer Docker Engine & Docker Compose (støtter både Debian Trixie og Bookworm)..."
 if ! command -v docker >/dev/null 2>&1; then
@@ -80,7 +83,7 @@ if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev
     || apt-get install "${APT_OPTS[@]}" docker-compose-plugin
 fi
 systemctl enable --now docker
-for grp in docker audio bluetooth input gpio video; do
+for grp in docker audio bluetooth input gpio video render tty; do
   getent group "${grp}" >/dev/null 2>&1 && usermod -aG "${grp}" "${PI_USER}" || true
 done
 loginctl enable-linger "${PI_USER}" || true
@@ -233,10 +236,71 @@ EOF
   systemctl enable --now midio-librespot.service
 fi
 
-echo "==> [5/7] Oppretter Python-miljø for midio-hostd og Apple HomeKit (HAP-python)..."
+echo "==> [5/7] Oppretter Python-miljø for midio-hostd, yt-dlp (TV/Video) og Apple HomeKit (HAP-python)..."
 python3 -m venv /opt/midio-hostd-venv
 /opt/midio-hostd-venv/bin/pip install --upgrade pip
-/opt/midio-hostd-venv/bin/pip install "HAP-python[QRCode]"
+/opt/midio-hostd-venv/bin/pip install "HAP-python[QRCode]" yt-dlp
+
+# Konfigurer AirPlay TV / Skjermdeling (UxPlay) og DLNA/UPnP-mottaker (gmediarender)
+systemctl disable --now gmediarender.service 2>/dev/null || true
+
+if command -v uxplay >/dev/null 2>&1; then
+  cat >/etc/systemd/system/midio-uxplay.service <<EOF
+[Unit]
+Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
+After=network-online.target avahi-daemon.service
+
+[Service]
+User=${PI_USER}
+Group=video
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+ExecStart=$(command -v uxplay) -n "${DISPLAY_NAME} TV" -nh -as pipewiresink
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
+if command -v gmediarender >/dev/null 2>&1; then
+  cat >/etc/systemd/system/midio-dlna.service <<EOF
+[Unit]
+Description=Midio DLNA / UPnP Media & Video Renderer (Android / Windows Cast)
+After=network-online.target
+
+[Service]
+User=${PI_USER}
+Group=video
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+ExecStart=$(command -v gmediarender) -f "${DISPLAY_NAME} TV (DLNA)" --gstout-audiosink=pipewiresink
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
+# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på fra Web-UI uten full root-tilgang
+cat >/etc/sudoers.d/midio-tv <<EOF
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service
+EOF
+chmod 440 /etc/sudoers.d/midio-tv
+
+# Auto-aktiver TV-mottakerne ved oppstart KUN dersom en HDMI-skjerm faktisk er koblet til (0 MB ekstra RAM uten skjerm!)
+HDMI_PRESENT="false"
+for st_f in /sys/class/drm/card*-HDMI-*/status; do
+  if [[ -r "${st_f}" ]] && [[ "$(cat "${st_f}" 2>/dev/null)" == "connected" ]]; then
+    HDMI_PRESENT="true"
+    break
+  fi
+done
+systemctl daemon-reload
+if [[ "${HDMI_PRESENT}" == "true" ]]; then
+  [[ "${MEM_MB}" -ge 1800 ]] && systemctl enable --now midio-uxplay.service 2>/dev/null || true
+  systemctl enable --now midio-dlna.service 2>/dev/null || true
+fi
 
 cat >/etc/tmpfiles.d/midio.conf <<EOF
 d /run/midio 0775 ${PI_USER} ${PI_USER} -

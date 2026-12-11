@@ -27,12 +27,17 @@
   let toastTimer = null;
   let sseSource = null;
   let sseHealthy = false;
+  let screencastStream = null;
+  let screencastRecorder = null;
+  let screencastActive = false;
 
   const SOURCE_LABELS = {
     idle: "Klar",
     radio: "Nettradio",
     podcast: "Podkast",
     library: "Lokalt Bibliotek",
+    video: "HDMI Video",
+    screencast: "Skjermdeling",
     airplay: "AirPlay 2",
     spotify: "Spotify Connect",
     bluetooth: "Bluetooth",
@@ -203,7 +208,7 @@
 
     const station = status.station;
     const track = status.track || {};
-    const isSeekable = playing && (source === "podcast" || source === "library");
+    const isSeekable = playing && (source === "podcast" || source === "library" || source === "video");
 
     let activeSlug = "";
     let mediaArtUrl = "";
@@ -400,6 +405,11 @@
     // AirPlay 2 Multi-rom høyttalere
     if (Array.isArray(status.airplay_speakers)) {
       renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
+    }
+
+    // TV / Video-mottakere og HDMI-status
+    if (status.tv) {
+      renderTvStatus(status.tv);
     }
 
     // Synkroniser lokal lyd i nettleseren på denne enheten (hvis aktivert)
@@ -1018,11 +1028,240 @@
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
     document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
+    document.getElementById("view-tv")?.classList.toggle("hidden", viewName !== "tv");
 
     if (viewName === "podcasts") {
       loadPodcastsOverview();
     } else if (viewName === "library") {
       loadLocalLibrary("");
+    } else if (viewName === "tv") {
+      loadTvOverview();
+    }
+  }
+
+  // --- Midio TV, HDMI-video, AirPlay TV (UxPlay), DLNA & Trådløs PC-skjermdeling ---
+  function renderTvStatus(tv) {
+    if (!tv) return;
+    const hdmiBadge = document.getElementById("tv-hdmi-badge");
+    const resBadge = document.getElementById("tv-res-badge");
+    const uxBtn = document.getElementById("tv-toggle-uxplay");
+    const dlnaBtn = document.getElementById("tv-toggle-dlna");
+    const pauseBtn = document.getElementById("tv-btn-pause");
+    const httpsHelper = document.getElementById("tv-https-helper");
+
+    if (hdmiBadge && tv.hdmi) {
+      if (tv.hdmi.connected) {
+        const resPart = tv.hdmi.resolution ? ` • ${tv.hdmi.resolution}` : "";
+        hdmiBadge.textContent = `HDMI tilkoblet${resPart}`;
+        hdmiBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-emerald-300";
+      } else {
+        hdmiBadge.textContent = "Ingen HDMI-skjerm oppdaget";
+        hdmiBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-semibold text-zinc-400";
+      }
+    }
+    if (resBadge && tv.max_resolution) {
+      resBadge.textContent = tv.max_resolution;
+    }
+    if (pauseBtn) {
+      pauseBtn.textContent = tv.paused ? "Fortsett video" : "Pause video";
+    }
+
+    if (uxBtn && tv.uxplay) {
+      const on = Boolean(tv.uxplay.active);
+      uxBtn.dataset.active = on ? "1" : "0";
+      uxBtn.textContent = on ? "På" : "Av";
+      uxBtn.className = on
+        ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
+        : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+    }
+
+    if (dlnaBtn && tv.dlna) {
+      const on = Boolean(tv.dlna.active);
+      dlnaBtn.dataset.active = on ? "1" : "0";
+      dlnaBtn.textContent = on ? "På" : "Av";
+      dlnaBtn.className = on
+        ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
+        : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+    }
+
+    if (httpsHelper) {
+      const canCapture = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function");
+      httpsHelper.classList.toggle("hidden", canCapture);
+    }
+  }
+
+  async function loadTvOverview() {
+    const wrap = document.getElementById("tv-local-videos-list");
+    try {
+      const data = await apiRequest("/api/player/tv/videos");
+      if (data.tv) renderTvStatus(data.tv);
+      if (!wrap) return;
+      clearChildren(wrap);
+      const videos = data.videos || [];
+      if (!videos.length) {
+        wrap.appendChild(
+          el(
+            "p",
+            "glass-inset rounded-2xl p-4 text-center text-xs text-zinc-400",
+            "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) funnet i /var/lib/midio/owntone-media ennå."
+          )
+        );
+        return;
+      }
+
+      videos.forEach((vid) => {
+        const row = el("div", "glass-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3");
+        const left = el("div", "min-w-0 flex-1");
+        left.appendChild(el("p", "truncate text-sm font-extrabold text-white", vid.title));
+        left.appendChild(el("p", "mt-0.5 font-mono text-[11px] text-zinc-400", `${vid.format} • ${vid.size_mb} MB`));
+
+        const playBtn = el(
+          "button",
+          "shrink-0 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+          "Spill på TV"
+        );
+        playBtn.type = "button";
+        playBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest("/api/player/tv/play-local", "POST", {
+              path: vid.path,
+              title: vid.title,
+            });
+            if (res.status) renderStatus(res.status);
+            showToast(`Spiller filmen «${vid.title}» på HDMI-TV!`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+
+        row.appendChild(left);
+        row.appendChild(playBtn);
+        wrap.appendChild(row);
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function startBrowserScreencast() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
+      document.getElementById("tv-https-helper")?.classList.remove("hidden");
+      showToast("Åpne https-lenken for å gi nettleseren tilgang til skjermopptak.", true);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+          frameRate: { ideal: 25, max: 30 },
+        },
+        audio: true,
+      });
+
+      const mimeCandidates = [
+        "video/webm;codecs=vp8,opus",
+        "video/webm;codecs=h264,opus",
+        "video/webm",
+        "video/mp4",
+      ];
+      let chosenMime = "";
+      if (typeof MediaRecorder !== "undefined") {
+        for (const cand of mimeCandidates) {
+          if (MediaRecorder.isTypeSupported(cand)) {
+            chosenMime = cand;
+            break;
+          }
+        }
+      }
+
+      const startRes = await apiRequest("/api/player/tv/screencast/start", "POST", {
+        label: "Trådløs Skjermdeling (Nettleser)",
+      });
+      if (startRes.status) renderStatus(startRes.status);
+
+      screencastStream = stream;
+      screencastActive = true;
+      const startBtn = document.getElementById("tv-start-screencast-btn");
+      const stopBtn = document.getElementById("tv-stop-screencast-btn");
+      const statusTxt = document.getElementById("tv-screencast-status");
+      startBtn?.classList.add("hidden");
+      stopBtn?.classList.remove("hidden");
+      if (statusTxt) {
+        statusTxt.textContent = "Skjermdeling aktiv – sender bilde og lyd direkte til HDMI-TV...";
+        statusTxt.classList.remove("hidden");
+      }
+
+      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 3_200_000 } : { videoBitsPerSecond: 3_200_000 };
+      const recorder = new MediaRecorder(stream, recOpts);
+      screencastRecorder = recorder;
+
+      let uploadChain = Promise.resolve();
+      recorder.ondataavailable = (ev) => {
+        if (!screencastActive || !ev.data || ev.data.size === 0) return;
+        const blob = ev.data;
+        uploadChain = uploadChain.then(async () => {
+          if (!screencastActive) return;
+          try {
+            const resp = await fetch("/api/player/tv/screencast/chunk", {
+              method: "POST",
+              headers: {
+                "X-CSRF-Token": csrfToken,
+                "Content-Type": "application/octet-stream",
+              },
+              body: blob,
+              credentials: "same-origin",
+            });
+            if (!resp.ok && resp.status === 409) {
+              stopBrowserScreencast(false);
+            }
+          } catch (_err) {
+            // Kort nettverksglipp
+          }
+        });
+      };
+
+      stream.getVideoTracks().forEach((tr) => {
+        tr.addEventListener("ended", () => {
+          if (screencastActive) stopBrowserScreencast(true);
+        });
+      });
+
+      recorder.start(250);
+      showToast("Skjermdeling til TV startet!");
+    } catch (err) {
+      showToast(err.message || "Skjermdeling ble avbrutt.", true);
+    }
+  }
+
+  async function stopBrowserScreencast(notifyServer = true) {
+    screencastActive = false;
+    if (screencastRecorder) {
+      try {
+        if (screencastRecorder.state !== "inactive") screencastRecorder.stop();
+      } catch (_e) {
+        // Stille
+      }
+      screencastRecorder = null;
+    }
+    if (screencastStream) {
+      screencastStream.getTracks().forEach((t) => t.stop());
+      screencastStream = null;
+    }
+
+    document.getElementById("tv-start-screencast-btn")?.classList.remove("hidden");
+    document.getElementById("tv-stop-screencast-btn")?.classList.add("hidden");
+    document.getElementById("tv-screencast-status")?.classList.add("hidden");
+
+    if (notifyServer) {
+      try {
+        const res = await apiRequest("/api/player/tv/screencast/stop", "POST", {});
+        if (res.status) renderStatus(res.status);
+        showToast("Skjermdeling avsluttet.");
+      } catch (_e) {
+        // Stille
+      }
     }
   }
 
@@ -2393,6 +2632,83 @@
         showToast(err.message, true);
       }
     });
+
+    // TV / Video / Skjermdeling hendelser
+    document.getElementById("tv-url-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById("tv-video-url");
+      const url = (input?.value || "").trim();
+      if (!url) return;
+      try {
+        const res = await apiRequest("/api/player/tv/play-url", "POST", { url });
+        if (res.status) renderStatus(res.status);
+        showToast("Sender video til HDMI-TV...");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-btn-pause")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/tv/control", "POST", { action: "toggle_pause" });
+        if (res.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("tv-btn-back30")?.addEventListener("click", () => seekMedia(-30));
+    document.getElementById("tv-btn-fwd30")?.addEventListener("click", () => seekMedia(30));
+    document.getElementById("tv-btn-subs")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/tv/control", "POST", { action: "subtitles" });
+        showToast("Byttet undertekstspor på TV.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("tv-btn-audio")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/tv/control", "POST", { action: "audio_track" });
+        showToast("Byttet lydspor på TV.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-toggle-uxplay")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const wantOn = btn.dataset.active !== "1";
+      try {
+        const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "uxplay", enabled: wantOn });
+        if (res.tv) renderTvStatus(res.tv);
+        showToast(wantOn ? "AirPlay TV («Midio TV») er nå synlig for iPhone/iPad/Mac!" : "AirPlay TV deaktivert (frigjorde RAM).");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-toggle-dlna")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const wantOn = btn.dataset.active !== "1";
+      try {
+        const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "dlna", enabled: wantOn });
+        if (res.tv) renderTvStatus(res.tv);
+        showToast(wantOn ? "DLNA/UPnP TV-mottaker aktiv for Android og Windows!" : "DLNA-mottaker deaktivert.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-start-screencast-btn")?.addEventListener("click", () => startBrowserScreencast());
+    document.getElementById("tv-stop-screencast-btn")?.addEventListener("click", () => stopBrowserScreencast(true));
+    document.getElementById("tv-open-https-btn")?.addEventListener("click", () => {
+      const httpsPort = window.location.port === "8080" ? ":8443" : "";
+      window.location.href = `https://${window.location.hostname}${httpsPort}/#tv`;
+    });
+
+    if (window.location.hash === "#tv") {
+      switchMainView("tv");
+    }
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
     refreshPlayerStatus(true);

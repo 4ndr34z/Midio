@@ -28,15 +28,65 @@ tar -C "${MIDIO_ROOT}" \
     echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
 
-    echo "==> Sikrer v2 maskinvarepakker (HDMI-CEC v4l-utils, GPIO gpiod og input-tilgang)..."
-    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1; then
+    echo "==> Sikrer v2 + TV/Video maskinvarepakker (HDMI-CEC, GPIO, UxPlay, DLNA, yt-dlp)..."
+    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
-      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y v4l-utils gpiod || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
+        v4l-utils gpiod uxplay gmediarender \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+        gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-pipewire || true
+      sudo systemctl disable --now gmediarender.service 2>/dev/null || true
+    fi
+    if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/yt-dlp ]]; then
+      sudo /opt/midio-hostd-venv/bin/pip install --quiet yt-dlp || true
     fi
     PI_U="$(whoami)"
-    for grp in docker audio bluetooth input gpio video; do
+    PI_ID="$(id -u "${PI_U}")"
+    for grp in docker audio bluetooth input gpio video render tty; do
       getent group "${grp}" >/dev/null 2>&1 && sudo usermod -aG "${grp}" "${PI_U}" || true
     done
+
+    if command -v uxplay >/dev/null 2>&1 && [[ ! -f /etc/systemd/system/midio-uxplay.service ]]; then
+      sudo tee /etc/systemd/system/midio-uxplay.service >/dev/null <<EOF
+[Unit]
+Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
+After=network-online.target avahi-daemon.service
+
+[Service]
+User=${PI_U}
+Group=video
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_ID}
+ExecStart=$(command -v uxplay) -n "Midio TV" -nh -as pipewiresink
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    fi
+    if command -v gmediarender >/dev/null 2>&1 && [[ ! -f /etc/systemd/system/midio-dlna.service ]]; then
+      sudo tee /etc/systemd/system/midio-dlna.service >/dev/null <<EOF
+[Unit]
+Description=Midio DLNA / UPnP Media & Video Renderer (Android / Windows Cast)
+After=network-online.target
+
+[Service]
+User=${PI_U}
+Group=video
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_ID}
+ExecStart=$(command -v gmediarender) -f "Midio TV (DLNA)" --gstout-audiosink=pipewiresink
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    fi
+    sudo tee /etc/sudoers.d/midio-tv >/dev/null <<EOF
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service
+EOF
+    sudo chmod 440 /etc/sudoers.d/midio-tv
+    sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."
     sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media

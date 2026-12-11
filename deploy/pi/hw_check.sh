@@ -150,6 +150,23 @@ elif [[ -n "${THROTTLED_HEX}" ]]; then
   echo "  [OK]   Strømforsyning stabil (ingen under-voltage eller termisk struping: ${THROTTLED_HEX})."
 fi
 
+HDMI_CONNECTED="false"
+for st_file in /sys/class/drm/card*-HDMI-*/status; do
+  if [[ -r "${st_file}" ]] && [[ "$(cat "${st_file}" 2>/dev/null)" == "connected" ]]; then
+    HDMI_CONNECTED="true"
+    break
+  fi
+done
+if [[ "${HDMI_CONNECTED}" == "true" ]]; then
+  if [[ "${MIDIO_HW_PROFILE}" == "rpi3_lowmem" ]]; then
+    echo "  [OK]   HDMI-skjerm oppdaget – TV/Video-profil aktivert (720p H.264 maks for RPi 3)."
+  else
+    echo "  [OK]   HDMI-skjerm oppdaget – TV/Video-profil aktivert (1080p60 AirPlay TV, DLNA & Skjermdeling)."
+  fi
+else
+  echo "  [OK]   Ingen HDMI-skjerm tilkoblet – AirPlay TV (UxPlay) holdes i hvile for 0 MB ekstra RAM."
+fi
+
 # --- 4. Utfør automatisk RPi 3 / Lavminne-tuning ved --apply-tuning ---
 if [[ "${APPLY_TUNING}" == "true" ]]; then
   if [[ "${EUID}" -ne 0 ]]; then

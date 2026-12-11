@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from hostd.backends.video_player import detect_hdmi_displays
+
 
 def _read_first_line(path: Path) -> str:
     try:
@@ -211,6 +213,29 @@ def run_hardware_diagnostics(is_simulator: bool = False, owntone_available: bool
                 "status": "warn",
                 "detail": f"Mangler pakker på verten: {', '.join(missing)}",
             })
+
+    # 6. HDMI TV / Video & Skjermdeling
+    hdmi = detect_hdmi_displays()
+    max_vid = "720p H.264 (tilpasset RPi 3 1 GB)" if is_rpi3_family else "1080p60 Full HD"
+    if hdmi["connected"]:
+        res_txt = f" ({hdmi['resolution']})" if hdmi.get("resolution") else ""
+        checks.append({
+            "name": "HDMI TV & Videostrømming",
+            "status": "ok",
+            "detail": f"Skjerm tilkoblet{res_txt} • Maks {max_vid}",
+        })
+    elif is_simulator:
+        checks.append({
+            "name": "HDMI TV & Videostrømming",
+            "status": "ok",
+            "detail": "Simulert 1080p HDMI-utgang klar",
+        })
+    else:
+        checks.append({
+            "name": "HDMI TV & Videostrømming",
+            "status": "ok",
+            "detail": f"Ingen HDMI-skjerm tilkoblet nå (0 MB ekstra RAM i hvile • klar for {max_vid})",
+        })
 
     compatible = not any(c["status"] == "fail" for c in checks)
     return {

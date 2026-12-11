@@ -21,7 +21,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --gid 10001 midio \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin midio \
-    && mkdir -p /app /var/lib/midio/logos /run/midio /srv/midio/static \
+    && mkdir -p /app /app/tls-default /var/lib/midio/logos /run/midio /srv/midio/static /srv/midio/tls \
+    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+       -keyout /app/tls-default/midio.key -out /app/tls-default/midio.crt \
+       -subj "/CN=midio.local" \
+       -addext "subjectAltName=DNS:midio.local,DNS:midio3.local,DNS:localhost,IP:127.0.0.1" \
+    && chmod 644 /app/tls-default/midio.crt /app/tls-default/midio.key \
     && chown -R midio:midio /app /var/lib/midio /run/midio /srv/midio
 
 WORKDIR /app
