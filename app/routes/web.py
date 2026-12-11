@@ -84,16 +84,45 @@ def pwa_manifest():
         "theme_color": "#06070b",
         "icons": [
             {
-                "src": "/static/icons/midio-icon.svg",
-                "sizes": "any",
-                "type": "image/svg+xml",
+                "src": "/static/icons/icon-192.png?v=3.4",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/static/icons/icon-512.png?v=3.4",
+                "sizes": "512x512",
+                "type": "image/png",
                 "purpose": "any maskable",
-            }
+            },
+            {
+                "src": "/static/icons/apple-touch-icon.png?v=3.4",
+                "sizes": "180x180",
+                "type": "image/png",
+                "purpose": "any",
+            },
         ],
     }
     resp = jsonify(manifest)
     resp.mimetype = "application/manifest+json"
     return resp
+
+
+@web_bp.get("/favicon.ico")
+def serve_favicon_ico():
+    icon_path = Path(current_app.root_path) / "static" / "icons" / "favicon.ico"
+    if not icon_path.is_file():
+        abort(404)
+    return send_file(icon_path, mimetype="image/x-icon", max_age=86400)
+
+
+@web_bp.get("/apple-touch-icon.png")
+@web_bp.get("/apple-touch-icon-precomposed.png")
+def serve_apple_touch_icon():
+    icon_path = Path(current_app.root_path) / "static" / "icons" / "apple-touch-icon.png"
+    if not icon_path.is_file():
+        abort(404)
+    return send_file(icon_path, mimetype="image/png", max_age=86400)
 
 
 @web_bp.get("/logos/<string:filename>")

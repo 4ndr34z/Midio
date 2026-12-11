@@ -141,7 +141,7 @@
       if (typeof MediaMetadata !== "undefined") {
         const artwork = artworkSrc
           ? [{ src: artworkSrc, sizes: "512x512", type: artworkSrc.endsWith(".svg") ? "image/svg+xml" : "image/png" }]
-          : [{ src: "/static/icons/midio-icon.svg", sizes: "512x512", type: "image/svg+xml" }];
+          : [{ src: "/static/icons/icon-512.png?v=3.4", sizes: "512x512", type: "image/png" }];
         navigator.mediaSession.metadata = new MediaMetadata({
           title: title || "Midio",
           artist: artist || "Midio Hi-Fi",

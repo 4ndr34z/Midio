@@ -7,10 +7,12 @@
   <!-- Flytende Glass Topplinje -->
   <header class="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-[1.75rem] px-4 py-3.5 sm:px-6">
     <div class="flex items-center gap-3.5">
-      <div class="relative flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-orange-600 text-zinc-950 shadow-[0_0_24px_rgba(245,158,11,0.45)]">
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M2 12h2.5l2.5-6 4 12 3.5-9 2.5 3H22" />
-        </svg>
+      <div class="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950 shadow-[0_0_24px_rgba(245,158,11,0.35)]">
+        <img
+          src="{{ url_for('static', filename='icons/icon-128.png', v='3.4') }}"
+          alt="Midio logo"
+          class="h-full w-full object-cover"
+        />
       </div>
       <div>
         <div class="flex flex-wrap items-center gap-2.5">
@@ -321,12 +323,12 @@
                 alt="Aktiv kilde"
                 class="hidden h-full w-full object-cover"
               />
-              <div id="now-playing-placeholder" class="flex flex-col items-center justify-center text-zinc-500">
-                <svg class="h-9 w-9 text-amber-400/60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <circle cx="12" cy="12" r="3" />
-                  <path stroke-linecap="round" d="M12 3a9 9 0 0 1 9 9" />
-                </svg>
+              <div id="now-playing-placeholder" class="flex h-full w-full items-center justify-center">
+                <img
+                  src="{{ url_for('static', filename='icons/icon-192.png', v='3.4') }}"
+                  alt="Midio Hi-Fi"
+                  class="h-full w-full object-cover opacity-90"
+                />
               </div>
             </div>
 
@@ -505,10 +507,12 @@
       id="open-mobile-cockpit"
       class="flex min-w-0 flex-1 items-center gap-3 text-left"
     >
-      <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-orange-600 text-zinc-950 shadow-md">
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M2 12h2.5l2.5-6 4 12 3.5-9 2.5 3H22" />
-        </svg>
+      <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950 shadow-md">
+        <img
+          src="{{ url_for('static', filename='icons/icon-128.png', v='3.4') }}"
+          alt="Midio"
+          class="h-full w-full object-cover"
+        />
       </div>
       <div class="min-w-0 flex-1">
         <p id="mobile-now-artist" class="truncate text-[11px] font-extrabold uppercase tracking-wider text-amber-400">Midio Klar</p>
