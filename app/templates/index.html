@@ -209,9 +209,24 @@
             <div id="apple-podcast-results" class="midio-scroll mt-3 hidden max-h-80 space-y-2 overflow-y-auto pr-1"></div>
           </div>
 
+          <!-- Valgt podkast episodeliste (plassert rett under søkefeltet så den alltid åpnes umiddelbart i synsfeltet!) -->
+          <div id="podcast-episodes-panel" class="glass-inset mt-4 hidden rounded-2xl border border-amber-400/35 p-4 shadow-[0_0_28px_rgba(245,158,11,0.12)]">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">Episoder klare til avspilling</p>
+                <h3 id="podcast-episodes-title" class="text-base font-extrabold text-white">Velg en podkast</h3>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" id="unfollow-podcast-btn" class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300">Slutt å følge</button>
+                <button type="button" id="close-podcast-episodes" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/15">Lukk liste</button>
+              </div>
+            </div>
+            <div id="podcast-episodes-list" class="midio-scroll mt-3 max-h-[28rem] space-y-2.5 overflow-y-auto pr-1"></div>
+          </div>
+
           <div class="mt-5 flex items-center justify-between px-1">
             <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300">Dine podkaster</h3>
-            <span class="text-[11px] text-zinc-400">Trykk for episoder</span>
+            <span class="text-[11px] text-zinc-400">Trykk for å åpne episoder</span>
           </div>
 
           <div id="podcast-feeds-grid" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -233,21 +248,6 @@
               </div>
             </button>
             {% endfor %}
-          </div>
-
-          <!-- Valgt podkast episodeliste -->
-          <div id="podcast-episodes-panel" class="glass-inset mt-5 hidden rounded-2xl p-4">
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-              <div>
-                <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">Episoder</p>
-                <h3 id="podcast-episodes-title" class="text-base font-extrabold text-white">Velg en podkast</h3>
-              </div>
-              <div class="flex items-center gap-2">
-                <button type="button" id="unfollow-podcast-btn" class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300">Slutt å følge</button>
-                <button type="button" id="close-podcast-episodes" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:bg-white/10">Skjul</button>
-              </div>
-            </div>
-            <div id="podcast-episodes-list" class="midio-scroll mt-3 max-h-[28rem] space-y-2.5 overflow-y-auto pr-1"></div>
           </div>
         </section>
       </div>
@@ -376,14 +376,18 @@
           <button
             type="button"
             id="btn-mute-toggle"
-            aria-label="Lyd av/på"
+            aria-label="Demp eller slå på lyd"
             class="flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-3 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.09] focus:outline-none focus:ring-2 focus:ring-amber-500"
           >
-            <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <svg id="mute-icon-sound" class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
             </svg>
-            <span id="mute-label">Lyd på</span>
+            <svg id="mute-icon-muted" class="hidden h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
+            </svg>
+            <span id="mute-label">Demp</span>
           </button>
         </div>
 

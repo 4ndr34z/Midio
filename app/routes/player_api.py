@@ -16,6 +16,7 @@ from app.services.nrk_metadata import get_nrk_live_program
 from app.services.podcasts import (
     fetch_feed_episodes,
     resolve_nrk_episode_audio_url,
+    resolve_podcast_audio_url,
     search_apple_podcasts,
 )
 from app.services.radio_catalog import create_or_cache_station_logo
@@ -635,9 +636,11 @@ def player_play_podcast():
 
     try:
         if nrk_series_id and nrk_episode_id:
-            audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id)
+            playable_audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id)
+            persistent_audio_url = playable_audio_url
         else:
-            audio_url = validate_public_stream_url(raw_audio_url)
+            persistent_audio_url = validate_public_stream_url(raw_audio_url)
+            playable_audio_url = resolve_podcast_audio_url(persistent_audio_url)
     except ValidationError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
@@ -658,7 +661,7 @@ def player_play_podcast():
                     feed_id if feed_id > 0 else None,
                     title,
                     feed_title,
-                    audio_url,
+                    persistent_audio_url[:1000],
                     start_sec,
                     duration_sec,
                 ),
@@ -675,7 +678,8 @@ def player_play_podcast():
             "logo_filename": logo_filename,
             "title": title,
             "subtitle": subtitle,
-            "audio_url": audio_url,
+            "audio_url": playable_audio_url,
+            "persistent_url": persistent_audio_url[:1000],
             "start_sec": start_sec,
             "duration_sec": duration_sec,
         },

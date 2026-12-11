@@ -353,8 +353,20 @@
       if (mobVol) mobVol.textContent = `${currentVolume}%`;
     }
     currentMuted = Boolean(status.muted);
+    const muteBtn = document.getElementById("btn-mute-toggle");
     const muteLabel = document.getElementById("mute-label");
-    if (muteLabel) muteLabel.textContent = currentMuted ? "Dempet" : "Lyd på";
+    const muteIconSound = document.getElementById("mute-icon-sound");
+    const muteIconMuted = document.getElementById("mute-icon-muted");
+    if (muteLabel) muteLabel.textContent = currentMuted ? "Lyd på" : "Demp";
+    if (muteIconSound && muteIconMuted) {
+      muteIconSound.classList.toggle("hidden", currentMuted);
+      muteIconMuted.classList.toggle("hidden", !currentMuted);
+    }
+    if (muteBtn) {
+      muteBtn.className = currentMuted
+        ? "flex items-center justify-center gap-2 rounded-2xl border border-rose-400/55 bg-rose-500/15 px-4 py-3 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
+        : "flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-3 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.09] focus:outline-none focus:ring-2 focus:ring-amber-500";
+    }
 
     // Sleep-timer badge
     const sleepRem = Number(status.sleep_remaining_sec) || 0;
@@ -1066,11 +1078,28 @@
     const panel = document.getElementById("podcast-episodes-panel");
     const titleEl = document.getElementById("podcast-episodes-title");
     const listEl = document.getElementById("podcast-episodes-list");
+    const appleResultsBox = document.getElementById("apple-podcast-results");
     if (!panel || !listEl) return;
 
+    // Skjul søkeresultatlisten når brukeren åpner en podkast, så episodelisten dukker opp rett i synsfeltet
+    if (appleResultsBox) {
+      appleResultsBox.classList.add("hidden");
+    }
+
+    document.querySelectorAll("[data-podcast-feed-id]").forEach((card) => {
+      const cid = Number(card.getAttribute("data-podcast-feed-id") || "0");
+      card.classList.toggle("station-active-ring", cid === Number(feedId));
+    });
+
     panel.classList.remove("hidden");
+    if (titleEl) titleEl.textContent = "Laster episoder...";
     clearChildren(listEl);
     listEl.appendChild(el("p", "text-xs text-zinc-400", "Henter ferske episoder..."));
+    try {
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (_e) {
+      // Stille på eldre nettlesere
+    }
 
     try {
       const data = await apiRequest(`/api/player/podcasts/${feedId}/episodes`);
@@ -1115,8 +1144,11 @@
           hasResume ? `Fortsett (${formatCountdown(ep.position_sec)})` : "Spill"
         );
         playBtn.type = "button";
-        playBtn.addEventListener("click", () => {
-          playPodcastEpisode({
+        playBtn.addEventListener("click", async () => {
+          const origLabel = playBtn.textContent;
+          playBtn.disabled = true;
+          playBtn.textContent = "Starter...";
+          await playPodcastEpisode({
             feed_id: feed.id,
             feed_title: feed.title,
             episode_uid: ep.episode_uid,
@@ -1128,6 +1160,8 @@
             duration_sec: ep.duration_sec || 0,
             resume: true,
           });
+          playBtn.disabled = false;
+          playBtn.textContent = origLabel;
         });
         actions.appendChild(playBtn);
 

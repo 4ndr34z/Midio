@@ -14,7 +14,7 @@ from app.db import get_db_conn
 logger = logging.getLogger("midio.hostd_client")
 
 
-def hostd_rpc(payload: dict[str, Any], timeout: float = 2.5) -> dict[str, Any]:
+def hostd_rpc(payload: dict[str, Any], timeout: float = 8.0) -> dict[str, Any]:
     sock_path = current_app.config["HOSTD_SOCK"]
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

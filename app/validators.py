@@ -65,8 +65,8 @@ def assert_public_hostname(hostname: str, port: int) -> None:
 def validate_public_stream_url(raw_url: str) -> str:
     """Validerer at strømme-URL kun bruker http/https mot offentlig IP uten innebygde legitimasjonsdata."""
     url = (raw_url or "").strip()
-    if not url or len(url) > 1024:
-        raise ValidationError("Strømme-URL må være mellom 1 og 1024 tegn.")
+    if not url or len(url) > 2048:
+        raise ValidationError("Strømme-URL må være mellom 1 og 2048 tegn.")
 
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in {"http", "https"}:

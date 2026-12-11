@@ -6,10 +6,17 @@ import json
 import re
 import time
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from app.validators import ValidationError, safe_fetch_bytes, slugify_name, validate_public_stream_url
+from app.validators import (
+    ValidationError,
+    _SafeRedirectHandler,
+    safe_fetch_bytes,
+    slugify_name,
+    validate_public_stream_url,
+)
 
 _SERIES_ID_RE = re.compile(r"^[a-z0-9_-]{2,80}$")
 _EPISODE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,90}$")
@@ -162,6 +169,27 @@ def resolve_nrk_episode_audio_url(series_id: str, episode_id: str) -> str:
             if isinstance(asset, dict) and asset.get("url"):
                 return validate_public_stream_url(str(asset["url"]))
     raise ValidationError("Fant ingen spillbar lydfil for valgt NRK-episode.")
+
+
+def resolve_podcast_audio_url(raw_url: str) -> str:
+    """Følger podkast-redirects (Acast/Podtrac/Libsyn) via SSRF-sikret GET slik at både mpv og OwnTone får direkte lyd-URL."""
+    validated = validate_public_stream_url(raw_url)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    req = urllib.request.Request(
+        validated,
+        headers={
+            "User-Agent": "Midio/2.0 (+SelfHosted HiFi)",
+            "Range": "bytes=0-63",
+            "Accept": "audio/*, */*;q=0.8",
+        },
+    )
+    try:
+        with opener.open(req, timeout=5.0) as resp:
+            resp.read(64)
+            final_url = str(resp.geturl() or validated).strip()
+            return validate_public_stream_url(final_url)
+    except Exception:
+        return validated
 
 
 def _parse_itunes_duration(raw_dur: str) -> int:
