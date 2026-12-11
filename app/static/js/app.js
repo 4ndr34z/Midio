@@ -41,36 +41,55 @@
   let screencastRecorder = null;
   let screencastActive = false;
 
-  const SOURCE_LABELS = {
-    idle: "Klar",
-    radio: "Nettradio",
-    podcast: "Podkast",
-    library: "Lokalt Bibliotek",
-    video: "HDMI Video",
-    screencast: "Skjermdeling",
-    airplay: "AirPlay 2",
-    spotify: "Spotify Connect",
-    bluetooth: "Bluetooth",
-    alarm: "Vekkerklokke",
-  };
+  function tx(nbText, enText) {
+    return window.MidioI18n && window.MidioI18n.isEn() ? enText : nbText;
+  }
 
-  const DSP_LABELS = {
-    flat: "Direkte",
-    warm: "Varm",
-    voice: "Tale",
-    night: "Nattmodus",
-    bass: "Fylde",
-  };
+  function trB(rawText) {
+    return window.MidioI18n ? window.MidioI18n.trBackend(rawText) : String(rawText || "");
+  }
 
-  const DAY_NAMES = [
-    [1, "Ma"],
-    [2, "Ti"],
-    [4, "On"],
-    [8, "To"],
-    [16, "Fr"],
-    [32, "Lø"],
-    [64, "Sø"],
-  ];
+  function getSourceLabel(src) {
+    const map = window.MidioI18n && window.MidioI18n.isEn()
+      ? {
+          idle: "Ready",
+          radio: "Live Radio",
+          podcast: "Podcast",
+          library: "Local Library",
+          video: "HDMI Video",
+          screencast: "Screen Share",
+          airplay: "AirPlay 2",
+          spotify: "Spotify Connect",
+          bluetooth: "Bluetooth",
+          alarm: "Alarm Clock",
+        }
+      : {
+          idle: "Klar",
+          radio: "Nettradio",
+          podcast: "Podkast",
+          library: "Lokalt Bibliotek",
+          video: "HDMI Video",
+          screencast: "Skjermdeling",
+          airplay: "AirPlay 2",
+          spotify: "Spotify Connect",
+          bluetooth: "Bluetooth",
+          alarm: "Vekkerklokke",
+        };
+    return map[src] || src;
+  }
+
+  function getDspLabel(prof) {
+    const map = window.MidioI18n && window.MidioI18n.isEn()
+      ? { flat: "Direct", warm: "Warm", voice: "Voice", night: "Night", bass: "Bass" }
+      : { flat: "Direkte", warm: "Varm", voice: "Tale", night: "Nattmodus", bass: "Fylde" };
+    return map[prof] || prof;
+  }
+
+  function getDayNames() {
+    return window.MidioI18n && window.MidioI18n.isEn()
+      ? [[1, "Mo"], [2, "Tu"], [4, "We"], [8, "Th"], [16, "Fr"], [32, "Sa"], [64, "Su"]]
+      : [[1, "Ma"], [2, "Ti"], [4, "On"], [8, "To"], [16, "Fr"], [32, "Lø"], [64, "Sø"]];
+  }
 
   function el(tag, className = "", text = "") {
     const node = document.createElement(tag);
@@ -115,11 +134,12 @@
   function showToast(message, isError = false, isWorking = false) {
     const banner = document.getElementById("toast-banner");
     if (!banner) return;
+    const localized = trB(message);
     clearChildren(banner);
     if (isWorking) {
       const row = el("span", "inline-flex items-center gap-2.5");
       row.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-amber-300"));
-      row.appendChild(el("span", "", message));
+      row.appendChild(el("span", "", localized));
       banner.appendChild(row);
       banner.className =
         "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-amber-400/60 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-amber-100 shadow-2xl backdrop-blur-xl";
@@ -130,7 +150,7 @@
       return;
     }
 
-    banner.textContent = message;
+    banner.textContent = localized;
     banner.className = isError
       ? "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
       : "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-emerald-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
@@ -206,13 +226,13 @@
       }
     }
     const resp = await fetch(url, opts);
-    const data = await resp.json().catch(() => ({ ok: false, error: "Ugyldig svar fra server." }));
+    const data = await resp.json().catch(() => ({ ok: false, error: tx("Ugyldig svar fra server.", "Invalid response from server.") }));
     if (data && typeof data.csrf_token === "string" && data.csrf_token) {
       csrfToken = data.csrf_token;
       if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
     }
     if (!resp.ok || data.ok === false) {
-      const err = new Error(data.error || `Feilkode ${resp.status}`);
+      const err = new Error(trB(data.error || `${tx("Feilkode", "Error code")} ${resp.status}`));
       err.status = resp.status;
       throw err;
     }
@@ -231,10 +251,11 @@
   }
 
   function formatDaysBitmask(mask) {
-    if (mask === 127) return "Alle dager";
-    if (mask === 31) return "Man–Fre";
-    if (mask === 96) return "Helg";
-    return DAY_NAMES.filter(([bit]) => (mask & bit) !== 0)
+    if (mask === 127) return tx("Alle dager", "Every day");
+    if (mask === 31) return tx("Man–Fre", "Mon–Fri");
+    if (mask === 96) return tx("Helg", "Weekends");
+    return getDayNames()
+      .filter(([bit]) => (mask & bit) !== 0)
       .map(([, label]) => label)
       .join(", ");
   }
@@ -287,7 +308,7 @@
     const sourceLabel = document.getElementById("source-label");
     const sourceDot = document.getElementById("source-dot");
     const heroEq = document.getElementById("hero-eq");
-    if (sourceLabel) sourceLabel.textContent = SOURCE_LABELS[source] || source;
+    if (sourceLabel) sourceLabel.textContent = getSourceLabel(source);
     if (sourceDot) {
       sourceDot.className = playing
         ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
@@ -321,10 +342,10 @@
     if (playing) {
       if ((source === "radio" || source === "alarm") && station) {
         activeSlug = station.slug || "";
-        const stName = station.name || "Nettradio";
-        const progTitle = track.title || station.subtitle || "Spiller direkte";
-        const desc = track.album || station.region || "";
-        mediaArtist = source === "alarm" ? `Vekkerklokke • ${stName}` : stName;
+        const stName = station.name || tx("Nettradio", "Live Radio");
+        const progTitle = trB(track.title || station.subtitle || tx("Spiller direkte", "Playing live"));
+        const desc = trB(track.album || station.region || "");
+        mediaArtist = source === "alarm" ? `${tx("Vekkerklokke", "Alarm")} • ${stName}` : stName;
         mediaTitle = progTitle;
         mediaAlbum = desc;
 
@@ -342,9 +363,9 @@
           if (nowPh) nowPh.classList.add("hidden");
         }
       } else if (source === "podcast" && station) {
-        const podSeries = station.name || track.artist || "Podkast";
-        const epTitle = track.title || "Episode";
-        const epDesc = track.album || station.subtitle || "";
+        const podSeries = trB(station.name || track.artist || tx("Podkast", "Podcast"));
+        const epTitle = trB(track.title || "Episode");
+        const epDesc = trB(track.album || station.subtitle || "");
         mediaArtist = podSeries;
         mediaTitle = epTitle;
         mediaAlbum = epDesc;
@@ -354,7 +375,7 @@
         if (nowAlbum) nowAlbum.textContent = epDesc;
         if (mobArtist) mobArtist.textContent = podSeries;
         if (mobTitle) mobTitle.textContent = epTitle;
-        if (techBadge) techBadge.textContent = "PODKAST";
+        if (techBadge) techBadge.textContent = tx("PODKAST", "PODCAST");
 
         if (nowImg && station.logo_filename) {
           mediaArtUrl = `/logos/${encodeURIComponent(station.logo_filename)}`;
@@ -363,9 +384,9 @@
           if (nowPh) nowPh.classList.add("hidden");
         }
       } else {
-        const extArtist = track.artist || SOURCE_LABELS[source] || "Trådløs lyd";
-        const extTitle = track.title || "Aktiv strømming";
-        const extAlbum = track.album || "";
+        const extArtist = trB(track.artist) || getSourceLabel(source) || tx("Trådløs lyd", "Wireless Audio");
+        const extTitle = trB(track.title) || tx("Aktiv strømming", "Active stream");
+        const extAlbum = trB(track.album || "");
         mediaArtist = extArtist;
         mediaTitle = extTitle;
         mediaAlbum = extAlbum;
@@ -379,7 +400,7 @@
           techBadge.textContent =
             source === "library" && station && station.codec
               ? `${station.codec} • Lossless`
-              : SOURCE_LABELS[source] || "Trådløs";
+              : getSourceLabel(source) || tx("Trådløs", "Wireless");
         }
 
         if (nowImg && track.artwork_file) {
@@ -393,12 +414,12 @@
         }
       }
     } else {
-      if (nowArtist) nowArtist.textContent = "Ingen aktiv avspilling";
-      if (nowTitle) nowTitle.textContent = "Velg radio, podkast eller lokalt bibliotek";
-      if (nowAlbum) nowAlbum.textContent = "Sist startet kilde tar automatisk over";
-      if (mobArtist) mobArtist.textContent = "Midio Klar";
-      if (mobTitle) mobTitle.textContent = "Trykk for spiller & multi-rom";
-      if (techBadge) techBadge.textContent = "Klar";
+      if (nowArtist) nowArtist.textContent = tx("Ingen aktiv avspilling", "Nothing playing");
+      if (nowTitle) nowTitle.textContent = tx("Velg radio, podkast eller lokalt bibliotek", "Choose radio, podcast, or local library");
+      if (nowAlbum) nowAlbum.textContent = tx("Sist startet kilde tar automatisk over", "Last started source takes over automatically");
+      if (mobArtist) mobArtist.textContent = tx("Midio Klar", "Midio Ready");
+      if (mobTitle) mobTitle.textContent = tx("Trykk for spiller & multi-rom", "Tap for player & multi-room");
+      if (techBadge) techBadge.textContent = tx("Klar", "Ready");
       if (nowImg && nowPh) {
         nowImg.classList.add("hidden");
         nowPh.classList.remove("hidden");
@@ -468,7 +489,7 @@
     const muteLabel = document.getElementById("mute-label");
     const muteIconSound = document.getElementById("mute-icon-sound");
     const muteIconMuted = document.getElementById("mute-icon-muted");
-    if (muteLabel) muteLabel.textContent = currentMuted ? "Lyd på" : "Demp";
+    if (muteLabel) muteLabel.textContent = currentMuted ? tx("Lyd på", "Unmute") : tx("Demp", "Mute");
     if (muteIconSound && muteIconMuted) {
       muteIconSound.classList.toggle("hidden", currentMuted);
       muteIconMuted.classList.toggle("hidden", !currentMuted);
@@ -523,10 +544,10 @@
       if (btDot && btLbl) {
         if (status.bluetooth.pairing_active) {
           btDot.className = "h-1.5 w-1.5 animate-ping rounded-full bg-amber-400";
-          btLbl.textContent = "Bluetooth (Paring åpen)";
+          btLbl.textContent = tx("Bluetooth (Paring åpen)", "Bluetooth (Pairing open)");
         } else if (connectedCount > 0) {
           btDot.className = "h-1.5 w-1.5 rounded-full bg-emerald-400";
-          btLbl.textContent = `Bluetooth (${connectedCount} på)`;
+          btLbl.textContent = `Bluetooth (${connectedCount} ${tx("på", "on")})`;
         } else {
           btDot.className = "h-1.5 w-1.5 rounded-full bg-amber-400";
           btLbl.textContent = "Bluetooth";
@@ -587,17 +608,17 @@
       if (browserAudioBuffering) {
         const wrap = el("span", "inline-flex items-center gap-1.5");
         wrap.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
-        wrap.appendChild(el("span", "", "Kobler til..."));
+        wrap.appendChild(el("span", "", tx("Kobler til...", "Connecting...")));
         badge.appendChild(wrap);
         badge.className = "rounded-full border border-amber-400/55 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200";
       } else if (browserAudioMode === "only") {
-        badge.textContent = "Spiller kun her";
+        badge.textContent = tx("Spiller kun her", "Playing here only");
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300";
       } else if (browserAudioMode === "both") {
-        badge.textContent = "Her + Pi/Rom";
+        badge.textContent = tx("Her + Pi/Rom", "Here + Pi/Rooms");
         badge.className = "rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300";
       } else {
-        badge.textContent = "Av";
+        badge.textContent = tx("Av", "Off");
         badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400";
       }
     }
@@ -630,14 +651,14 @@
       setBrowserAudioProgress(false);
       if (status && status.playing && ["airplay", "spotify", "bluetooth"].includes(status.source)) {
         const badge = document.getElementById("browser-audio-badge");
-        if (badge) badge.textContent = "Kun på Pi (ekstern kilde)";
+        if (badge) badge.textContent = tx("Kun på Pi (ekstern kilde)", "Pi only (external source)");
       }
       return;
     }
 
     if (forceRestart || ident !== activeBrowserStreamKey || audioEl.paused) {
       activeBrowserStreamKey = ident;
-      setBrowserAudioProgress(true, "Buffrer direkte lydstrøm til denne enheten...");
+      setBrowserAudioProgress(true, tx("Buffrer direkte lydstrøm til denne enheten...", "Buffering direct audio stream to this device..."));
       audioEl.src = `/api/player/browser-stream?t=${Date.now()}`;
       const startPos = status.source === "podcast" ? Math.max(0, Number(status.media_position_sec) || 0) : 0;
       if (startPos > 3) {
@@ -653,7 +674,7 @@
       }
       audioEl.play().catch(() => {
         setBrowserAudioProgress(false);
-        showToast("Trykk på en kanal eller «Kun her» én gang for å gi nettleseren lydtillatelse.", true);
+        showToast(tx("Trykk på en kanal eller «Kun her» én gang for å gi nettleseren lydtillatelse.", "Tap a station or 'Here Only' once to allow browser audio playback."), true);
       });
     }
   }
@@ -664,45 +685,45 @@
     updateBrowserAudioUi();
 
     if (nextMode === "off") {
-      setBrowserAudioProgress(true, "Bytter lyd tilbake til kun Pi / AirPlay 2-rom...");
+      setBrowserAudioProgress(true, tx("Bytter lyd tilbake til kun Pi / AirPlay 2-rom...", "Switching audio back to Pi / AirPlay 2 rooms only..."));
       stopBrowserAudioElement();
       if (prevMode === "only" && currentMuted) {
         await pushVolume(currentVolume, false);
       }
       setBrowserAudioProgress(false);
-      showToast("Lyd spilles nå kun på Pi / AirPlay 2-rom.");
+      showToast(tx("Lyd spilles nå kun på Pi / AirPlay 2-rom.", "Audio now plays on Pi / AirPlay 2 rooms only."));
       return;
     }
 
     if (nextMode === "only") {
-      setBrowserAudioProgress(true, "Demper Pi og starter lyd på denne enheten...");
-      showProgressToast("Kobler lyd til denne enheten...");
+      setBrowserAudioProgress(true, tx("Demper Pi og starter lyd på denne enheten...", "Muting Pi and starting audio on this device..."));
+      showProgressToast(tx("Kobler lyd til denne enheten...", "Routing audio to this device..."));
       await pushVolume(currentVolume, true);
       syncBrowserAudioPlayback(lastKnownStatus, true);
       if (!computeStreamIdentity(lastKnownStatus)) {
         setBrowserAudioProgress(false);
-        showToast("Klar til å spille kun på denne enheten (velg en kanal/podkast).");
+        showToast(tx("Klar til å spille kun på denne enheten (velg en kanal/podkast).", "Ready to play on this device only (select a station/podcast)."));
       }
       return;
     }
 
     if (nextMode === "both") {
-      setBrowserAudioProgress(true, "Starter synkron lyd her og på Pi / rom...");
-      showProgressToast("Kobler lyd til både denne enheten og Pi / rom...");
+      setBrowserAudioProgress(true, tx("Starter synkron lyd her og på Pi / rom...", "Starting audio here and on Pi / rooms..."));
+      showProgressToast(tx("Kobler lyd til både denne enheten og Pi / rom...", "Routing audio to both this device and Pi / rooms..."));
       if (currentMuted) {
         await pushVolume(currentVolume, false);
       }
       syncBrowserAudioPlayback(lastKnownStatus, true);
       if (!computeStreamIdentity(lastKnownStatus)) {
         setBrowserAudioProgress(false);
-        showToast("Klar til å spille både her og på Pi / rom.");
+        showToast(tx("Klar til å spille både her og på Pi / rom.", "Ready to play both here and on Pi / rooms."));
       }
     }
   }
 
   function renderDspState(activeProfile) {
     const label = document.getElementById("dsp-active-label");
-    if (label) label.textContent = DSP_LABELS[activeProfile] || activeProfile;
+    if (label) label.textContent = getDspLabel(activeProfile);
     document.querySelectorAll(".dsp-btn").forEach((btn) => {
       const prof = btn.getAttribute("data-dsp-profile");
       const active = prof === activeProfile;
@@ -718,7 +739,8 @@
     latestPresetsCache = presets;
     latestMultiroomActive = multiroomActive;
 
-    const sig = JSON.stringify({ presets, multiroomActive, pendingRoomPresetId });
+    const lang = window.MidioI18n ? window.MidioI18n.getLang() : "nb";
+    const sig = JSON.stringify({ presets, multiroomActive, pendingRoomPresetId, lang });
     if (sig === lastPresetsSignature) return;
     lastPresetsSignature = sig;
 
@@ -739,9 +761,9 @@
     localChip.disabled = anyPresetBusy;
     if (isLocalPending) {
       localChip.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
-      localChip.appendChild(el("span", "", "Bytter til Pi..."));
+      localChip.appendChild(el("span", "", tx("Bytter til Pi...", "Switching to Pi...")));
     } else {
-      localChip.textContent = "Kun Pi";
+      localChip.textContent = tx("Kun Pi", "Pi Only");
     }
     localChip.addEventListener("click", async () => {
       if (pendingRoomPresetId !== null) return;
@@ -750,16 +772,20 @@
       lastSpeakersSignature = "";
       renderRoomPresetsBar(latestPresetsCache, latestMultiroomActive);
       renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
-      setMultiroomProgress("working", "Bytter til lokal avspilling på Pi...", "Kobler fra eksterne AirPlay 2-høyttalere");
-      showProgressToast("Bytter lyd tilbake til lokal Pi...");
+      setMultiroomProgress(
+        "working",
+        tx("Bytter til lokal avspilling på Pi...", "Switching to local playback on Pi..."),
+        tx("Kobler fra eksterne AirPlay 2-høyttalere", "Disconnecting external AirPlay 2 speakers")
+      );
+      showProgressToast(tx("Bytter lyd tilbake til lokal Pi...", "Switching audio back to local Pi..."));
       try {
         const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: 0 });
         pendingRoomPresetId = null;
         lastPresetsSignature = "";
         lastSpeakersSignature = "";
         if (res.status) renderStatus(res.status);
-        setMultiroomProgress("done", "Klar – spiller lokalt på Raspberry Pi", "");
-        showToast("Byttet til lokal avspilling på Pi.");
+        setMultiroomProgress("done", tx("Klar – spiller lokalt på Raspberry Pi", "Ready – playing locally on Raspberry Pi"), "");
+        showToast(tx("Byttet til lokal avspilling på Pi.", "Switched to local playback on Pi."));
       } catch (err) {
         pendingRoomPresetId = null;
         lastPresetsSignature = "";
@@ -788,7 +814,7 @@
       applyBtn.disabled = anyPresetBusy;
       if (isThisPending) {
         applyBtn.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
-        applyBtn.appendChild(el("span", "text-amber-200", `Kobler «${pr.name}»...`));
+        applyBtn.appendChild(el("span", "text-amber-200", tx(`Kobler «${pr.name}»...`, `Connecting "${pr.name}"...`)));
       } else {
         applyBtn.textContent = pr.name;
       }
@@ -801,18 +827,18 @@
         renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
         setMultiroomProgress(
           "working",
-          `Aktiverer rom-scene «${pr.name}»...`,
-          "Vekker AirPlay 2-høyttalere og synkroniserer lydstrøm (2–5 sek)"
+          tx(`Aktiverer rom-scene «${pr.name}»...`, `Activating room scene "${pr.name}"...`),
+          tx("Vekker AirPlay 2-høyttalere og synkroniserer lydstrøm (2–5 sek)", "Waking AirPlay 2 speakers and syncing audio stream (2–5s)")
         );
-        showProgressToast(`Aktiverer rom-scene «${pr.name}»...`);
+        showProgressToast(tx(`Aktiverer rom-scene «${pr.name}»...`, `Activating room scene "${pr.name}"...`));
         try {
           const res = await apiRequest("/api/player/presets/apply", "POST", { preset_id: pr.id });
           pendingRoomPresetId = null;
           lastPresetsSignature = "";
           lastSpeakersSignature = "";
           if (res.status) renderStatus(res.status);
-          setMultiroomProgress("done", `Rom-scene «${pr.name}» er aktiv!`, "");
-          showToast(`Aktiverte rom-scene «${pr.name}»`);
+          setMultiroomProgress("done", tx(`Rom-scene «${pr.name}» er aktiv!`, `Room scene "${pr.name}" is active!`), "");
+          showToast(tx(`Aktiverte rom-scene «${pr.name}»`, `Activated room scene "${pr.name}"`));
         } catch (err) {
           pendingRoomPresetId = null;
           lastPresetsSignature = "";
@@ -831,13 +857,13 @@
       );
       delBtn.type = "button";
       delBtn.disabled = anyPresetBusy;
-      delBtn.title = `Slett scenen ${pr.name}`;
+      delBtn.title = tx(`Slett scenen ${pr.name}`, `Delete scene ${pr.name}`);
       delBtn.addEventListener("click", async () => {
         try {
           await apiRequest(`/api/player/presets/${pr.id}`, "DELETE");
           lastPresetsSignature = "";
           await refreshPlayerStatus(true);
-          showToast(`Slettet rom-scene «${pr.name}»`);
+          showToast(tx(`Slettet rom-scene «${pr.name}»`, `Deleted room scene "${pr.name}"`));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -865,31 +891,33 @@
       if (isBusy) {
         const bRow = el("span", "inline-flex items-center gap-1.5");
         bRow.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
-        bRow.appendChild(el("span", "", "Jobber..."));
+        bRow.appendChild(el("span", "", tx("Jobber...", "Working...")));
         badge.appendChild(bRow);
         badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
       } else if (selectedRemote > 0) {
-        badge.textContent = `${selectedRemote} rom på`;
+        badge.textContent = tx(`${selectedRemote} rom på`, `${selectedRemote} ${selectedRemote === 1 ? "room" : "rooms"} on`);
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
       } else {
-        badge.textContent = multiroomActive ? "Multi-rom" : "Kun Pi";
+        badge.textContent = multiroomActive ? tx("Multi-rom", "Multi-room") : tx("Kun Pi", "Pi Only");
         badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
       }
     }
     if (mobRoomsBtn) {
-      mobRoomsBtn.textContent = isBusy ? "Rom..." : selectedRemote > 0 ? `Rom (${selectedRemote})` : "Rom";
+      const roomsWord = tx("Rom", "Rooms");
+      mobRoomsBtn.textContent = isBusy ? `${roomsWord}...` : selectedRemote > 0 ? `${roomsWord} (${selectedRemote})` : roomsWord;
     }
 
     if (Date.now() < speakerSliderBusyUntil && !isBusy) return;
     const pendingArr = Array.from(pendingSpeakerOps.entries());
-    const sig = JSON.stringify({ speakers, pendingArr, pendingRoomPresetId });
+    const lang = window.MidioI18n ? window.MidioI18n.getLang() : "nb";
+    const sig = JSON.stringify({ speakers, pendingArr, pendingRoomPresetId, lang });
     if (sig === lastSpeakersSignature) return;
     lastSpeakersSignature = sig;
 
     clearChildren(wrap);
     if (!speakers.length) {
       wrap.appendChild(
-        el("p", "text-xs text-zinc-500", "Ingen eksterne AirPlay 2-høyttalere funnet ennå.")
+        el("p", "text-xs text-zinc-500", tx("Ingen eksterne AirPlay 2-høyttalere funnet ennå.", "No external AirPlay 2 speakers discovered yet."))
       );
       return;
     }
@@ -897,6 +925,8 @@
     speakers.forEach((sp) => {
       const pendingAction = pendingSpeakerOps.get(sp.id) || "";
       const isRowBusy = Boolean(pendingAction);
+      const displayName = trB(sp.name);
+      const displayType = sp.type === "Lokal" ? tx("Lokal", "Local") : sp.type;
 
       const card = el(
         "div",
@@ -937,15 +967,15 @@
       }
 
       const nameWrap = el("div", "min-w-0 flex-1");
-      nameWrap.appendChild(el("p", "truncate text-xs font-bold text-white", sp.name));
+      nameWrap.appendChild(el("p", "truncate text-xs font-bold text-white", displayName));
 
-      let subText = sp.selected ? `${sp.type} • Aktiv` : sp.type;
+      let subText = sp.selected ? `${displayType} • ${tx("Aktiv", "Active")}` : displayType;
       let subClass = sp.selected ? "text-[10px] font-semibold text-amber-300" : "text-[10px] text-zinc-500";
       if (pendingAction === "connecting") {
-        subText = "Kobler til AirPlay 2 og synkroniserer lyd...";
+        subText = tx("Kobler til AirPlay 2 og synkroniserer lyd...", "Connecting to AirPlay 2 and syncing audio...");
         subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
       } else if (pendingAction === "disconnecting") {
-        subText = "Kobler fra høyttaler...";
+        subText = tx("Kobler fra høyttaler...", "Disconnecting speaker...");
         subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
       }
       nameWrap.appendChild(el("p", subClass, subText));
@@ -962,13 +992,17 @@
         if (targetSelected) {
           setMultiroomProgress(
             "working",
-            `Kobler til «${sp.name}»...`,
-            "AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)"
+            tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`),
+            tx("AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)", "AirPlay 2 is negotiating connection and syncing audio buffer (2–5s)")
           );
-          showProgressToast(`Kobler til «${sp.name}»...`);
+          showProgressToast(tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`));
         } else {
-          setMultiroomProgress("working", `Kobler fra «${sp.name}»...`, "Oppdaterer aktiv lydruting");
-          showProgressToast(`Kobler fra «${sp.name}»...`);
+          setMultiroomProgress(
+            "working",
+            tx(`Kobler fra «${displayName}»...`, `Disconnecting "${displayName}"...`),
+            tx("Oppdaterer aktiv lydruting", "Updating active audio routing")
+          );
+          showProgressToast(tx(`Kobler fra «${displayName}»...`, `Disconnecting "${displayName}"...`));
         }
 
         try {
@@ -982,11 +1016,17 @@
           if (pendingSpeakerOps.size === 0) {
             setMultiroomProgress(
               "done",
-              targetSelected ? `Tilkoblet «${sp.name}»!` : `Koblet fra «${sp.name}»`,
+              targetSelected
+                ? tx(`Tilkoblet «${displayName}»!`, `Connected to "${displayName}"!`)
+                : tx(`Koblet fra «${displayName}»`, `Disconnected "${displayName}"`),
               ""
             );
           }
-          showToast(targetSelected ? `Koblet til «${sp.name}»` : `Koblet fra «${sp.name}»`);
+          showToast(
+            targetSelected
+              ? tx(`Koblet til «${displayName}»`, `Connected to "${displayName}"`)
+              : tx(`Koblet fra «${displayName}»`, `Disconnected "${displayName}"`)
+          );
         } catch (err) {
           pendingSpeakerOps.delete(sp.id);
           lastSpeakersSignature = "";
@@ -1003,7 +1043,7 @@
           el(
             "span",
             "shrink-0 rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200",
-            pendingAction === "connecting" ? "Kobler..." : "Stopper..."
+            pendingAction === "connecting" ? tx("Kobler...", "Linking...") : tx("Stopper...", "Stopping...")
           )
         );
       } else if (sp.requires_auth) {
@@ -1014,14 +1054,16 @@
         );
         pinBtn.type = "button";
         pinBtn.addEventListener("click", async () => {
-          const pin = window.prompt(`Skriv inn 4-sifret AirPlay-kode som vises på ${sp.name}:`);
+          const pin = window.prompt(
+            tx(`Skriv inn 4-sifret AirPlay-kode som vises på ${displayName}:`, `Enter the 4-digit AirPlay code displayed on ${displayName}:`)
+          );
           if (!pin) return;
-          showProgressToast(`Parer med «${sp.name}»...`);
+          showProgressToast(tx(`Parer med «${displayName}»...`, `Pairing with "${displayName}"...`));
           try {
             await apiRequest("/api/admin/speakers/pin", "POST", { speaker_id: sp.id, pin: pin.trim() });
             lastSpeakersSignature = "";
             await refreshPlayerStatus(true);
-            showToast(`Paret med ${sp.name}!`);
+            showToast(tx(`Paret med ${displayName}!`, `Paired with ${displayName}!`));
           } catch (err) {
             showToast(err.message, true);
           }
@@ -1123,7 +1165,7 @@
     try {
       const data = await apiRequest("/api/player/play", "POST", { slug });
       renderStatus(data.status);
-      showToast("Starter direkteradio...");
+      showToast(tx("Starter direkteradio...", "Starting live radio..."));
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1147,13 +1189,16 @@
     clearChildren(grid);
 
     if (!favorites || !favorites.length) {
-      grid.appendChild(
-        el(
-          "p",
-          "glass-card col-span-full rounded-2xl p-4 text-sm text-zinc-400",
-          "Ingen favoritter valgt akkurat nå. Klikk på ☆ ved en hvilken som helst kanal i listen under for å feste den her."
+      const emptyEl = el(
+        "p",
+        "glass-card col-span-full rounded-2xl p-4 text-sm text-zinc-400",
+        tx(
+          "Ingen favoritter valgt akkurat nå. Klikk på ☆ ved en kanal i listen under for å feste den her.",
+          "No favorites pinned right now. Click ☆ next to any station in the list below to pin it here."
         )
       );
+      emptyEl.setAttribute("data-i18n", "fav_empty");
+      grid.appendChild(emptyEl);
       return;
     }
 
@@ -1187,7 +1232,7 @@
         )
       );
       const meta = el("div", "mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400");
-      meta.appendChild(el("span", "truncate", st.region || "Norge"));
+      meta.appendChild(el("span", "truncate", st.region || tx("Norge", "Norway")));
       meta.appendChild(el("span", "text-zinc-600", "•"));
       meta.appendChild(el("span", "shrink-0 font-mono text-[10px] text-zinc-400", st.codec || "AAC"));
       info.appendChild(meta);
@@ -1205,8 +1250,12 @@
       starBtn.setAttribute("data-action", "toggle-favorite");
       starBtn.setAttribute("data-slug", st.slug);
       starBtn.setAttribute("data-fav-state", "1");
-      starBtn.title = "Fjern fra Husets favoritter (kanalen beholdes i katalogen)";
-      starBtn.setAttribute("aria-label", `Fjern ${st.name} fra favoritter`);
+      starBtn.setAttribute("data-i18n-title", "fav_remove_title");
+      starBtn.title = tx(
+        "Fjern fra Husets favoritter (kanalen beholdes i katalogen)",
+        "Remove from Household Favorites (keeps station in catalog)"
+      );
+      starBtn.setAttribute("aria-label", tx(`Fjern ${st.name} fra favoritter`, `Remove ${st.name} from favorites`));
 
       card.appendChild(playBtn);
       card.appendChild(starBtn);
@@ -1218,7 +1267,10 @@
     document.querySelectorAll(`.station-row [data-action="toggle-favorite"][data-slug="${CSS.escape(slug)}"]`).forEach((btn) => {
       btn.setAttribute("data-fav-state", isFav ? "1" : "0");
       btn.textContent = isFav ? "★" : "☆";
-      btn.title = isFav ? "Fjern fra Husets favoritter" : "Legg til i Husets favoritter";
+      btn.setAttribute("data-i18n-title", isFav ? "fav_remove_title" : "fav_add_title");
+      btn.title = isFav
+        ? tx("Fjern fra Husets favoritter (kanalen beholdes i katalogen)", "Remove from Household Favorites (keeps station in catalog)")
+        : tx("Legg til i Husets favoritter", "Add to Household Favorites");
       btn.className = isFav
         ? "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 text-base text-amber-300 transition hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
         : "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-base text-zinc-500 transition hover:border-amber-400/40 hover:text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500";
@@ -1234,8 +1286,11 @@
         syncStationRowStars(res.station.slug, Boolean(res.station.is_favorite));
         showToast(
           res.station.is_favorite
-            ? `La til «${res.station.name}» i Husets favoritter`
-            : `Fjernet «${res.station.name}» fra Husets favoritter (fortsatt i kanallisten)`
+            ? tx(`La til «${res.station.name}» i Husets favoritter`, `Added "${res.station.name}" to Household Favorites`)
+            : tx(
+                `Fjernet «${res.station.name}» fra Husets favoritter (fortsatt i kanallisten)`,
+                `Removed "${res.station.name}" from Household Favorites (still in catalog)`
+              )
         );
       }
       if (Array.isArray(res.favorites)) {
@@ -1252,7 +1307,7 @@
     try {
       const data = await apiRequest("/api/player/stop", "POST", {});
       renderStatus(data.status);
-      showToast("Avspilling stoppet.");
+      showToast(tx("Avspilling stoppet.", "Playback stopped."));
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1338,33 +1393,33 @@
     if (hdmiBadge && tv.hdmi) {
       if (tv.hdmi.connected) {
         const resPart = tv.hdmi.resolution ? ` • ${tv.hdmi.resolution}` : "";
-        hdmiBadge.textContent = `HDMI tilkoblet${resPart}`;
+        hdmiBadge.textContent = `${tx("HDMI tilkoblet", "HDMI connected")}${resPart}`;
         hdmiBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 text-[11px] font-extrabold text-emerald-300";
       } else {
-        hdmiBadge.textContent = "Ingen HDMI-skjerm oppdaget";
+        hdmiBadge.textContent = tx("Ingen HDMI-skjerm oppdaget", "No HDMI display detected");
         hdmiBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-semibold text-zinc-400";
       }
     }
     if (resBadge && tv.max_resolution) {
-      resBadge.textContent = tv.max_resolution;
+      resBadge.textContent = trB(tv.max_resolution);
     }
     if (pauseBtn) {
-      pauseBtn.textContent = tv.paused ? "Fortsett video" : "Pause video";
+      pauseBtn.textContent = tv.paused ? tx("Fortsett video", "Resume video") : tx("Pause video", "Pause video");
     }
 
-    if (uxBtn && tv.uxplay) {
+    if (uxBtn && tv.uxplay && !uxBtn.disabled) {
       const on = Boolean(tv.uxplay.active);
       uxBtn.dataset.active = on ? "1" : "0";
-      uxBtn.textContent = on ? "På" : "Av";
+      uxBtn.textContent = on ? tx("På", "On") : tx("Av", "Off");
       uxBtn.className = on
         ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
         : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
     }
 
-    if (dlnaBtn && tv.dlna) {
+    if (dlnaBtn && tv.dlna && !dlnaBtn.disabled) {
       const on = Boolean(tv.dlna.active);
       dlnaBtn.dataset.active = on ? "1" : "0";
-      dlnaBtn.textContent = on ? "På" : "Av";
+      dlnaBtn.textContent = on ? tx("På", "On") : tx("Av", "Off");
       dlnaBtn.className = on
         ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
         : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
@@ -1389,7 +1444,10 @@
           el(
             "p",
             "glass-inset rounded-2xl p-4 text-center text-xs text-zinc-400",
-            "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) funnet i /var/lib/midio/owntone-media ennå."
+            tx(
+              "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) funnet i /var/lib/midio/owntone-media ennå.",
+              "No local video files (.mp4 / .mkv / .mov / .webm) found in /var/lib/midio/owntone-media yet."
+            )
           )
         );
         return;
@@ -1404,7 +1462,7 @@
         const playBtn = el(
           "button",
           "shrink-0 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          "Spill på TV"
+          tx("Spill på TV", "Play on TV")
         );
         playBtn.type = "button";
         playBtn.addEventListener("click", async () => {
@@ -1414,7 +1472,7 @@
               title: vid.title,
             });
             if (res.status) renderStatus(res.status);
-            showToast(`Spiller filmen «${vid.title}» på HDMI-TV!`);
+            showToast(tx(`Spiller filmen «${vid.title}» på HDMI-TV!`, `Playing "${vid.title}" on HDMI TV!`));
           } catch (err) {
             showToast(err.message, true);
           }
@@ -1432,7 +1490,7 @@
   async function startBrowserScreencast() {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
       document.getElementById("tv-https-helper")?.classList.remove("hidden");
-      showToast("Åpne https-lenken for å gi nettleseren tilgang til skjermopptak.", true);
+      showToast(tx("Åpne https-lenken for å gi nettleseren tilgang til skjermopptak.", "Open the https link to allow browser screen capture."), true);
       return;
     }
 
@@ -1463,7 +1521,7 @@
       }
 
       const startRes = await apiRequest("/api/player/tv/screencast/start", "POST", {
-        label: "Trådløs Skjermdeling (Nettleser)",
+        label: tx("Trådløs Skjermdeling (Nettleser)", "Wireless Screen Sharing (Browser)"),
       });
       if (startRes.status) renderStatus(startRes.status);
 
@@ -1475,7 +1533,10 @@
       startBtn?.classList.add("hidden");
       stopBtn?.classList.remove("hidden");
       if (statusTxt) {
-        statusTxt.textContent = "Skjermdeling aktiv – sender bilde og lyd direkte til HDMI-TV...";
+        statusTxt.textContent = tx(
+          "Skjermdeling aktiv – sender bilde og lyd direkte til HDMI-TV...",
+          "Screen sharing active – streaming video and audio live to HDMI TV..."
+        );
         statusTxt.classList.remove("hidden");
       }
 
@@ -1515,9 +1576,9 @@
       });
 
       recorder.start(250);
-      showToast("Skjermdeling til TV startet!");
+      showToast(tx("Skjermdeling til TV startet!", "Screen sharing to TV started!"));
     } catch (err) {
-      showToast(err.message || "Skjermdeling ble avbrutt.", true);
+      showToast(err.message || tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
     }
   }
 
@@ -1544,7 +1605,7 @@
       try {
         const res = await apiRequest("/api/player/tv/screencast/stop", "POST", {});
         if (res.status) renderStatus(res.status);
-        showToast("Skjermdeling avsluttet.");
+        showToast(tx("Skjermdeling avsluttet.", "Screen sharing stopped."));
       } catch (_e) {
         // Stille
       }
@@ -1561,7 +1622,10 @@
         el(
           "p",
           "glass-inset col-span-full rounded-2xl p-4 text-xs text-zinc-400",
-          "Ingen podkaster fulgt akkurat nå. Søk i Apple Podcasts-feltet over for å legge til dine favoritter."
+          tx(
+            "Ingen podkaster fulgt akkurat nå. Søk i Apple Podcasts-feltet over for å legge til dine favoritter.",
+            "No podcasts followed right now. Search the Apple Podcasts box above to add your favorites."
+          )
         )
       );
       return;
@@ -1580,7 +1644,7 @@
       img.className = "h-14 w-14 shrink-0 rounded-xl border border-white/10 object-cover shadow-md";
 
       const txt = el("div", "min-w-0 flex-1");
-      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-400", pf.author || "Podkast"));
+      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-400", pf.author || tx("Podkast", "Podcast")));
       txt.appendChild(el("h3", "mt-0.5 truncate text-sm font-extrabold text-white group-hover:text-amber-300", pf.title));
       txt.appendChild(el("p", "mt-0.5 line-clamp-1 text-xs text-zinc-400", pf.description || ""));
 
@@ -1613,14 +1677,20 @@
     }
     box.classList.remove("hidden");
     clearChildren(box);
-    box.appendChild(el("p", "py-2 text-xs text-zinc-400", "Søker i Apple Podcasts..."));
+    box.appendChild(el("p", "py-2 text-xs text-zinc-400", tx("Søker i Apple Podcasts...", "Searching Apple Podcasts...")));
 
     try {
       const data = await apiRequest(`/api/player/podcasts/apple-search?q=${encodeURIComponent(q)}`);
       clearChildren(box);
       const results = data.results || [];
       if (!results.length) {
-        box.appendChild(el("p", "py-2 text-xs text-zinc-400", "Ingen åpne podkaststrømmer funnet på det søket i Apple Podcasts."));
+        box.appendChild(
+          el(
+            "p",
+            "py-2 text-xs text-zinc-400",
+            tx("Ingen åpne podkaststrømmer funnet på det søket i Apple Podcasts.", "No open podcast RSS feeds found for that query in Apple Podcasts.")
+          )
+        );
         return;
       }
 
@@ -1640,7 +1710,7 @@
           item.saved_feed_id
             ? "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
             : "shrink-0 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          item.saved_feed_id ? "Åpne episoder" : "+ Følg & åpne"
+          item.saved_feed_id ? tx("Åpne episoder", "Open episodes") : tx("+ Følg & åpne", "+ Follow & open")
         );
         actionBtn.type = "button";
         actionBtn.addEventListener("click", async () => {
@@ -1649,7 +1719,7 @@
             return;
           }
           actionBtn.disabled = true;
-          actionBtn.textContent = "Henter...";
+          actionBtn.textContent = tx("Henter...", "Fetching...");
           try {
             const res = await apiRequest("/api/player/podcasts/subscribe", "POST", {
               title: item.title,
@@ -1660,16 +1730,16 @@
             });
             if (res.feed) {
               item.saved_feed_id = res.feed.id;
-              actionBtn.textContent = "Åpne episoder";
+              actionBtn.textContent = tx("Åpne episoder", "Open episodes");
               actionBtn.disabled = false;
               actionBtn.className = "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300";
               await loadPodcastsOverview();
               openPodcastFeed(res.feed.id);
-              showToast(`La til «${res.feed.title}» fra Apple Podcasts!`);
+              showToast(tx(`La til «${res.feed.title}» fra Apple Podcasts!`, `Added "${res.feed.title}" from Apple Podcasts!`));
             }
           } catch (err) {
             actionBtn.disabled = false;
-            actionBtn.textContent = "+ Følg & åpne";
+            actionBtn.textContent = tx("+ Følg & åpne", "+ Follow & open");
             showToast(err.message, true);
           }
         });
@@ -1680,7 +1750,7 @@
       });
     } catch (err) {
       clearChildren(box);
-      box.appendChild(el("p", "py-2 text-xs text-rose-400", err.message));
+      box.appendChild(el("p", "py-2 text-xs text-rose-400", trB(err.message)));
     }
   }
 
@@ -1701,12 +1771,12 @@
       if (item.logo_filename) {
         const img = document.createElement("img");
         img.src = `/logos/${encodeURIComponent(item.logo_filename)}`;
-        img.alt = item.feed_title || "Podkast";
+        img.alt = item.feed_title || tx("Podkast", "Podcast");
         img.className = "h-12 w-12 shrink-0 rounded-xl border border-white/10 object-cover";
         top.appendChild(img);
       }
       const txt = el("div", "min-w-0 flex-1");
-      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-emerald-400", item.feed_title || "Podkast"));
+      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-emerald-400", item.feed_title || tx("Podkast", "Podcast")));
       txt.appendChild(el("p", "mt-0.5 truncate text-xs font-extrabold text-white", item.episode_title));
       top.appendChild(txt);
       card.appendChild(top);
@@ -1723,13 +1793,13 @@
         el(
           "span",
           "font-mono text-[11px] text-zinc-400",
-          `Ved ${formatCountdown(item.position_sec)}${item.duration_sec ? " / " + formatCountdown(item.duration_sec) : ""}`
+          `${tx("Ved", "At")} ${formatCountdown(item.position_sec)}${item.duration_sec ? " / " + formatCountdown(item.duration_sec) : ""}`
         )
       );
       const playBtn = el(
         "button",
         "rounded-xl bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-        "Fortsett"
+        tx("Fortsett", "Resume")
       );
       playBtn.type = "button";
       playBtn.addEventListener("click", () => {
@@ -1768,9 +1838,9 @@
     });
 
     panel.classList.remove("hidden");
-    if (titleEl) titleEl.textContent = "Laster episoder...";
+    if (titleEl) titleEl.textContent = tx("Laster episoder...", "Loading episodes...");
     clearChildren(listEl);
-    listEl.appendChild(el("p", "text-xs text-zinc-400", "Henter ferske episoder..."));
+    listEl.appendChild(el("p", "text-xs text-zinc-400", tx("Henter ferske episoder...", "Fetching latest episodes...")));
     try {
       panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (_e) {
@@ -1781,13 +1851,13 @@
       const data = await apiRequest(`/api/player/podcasts/${feedId}/episodes`);
       const feed = data.feed || {};
       currentOpenPodcastFeedId = Number(feed.id || feedId);
-      currentOpenPodcastTitle = feed.title || "Podkast";
-      if (titleEl) titleEl.textContent = feed.title || "Episoder";
+      currentOpenPodcastTitle = feed.title || tx("Podkast", "Podcast");
+      if (titleEl) titleEl.textContent = feed.title || tx("Episoder", "Episodes");
       clearChildren(listEl);
 
       const episodes = data.episodes || [];
       if (!episodes.length) {
-        listEl.appendChild(el("p", "text-xs text-zinc-500", "Fant ingen episoder i denne strømmen."));
+        listEl.appendChild(el("p", "text-xs text-zinc-500", tx("Fant ingen episoder i denne strømmen.", "No episodes found in this feed.")));
         return;
       }
 
@@ -1802,11 +1872,11 @@
           info.appendChild(el("p", "mt-0.5 line-clamp-2 text-xs text-zinc-400", ep.subtitle));
         }
         const metaParts = [];
-        if (ep.duration_sec > 0) metaParts.push(`Varighet ${formatCountdown(ep.duration_sec)}`);
+        if (ep.duration_sec > 0) metaParts.push(`${tx("Varighet", "Duration")} ${formatCountdown(ep.duration_sec)}`);
         if (ep.position_sec > 10 && !ep.completed) {
-          metaParts.push(`Lyttet til ${formatCountdown(ep.position_sec)}`);
+          metaParts.push(`${tx("Lyttet til", "Listened")} ${formatCountdown(ep.position_sec)}`);
         } else if (ep.completed) {
-          metaParts.push("Ferdig lyttet");
+          metaParts.push(tx("Ferdig lyttet", "Completed"));
         }
         if (metaParts.length) {
           info.appendChild(el("p", "mt-1 font-mono text-[11px] text-amber-300/90", metaParts.join(" • ")));
@@ -1817,13 +1887,13 @@
         const playBtn = el(
           "button",
           "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          hasResume ? `Fortsett (${formatCountdown(ep.position_sec)})` : "Spill"
+          hasResume ? `${tx("Fortsett", "Resume")} (${formatCountdown(ep.position_sec)})` : tx("Spill", "Play")
         );
         playBtn.type = "button";
         playBtn.addEventListener("click", async () => {
           const origLabel = playBtn.textContent;
           playBtn.disabled = true;
-          playBtn.textContent = "Starter...";
+          playBtn.textContent = tx("Starter...", "Starting...");
           await playPodcastEpisode({
             feed_id: feed.id,
             feed_title: feed.title,
@@ -1845,7 +1915,7 @@
           const restartBtn = el(
             "button",
             "rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10",
-            "Fra start"
+            tx("Fra start", "From start")
           );
           restartBtn.type = "button";
           restartBtn.addEventListener("click", () => {
@@ -1871,7 +1941,7 @@
       });
     } catch (err) {
       clearChildren(listEl);
-      listEl.appendChild(el("p", "text-xs text-rose-400", err.message));
+      listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
     }
   }
 
@@ -1880,9 +1950,9 @@
       const res = await apiRequest("/api/player/podcasts/play", "POST", payload);
       if (res.status) renderStatus(res.status);
       if (res.resumed_at_sec && res.resumed_at_sec > 5) {
-        showToast(`Fortsetter podkast fra ${formatCountdown(res.resumed_at_sec)}`);
+        showToast(tx(`Fortsetter podkast fra ${formatCountdown(res.resumed_at_sec)}`, `Resuming podcast at ${formatCountdown(res.resumed_at_sec)}`));
       } else {
-        showToast("Starter podkastepisode...");
+        showToast(tx("Starter podkastepisode...", "Starting podcast episode..."));
       }
     } catch (err) {
       showToast(err.message, true);
@@ -1902,7 +1972,10 @@
           el(
             "p",
             "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
-            "Ingen lokale lydfiler funnet ennå. Legg FLAC/ALAC/WAV/MP3 i /var/lib/midio/owntone-media (eller monter NAS) og trykk «Skann bibliotek på nytt» under Innstillinger."
+            tx(
+              "Ingen lokale lydfiler funnet ennå. Legg FLAC/ALAC/WAV/MP3 i /var/lib/midio/owntone-media (eller monter NAS) og trykk «Skann bibliotek på nytt» under Innstillinger.",
+              "No local audio files found yet. Place FLAC/ALAC/WAV/MP3 files in /var/lib/midio/owntone-media (or mount a NAS) and tap 'Rescan library' in Settings."
+            )
           )
         );
         return;
@@ -1934,14 +2007,14 @@
         const playBtn = el(
           "button",
           "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          "Spill"
+          tx("Spill", "Play")
         );
         playBtn.type = "button";
         playBtn.addEventListener("click", async () => {
           try {
             const res = await apiRequest("/api/player/library/play", "POST", tr);
             if (res.status) renderStatus(res.status);
-            showToast(`Spiller «${tr.title}»`);
+            showToast(tx(`Spiller «${tr.title}»`, `Playing "${tr.title}"`));
           } catch (err) {
             showToast(err.message, true);
           }
@@ -2002,6 +2075,7 @@
     clearChildren(wrap);
     (outputs || []).forEach((out) => {
       const isPending = pendingAudioSinkId === out.id;
+      const outLabel = trB(out.label || out.id);
       const btn = el(
         "button",
         isPending
@@ -2013,12 +2087,12 @@
       btn.type = "button";
       btn.disabled = Boolean(pendingAudioSinkId);
       const info = el("div", "min-w-0 pr-2");
-      info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", out.label || out.id));
+      info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", outLabel));
       info.appendChild(
         el(
           "p",
           isPending ? "mt-0.5 text-[11px] font-semibold text-amber-300" : "mt-0.5 text-[11px] uppercase text-zinc-400",
-          isPending ? "Bytter fysisk lydutgang..." : out.type || "audio"
+          isPending ? tx("Bytter fysisk lydutgang...", "Switching physical audio output...") : out.type || "audio"
         )
       );
       btn.appendChild(info);
@@ -2026,7 +2100,7 @@
       if (isPending) {
         const pill = el("span", "inline-flex items-center gap-1.5 rounded-full bg-amber-500/25 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200");
         pill.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-amber-300"));
-        pill.appendChild(el("span", "", "Bytter..."));
+        pill.appendChild(el("span", "", tx("Bytter...", "Switching...")));
         btn.appendChild(pill);
       } else {
         btn.appendChild(
@@ -2035,7 +2109,7 @@
             out.active
               ? "rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-950"
               : "rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] text-zinc-400",
-            out.active ? "Aktiv" : "Velg"
+            out.active ? tx("Aktiv", "Active") : tx("Velg", "Select")
           )
         );
       }
@@ -2044,12 +2118,12 @@
         if (pendingAudioSinkId) return;
         pendingAudioSinkId = out.id;
         renderAdminAudioOutputs(outputs);
-        showProgressToast(`Bytter lydutgang til «${out.label || out.id}»...`);
+        showProgressToast(tx(`Bytter lydutgang til «${outLabel}»...`, `Switching audio output to "${outLabel}"...`));
         try {
           const res = await apiRequest("/api/admin/output", "POST", { sink_id: out.id });
           pendingAudioSinkId = "";
           renderAdminAudioOutputs(res.audio_outputs);
-          showToast(`Byttet lydutgang til ${out.label}`);
+          showToast(tx(`Byttet lydutgang til ${outLabel}`, `Switched audio output to ${outLabel}`));
         } catch (err) {
           pendingAudioSinkId = "";
           renderAdminAudioOutputs(outputs);
@@ -2069,8 +2143,14 @@
     const active = Boolean(bt && bt.pairing_active);
     if (statusText) {
       statusText.textContent = active
-        ? `Synlig for ny Bluetooth-paring nå (${bt.pairing_remaining_sec} sek gjenstår)`
-        : "Paringsmodus er låst (kun allerede parede enheter kan spille).";
+        ? tx(
+            `Synlig for ny Bluetooth-paring nå (${bt.pairing_remaining_sec} sek gjenstår)`,
+            `Discoverable for new Bluetooth pairing now (${bt.pairing_remaining_sec}s remaining)`
+          )
+        : tx(
+            "Paringsmodus er låst (kun allerede parede enheter kan spille).",
+            "Pairing mode is locked (only previously paired devices can connect)."
+          );
     }
     if (startBtn && stopBtn) {
       startBtn.classList.toggle("hidden", active);
@@ -2081,7 +2161,9 @@
     clearChildren(list);
     const devices = (bt && bt.devices) || [];
     if (!devices.length) {
-      list.appendChild(el("p", "text-xs text-zinc-500", "Ingen parede Bluetooth-enheter registrert ennå."));
+      list.appendChild(
+        el("p", "text-xs text-zinc-500", tx("Ingen parede Bluetooth-enheter registrert ennå.", "No paired Bluetooth devices registered yet."))
+      );
       return;
     }
     devices.forEach((dev) => {
@@ -2092,16 +2174,20 @@
         el(
           "p",
           dev.connected ? "text-[11px] text-emerald-400" : "text-[11px] text-zinc-400",
-          `${dev.mac} • ${dev.connected ? "Tilkoblet" : "Frakoblet"}`
+          `${dev.mac} • ${dev.connected ? tx("Tilkoblet", "Connected") : tx("Frakoblet", "Disconnected")}`
         )
       );
-      const rmBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10", "Fjern");
+      const rmBtn = el(
+        "button",
+        "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10",
+        tx("Fjern", "Remove")
+      );
       rmBtn.type = "button";
       rmBtn.addEventListener("click", async () => {
         try {
           const res = await apiRequest("/api/admin/bluetooth/remove", "POST", { mac: dev.mac });
           renderAdminBluetooth(res.bluetooth);
-          showToast("Bluetooth-enhet fjernet.");
+          showToast(tx("Bluetooth-enhet fjernet.", "Bluetooth device removed."));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2116,7 +2202,7 @@
     const cecBadge = document.getElementById("cec-status-badge");
     const cecAutoCb = document.getElementById("cec-autowake-cb");
     if (cecBadge && cec) {
-      cecBadge.textContent = cec.available ? "CEC klar" : "CEC (ingen adapter)";
+      cecBadge.textContent = cec.available ? tx("CEC klar", "CEC ready") : tx("CEC (ingen adapter)", "CEC (no adapter)");
     }
     if (cecAutoCb && cec) {
       cecAutoCb.checked = Boolean(cec.auto_wake);
@@ -2138,13 +2224,13 @@
       if (knobBadge) {
         const devs = Array.isArray(knob.detected_input_devices) ? knob.detected_input_devices : [];
         if (devs.length > 0) {
-          knobBadge.textContent = `${devs.length} HID-enhet aktiv`;
+          knobBadge.textContent = tx(`${devs.length} HID-enhet aktiv`, `${devs.length} HID device active`);
           knobBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
         } else if (knob.gpio_enabled && knob.gpiomon_available) {
-          knobBadge.textContent = "GPIO Encoder aktiv";
+          knobBadge.textContent = tx("GPIO Encoder aktiv", "GPIO Encoder active");
           knobBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
         } else {
-          knobBadge.textContent = knob.usb_hid_enabled ? "Lytter etter USB/BT-hjul" : "Av";
+          knobBadge.textContent = knob.usb_hid_enabled ? tx("Lytter etter USB/BT-hjul", "Listening for USB/BT dial") : tx("Av", "Off");
           knobBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300";
         }
       }
@@ -2165,11 +2251,11 @@
     const presetSelect = document.getElementById("alarm-room-preset");
     if (presetSelect) {
       clearChildren(presetSelect);
-      const localOpt = el("option", "", "Kun lokal Pi");
+      const localOpt = el("option", "", tx("Kun lokal Pi", "Local Pi only"));
       localOpt.value = "";
       presetSelect.appendChild(localOpt);
       (roomPresets || []).forEach((rp) => {
-        const opt = el("option", "", `Rom-scene: ${rp.name}`);
+        const opt = el("option", "", `${tx("Rom-scene", "Room scene")}: ${rp.name}`);
         opt.value = String(rp.id);
         presetSelect.appendChild(opt);
       });
@@ -2179,7 +2265,7 @@
     if (!list) return;
     clearChildren(list);
     if (!alarms || !alarms.length) {
-      list.appendChild(el("p", "text-xs text-zinc-500", "Ingen alarmer opprettet ennå."));
+      list.appendChild(el("p", "text-xs text-zinc-500", tx("Ingen alarmer opprettet ennå.", "No alarms created yet.")));
       return;
     }
 
@@ -2194,7 +2280,7 @@
           el(
             "span",
             "rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300",
-            `Rom: ${al.room_preset_name}`
+            `${tx("Rom", "Room")}: ${al.room_preset_name}`
           )
         );
       }
@@ -2203,7 +2289,7 @@
         el(
           "p",
           "mt-0.5 text-xs text-zinc-400",
-          `${al.station_name} • ${formatDaysBitmask(al.days_bitmask)} • Volum ${al.target_volume}% (fade ${al.fade_in_sec}s)`
+          `${al.station_name} • ${formatDaysBitmask(al.days_bitmask)} • ${tx("Volum", "Volume")} ${al.target_volume}% (fade ${al.fade_in_sec}s)`
         )
       );
 
@@ -2214,7 +2300,7 @@
         al.is_enabled
           ? "rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300"
           : "rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-400",
-        al.is_enabled ? "På" : "Av"
+        al.is_enabled ? tx("På", "On") : tx("Av", "Off")
       );
       toggleBtn.type = "button";
       toggleBtn.addEventListener("click", async () => {
@@ -2226,37 +2312,49 @@
         }
       });
 
-      const testBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800", "Test radio");
+      const testBtn = el(
+        "button",
+        "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800",
+        tx("Test radio", "Test radio")
+      );
       testBtn.type = "button";
       testBtn.addEventListener("click", async () => {
         try {
           const res = await apiRequest(`/api/admin/alarms/${al.id}/test`, "POST", { force_fallback: false });
           renderStatus(res.status);
-          showToast("Tester vekkerklokke med fade-in...");
+          showToast(tx("Tester vekkerklokke med fade-in...", "Testing alarm clock with fade-in..."));
         } catch (err) {
           showToast(err.message, true);
         }
       });
 
-      const fbBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-zinc-800", "Test fallback");
+      const fbBtn = el(
+        "button",
+        "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-zinc-800",
+        tx("Test fallback", "Test fallback")
+      );
       fbBtn.type = "button";
       fbBtn.addEventListener("click", async () => {
         try {
           const res = await apiRequest(`/api/admin/alarms/${al.id}/test`, "POST", { force_fallback: true });
           renderStatus(res.status);
-          showToast("Tester innebygd lokal vekketone...");
+          showToast(tx("Tester innebygd lokal vekketone...", "Testing built-in offline wake-up tone..."));
         } catch (err) {
           showToast(err.message, true);
         }
       });
 
-      const delBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10", "Slett");
+      const delBtn = el(
+        "button",
+        "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10",
+        tx("Slett", "Delete")
+      );
       delBtn.type = "button";
       delBtn.addEventListener("click", async () => {
         try {
           await apiRequest(`/api/admin/alarms/${al.id}`, "DELETE");
           await loadAdminOverview();
-          showToast("Vekkerklokke slettet.");
+          showToast(tx("Vekkerklokke slettet.", "Alarm deleted."));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2280,13 +2378,18 @@
       const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-1.5");
       const left = el("div", "min-w-0 flex-1");
       left.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", `${pf.title} (${pf.feed_type.toUpperCase()})`));
-      const rmBtn = el("button", "rounded-lg border border-zinc-700 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/10", "Fjern");
+      const rmBtn = el(
+        "button",
+        "rounded-lg border border-zinc-700 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/10",
+        tx("Fjern", "Remove")
+      );
       rmBtn.type = "button";
       rmBtn.addEventListener("click", async () => {
         try {
           await apiRequest(`/api/admin/podcasts/${pf.id}`, "DELETE");
           await loadAdminOverview();
-          showToast("Podkast fjernet (oppdater siden for å oppdatere rutenettet).");
+          if (activeMainView === "podcasts") await loadPodcastsOverview();
+          showToast(tx("Podkast fjernet.", "Podcast removed."));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2313,7 +2416,7 @@
         st.is_favorite
           ? "rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-xs font-extrabold text-amber-300 hover:bg-amber-500/30"
           : "rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:border-amber-400/40 hover:text-white",
-        st.is_favorite ? "★ Fjern som favoritt" : "☆ Legg i favoritter"
+        st.is_favorite ? tx("★ Fjern som favoritt", "★ Unpin favorite") : tx("☆ Legg i favoritter", "☆ Pin favorite")
       );
       favBtn.type = "button";
       favBtn.addEventListener("click", async () => {
@@ -2327,17 +2430,24 @@
         const delBtn = el(
           "button",
           "rounded-lg border border-rose-500/30 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/15",
-          "Slett egen kanal"
+          tx("Slett egen kanal", "Delete custom")
         );
         delBtn.type = "button";
         delBtn.addEventListener("click", async () => {
-          if (!window.confirm(`Vil du slette den egendefinerte kanalen «${st.name}» permanent fra katalogen?`)) {
+          if (
+            !window.confirm(
+              tx(
+                `Vil du slette den egendefinerte kanalen «${st.name}» permanent fra katalogen?`,
+                `Permanently delete custom station "${st.name}" from the catalog?`
+              )
+            )
+          ) {
             return;
           }
           try {
             await apiRequest(`/api/admin/stations/${st.id}`, "DELETE");
             await loadAdminOverview();
-            showToast(`Slettet kanalen «${st.name}».`);
+            showToast(tx(`Slettet kanalen «${st.name}».`, `Deleted station "${st.name}".`));
           } catch (err) {
             showToast(err.message, true);
           }
@@ -2345,7 +2455,11 @@
         right.appendChild(delBtn);
       } else {
         right.appendChild(
-          el("span", "rounded-lg border border-white/[0.06] bg-black/30 px-2 py-1 text-[10px] font-semibold text-zinc-500", "Standard")
+          el(
+            "span",
+            "rounded-lg border border-white/[0.06] bg-black/30 px-2 py-1 text-[10px] font-semibold text-zinc-500",
+            tx("Standard", "Built-in")
+          )
         );
       }
 
@@ -2362,14 +2476,15 @@
     if (!hw || !grid) return;
 
     if (badge) {
-      badge.textContent = hw.profile_label || (hw.compatible ? "Kompatibel" : "Avvik");
+      badge.textContent = trB(hw.profile_label) || (hw.compatible ? tx("Kompatibel", "Compatible") : tx("Avvik", "Warning"));
       badge.className = hw.compatible
         ? "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300"
         : "rounded-full border border-rose-400/45 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-300";
     }
     if (summary) {
       const tempPart = hw.cpu_temp_c ? ` • ${hw.cpu_temp_c} °C` : "";
-      summary.textContent = `${hw.model || "Linux"} • ${hw.arch || ""} (${hw.cores || 1} kjerner) • ${hw.ram_total_mb || 0} MB RAM${tempPart}`;
+      const coresWord = tx("kjerner", "cores");
+      summary.textContent = `${hw.model || "Linux"} • ${hw.arch || ""} (${hw.cores || 1} ${coresWord}) • ${hw.ram_total_mb || 0} MB RAM${tempPart}`;
     }
 
     clearChildren(grid);
@@ -2386,8 +2501,8 @@
             : "mt-1 h-2 w-2 shrink-0 rounded-full bg-rose-400";
       box.appendChild(el("span", dotColor));
       const txt = el("div", "min-w-0 flex-1");
-      txt.appendChild(el("p", "text-xs font-bold text-zinc-100", chk.name));
-      txt.appendChild(el("p", "text-[11px] text-zinc-400", chk.detail));
+      txt.appendChild(el("p", "text-xs font-bold text-zinc-100", trB(chk.name)));
+      txt.appendChild(el("p", "text-[11px] text-zinc-400", trB(chk.detail)));
       box.appendChild(txt);
       grid.appendChild(box);
     });
@@ -2415,30 +2530,35 @@
     const hasUpdate = Boolean(upd.update_available);
 
     if (tabDot) tabDot.classList.toggle("hidden", !hasUpdate);
-    if (instSha) instSha.textContent = upd.installed_sha || "lokal";
+    const rawInstalledSha = upd.installed_sha || "lokal";
+    if (instSha) instSha.textContent = rawInstalledSha === "lokal" ? tx("lokal", "local") : rawInstalledSha;
     if (latSha) latSha.textContent = upd.latest_sha ? `${upd.latest_sha}${upd.latest_date ? " • " + upd.latest_date : ""}` : "---";
-    if (latMsg) latMsg.textContent = upd.latest_message || upd.check_error || "";
+    if (latMsg) latMsg.textContent = upd.latest_message || trB(upd.check_error) || "";
     if (autoCb) autoCb.checked = Boolean(upd.auto_update_enabled);
 
     if (badge) {
       if (isRunning) {
-        badge.textContent = "Oppgraderer...";
+        badge.textContent = tx("Oppgraderer...", "Upgrading...");
         badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
       } else if (prog.stage === "failed") {
-        badge.textContent = "Rullet tilbake";
+        badge.textContent = tx("Rullet tilbake", "Rolled back");
         badge.className = "rounded-full border border-rose-400/60 bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-rose-200";
       } else if (hasUpdate) {
-        badge.textContent = "Ny versjon klar!";
+        badge.textContent = tx("Ny versjon klar!", "Update available!");
         badge.className = "rounded-full border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
       } else {
-        badge.textContent = "Oppdatert";
+        badge.textContent = tx("Oppdatert", "Up to date");
         badge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
       }
     }
 
     if (runBtn) {
       runBtn.disabled = isRunning;
-      runBtn.textContent = isRunning ? "Oppgraderer..." : hasUpdate ? "Oppgrader nå" : "Synkroniser / Reparer";
+      runBtn.textContent = isRunning
+        ? tx("Oppgraderer...", "Upgrading...")
+        : hasUpdate
+          ? tx("Oppgrader nå", "Upgrade now")
+          : tx("Synkroniser / Reparer", "Sync / Repair");
     }
     if (checkBtn) {
       checkBtn.disabled = isRunning;
@@ -2449,11 +2569,11 @@
       progBox.classList.toggle("hidden", !showProg);
       if (showProg) {
         const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
-        if (progMsg) progMsg.textContent = prog.message || "Oppgraderer...";
+        if (progMsg) progMsg.textContent = trB(prog.message) || tx("Oppgraderer...", "Upgrading...");
         if (progPct) progPct.textContent = `${pct}%`;
         if (progBar) progBar.value = pct;
         if (logTail) {
-          logTail.textContent = upd.log_tail || "Venter på logglinjer...";
+          logTail.textContent = upd.log_tail || tx("Venter på logglinjer...", "Waiting for log output...");
           logTail.scrollTop = logTail.scrollHeight;
         }
       }
@@ -2464,7 +2584,11 @@
       const commits = Array.isArray(upd.commits) ? upd.commits : [];
       if (!commits.length) {
         changelogWrap.appendChild(
-          el("p", "text-xs text-zinc-500", upd.check_error || "Trykk «Sjekk nå» for å hente endringslogg fra GitHub.")
+          el(
+            "p",
+            "text-xs text-zinc-500",
+            trB(upd.check_error) || tx("Trykk «Sjekk nå» for å hente endringslogg fra GitHub.", "Tap 'Check now' to fetch the changelog from GitHub.")
+          )
         );
       } else {
         commits.forEach((cm) => {
@@ -2481,7 +2605,11 @@
           row.appendChild(left);
           if (isCurrent) {
             row.appendChild(
-              el("span", "rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300", "Installert")
+              el(
+                "span",
+                "rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300",
+                tx("Installert", "Installed")
+              )
             );
           }
           changelogWrap.appendChild(row);
@@ -2507,10 +2635,10 @@
             clearInterval(upgradePollTimer);
             upgradePollTimer = null;
             if (prog.stage === "completed") {
-              showToast("Oppgradering fullført! Laster inn ny versjon...");
+              showToast(tx("Oppgradering fullført! Laster inn ny versjon...", "Upgrade complete! Reloading new version..."));
               setTimeout(() => window.location.reload(), 1600);
             } else if (prog.stage === "failed") {
-              showToast(prog.message || "Oppgradering feilet – rullet tilbake.", true);
+              showToast(trB(prog.message) || tx("Oppgradering feilet – rullet tilbake.", "Upgrade failed – rolled back."), true);
             }
           }
         }
@@ -2519,7 +2647,12 @@
         const progMsg = document.getElementById("upd-progress-msg");
         const progPct = document.getElementById("upd-progress-pct");
         const progBar = document.getElementById("upd-progress-bar");
-        if (progMsg) progMsg.textContent = "Starter ny web-tjeneste på nytt – venter på helsesjekk...";
+        if (progMsg) {
+          progMsg.textContent = tx(
+            "Starter ny web-tjeneste på nytt – venter på helsesjekk...",
+            "Restarting new web service – waiting for health check..."
+          );
+        }
         if (progPct) progPct.textContent = "90%";
         if (progBar) progBar.value = 90;
       }
@@ -2538,11 +2671,11 @@
 
       const hkPin = document.getElementById("homekit-pincode");
       const hkFav = document.getElementById("homekit-favorites-info");
-      if (hkPin && data.homekit) hkPin.textContent = data.homekit.pincode || "Ikke aktiv";
+      if (hkPin && data.homekit) hkPin.textContent = data.homekit.pincode || tx("Ikke aktiv", "Inactive");
       if (hkFav && data.homekit && Array.isArray(data.homekit.exposed_favorites)) {
         hkFav.textContent = data.homekit.exposed_favorites.length
-          ? `Eksponerte kanaler i Hjem: ${data.homekit.exposed_favorites.join(", ")}`
-          : "Ingen favorittkanaler eksponert ennå.";
+          ? `${tx("Eksponerte kanaler i Hjem", "Exposed stations in Home")}: ${data.homekit.exposed_favorites.join(", ")}`
+          : tx("Ingen favorittkanaler eksponert ennå.", "No favorite stations exposed yet.");
       }
 
       renderAdminHardwareReport(data.hardware);
@@ -2612,13 +2745,22 @@
     // Slutt å følge podkast / skjul episodeliste
     document.getElementById("unfollow-podcast-btn")?.addEventListener("click", async () => {
       if (!currentOpenPodcastFeedId) return;
-      if (!window.confirm(`Vil du slutte å følge podkasten «${currentOpenPodcastTitle}»?`)) return;
+      if (
+        !window.confirm(
+          tx(
+            `Vil du slutte å følge podkasten «${currentOpenPodcastTitle}»?`,
+            `Unfollow podcast "${currentOpenPodcastTitle}"?`
+          )
+        )
+      ) {
+        return;
+      }
       try {
         await apiRequest(`/api/player/podcasts/${currentOpenPodcastFeedId}`, "DELETE");
         document.getElementById("podcast-episodes-panel")?.classList.add("hidden");
         currentOpenPodcastFeedId = 0;
         await loadPodcastsOverview();
-        showToast("Sluttet å følge podkasten.");
+        showToast(tx("Sluttet å følge podkasten.", "Unfollowed podcast."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2632,18 +2774,18 @@
       const btn = document.getElementById("run-hw-test-btn");
       if (btn) {
         btn.disabled = true;
-        btn.textContent = "Tester...";
+        btn.textContent = tx("Tester...", "Testing...");
       }
       try {
         const res = await apiRequest("/api/admin/hw-test");
         if (res.hardware) renderAdminHardwareReport(res.hardware);
-        showToast("Maskinvare- og RPi 3/4/5-sjekk fullført!");
+        showToast(tx("Maskinvare- og RPi 3/4/5-sjekk fullført!", "Hardware & RPi 3/4/5 compatibility check completed!"));
       } catch (err) {
         showToast(err.message, true);
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.textContent = "Kjør maskinvaretest";
+          btn.textContent = tx("Kjør maskinvaretest", "Run hardware check");
         }
       }
     });
@@ -2655,8 +2797,8 @@
         await loadAdminOverview();
         showToast(
           res.restored_count > 0
-            ? `Gjenopprettet ${res.restored_count} standardkanaler!`
-            : "Alle 40 innebygde standardkanaler er allerede aktive."
+            ? tx(`Gjenopprettet ${res.restored_count} standardkanaler!`, `Restored ${res.restored_count} built-in stations!`)
+            : tx("Alle 40 innebygde standardkanaler er allerede aktive.", "All 40 built-in stations are already active.")
         );
       } catch (err) {
         showToast(err.message, true);
@@ -2713,13 +2855,18 @@
 
     // Lagre ny rom-scene
     document.getElementById("btn-save-room-preset")?.addEventListener("click", async () => {
-      const name = window.prompt("Navn på rom-scene (f.eks. Morgen, Kjøkken + Stue, Hele huset):");
+      const name = window.prompt(
+        tx(
+          "Navn på rom-scene (f.eks. Morgen, Kjøkken + Stue, Hele huset):",
+          "Name for room scene (e.g. Morning, Kitchen + Living Room, Whole House):"
+        )
+      );
       if (!name || !name.trim()) return;
       try {
         await apiRequest("/api/player/presets/save", "POST", { name: name.trim() });
         lastPresetsSignature = "";
         await refreshPlayerStatus(true);
-        showToast(`Lagret rom-scenen «${name.trim()}»!`);
+        showToast(tx(`Lagret rom-scenen «${name.trim()}»!`, `Saved room scene "${name.trim()}"!`));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2732,7 +2879,7 @@
         try {
           const res = await apiRequest("/api/player/dsp", "POST", { profile });
           if (res.dsp && res.dsp.profile) renderDspState(res.dsp.profile);
-          showToast(`Lydprofil satt til ${DSP_LABELS[profile] || profile}`);
+          showToast(tx(`Lydprofil satt til ${getDspLabel(profile)}`, `Sound profile set to ${getDspLabel(profile)}`));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2776,14 +2923,14 @@
           setBrowserAudioProgress(false);
           showToast(
             browserAudioMode === "only"
-              ? "Spiller nå kun på denne enheten!"
-              : "Spiller nå både på denne enheten og på Pi / rom!"
+              ? tx("Spiller nå kun på denne enheten!", "Now playing on this device only!")
+              : tx("Spiller nå både på denne enheten og på Pi / rom!", "Now playing both on this device and on Pi / rooms!")
           );
         }
       });
       browserAudioEl.addEventListener("waiting", () => {
         if (browserAudioMode !== "off" && activeBrowserStreamKey) {
-          setBrowserAudioProgress(true, "Buffrer lydstrøm...");
+          setBrowserAudioProgress(true, tx("Buffrer lydstrøm...", "Buffering audio stream..."));
         }
       });
       browserAudioEl.addEventListener("error", () => {
@@ -2800,7 +2947,11 @@
         try {
           await apiRequest("/api/player/sleep", "POST", { minutes: mins });
           await refreshPlayerStatus(true);
-          showToast(mins > 0 ? `Sleep-timer satt til ${mins} minutter.` : "Sleep-timer deaktivert.");
+          showToast(
+            mins > 0
+              ? tx(`Sleep-timer satt til ${mins} minutter.`, `Sleep timer set to ${mins} minutes.`)
+              : tx("Sleep-timer deaktivert.", "Sleep timer disabled.")
+          );
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2836,13 +2987,16 @@
         isAdmin = true;
         if (input) input.value = "";
         const btnText = document.getElementById("admin-btn-text");
-        if (btnText) btnText.textContent = "Innstillinger";
+        if (btnText) {
+          btnText.setAttribute("data-i18n", "header_settings");
+          btnText.textContent = tx("Innstillinger", "Settings");
+        }
         closeModal("login-modal");
         openModal("admin-modal");
         await loadAdminOverview();
       } catch (err) {
         if (errEl) {
-          errEl.textContent = err.message;
+          errEl.textContent = trB(err.message);
           errEl.classList.remove("hidden");
         }
       }
@@ -2853,9 +3007,12 @@
       await apiRequest("/api/admin/logout", "POST", {});
       isAdmin = false;
       const btnText = document.getElementById("admin-btn-text");
-      if (btnText) btnText.textContent = "Admin";
+      if (btnText) {
+        btnText.setAttribute("data-i18n", "header_admin");
+        btnText.textContent = tx("Admin", "Admin");
+      }
       closeModal("admin-modal");
-      showToast("Admin-modus låst.");
+      showToast(tx("Admin-modus låst.", "Admin mode locked."));
     });
 
     // Admin faner
@@ -2883,29 +3040,34 @@
       } else {
         openModal("login-modal");
         document.getElementById("admin-pin-input")?.focus();
-        showToast("Skriv inn Admin-PIN for å åpne 2-minutters Bluetooth-paring.");
+        showToast(tx("Skriv inn Admin-PIN for å åpne 2-minutters Bluetooth-paring.", "Enter Admin PIN to open 2-minute Bluetooth pairing."));
       }
     });
 
     // Bluetooth paring
     document.getElementById("bt-start-pair-btn")?.addEventListener("click", async () => {
-      showProgressToast("Åpner Bluetooth-paring i 2 minutter...");
+      showProgressToast(tx("Åpner Bluetooth-paring i 2 minutter...", "Opening Bluetooth pairing for 2 minutes..."));
       try {
         const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "start" });
         renderAdminBluetooth(res.bluetooth);
         await refreshPlayerStatus(true);
-        showToast("Bluetooth er nå synlig i 2 minutter – velg enheten på telefonen din!");
+        showToast(
+          tx(
+            "Bluetooth er nå synlig i 2 minutter – velg enheten på telefonen din!",
+            "Bluetooth is now discoverable for 2 minutes – select the device on your phone!"
+          )
+        );
       } catch (err) {
         showToast(err.message, true);
       }
     });
     document.getElementById("bt-stop-pair-btn")?.addEventListener("click", async () => {
-      showProgressToast("Lukker paringsmodus...");
+      showProgressToast(tx("Lukker paringsmodus...", "Closing pairing mode..."));
       try {
         const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "stop" });
         renderAdminBluetooth(res.bluetooth);
         await refreshPlayerStatus(true);
-        showToast("Bluetooth-paring lukket.");
+        showToast(tx("Bluetooth-paring lukket.", "Bluetooth pairing closed."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2916,7 +3078,7 @@
       try {
         const res = await apiRequest("/api/admin/cec", "POST", { action: "wake" });
         renderAdminCecAndKnob(res.cec, null);
-        showToast("Sendte HDMI-CEC vekkekommando til forsterker/TV.");
+        showToast(tx("Sendte HDMI-CEC vekkekommando til forsterker/TV.", "Sent HDMI-CEC wake command to amplifier/TV."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2925,7 +3087,7 @@
       try {
         const res = await apiRequest("/api/admin/cec", "POST", { action: "standby" });
         renderAdminCecAndKnob(res.cec, null);
-        showToast("Sendte HDMI-CEC standby til forsterker/TV.");
+        showToast(tx("Sendte HDMI-CEC standby til forsterker/TV.", "Sent HDMI-CEC standby to amplifier/TV."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2934,7 +3096,11 @@
       try {
         const res = await apiRequest("/api/admin/cec", "POST", { auto_wake: Boolean(ev.target.checked) });
         renderAdminCecAndKnob(res.cec, null);
-        showToast(ev.target.checked ? "HDMI-CEC auto-vekk aktivert." : "HDMI-CEC auto-vekk deaktivert.");
+        showToast(
+          ev.target.checked
+            ? tx("HDMI-CEC auto-vekk aktivert.", "HDMI-CEC auto-wake enabled.")
+            : tx("HDMI-CEC auto-vekk deaktivert.", "HDMI-CEC auto-wake disabled.")
+        );
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2952,7 +3118,7 @@
           pin_sw: Number(document.getElementById("knob-pin-sw")?.value || "22"),
         });
         renderAdminCecAndKnob(null, res.hardware_knob);
-        showToast("Volumhjul-innstillinger lagret!");
+        showToast(tx("Volumhjul-innstillinger lagret!", "Volume dial settings saved!"));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2962,7 +3128,7 @@
     document.getElementById("library-rescan-btn")?.addEventListener("click", async () => {
       try {
         await apiRequest("/api/admin/library/rescan", "POST", {});
-        showToast("Skanner /var/lib/midio/owntone-media i bakgrunnen...");
+        showToast(tx("Skanner /var/lib/midio/owntone-media i bakgrunnen...", "Scanning /var/lib/midio/owntone-media in background..."));
         if (activeMainView === "library") {
           setTimeout(() => loadLocalLibrary(""), 1500);
         }
@@ -2978,7 +3144,7 @@
         try {
           const res = await apiRequest("/api/admin/simulator/event", "POST", { source: src, event: "start" });
           renderStatus(res.status);
-          showToast(`Simulerte innkommende ${SOURCE_LABELS[src] || src}`);
+          showToast(tx(`Simulerte innkommende ${getSourceLabel(src)}`, `Simulated incoming ${getSourceLabel(src)}`));
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2997,20 +3163,20 @@
         await apiRequest("/api/admin/alarms", "POST", {
           alarm_time: document.getElementById("alarm-time")?.value || "07:00",
           station_id: Number(document.getElementById("alarm-station")?.value || "0"),
-          label: document.getElementById("alarm-label")?.value || "Morgenradio",
+          label: document.getElementById("alarm-label")?.value || tx("Morgenradio", "Morning Radio"),
           target_volume: Number(document.getElementById("alarm-volume")?.value || "55"),
           fade_in_sec: Number(document.getElementById("alarm-fade")?.value || "45"),
           room_preset_id: roomPresetRaw ? Number(roomPresetRaw) : null,
           days_bitmask: bitmask,
         });
         await loadAdminOverview();
-        showToast("Vekkerklokke lagret.");
+        showToast(tx("Vekkerklokke lagret.", "Alarm saved."));
       } catch (err) {
         showToast(err.message, true);
       }
     });
 
-    // Legg til norsk podkast
+    // Legg til podkast manuelt
     document.getElementById("custom-podcast-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const feedType = document.getElementById("pod-type")?.value || "rss";
@@ -3026,7 +3192,8 @@
         });
         ev.target.reset();
         await loadAdminOverview();
-        showToast("Podkast lagt til! Oppdater siden for å vise den i podkastrutenettet.");
+        if (activeMainView === "podcasts") await loadPodcastsOverview();
+        showToast(tx("Podkast lagt til!", "Podcast added!"));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3039,12 +3206,12 @@
       const box = document.getElementById("rb-results");
       if (!box) return;
       clearChildren(box);
-      box.appendChild(el("p", "text-xs text-zinc-400", "Søker i norske radiokanaler..."));
+      box.appendChild(el("p", "text-xs text-zinc-400", tx("Søker i radiokanaler...", "Searching radio stations...")));
       try {
         const data = await apiRequest(`/api/admin/radiobrowser?q=${encodeURIComponent(q)}`);
         clearChildren(box);
         if (!data.results || !data.results.length) {
-          box.appendChild(el("p", "text-xs text-zinc-500", "Ingen treff i Radio-Browser."));
+          box.appendChild(el("p", "text-xs text-zinc-500", tx("Ingen treff i Radio-Browser.", "No matches in Radio-Browser.")));
           return;
         }
         data.results.forEach((item) => {
@@ -3052,7 +3219,11 @@
           const info = el("div", "min-w-0 flex-1");
           info.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", item.name));
           info.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${item.region} • ${item.codec} ${item.bitrate} kbps`));
-          const impBtn = el("button", "shrink-0 rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400", "Importer");
+          const impBtn = el(
+            "button",
+            "shrink-0 rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+            tx("Importer", "Import")
+          );
           impBtn.type = "button";
           impBtn.addEventListener("click", async () => {
             impBtn.disabled = true;
@@ -3068,9 +3239,14 @@
                 favicon_url: item.favicon_url,
                 source: "radiobrowser",
               });
-              impBtn.textContent = "Lagt til";
+              impBtn.textContent = tx("Lagt til", "Added");
               await loadAdminOverview();
-              showToast(`Importerte ${item.name} (oppdater forsiden for å vise i listen).`);
+              showToast(
+                tx(
+                  `Importerte ${item.name} (oppdater forsiden for å vise i listen).`,
+                  `Imported ${item.name} (reload page to show in main catalog).`
+                )
+              );
             } catch (err) {
               impBtn.disabled = false;
               showToast(err.message, true);
@@ -3093,13 +3269,13 @@
         await apiRequest("/api/admin/stations", "POST", {
           name: document.getElementById("cust-name")?.value || "",
           stream_url: document.getElementById("cust-url")?.value || "",
-          region: document.getElementById("cust-region")?.value || "Norge",
+          region: document.getElementById("cust-region")?.value || tx("Norge", "Norway"),
           category: document.getElementById("cust-category")?.value || "custom",
           source: "custom",
         });
         ev.target.reset();
         await loadAdminOverview();
-        showToast("Kanal lagt til! Oppdater siden for å se den i hovedlisten.");
+        showToast(tx("Kanal lagt til! Oppdater siden for å se den i hovedlisten.", "Station added! Reload page to see it in the main list."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3114,7 +3290,7 @@
         if (input) input.value = "";
         defaultPinWarning = false;
         document.getElementById("default-pin-alert")?.classList.add("hidden");
-        showToast("Ny Admin-PIN er lagret!");
+        showToast(tx("Ny Admin-PIN er lagret!", "New Admin PIN saved!"));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3124,7 +3300,7 @@
     document.getElementById("btn-check-update")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
-      showProgressToast("Sjekker GitHub for nye versjoner...");
+      showProgressToast(tx("Sjekker GitHub for nye versjoner...", "Checking GitHub for updates..."));
       try {
         const res = await apiRequest("/api/admin/update/status?check=1");
         btn.disabled = false;
@@ -3132,8 +3308,11 @@
           renderAdminUpdater(res.updater);
           showToast(
             res.updater.update_available
-              ? `Ny versjon (${res.updater.latest_sha}) er klar til installasjon!`
-              : "Du kjører allerede nyeste versjon."
+              ? tx(
+                  `Ny versjon (${res.updater.latest_sha}) er klar til installasjon!`,
+                  `New version (${res.updater.latest_sha}) is ready to install!`
+                )
+              : tx("Du kjører allerede nyeste versjon.", "You are already running the latest version.")
           );
         }
       } catch (err) {
@@ -3143,17 +3322,24 @@
     });
 
     document.getElementById("btn-run-update")?.addEventListener("click", async () => {
-      if (!window.confirm("Vil du oppgradere Midio til siste versjon fra GitHub nå? (Tar ca. 30–90 sek. Favoritter, alarmer og innstillinger beholdes).")) {
+      if (
+        !window.confirm(
+          tx(
+            "Vil du oppgradere Midio til siste versjon fra GitHub nå? (Tar ca. 30–90 sek. Favoritter, alarmer og innstillinger beholdes).",
+            "Upgrade Midio to the latest version from GitHub now? (Takes ~30–90s. Favorites, alarms, and settings are preserved)."
+          )
+        )
+      ) {
         return;
       }
       upgradeWasRunning = true;
-      showProgressToast("Starter systemoppgradering med automatisk Rollback-vern...");
+      showProgressToast(tx("Starter systemoppgradering med automatisk Rollback-vern...", "Starting system upgrade with automatic Rollback protection..."));
       try {
         const res = await apiRequest("/api/admin/update/run", "POST", {});
         if (res.updater) {
           renderAdminUpdater(res.updater);
           if (res.updater.is_simulator) {
-            showToast(res.updater.progress?.message || "Simulert i dev-modus.");
+            showToast(trB(res.updater.progress?.message) || tx("Simulert i dev-modus.", "Simulated in dev mode."));
           } else {
             startUpgradePolling();
           }
@@ -3168,7 +3354,11 @@
       try {
         const res = await apiRequest("/api/admin/update/config", "POST", { auto_update_enabled: enabled });
         if (res.updater) renderAdminUpdater(res.updater);
-        showToast(enabled ? "Automatisk nattlig oppdatering (kl. 04:10) aktivert." : "Automatisk nattlig oppdatering deaktivert.");
+        showToast(
+          enabled
+            ? tx("Automatisk nattlig oppdatering (kl. 04:10) aktivert.", "Automatic nightly update (04:10 AM) enabled.")
+            : tx("Automatisk nattlig oppdatering deaktivert.", "Automatic nightly update disabled.")
+        );
       } catch (err) {
         ev.target.checked = !enabled;
         showToast(err.message, true);
@@ -3184,7 +3374,7 @@
       try {
         const res = await apiRequest("/api/player/tv/play-url", "POST", { url });
         if (res.status) renderStatus(res.status);
-        showToast("Sender video til HDMI-TV...");
+        showToast(tx("Sender video til HDMI-TV...", "Sending video to HDMI TV..."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3203,7 +3393,7 @@
     document.getElementById("tv-btn-subs")?.addEventListener("click", async () => {
       try {
         await apiRequest("/api/player/tv/control", "POST", { action: "subtitles" });
-        showToast("Byttet undertekstspor på TV.");
+        showToast(tx("Byttet undertekstspor på TV.", "Switched subtitle track on TV."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3211,7 +3401,7 @@
     document.getElementById("tv-btn-audio")?.addEventListener("click", async () => {
       try {
         await apiRequest("/api/player/tv/control", "POST", { action: "audio_track" });
-        showToast("Byttet lydspor på TV.");
+        showToast(tx("Byttet lydspor på TV.", "Switched audio track on TV."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3225,17 +3415,21 @@
       clearChildren(btn);
       const wrap = el("span", "inline-flex items-center gap-1.5");
       wrap.appendChild(createSpinnerSvg("h-3.5 w-3.5 animate-spin text-amber-300"));
-      wrap.appendChild(el("span", "", wantOn ? "Starter..." : "Stopper..."));
+      wrap.appendChild(el("span", "", wantOn ? tx("Starter...", "Starting...") : tx("Stopper...", "Stopping...")));
       btn.appendChild(wrap);
-      showProgressToast(wantOn ? "Starter AirPlay TV-mottaker..." : "Stopper AirPlay TV-mottaker...");
+      showProgressToast(wantOn ? tx("Starter AirPlay TV-mottaker...", "Starting AirPlay TV receiver...") : tx("Stopper AirPlay TV-mottaker...", "Stopping AirPlay TV receiver..."));
       try {
         const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "uxplay", enabled: wantOn });
         btn.disabled = false;
         if (res.tv) renderTvStatus(res.tv);
-        showToast(wantOn ? "AirPlay TV («Midio TV») er nå synlig for iPhone/iPad/Mac!" : "AirPlay TV deaktivert (frigjorde RAM).");
+        showToast(
+          wantOn
+            ? tx("AirPlay TV («Midio TV») er nå synlig for iPhone/iPad/Mac!", 'AirPlay TV ("Midio TV") is now visible to iPhone/iPad/Mac!')
+            : tx("AirPlay TV deaktivert (frigjorde RAM).", "AirPlay TV disabled (freed RAM).")
+        );
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = wantOn ? "Av" : "På";
+        btn.textContent = wantOn ? tx("Av", "Off") : tx("På", "On");
         showToast(err.message, true);
       }
     });
@@ -3248,17 +3442,21 @@
       clearChildren(btn);
       const wrap = el("span", "inline-flex items-center gap-1.5");
       wrap.appendChild(createSpinnerSvg("h-3.5 w-3.5 animate-spin text-amber-300"));
-      wrap.appendChild(el("span", "", wantOn ? "Starter..." : "Stopper..."));
+      wrap.appendChild(el("span", "", wantOn ? tx("Starter...", "Starting...") : tx("Stopper...", "Stopping...")));
       btn.appendChild(wrap);
-      showProgressToast(wantOn ? "Starter DLNA/UPnP-mottaker..." : "Stopper DLNA-mottaker...");
+      showProgressToast(wantOn ? tx("Starter DLNA/UPnP-mottaker...", "Starting DLNA/UPnP receiver...") : tx("Stopper DLNA-mottaker...", "Stopping DLNA receiver..."));
       try {
         const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "dlna", enabled: wantOn });
         btn.disabled = false;
         if (res.tv) renderTvStatus(res.tv);
-        showToast(wantOn ? "DLNA/UPnP TV-mottaker aktiv for Android og Windows!" : "DLNA-mottaker deaktivert.");
+        showToast(
+          wantOn
+            ? tx("DLNA/UPnP TV-mottaker aktiv for Android og Windows!", "DLNA/UPnP TV receiver active for Android and Windows!")
+            : tx("DLNA-mottaker deaktivert.", "DLNA receiver disabled.")
+        );
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = wantOn ? "Av" : "På";
+        btn.textContent = wantOn ? tx("Av", "Off") : tx("På", "On");
         showToast(err.message, true);
       }
     });
@@ -3273,6 +3471,36 @@
     if (window.location.hash === "#tv") {
       switchMainView("tv");
     }
+
+    // Øyeblikkelig re-opptegning ved språkbytte (NO <-> EN) uten å avbryte pågående lyd/video
+    window.addEventListener("midio:langchange", () => {
+      const btnText = document.getElementById("admin-btn-text");
+      if (btnText) {
+        btnText.setAttribute("data-i18n", isAdmin ? "header_settings" : "header_admin");
+        btnText.textContent = isAdmin ? tx("Innstillinger", "Settings") : tx("Admin", "Admin");
+      }
+      lastPresetsSignature = "";
+      lastSpeakersSignature = "";
+      updateBrowserAudioUi();
+      if (lastKnownStatus) {
+        renderStatus(lastKnownStatus);
+      }
+      if (activeMainView === "podcasts") {
+        loadPodcastsOverview();
+        const epPanel = document.getElementById("podcast-episodes-panel");
+        if (currentOpenPodcastFeedId > 0 && epPanel && !epPanel.classList.contains("hidden")) {
+          openPodcastFeed(currentOpenPodcastFeedId);
+        }
+      } else if (activeMainView === "library") {
+        loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+      } else if (activeMainView === "tv") {
+        loadTvOverview();
+      }
+      const adminModal = document.getElementById("admin-modal");
+      if (adminModal && !adminModal.classList.contains("hidden") && isAdmin) {
+        loadAdminOverview();
+      }
+    });
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
     refreshPlayerStatus(true);

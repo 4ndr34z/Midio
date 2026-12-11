@@ -5,12 +5,13 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
-from flask import Blueprint, abort, current_app, jsonify, render_template, send_file
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from app.auth import get_csrf_token, is_admin_authenticated, is_default_pin_active
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc
+from app.i18n import UI_STRINGS, detect_language
 from app.validators import ValidationError, resolve_contained_path
 
 web_bp = Blueprint("web", __name__)
@@ -55,9 +56,13 @@ def index():
     favorites = [s for s in stations if s["is_favorite"]]
     host_resp = hostd_rpc({"cmd": "status"})
     initial_status = host_resp.get("status") if host_resp.get("ok") else None
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
 
     return render_template(
         "index.html",
+        lang=lang,
+        t=t,
         stations=stations,
         favorites=favorites,
         room_presets=room_presets,
@@ -72,10 +77,12 @@ def index():
 
 @web_bp.get("/manifest.webmanifest")
 def pwa_manifest():
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
     manifest = {
-        "name": "Midio – Hi-Fi Multi-rom & Norsk Radio",
+        "name": t["manifest_name"],
         "short_name": "Midio",
-        "description": "Selvhostet Hi-Fi streamer med AirPlay 2 Multi-rom, norsk nettradio, podkaster og lokalt bibliotek.",
+        "description": t["manifest_desc"],
         "start_url": "/",
         "scope": "/",
         "display": "standalone",

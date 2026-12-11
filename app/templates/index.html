@@ -9,7 +9,7 @@
     <div class="flex items-center gap-3.5">
       <div class="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950 shadow-[0_0_24px_rgba(245,158,11,0.35)]">
         <img
-          src="{{ url_for('static', filename='icons/icon-128.png', v='3.4') }}"
+          src="{{ url_for('static', filename='icons/icon-128.png', v='4.0') }}"
           alt="Midio logo"
           class="h-full w-full object-cover"
         />
@@ -22,10 +22,10 @@
             class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-black/50 px-3 py-1 text-[11px] font-bold tracking-wide text-zinc-200"
           >
             <span id="source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
-            <span id="source-label">Klar</span>
+            <span id="source-label" data-i18n="header_ready">{{ t.header_ready }}</span>
           </span>
         </div>
-        <p class="hidden text-xs text-zinc-400 sm:block">Hi-Fi Streamer &bull; AirPlay 2 Multi-rom &bull; Norsk Radio &amp; Podkast &bull; FLAC &bull; HomeKit</p>
+        <p class="hidden text-xs text-zinc-400 sm:block" data-i18n="header_tagline">{{ t.header_tagline }}</p>
       </div>
     </div>
 
@@ -40,6 +40,27 @@
         <span id="sleep-countdown">--:--</span>
       </span>
 
+      <!-- Hurtigvelger for språk (NO / EN) -->
+      <div
+        class="glass-inset inline-flex items-center rounded-xl p-1"
+        role="group"
+        data-i18n-aria="lang_group_aria"
+        aria-label="{{ t.lang_group_aria }}"
+      >
+        <button
+          type="button"
+          data-set-lang="nb"
+          aria-pressed="{{ 'true' if lang == 'nb' else 'false' }}"
+          class="{{ 'lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'nb' else 'lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
+        >NO</button>
+        <button
+          type="button"
+          data-set-lang="en"
+          aria-pressed="{{ 'true' if lang == 'en' else 'false' }}"
+          class="{{ 'lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'en' else 'lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
+        >EN</button>
+      </div>
+
       <button
         type="button"
         id="open-admin-btn"
@@ -49,7 +70,7 @@
           <circle cx="12" cy="12" r="3" />
           <path stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
-        <span id="admin-btn-text">{{ "Innstillinger" if is_admin else "Admin" }}</span>
+        <span id="admin-btn-text">{{ t.header_settings if is_admin else t.header_admin }}</span>
       </button>
     </div>
   </header>
@@ -57,11 +78,11 @@
   <!-- Hovedoppsett: Katalog til venstre, Hi-Fi Cockpit til høyre på PC -->
   <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
 
-    <!-- Venstre kolonne: Kildevelger + Radio / Podkaster / Lokalt Bibliotek -->
+    <!-- Venstre kolonne: Kildevelger + Radio / Podkaster / Lokalt Bibliotek / TV -->
     <main class="space-y-6 lg:col-span-7 xl:col-span-8">
 
-      <!-- Hoved-navigasjon mellom Direkteradio, Norske Podkaster og Lokalt Bibliotek -->
-      <nav aria-label="Mediekilder" class="glass-panel flex flex-wrap gap-1.5 rounded-2xl p-1.5">
+      <!-- Hoved-navigasjon -->
+      <nav data-i18n-aria="nav_aria" aria-label="{{ t.nav_aria }}" class="glass-panel flex flex-wrap gap-1.5 rounded-2xl p-1.5">
         <button
           type="button"
           data-main-view="radio"
@@ -71,7 +92,7 @@
             <circle cx="12" cy="12" r="2" />
             <path stroke-linecap="round" d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
           </svg>
-          <span>Direkteradio</span>
+          <span data-i18n="nav_radio">{{ t.nav_radio }}</span>
         </button>
         <button
           type="button"
@@ -82,7 +103,7 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
           </svg>
-          <span>Podkaster</span>
+          <span data-i18n="nav_podcasts">{{ t.nav_podcasts }}</span>
         </button>
         <button
           type="button"
@@ -94,7 +115,7 @@
             <circle cx="6" cy="18" r="3" />
             <circle cx="18" cy="16" r="3" />
           </svg>
-          <span>Bibliotek</span>
+          <span data-i18n="nav_library">{{ t.nav_library }}</span>
         </button>
         <button
           type="button"
@@ -105,38 +126,35 @@
             <rect x="2" y="4" width="20" height="13" rx="2.5" />
             <path stroke-linecap="round" d="M8 21h8M12 17v4" />
           </svg>
-          <span>TV &amp; Video</span>
+          <span data-i18n="nav_tv">{{ t.nav_tv }}</span>
         </button>
       </nav>
 
       <!-- VISNING 1: Direkteradio -->
       <div id="view-radio" class="space-y-7">
-      <!-- Husets Favoritter -->
       <section aria-labelledby="favorites-heading">
         <div class="mb-3.5 flex items-center justify-between px-1">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]"></span>
-            <h2 id="favorites-heading" class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200">Husets favoritter</h2>
+            <h2 id="favorites-heading" class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200" data-i18n="fav_heading">{{ t.fav_heading }}</h2>
           </div>
-          <span class="text-[11px] font-medium text-zinc-400">Klikk &#9733; for å feste / løsne</span>
+          <span class="text-[11px] font-medium text-zinc-400" data-i18n="fav_hint">{{ t.fav_hint }}</span>
         </div>
         <div id="favorites-grid" class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {% for st in favorites %}
-            {{ favorite_card(st) }}
+            {{ favorite_card(st, t) }}
           {% else %}
-            <p class="glass-card col-span-full rounded-2xl p-4 text-sm text-zinc-400">
-              Ingen favoritter valgt ennå. Åpne Admin for å stjernemerke favorittkanaler.
-            </p>
+            <p class="glass-card col-span-full rounded-2xl p-4 text-sm text-zinc-400" data-i18n="fav_empty">{{ t.fav_empty }}</p>
           {% endfor %}
         </div>
       </section>
 
-      <!-- Kanalkatalog med søk og moderne segmenterte faner -->
+      <!-- Kanalkatalog med søk og segmenterte faner -->
       <section aria-labelledby="catalog-heading" class="glass-panel rounded-[2rem] p-4 sm:p-6">
         <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 id="catalog-heading" class="text-lg font-extrabold tracking-tight text-white sm:text-xl">Norske radiokanaler</h2>
-            <p class="mt-0.5 text-xs text-zinc-400">{{ stations|length }} direktestrømmer &bull; Lokalt cachede logoer</p>
+            <h2 id="catalog-heading" class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="catalog_heading">{{ t.catalog_heading }}</h2>
+            <p class="mt-0.5 text-xs text-zinc-400">{{ stations|length }} <span data-i18n="catalog_sub_suffix">{{ t.catalog_sub_suffix }}</span></p>
           </div>
           <div class="relative w-full sm:w-72">
             <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -146,43 +164,40 @@
             <input
               type="search"
               id="station-search"
-              placeholder="Søk kanal, distrikt, sjanger..."
+              data-i18n-placeholder="station_search_ph"
+              placeholder="{{ t.station_search_ph }}"
               autocomplete="off"
               class="glass-inset w-full rounded-2xl py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
             />
           </div>
         </div>
 
-        <!-- Moderne Segmentert Kategorivelger -->
-        <div class="glass-inset mt-4 flex flex-wrap gap-1.5 rounded-2xl p-1.5" role="tablist" aria-label="Kanalkategorier">
-          <button type="button" data-filter-cat="all" class="cat-tab rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow-md">Alle</button>
-          <button type="button" data-filter-cat="nrk" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">NRK Riks &amp; Distrikt</button>
-          <button type="button" data-filter-cat="riks" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">P4 &amp; Riks</button>
-          <button type="button" data-filter-cat="lokal" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">Lokalradio</button>
-          <button type="button" data-filter-cat="custom" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">Egne</button>
+        <div class="glass-inset mt-4 flex flex-wrap gap-1.5 rounded-2xl p-1.5" role="tablist" data-i18n-aria="cat_aria" aria-label="{{ t.cat_aria }}">
+          <button type="button" data-filter-cat="all" data-i18n="cat_all" class="cat-tab rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow-md">{{ t.cat_all }}</button>
+          <button type="button" data-filter-cat="nrk" data-i18n="cat_nrk" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_nrk }}</button>
+          <button type="button" data-filter-cat="riks" data-i18n="cat_riks" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_riks }}</button>
+          <button type="button" data-filter-cat="lokal" data-i18n="cat_lokal" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_lokal }}</button>
+          <button type="button" data-filter-cat="custom" data-i18n="cat_custom" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_custom }}</button>
         </div>
 
-        <!-- Kanalliste -->
         <div id="stations-list" class="mt-4 space-y-2.5">
           {% for st in stations %}
-            {{ station_item(st) }}
+            {{ station_item(st, t) }}
           {% endfor %}
         </div>
-        <p id="no-stations-match" class="glass-inset mt-4 hidden rounded-2xl p-5 text-center text-sm text-zinc-400">
-          Ingen kanaler samsvarer med søket. Du kan importere flere hundre norske lokalradioer under Admin &rarr; Kanaler &amp; Import.
-        </p>
+        <p id="no-stations-match" class="glass-inset mt-4 hidden rounded-2xl p-5 text-center text-sm text-zinc-400" data-i18n="no_stations_match">{{ t.no_stations_match }}</p>
       </section>
       </div>
 
-      <!-- VISNING 2: Norske Podkaster med «Fortsett der du slapp» -->
+      <!-- VISNING 2: Podkaster -->
       <div id="view-podcasts" class="hidden space-y-6">
         <section id="podcast-continue-section" class="hidden">
           <div class="mb-3 flex items-center justify-between px-1">
             <div class="flex items-center gap-2">
               <span class="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
-              <h2 class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200">Fortsett der du slapp</h2>
+              <h2 class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200" data-i18n="pod_continue_heading">{{ t.pod_continue_heading }}</h2>
             </div>
-            <span class="text-[11px] text-zinc-400">Synkronisert på tvers av rom</span>
+            <span class="text-[11px] text-zinc-400" data-i18n="pod_continue_sync">{{ t.pod_continue_sync }}</span>
           </div>
           <div id="podcast-continue-list" class="grid grid-cols-1 gap-3 sm:grid-cols-2"></div>
         </section>
@@ -190,12 +205,11 @@
         <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">Podkaster &amp; Apple Podcasts-katalog</h2>
-              <p class="mt-0.5 text-xs text-zinc-400">Søk i hele Apple Podcasts eller lim inn delingslenke fra iPhone &bull; Spiller lokalt eller på AirPlay 2 Multi-rom</p>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="pod_catalog_heading">{{ t.pod_catalog_heading }}</h2>
+              <p class="mt-0.5 text-xs text-zinc-400" data-i18n="pod_catalog_sub">{{ t.pod_catalog_sub }}</p>
             </div>
           </div>
 
-          <!-- Apple Podcasts Søkefelt + iPhone-forklaring -->
           <div class="glass-inset mt-4 rounded-2xl p-4">
             <form id="apple-podcast-search-form" class="flex flex-col gap-2.5 sm:flex-row">
               <div class="relative flex-1">
@@ -206,40 +220,42 @@
                 <input
                   type="search"
                   id="apple-podcast-query"
-                  placeholder="Søk i Apple Podcasts (f.eks. Forklart, Tusvik, Wolfgang, Krim) eller lim inn Apple-lenke..."
+                  data-i18n-placeholder="pod_search_ph"
+                  placeholder="{{ t.pod_search_ph }}"
                   autocomplete="off"
                   class="w-full rounded-xl border border-white/10 bg-zinc-950/80 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
                 />
               </div>
               <button
                 type="submit"
+                data-i18n="pod_search_btn"
                 class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400 sm:text-sm"
-              >Søk i Apple Podcasts</button>
+              >{{ t.pod_search_btn }}</button>
             </form>
             <p class="mt-2 text-[11px] text-zinc-400">
-              <strong class="text-zinc-300">iPhone &amp; Apple Podkaster:</strong> Podkaster du legger til her spilles selvstendig av Midio (uten å tappe iPhone-batteriet). For låste betalingsabonnementer (Apple Podcasts+) kan du også velge <strong class="text-amber-300">Midio</strong> som AirPlay 2-høyttaler direkte i Apple Podkaster-appen på iPhone.
+              <strong class="text-zinc-300" data-i18n="pod_iphone_tip_lead">{{ t.pod_iphone_tip_lead }}</strong>
+              <span data-i18n="pod_iphone_tip_body">{{ t.pod_iphone_tip_body }}</span>
             </p>
             <div id="apple-podcast-results" class="midio-scroll mt-3 hidden max-h-80 space-y-2 overflow-y-auto pr-1"></div>
           </div>
 
-          <!-- Valgt podkast episodeliste (plassert rett under søkefeltet så den alltid åpnes umiddelbart i synsfeltet!) -->
           <div id="podcast-episodes-panel" class="glass-inset mt-4 hidden rounded-2xl border border-amber-400/35 p-4 shadow-[0_0_28px_rgba(245,158,11,0.12)]">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
               <div>
-                <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">Episoder klare til avspilling</p>
-                <h3 id="podcast-episodes-title" class="text-base font-extrabold text-white">Velg en podkast</h3>
+                <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400" data-i18n="pod_ready_badge">{{ t.pod_ready_badge }}</p>
+                <h3 id="podcast-episodes-title" class="text-base font-extrabold text-white">{{ t.pod_choose_title }}</h3>
               </div>
               <div class="flex items-center gap-2">
-                <button type="button" id="unfollow-podcast-btn" class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300">Slutt å følge</button>
-                <button type="button" id="close-podcast-episodes" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/15">Lukk liste</button>
+                <button type="button" id="unfollow-podcast-btn" data-i18n="pod_unfollow_btn" class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300">{{ t.pod_unfollow_btn }}</button>
+                <button type="button" id="close-podcast-episodes" data-i18n="pod_close_list_btn" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/15">{{ t.pod_close_list_btn }}</button>
               </div>
             </div>
             <div id="podcast-episodes-list" class="midio-scroll mt-3 max-h-[28rem] space-y-2.5 overflow-y-auto pr-1"></div>
           </div>
 
           <div class="mt-5 flex items-center justify-between px-1">
-            <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300">Dine podkaster</h3>
-            <span class="text-[11px] text-zinc-400">Trykk for å åpne episoder</span>
+            <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300" data-i18n="pod_your_heading">{{ t.pod_your_heading }}</h3>
+            <span class="text-[11px] text-zinc-400" data-i18n="pod_tap_to_open">{{ t.pod_tap_to_open }}</span>
           </div>
 
           <div id="podcast-feeds-grid" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -265,13 +281,13 @@
         </section>
       </div>
 
-      <!-- VISNING 3: Lokalt Hi-Fi Musikkbibliotek (FLAC / ALAC / WAV / MP3) -->
+      <!-- VISNING 3: Lokalt Hi-Fi Musikkbibliotek -->
       <div id="view-library" class="hidden space-y-6">
         <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">Lokalt Musikkbibliotek</h2>
-              <p class="mt-0.5 text-xs text-zinc-400">Lossless FLAC, ALAC, WAV &amp; MP3 fra <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="lib_heading">{{ t.lib_heading }}</h2>
+              <p class="mt-0.5 text-xs text-zinc-400"><span data-i18n="lib_sub_prefix">{{ t.lib_sub_prefix }}</span> <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
             </div>
             <div class="relative w-full sm:w-72">
               <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -281,7 +297,8 @@
               <input
                 type="search"
                 id="library-search"
-                placeholder="Søk artist, låt eller album..."
+                data-i18n-placeholder="lib_search_ph"
+                placeholder="{{ t.lib_search_ph }}"
                 autocomplete="off"
                 class="glass-inset w-full rounded-2xl py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
               />
@@ -292,106 +309,105 @@
         </section>
       </div>
 
-      <!-- VISNING 4: Midio TV, Video & Trådløs Skjermdeling (HDMI) -->
+      <!-- VISNING 4: Midio TV, Video & Trådløs Skjermdeling -->
       <div id="view-tv" class="hidden space-y-6">
         <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl">TV, Video &amp; Trådløs Skjermdeling</h2>
-              <p class="mt-0.5 text-xs text-zinc-400">HDMI-utgang for AirPlay Skjermdeling, YouTube/HLS, DLNA (Android/Windows) og PC-skjermdeling</p>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="tv_heading">{{ t.tv_heading }}</h2>
+              <p class="mt-0.5 text-xs text-zinc-400" data-i18n="tv_sub">{{ t.tv_sub }}</p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <span id="tv-hdmi-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-bold text-zinc-300">Sjekker HDMI...</span>
+              <span id="tv-hdmi-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-bold text-zinc-300">{{ t.tv_checking_hdmi }}</span>
               <span id="tv-res-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 font-mono text-[10px] font-extrabold text-amber-300">1080p</span>
             </div>
           </div>
 
-          <!-- 1. Trådløse TV-mottakere (Apple AirPlay TV + Android/Windows DLNA) -->
           <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="glass-inset flex items-center justify-between gap-3 rounded-2xl p-4">
               <div class="min-w-0">
-                <p class="text-xs font-extrabold text-white">Apple AirPlay TV («Midio TV»)</p>
-                <p class="mt-0.5 text-[11px] text-zinc-400">Skjermdublering &amp; video fra iPhone, iPad og Mac via UxPlay</p>
+                <p class="text-xs font-extrabold text-white" data-i18n="tv_uxplay_title">{{ t.tv_uxplay_title }}</p>
+                <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_uxplay_sub">{{ t.tv_uxplay_sub }}</p>
               </div>
               <button
                 type="button"
                 id="tv-toggle-uxplay"
                 class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50"
-              >Av</button>
+              >{{ t.tv_off }}</button>
             </div>
 
             <div class="glass-inset flex items-center justify-between gap-3 rounded-2xl p-4">
               <div class="min-w-0">
-                <p class="text-xs font-extrabold text-white">Android &amp; Windows Cast (DLNA)</p>
-                <p class="mt-0.5 text-[11px] text-zinc-400">Motta video/lyd fra VLC, BubbleUPnP &amp; Windows «Cast to Device»</p>
+                <p class="text-xs font-extrabold text-white" data-i18n="tv_dlna_title">{{ t.tv_dlna_title }}</p>
+                <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_dlna_sub">{{ t.tv_dlna_sub }}</p>
               </div>
               <button
                 type="button"
                 id="tv-toggle-dlna"
                 class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50"
-              >Av</button>
+              >{{ t.tv_off }}</button>
             </div>
           </div>
 
-          <!-- 2. Send nettvideo direkte til TV (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) -->
           <div class="glass-inset mt-5 rounded-2xl p-4">
-            <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Send nettvideo til HDMI-TV</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Lim inn YouTube-lenke, åpen NRK/HLS (<code class="font-mono text-zinc-300">.m3u8</code>), Twitch eller direkte <code class="font-mono text-zinc-300">.mp4</code>-adresse.</p>
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400" data-i18n="tv_url_heading">{{ t.tv_url_heading }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="tv_url_sub">{{ t.tv_url_sub }}</p>
             <form id="tv-url-form" class="mt-3 flex flex-col gap-2.5 sm:flex-row">
               <input
                 type="url"
                 id="tv-video-url"
                 required
-                placeholder="https://www.youtube.com/watch?v=... eller https://.../stream.m3u8"
+                data-i18n-placeholder="tv_url_ph"
+                placeholder="{{ t.tv_url_ph }}"
                 class="flex-1 rounded-xl border border-white/10 bg-zinc-950/80 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
               />
               <button
                 type="submit"
+                data-i18n="tv_play_btn"
                 class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400 sm:text-sm"
-              >Spill på TV</button>
+              >{{ t.tv_play_btn }}</button>
             </form>
 
-            <!-- TV-fjernkontroll (Pause, Spoling, Undertekster, Lydspor) -->
             <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3">
-              <button type="button" id="tv-btn-pause" class="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-white hover:border-amber-400/50">Pause / Fortsett</button>
+              <button type="button" id="tv-btn-pause" data-i18n="tv_pause_btn" class="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-white hover:border-amber-400/50">{{ t.tv_pause_btn }}</button>
               <button type="button" id="tv-btn-back30" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">&larr; 30s</button>
               <button type="button" id="tv-btn-fwd30" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">30s &rarr;</button>
-              <button type="button" id="tv-btn-subs" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">Undertekst</button>
-              <button type="button" id="tv-btn-audio" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">Lydspor</button>
+              <button type="button" id="tv-btn-subs" data-i18n="tv_subs_btn" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">{{ t.tv_subs_btn }}</button>
+              <button type="button" id="tv-btn-audio" data-i18n="tv_audio_btn" class="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10">{{ t.tv_audio_btn }}</button>
             </div>
           </div>
 
-          <!-- 3. Trådløs PC / Mac / Linux Skjermdeling i nettleseren (Erstatter Miracast / HDMI-kabel) -->
           <div class="glass-inset mt-5 rounded-2xl p-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400">Trådløs Skjermdeling fra Windows, Mac &amp; Linux</h3>
-                <p class="mt-0.5 text-xs text-zinc-400">Del hele skjermen, et programvindu eller en nettleserfane (med lyd) rett opp på TV-en uten drivere.</p>
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-400" data-i18n="tv_cast_heading">{{ t.tv_cast_heading }}</h3>
+                <p class="mt-0.5 text-xs text-zinc-400" data-i18n="tv_cast_sub">{{ t.tv_cast_sub }}</p>
               </div>
               <div class="flex items-center gap-2">
                 <button
                   type="button"
                   id="tv-start-screencast-btn"
+                  data-i18n="tv_cast_start_btn"
                   class="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:bg-emerald-400"
-                >Del skjerm til TV</button>
+                >{{ t.tv_cast_start_btn }}</button>
                 <button
                   type="button"
                   id="tv-stop-screencast-btn"
+                  data-i18n="tv_cast_stop_btn"
                   class="hidden rounded-xl border border-rose-400/50 bg-rose-500/20 px-4 py-2.5 text-xs font-extrabold text-rose-200 hover:bg-rose-500/30"
-                >Stopp deling</button>
+                >{{ t.tv_cast_stop_btn }}</button>
               </div>
             </div>
             <p id="tv-screencast-status" class="mt-2 hidden text-xs font-semibold text-emerald-300"></p>
             <div id="tv-https-helper" class="mt-3 hidden rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-amber-200">
-              <span>Nettleseren krever sikker tilkobling (<code class="font-mono">https://</code>) for skjermopptak over lokalnett:</span>
-              <button type="button" id="tv-open-https-btn" class="ml-2 rounded-lg bg-amber-500 px-3 py-1 font-extrabold text-zinc-950 hover:bg-amber-400">Åpne https-modus nå</button>
+              <span data-i18n="tv_https_notice">{{ t.tv_https_notice }}</span>
+              <button type="button" id="tv-open-https-btn" data-i18n="tv_https_open_btn" class="ml-2 rounded-lg bg-amber-500 px-3 py-1 font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.tv_https_open_btn }}</button>
             </div>
           </div>
 
-          <!-- 4. Lokale filmer på USB / NAS (/var/lib/midio/owntone-media) -->
           <div class="mt-5">
             <div class="flex items-center justify-between px-1">
-              <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300">Lokale filmer (MP4 / MKV / NAS)</h3>
+              <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300" data-i18n="tv_local_heading">{{ t.tv_local_heading }}</h3>
               <span class="text-[11px] text-zinc-400">/var/lib/midio/owntone-media</span>
             </div>
             <div id="tv-local-videos-list" class="mt-3 space-y-2"></div>
@@ -400,24 +416,23 @@
       </div>
     </main>
 
-    <!-- Høyre kolonne (PC) / Oppglidende Cockpit-skuff (Mobil): Hi-Fi «Spiller nå» & Multi-rom -->
+    <!-- Høyre kolonne (PC) / Oppglidende Cockpit-skuff (Mobil) -->
     <aside
       id="player-cockpit-drawer"
       class="fixed inset-0 z-40 hidden overflow-y-auto bg-black/80 p-3 backdrop-blur-md lg:static lg:z-auto lg:col-span-5 lg:block lg:overflow-visible lg:bg-transparent lg:p-0 lg:backdrop-blur-none xl:col-span-4"
     >
       <div class="glass-panel mx-auto my-2 max-w-lg rounded-[2rem] p-5 sm:p-6 lg:sticky lg:top-6 lg:my-0 lg:max-w-none">
 
-        <!-- Mobil topp-lukkeknapp for Spiller & Multi-rom-skuffen -->
         <div class="mb-4 flex items-center justify-between border-b border-white/10 pb-3 lg:hidden">
-          <span class="text-xs font-extrabold uppercase tracking-widest text-zinc-300">Spiller &amp; Multi-rom</span>
+          <span class="text-xs font-extrabold uppercase tracking-widest text-zinc-300" data-i18n="mob_drawer_title">{{ t.mob_drawer_title }}</span>
           <button
             type="button"
             id="close-mobile-cockpit"
+            data-i18n="mob_done_btn"
             class="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-100"
-          >Ferdig</button>
+          >{{ t.mob_done_btn }}</button>
         </div>
 
-        <!-- Statuslinje m/ Live Equalizer -->
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2.5">
             <div id="hero-eq" class="eq-idle flex h-4 items-end gap-0.5" aria-hidden="true">
@@ -426,24 +441,23 @@
               <span class="eq-bar eq-bar-3 h-2.5 w-1 rounded-full bg-amber-300"></span>
               <span class="eq-bar eq-bar-4 h-3.5 w-1 rounded-full bg-emerald-400"></span>
             </div>
-            <span class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-400">Spiller nå</span>
+            <span class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-400" data-i18n="cockpit_now_playing">{{ t.cockpit_now_playing }}</span>
           </div>
-          <span id="stream-tech-badge" class="rounded-full border border-white/10 bg-black/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-300">Klar</span>
+          <span id="stream-tech-badge" class="rounded-full border border-white/10 bg-black/50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-300">{{ t.header_ready }}</span>
         </div>
 
-        <!-- Hero Cover & Låt-/Programkort -->
         <div class="relative mt-5 overflow-hidden rounded-3xl border border-white/[0.08] bg-gradient-to-br from-white/[0.06] via-white/[0.02] to-black/40 p-4">
           <div class="flex items-center gap-4">
             <div class="relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-zinc-950 shadow-[0_12px_28px_rgba(0,0,0,0.65)] sm:h-24 sm:w-24">
               <img
                 id="now-playing-img"
                 src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
-                alt="Aktiv kilde"
+                alt="Midio"
                 class="hidden h-full w-full object-cover"
               />
               <div id="now-playing-placeholder" class="flex h-full w-full items-center justify-center">
                 <img
-                  src="{{ url_for('static', filename='icons/icon-192.png', v='3.4') }}"
+                  src="{{ url_for('static', filename='icons/icon-192.png', v='4.0') }}"
                   alt="Midio Hi-Fi"
                   class="h-full w-full object-cover opacity-90"
                 />
@@ -451,13 +465,12 @@
             </div>
 
             <div class="min-w-0 flex-1">
-              <p id="now-artist" class="truncate text-xs font-extrabold uppercase tracking-wider text-amber-400">Ingen aktiv avspilling</p>
-              <h3 id="now-title" class="mt-1 line-clamp-2 text-base font-black leading-snug tracking-tight text-white sm:text-lg">Velg en kanal eller AirPlay 2-rom</h3>
-              <p id="now-album" class="mt-1 truncate text-xs text-zinc-400">Sist startet kilde tar automatisk over</p>
+              <p id="now-artist" class="truncate text-xs font-extrabold uppercase tracking-wider text-amber-400">{{ t.cockpit_idle_artist }}</p>
+              <h3 id="now-title" class="mt-1 line-clamp-2 text-base font-black leading-snug tracking-tight text-white sm:text-lg">{{ t.cockpit_idle_title }}</h3>
+              <p id="now-album" class="mt-1 truncate text-xs text-zinc-400">{{ t.cockpit_idle_sub }}</p>
             </div>
           </div>
 
-          <!-- Fremdriftslinje for podkast & lokale lydfiler -->
           <div id="media-progress-box" class="mt-3.5 hidden border-t border-white/10 pt-3">
             <progress id="now-progress-bar" max="100" value="0" class="midio-progress h-1.5 w-full"></progress>
             <div class="mt-1 flex items-center justify-between font-mono text-[11px] text-zinc-400">
@@ -467,21 +480,21 @@
           </div>
         </div>
 
-        <!-- Hurtigspoling (-15s / +30s) ved podkast eller lokal fil -->
         <div id="seek-controls" class="mt-3 hidden grid-cols-2 gap-2.5">
           <button
             type="button"
             id="btn-seek-back"
+            data-i18n="seek_back_15"
             class="flex items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
-          >&larr; 15 sek</button>
+          >{{ t.seek_back_15 }}</button>
           <button
             type="button"
             id="btn-seek-fwd"
+            data-i18n="seek_fwd_30"
             class="flex items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
-          >30 sek &rarr;</button>
+          >{{ t.seek_fwd_30 }}</button>
         </div>
 
-        <!-- Transport- og Mute-knapper -->
         <div class="mt-4 flex items-center gap-2.5">
           <button
             type="button"
@@ -491,12 +504,13 @@
             <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="5" y="5" width="14" height="14" rx="2.5" />
             </svg>
-            <span>Stopp</span>
+            <span data-i18n="btn_stop">{{ t.btn_stop }}</span>
           </button>
           <button
             type="button"
             id="btn-mute-toggle"
-            aria-label="Demp eller slå på lyd"
+            data-i18n-aria="btn_mute_aria"
+            aria-label="{{ t.btn_mute_aria }}"
             class="flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-3 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.09] focus:outline-none focus:ring-2 focus:ring-amber-500"
           >
             <svg id="mute-icon-sound" class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -507,22 +521,22 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
             </svg>
-            <span id="mute-label">Demp</span>
+            <span id="mute-label">{{ t.btn_mute }}</span>
           </button>
         </div>
 
-        <!-- Taktil Mastervolum-seksjon -->
         <div class="glass-inset mt-4 rounded-2xl p-4">
           <div class="flex items-center justify-between">
-            <label for="volume-slider" class="text-xs font-bold uppercase tracking-wider text-zinc-300">Mastervolum</label>
+            <label for="volume-slider" class="text-xs font-bold uppercase tracking-wider text-zinc-300" data-i18n="master_volume">{{ t.master_volume }}</label>
             <span id="volume-value" class="font-mono text-sm font-black text-amber-400">55 %</span>
           </div>
           <div class="mt-3 flex items-center gap-3">
             <button
               type="button"
               data-vol-step="-5"
+              data-i18n-aria="vol_down_aria"
               class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-base font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.1]"
-              aria-label="Senk volum 5 prosent"
+              aria-label="{{ t.vol_down_aria }}"
             >&minus;</button>
             <input
               id="volume-slider"
@@ -535,13 +549,14 @@
             <button
               type="button"
               data-vol-step="5"
+              data-i18n-aria="vol_up_aria"
               class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-base font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.1]"
-              aria-label="Øk volum 5 prosent"
+              aria-label="{{ t.vol_up_aria }}"
             >+</button>
           </div>
         </div>
 
-        <!-- Lytt direkte på denne enheten (Nettleser på mobil / PC) -->
+        <!-- Lytt direkte på denne enheten -->
         <div class="glass-inset mt-4 rounded-2xl p-3.5">
           <div class="flex items-center justify-between gap-2 px-0.5">
             <div class="flex items-center gap-2">
@@ -549,37 +564,40 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="M3 18v-6a9 9 0 0 1 18 0v6" />
                 <path stroke-linecap="round" stroke-linejoin="round" d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
               </svg>
-              <span class="text-xs font-extrabold uppercase tracking-wider text-zinc-100">Lyd på denne enheten</span>
+              <span class="text-xs font-extrabold uppercase tracking-wider text-zinc-100" data-i18n="browser_audio_title">{{ t.browser_audio_title }}</span>
             </div>
-            <span id="browser-audio-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400">Av</span>
+            <span id="browser-audio-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400">{{ t.browser_audio_off_badge }}</span>
           </div>
           <div class="mt-2.5 grid grid-cols-3 gap-1.5 rounded-xl bg-black/40 p-1">
             <button
               type="button"
               data-browser-audio="off"
+              data-i18n="browser_audio_pi_only"
               class="browser-audio-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
-            >Kun Pi / Rom</button>
+            >{{ t.browser_audio_pi_only }}</button>
             <button
               type="button"
               data-browser-audio="only"
+              data-i18n="browser_audio_here_only"
               class="browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-            >Kun her</button>
+            >{{ t.browser_audio_here_only }}</button>
             <button
               type="button"
               data-browser-audio="both"
+              data-i18n="browser_audio_both"
               class="browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white"
-            >Her + Pi/Rom</button>
+            >{{ t.browser_audio_both }}</button>
           </div>
           <div id="browser-audio-progress" class="mt-2.5 hidden space-y-1.5">
             <div class="midio-indeterminate-track">
               <div class="midio-indeterminate-fill"></div>
             </div>
-            <p id="browser-audio-progress-text" class="text-[11px] font-semibold text-amber-300">Buffrer direkte lydstrøm til denne enheten...</p>
+            <p id="browser-audio-progress-text" class="text-[11px] font-semibold text-amber-300">{{ t.browser_audio_buffering }}</p>
           </div>
           <audio id="browser-local-audio" preload="none" class="hidden"></audio>
         </div>
 
-        <!-- AirPlay 2 Multi-rom Utsending (OwnTone) -->
+        <!-- AirPlay 2 Multi-rom Utsending -->
         <div class="glass-inset mt-4 rounded-2xl p-4">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -588,27 +606,26 @@
                 <polygon points="12 15 17 21 7 21 12 15" />
               </svg>
               <div>
-                <h4 class="text-xs font-extrabold uppercase tracking-wider text-zinc-100">AirPlay 2 Multi-rom</h4>
-                <p class="text-[11px] text-zinc-400">Trykk for å koble rom inn eller ut</p>
+                <h4 class="text-xs font-extrabold uppercase tracking-wider text-zinc-100" data-i18n="multiroom_title">{{ t.multiroom_title }}</h4>
+                <p class="text-[11px] text-zinc-400" data-i18n="multiroom_sub">{{ t.multiroom_sub }}</p>
               </div>
             </div>
-            <span id="multiroom-count-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">Kun Pi</span>
+            <span id="multiroom-count-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">{{ t.multiroom_pi_only }}</span>
           </div>
 
-          <!-- Ett-klikks Rom-grupper / Scener -->
           <div class="mt-3 border-b border-white/[0.07] pb-3">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Rom-scener</span>
+              <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="room_scenes_label">{{ t.room_scenes_label }}</span>
               <button
                 type="button"
                 id="btn-save-room-preset"
+                data-i18n="room_save_btn"
                 class="rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-extrabold text-amber-300 transition hover:bg-amber-500/20"
-              >+ Lagre aktive rom</button>
+              >{{ t.room_save_btn }}</button>
             </div>
             <div id="room-presets-bar" class="mt-2 flex flex-wrap gap-1.5"></div>
           </div>
 
-          <!-- Sanntids fremdriftsindikator når AirPlay 2-høyttalere kobles til/synkroniseres -->
           <div
             id="multiroom-progress-banner"
             role="status"
@@ -624,8 +641,8 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
               </svg>
               <div class="min-w-0 flex-1">
-                <p id="multiroom-progress-text" class="truncate text-xs font-extrabold text-amber-200">Kobler til AirPlay 2-høyttaler...</p>
-                <p id="multiroom-progress-sub" class="truncate text-[10px] text-zinc-300">Vekker høyttaler og synkroniserer lydstrøm</p>
+                <p id="multiroom-progress-text" class="truncate text-xs font-extrabold text-amber-200">{{ t.multiroom_connecting }}</p>
+                <p id="multiroom-progress-sub" class="truncate text-[10px] text-zinc-300">{{ t.multiroom_sync_sub }}</p>
               </div>
             </div>
             <div id="multiroom-progress-bar-wrap" class="midio-indeterminate-track mt-2">
@@ -634,33 +651,33 @@
           </div>
 
           <div id="airplay-speakers-list" class="midio-scroll mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
-            <p class="text-xs text-zinc-500">Søker etter AirPlay 2-høyttalere...</p>
+            <p class="text-xs text-zinc-500" data-i18n="multiroom_searching">{{ t.multiroom_searching }}</p>
           </div>
         </div>
 
-        <!-- DSP Lydprofil & Nattmodus -->
+        <!-- DSP Lydprofil -->
         <div class="mt-4">
           <div class="flex items-center justify-between px-0.5">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Lydprofil (DSP / EQ)</span>
-            <span id="dsp-active-label" class="text-[11px] font-semibold text-amber-400">Direkte</span>
+            <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="dsp_title">{{ t.dsp_title }}</span>
+            <span id="dsp-active-label" class="text-[11px] font-semibold text-amber-400">{{ t.dsp_flat }}</span>
           </div>
           <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
-            <button type="button" data-dsp-profile="flat" class="dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950">Direkte</button>
-            <button type="button" data-dsp-profile="warm" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Varm</button>
-            <button type="button" data-dsp-profile="voice" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Tale</button>
-            <button type="button" data-dsp-profile="night" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Natt</button>
-            <button type="button" data-dsp-profile="bass" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Fylde</button>
+            <button type="button" data-dsp-profile="flat" data-i18n="dsp_flat" class="dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950">{{ t.dsp_flat }}</button>
+            <button type="button" data-dsp-profile="warm" data-i18n="dsp_warm" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_warm }}</button>
+            <button type="button" data-dsp-profile="voice" data-i18n="dsp_voice" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_voice }}</button>
+            <button type="button" data-dsp-profile="night" data-i18n="dsp_night" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_night }}</button>
+            <button type="button" data-dsp-profile="bass" data-i18n="dsp_bass" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_bass }}</button>
           </div>
         </div>
 
-        <!-- Sleep-timer Segmentert Velger -->
+        <!-- Sleep-timer -->
         <div class="mt-4">
           <div class="flex items-center justify-between px-0.5">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Sleep-timer</span>
-            <span class="text-[11px] text-zinc-500">Myk nedtoning</span>
+            <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="sleep_title">{{ t.sleep_title }}</span>
+            <span class="text-[11px] text-zinc-500" data-i18n="sleep_sub">{{ t.sleep_sub }}</span>
           </div>
           <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
-            <button type="button" data-sleep-min="0" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">Av</button>
+            <button type="button" data-sleep-min="0" data-i18n="sleep_off" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.sleep_off }}</button>
             <button type="button" data-sleep-min="15" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">15m</button>
             <button type="button" data-sleep-min="30" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">30m</button>
             <button type="button" data-sleep-min="60" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">60m</button>
@@ -668,7 +685,6 @@
           </div>
         </div>
 
-        <!-- Trådløse protokoller status-stripe -->
         <div class="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3.5 text-[11px] text-zinc-400">
           <span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>AirPlay 2</span>
           <span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>Spotify Connect</span>
@@ -676,7 +692,8 @@
           <button
             type="button"
             id="cockpit-bt-btn"
-            title="Åpne Bluetooth-paring (2 min)"
+            data-i18n-title="bt_shortcut_title"
+            title="{{ t.bt_shortcut_title }}"
             class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-semibold text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-300"
           >
             <span id="cockpit-bt-dot" class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
@@ -688,7 +705,7 @@
   </div>
 </div>
 
-<!-- Flytende Glass Mobil-Dock nederst på skjermen (kun mobil/nettbrett < lg) -->
+<!-- Flytende Glass Mobil-Dock -->
 <div class="fixed inset-x-3 bottom-3 z-30 lg:hidden">
   <div class="glass-panel mx-auto flex max-w-xl items-center justify-between gap-3 rounded-3xl px-4 py-3">
     <button
@@ -698,14 +715,14 @@
     >
       <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-amber-400/35 bg-zinc-950 shadow-md">
         <img
-          src="{{ url_for('static', filename='icons/icon-128.png', v='3.4') }}"
+          src="{{ url_for('static', filename='icons/icon-128.png', v='4.0') }}"
           alt="Midio"
           class="h-full w-full object-cover"
         />
       </div>
       <div class="min-w-0 flex-1">
-        <p id="mobile-now-artist" class="truncate text-[11px] font-extrabold uppercase tracking-wider text-amber-400">Midio Klar</p>
-        <p id="mobile-now-title" class="truncate text-sm font-bold text-white">Trykk for spiller &amp; multi-rom</p>
+        <p id="mobile-now-artist" class="truncate text-[11px] font-extrabold uppercase tracking-wider text-amber-400">{{ t.mob_ready_title }}</p>
+        <p id="mobile-now-title" class="truncate text-sm font-bold text-white">{{ t.mob_ready_sub }}</p>
       </div>
     </button>
 
@@ -714,13 +731,14 @@
         type="button"
         id="open-mobile-rooms-btn"
         class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300"
-      >Rom</button>
+      >{{ t.mob_rooms_btn }}</button>
       <span id="mobile-vol-label" class="hidden w-9 text-center font-mono text-xs font-bold text-zinc-300 sm:inline">55%</span>
       <button
         type="button"
         id="mobile-stop-btn"
+        data-i18n="btn_stop"
         class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-rose-300"
-      >Stopp</button>
+      >{{ t.btn_stop }}</button>
     </div>
   </div>
 </div>
@@ -735,29 +753,30 @@
 >
   <div class="glass-panel w-full max-w-md rounded-3xl p-6">
     <div class="flex items-center justify-between">
-      <h2 id="login-modal-title" class="text-lg font-extrabold text-white">Lås opp systeminnstillinger</h2>
+      <h2 id="login-modal-title" class="text-lg font-extrabold text-white" data-i18n="login_title">{{ t.login_title }}</h2>
       <button type="button" data-close-modal="login-modal" class="rounded-xl p-2 text-zinc-400 hover:bg-white/10 hover:text-white">&times;</button>
     </div>
-    <p class="mt-1 text-xs text-zinc-400">Kreves for lydutgang på Pi, Bluetooth-paring, vekkerklokke, kanaltillegg og HomeKit-kode.</p>
+    <p class="mt-1 text-xs text-zinc-400" data-i18n="login_sub">{{ t.login_sub }}</p>
 
     <form id="admin-login-form" class="mt-5 space-y-4">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <div>
-        <label for="admin-pin-input" class="block text-xs font-bold text-zinc-300">Admin-PIN eller passord</label>
+        <label for="admin-pin-input" class="block text-xs font-bold text-zinc-300" data-i18n="login_pin_label">{{ t.login_pin_label }}</label>
         <input
           id="admin-pin-input"
           type="password"
           inputmode="text"
           autocomplete="current-password"
           required
-          placeholder="Skriv inn PIN..."
+          data-i18n-placeholder="login_pin_ph"
+          placeholder="{{ t.login_pin_ph }}"
           class="glass-inset mt-1.5 w-full rounded-2xl px-4 py-3 text-base text-white focus:border-amber-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
         />
       </div>
       <p id="login-error-msg" class="hidden text-xs font-semibold text-rose-400"></p>
       <div class="flex justify-end gap-2.5">
-        <button type="button" data-close-modal="login-modal" class="rounded-2xl border border-white/10 px-4 py-2.5 text-xs font-semibold text-zinc-300 hover:bg-white/10">Avbryt</button>
-        <button type="submit" class="rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow-lg hover:from-amber-300 hover:to-amber-400">Lås opp</button>
+        <button type="button" data-close-modal="login-modal" data-i18n="btn_cancel" class="rounded-2xl border border-white/10 px-4 py-2.5 text-xs font-semibold text-zinc-300 hover:bg-white/10">{{ t.btn_cancel }}</button>
+        <button type="submit" data-i18n="btn_unlock" class="rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow-lg hover:from-amber-300 hover:to-amber-400">{{ t.btn_unlock }}</button>
       </div>
     </form>
   </div>
@@ -774,29 +793,29 @@
   <div class="glass-panel my-4 w-full max-w-4xl rounded-[2rem] p-5 sm:p-7">
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
       <div>
-        <h2 id="admin-modal-title" class="text-xl font-black text-white">Midio Systeminnstillinger</h2>
-        <p class="text-xs text-zinc-400">Lydutganger, Bluetooth, HomeKit, Vekkerklokke og Norsk Radiokatalog</p>
+        <h2 id="admin-modal-title" class="text-xl font-black text-white" data-i18n="admin_title">{{ t.admin_title }}</h2>
+        <p class="text-xs text-zinc-400" data-i18n="admin_sub">{{ t.admin_sub }}</p>
       </div>
       <div class="flex items-center gap-2">
-        <button type="button" id="admin-logout-btn" class="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:border-rose-500/50 hover:text-rose-300">Lås Admin</button>
-        <button type="button" data-close-modal="admin-modal" class="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20">Lukk</button>
+        <button type="button" id="admin-logout-btn" data-i18n="admin_lock_btn" class="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:border-rose-500/50 hover:text-rose-300">{{ t.admin_lock_btn }}</button>
+        <button type="button" data-close-modal="admin-modal" data-i18n="admin_close_btn" class="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20">{{ t.admin_close_btn }}</button>
       </div>
     </div>
 
     <div id="default-pin-alert" class="mt-4 hidden rounded-2xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-      <strong class="font-bold">Sikkerhetsanbefaling:</strong> Standard Admin-PIN er fortsatt aktiv. Bytt til din egen PIN under fanen «Sikkerhet».
+      <strong class="font-bold" data-i18n="default_pin_lead">{{ t.default_pin_lead }}</strong>
+      <span data-i18n="default_pin_body">{{ t.default_pin_body }}</span>
     </div>
 
-    <!-- Admin Faner -->
     <div class="glass-inset mt-5 flex flex-wrap gap-1.5 rounded-2xl p-1.5">
-      <button type="button" data-admin-tab="tab-hardware" class="admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950">Lyd, BT &amp; HomeKit</button>
-      <button type="button" data-admin-tab="tab-alarms" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Vekkerklokke</button>
-      <button type="button" data-admin-tab="tab-stations" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Kanaler &amp; Import</button>
+      <button type="button" data-admin-tab="tab-hardware" data-i18n="tab_hw" class="admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950">{{ t.tab_hw }}</button>
+      <button type="button" data-admin-tab="tab-alarms" data-i18n="tab_alarms" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">{{ t.tab_alarms }}</button>
+      <button type="button" data-admin-tab="tab-stations" data-i18n="tab_stations" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">{{ t.tab_stations }}</button>
       <button type="button" data-admin-tab="tab-update" class="admin-tab-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">
-        <span>Oppdatering</span>
+        <span data-i18n="tab_update">{{ t.tab_update }}</span>
         <span id="update-tab-dot" class="hidden h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
       </button>
-      <button type="button" data-admin-tab="tab-security" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Sikkerhet</button>
+      <button type="button" data-admin-tab="tab-security" data-i18n="tab_security" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">{{ t.tab_security }}</button>
     </div>
 
     <!-- FANE 1: Lydutgang, Bluetooth, HomeKit & Dev-Simulator -->
@@ -805,31 +824,31 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-sm font-bold text-white">Maskinvare- &amp; RPi 3/4/5 Kompatibilitetstest</h3>
-              <span id="hw-profile-badge" class="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">Sjekker...</span>
+              <h3 class="text-sm font-bold text-white" data-i18n="hw_title">{{ t.hw_title }}</h3>
+              <span id="hw-profile-badge" class="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">{{ t.hw_checking }}</span>
             </div>
-            <p id="hw-model-summary" class="mt-0.5 text-xs text-zinc-400">Automatisk tilpasning av minne, swap, PostgreSQL og Gunicorn for Raspberry Pi 3, 4 og 5.</p>
+            <p id="hw-model-summary" class="mt-0.5 text-xs text-zinc-400" data-i18n="hw_sub">{{ t.hw_sub }}</p>
           </div>
-          <button type="button" id="run-hw-test-btn" class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25">Kjør maskinvaretest</button>
+          <button type="button" id="run-hw-test-btn" data-i18n="hw_run_btn" class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25">{{ t.hw_run_btn }}</button>
         </div>
         <div id="hw-checks-grid" class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"></div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Lokal lydutgang på Raspberry Pi</h3>
-        <p class="mt-0.5 text-xs text-zinc-400">Brukes når du spiller lokalt på Pi-en (I2S DAC HAT, USB-DAC, HDMI eller 3,5 mm minijack).</p>
+        <h3 class="text-sm font-bold text-white" data-i18n="out_title">{{ t.out_title }}</h3>
+        <p class="mt-0.5 text-xs text-zinc-400" data-i18n="out_sub">{{ t.out_sub }}</p>
         <div id="audio-outputs-list" class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2"></div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-sm font-bold text-white">Bluetooth-lydmottaker (A2DP)</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Usynlig til vanlig. Åpne 2-minutters paringsvindu for å legge til ny telefon.</p>
+            <h3 class="text-sm font-bold text-white" data-i18n="bt_title">{{ t.bt_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="bt_sub">{{ t.bt_sub }}</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" id="bt-start-pair-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Start paring (2 min)</button>
-            <button type="button" id="bt-stop-pair-btn" class="hidden rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white">Avslutt paring</button>
+            <button type="button" id="bt-start-pair-btn" data-i18n="bt_start_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.bt_start_btn }}</button>
+            <button type="button" id="bt-stop-pair-btn" data-i18n="bt_stop_btn" class="hidden rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white">{{ t.bt_stop_btn }}</button>
           </div>
         </div>
         <p id="bt-pair-status" class="mt-2 text-xs font-semibold text-emerald-400"></p>
@@ -837,15 +856,15 @@
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Apple HomeKit &amp; Hjem-automatiseringer</h3>
-        <p class="mt-0.5 text-xs text-zinc-400">Legg til både AirPlay 2-høyttaleren og «Midio Bro» i Apple Hjem-appen.</p>
+        <h3 class="text-sm font-bold text-white" data-i18n="hk_title">{{ t.hk_title }}</h3>
+        <p class="mt-0.5 text-xs text-zinc-400" data-i18n="hk_sub">{{ t.hk_sub }}</p>
         <div class="mt-3 flex flex-wrap items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
           <div>
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">HomeKit Paringskode</span>
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400" data-i18n="hk_code_label">{{ t.hk_code_label }}</span>
             <p id="homekit-pincode" class="mt-0.5 font-mono text-2xl font-black tracking-widest text-amber-400">---</p>
           </div>
           <div class="min-w-0 flex-1 text-xs text-zinc-300">
-            <p>Eksponerer av/på-bryter og favorittkanalene dine i Apple Hjem-automatiseringer.</p>
+            <p data-i18n="hk_desc">{{ t.hk_desc }}</p>
             <p id="homekit-favorites-info" class="mt-1 text-zinc-400"></p>
           </div>
         </div>
@@ -854,37 +873,37 @@
       <section class="glass-inset rounded-2xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-sm font-bold text-white">HDMI-CEC Forsterker / TV-styring</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Vekk eller sett tilkoblet receiver/TV i standby over HDMI-kabelen.</p>
+            <h3 class="text-sm font-bold text-white" data-i18n="cec_title">{{ t.cec_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="cec_sub">{{ t.cec_sub }}</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span id="cec-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">CEC</span>
-            <button type="button" id="cec-wake-btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Vekk nå</button>
-            <button type="button" id="cec-standby-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10">Standby</button>
+            <button type="button" id="cec-wake-btn" data-i18n="cec_wake_btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cec_wake_btn }}</button>
+            <button type="button" id="cec-standby-btn" data-i18n="cec_standby_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10">{{ t.cec_standby_btn }}</button>
           </div>
         </div>
         <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-200">
           <input type="checkbox" id="cec-autowake-cb" class="accent-amber-500" />
-          <span>Vekk forsterker/TV automatisk når avspilling starter lokalt på Pi-en</span>
+          <span data-i18n="cec_autowake_label">{{ t.cec_autowake_label }}</span>
         </label>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-sm font-bold text-white">Fysisk Volumhjul &amp; Hurtigknapp</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Støtter trådløse/kablede USB/Bluetooth HID-volumhjul automatisk, samt valgfri GPIO Rotary Encoder (KY-040).</p>
+            <h3 class="text-sm font-bold text-white" data-i18n="knob_title">{{ t.knob_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="knob_sub">{{ t.knob_sub }}</p>
           </div>
-          <span id="knob-status-text" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">Lytter</span>
+          <span id="knob-status-text" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">{{ t.knob_listening }}</span>
         </div>
         <form id="knob-config-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-3">
             <input type="checkbox" id="knob-usb-cb" checked class="accent-amber-500" />
-            <span>Aktiver USB / Bluetooth HID-mediehjul (Volum opp/ned, Mute &amp; Play/Pause)</span>
+            <span data-i18n="knob_usb_label">{{ t.knob_usb_label }}</span>
           </label>
           <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-3">
             <input type="checkbox" id="knob-gpio-cb" class="accent-amber-500" />
-            <span>Aktiver fysisk GPIO Rotary Encoder på Raspberry Pi 40-pins header</span>
+            <span data-i18n="knob_gpio_label">{{ t.knob_gpio_label }}</span>
           </label>
           <div>
             <label for="knob-pin-clk" class="block text-[11px] font-semibold text-zinc-400">BCM Pin CLK</label>
@@ -895,11 +914,11 @@
             <input id="knob-pin-dt" type="number" min="2" max="27" value="27" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
           </div>
           <div>
-            <label for="knob-pin-sw" class="block text-[11px] font-semibold text-zinc-400">BCM Pin Trykknapp (SW)</label>
+            <label for="knob-pin-sw" class="block text-[11px] font-semibold text-zinc-400" data-i18n="knob_sw_label">{{ t.knob_sw_label }}</label>
             <input id="knob-pin-sw" type="number" min="2" max="27" value="22" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
           </div>
           <div class="sm:col-span-3">
-            <button type="submit" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Lagre volumhjul-oppsett</button>
+            <button type="submit" data-i18n="knob_save_btn" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.knob_save_btn }}</button>
           </div>
         </form>
       </section>
@@ -907,20 +926,20 @@
       <section class="glass-inset rounded-2xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-sm font-bold text-white">Lokalt Musikkbibliotek (FLAC / ALAC / NAS / USB)</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Monter SMB/NFS eller legg lydfiler i <code class="font-mono text-amber-300">/var/lib/midio/owntone-media</code> på Pi-en.</p>
+            <h3 class="text-sm font-bold text-white" data-i18n="nas_title">{{ t.nas_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400"><span data-i18n="nas_sub_prefix">{{ t.nas_sub_prefix }}</span> <code class="font-mono text-amber-300">/var/lib/midio/owntone-media</code></p>
           </div>
-          <button type="button" id="library-rescan-btn" class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25">Skann bibliotek på nytt</button>
+          <button type="button" id="library-rescan-btn" data-i18n="nas_rescan_btn" class="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25">{{ t.nas_rescan_btn }}</button>
         </div>
       </section>
 
       <section id="dev-simulator-box" class="hidden rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-4">
-        <h3 class="text-sm font-bold text-emerald-300">PC-Simulator: Test «Sist startet vinner»</h3>
-        <p class="mt-0.5 text-xs text-zinc-400">Simuler at en telefon starter AirPlay 2, Spotify Connect eller Bluetooth mens radioen spiller.</p>
+        <h3 class="text-sm font-bold text-emerald-300" data-i18n="sim_title">{{ t.sim_title }}</h3>
+        <p class="mt-0.5 text-xs text-zinc-400" data-i18n="sim_sub">{{ t.sim_sub }}</p>
         <div class="mt-3 flex flex-wrap gap-2">
-          <button type="button" data-sim-source="airplay" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">Simuler AirPlay 2</button>
-          <button type="button" data-sim-source="spotify" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">Simuler Spotify Connect</button>
-          <button type="button" data-sim-source="bluetooth" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">Simuler Bluetooth A2DP</button>
+          <button type="button" data-sim-source="airplay" data-i18n="sim_airplay" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">{{ t.sim_airplay }}</button>
+          <button type="button" data-sim-source="spotify" data-i18n="sim_spotify" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">{{ t.sim_spotify }}</button>
+          <button type="button" data-sim-source="bluetooth" data-i18n="sim_bt" class="rounded-xl border border-emerald-500/40 bg-black/50 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-white/10">{{ t.sim_bt }}</button>
         </div>
       </section>
     </div>
@@ -928,101 +947,101 @@
     <!-- FANE 2: Vekkerklokke -->
     <div id="tab-alarms" class="admin-tab-panel mt-5 hidden space-y-5">
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Ny vekkerklokke (med myk fade-in og offline-reserve)</h3>
+        <h3 class="text-sm font-bold text-white" data-i18n="alarm_new_title">{{ t.alarm_new_title }}</h3>
         <form id="alarm-create-form" class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           <div>
-            <label for="alarm-time" class="block text-xs font-semibold text-zinc-300">Klokkeslett</label>
+            <label for="alarm-time" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_time_label">{{ t.alarm_time_label }}</label>
             <input id="alarm-time" type="time" value="07:00" required class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white" />
           </div>
           <div>
-            <label for="alarm-station" class="block text-xs font-semibold text-zinc-300">Radiokanal</label>
+            <label for="alarm-station" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_station_label">{{ t.alarm_station_label }}</label>
             <select id="alarm-station" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white"></select>
           </div>
           <div>
-            <label for="alarm-label" class="block text-xs font-semibold text-zinc-300">Navn</label>
+            <label for="alarm-label" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_name_label">{{ t.alarm_name_label }}</label>
             <input id="alarm-label" type="text" maxlength="80" value="Morgenradio" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white" />
           </div>
           <div>
-            <label for="alarm-volume" class="block text-xs font-semibold text-zinc-300">Målvolum (%)</label>
+            <label for="alarm-volume" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_vol_label">{{ t.alarm_vol_label }}</label>
             <input id="alarm-volume" type="number" min="5" max="100" value="55" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white" />
           </div>
           <div>
-            <label for="alarm-fade" class="block text-xs font-semibold text-zinc-300">Myk fade-in (sekunder)</label>
+            <label for="alarm-fade" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_fade_label">{{ t.alarm_fade_label }}</label>
             <input id="alarm-fade" type="number" min="0" max="300" value="45" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white" />
           </div>
           <div>
-            <label for="alarm-room-preset" class="block text-xs font-semibold text-zinc-300">Rom-scene (Multi-rom)</label>
+            <label for="alarm-room-preset" class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_scene_label">{{ t.alarm_scene_label }}</label>
             <select id="alarm-room-preset" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white">
-              <option value="">Kun lokal Pi</option>
+              <option value="" data-i18n="alarm_local_only_opt">{{ t.alarm_local_only_opt }}</option>
             </select>
           </div>
           <div class="sm:col-span-2 lg:col-span-3">
-            <span class="block text-xs font-semibold text-zinc-300">Ukedager</span>
+            <span class="block text-xs font-semibold text-zinc-300" data-i18n="alarm_days_label">{{ t.alarm_days_label }}</span>
             <div id="alarm-days" class="mt-1.5 flex flex-wrap gap-1">
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="1" checked class="mr-1 accent-amber-500" />Ma</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="2" checked class="mr-1 accent-amber-500" />Ti</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="4" checked class="mr-1 accent-amber-500" />On</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="8" checked class="mr-1 accent-amber-500" />To</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="16" checked class="mr-1 accent-amber-500" />Fr</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="32" class="mr-1 accent-amber-500" />Lø</label>
-              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="64" class="mr-1 accent-amber-500" />Sø</label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="1" checked class="mr-1 accent-amber-500" /><span data-i18n="day_mon">{{ t.day_mon }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="2" checked class="mr-1 accent-amber-500" /><span data-i18n="day_tue">{{ t.day_tue }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="4" checked class="mr-1 accent-amber-500" /><span data-i18n="day_wed">{{ t.day_wed }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="8" checked class="mr-1 accent-amber-500" /><span data-i18n="day_thu">{{ t.day_thu }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="16" checked class="mr-1 accent-amber-500" /><span data-i18n="day_fri">{{ t.day_fri }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="32" class="mr-1 accent-amber-500" /><span data-i18n="day_sat">{{ t.day_sat }}</span></label>
+              <label class="cursor-pointer rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs"><input type="checkbox" value="64" class="mr-1 accent-amber-500" /><span data-i18n="day_sun">{{ t.day_sun }}</span></label>
             </div>
           </div>
           <div class="sm:col-span-2 lg:col-span-3">
-            <button type="submit" class="rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Lagre vekkerklokke</button>
+            <button type="submit" data-i18n="alarm_save_btn" class="rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.alarm_save_btn }}</button>
           </div>
         </form>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Lagrede alarmer</h3>
+        <h3 class="text-sm font-bold text-white" data-i18n="alarm_saved_title">{{ t.alarm_saved_title }}</h3>
         <div id="alarms-list" class="mt-3 space-y-2.5"></div>
       </section>
     </div>
 
-    <!-- FANE 3: Kanaladministrasjon & Radio-Browser Import -->
+    <!-- FANE 3: Kanaladministrasjon & Import -->
     <div id="tab-stations" class="admin-tab-panel mt-5 hidden space-y-5">
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Importer norske lokal- og nisjekanaler (Radio-Browser)</h3>
-        <p class="mt-0.5 text-xs text-zinc-400">Søker fra serveren og laster ned kanallogo lokalt på Pi-en.</p>
+        <h3 class="text-sm font-bold text-white" data-i18n="rb_title">{{ t.rb_title }}</h3>
+        <p class="mt-0.5 text-xs text-zinc-400" data-i18n="rb_sub">{{ t.rb_sub }}</p>
         <form id="rb-search-form" class="mt-3 flex gap-2">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <input id="rb-query" type="search" placeholder="F.eks. Bergen, Studentradio, Jæren, Jazz..." class="flex-1 rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
-          <button type="submit" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Søk i Norge</button>
+          <input id="rb-query" type="search" data-i18n-placeholder="rb_ph" placeholder="{{ t.rb_ph }}" class="flex-1 rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <button type="submit" data-i18n="rb_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.rb_btn }}</button>
         </form>
         <div id="rb-results" class="midio-scroll mt-3 max-h-64 space-y-2 overflow-y-auto"></div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Legg til egen strømme-URL manuelt</h3>
+        <h3 class="text-sm font-bold text-white" data-i18n="cust_st_title">{{ t.cust_st_title }}</h3>
         <form id="custom-station-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <input id="cust-name" type="text" required placeholder="Kanalnavn" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <input id="cust-name" type="text" required data-i18n-placeholder="cust_name_ph" placeholder="{{ t.cust_name_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
           <input id="cust-url" type="url" required placeholder="https://.../stream.aac" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
-          <input id="cust-region" type="text" placeholder="Region / beskrivelse" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <input id="cust-region" type="text" data-i18n-placeholder="cust_region_ph" placeholder="{{ t.cust_region_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
           <select id="cust-category" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white">
-            <option value="custom">Egendefinert</option>
-            <option value="lokal">Lokalradio</option>
-            <option value="riks">Riks</option>
+            <option value="custom" data-i18n="cust_opt_custom">{{ t.cust_opt_custom }}</option>
+            <option value="lokal" data-i18n="cust_opt_local">{{ t.cust_opt_local }}</option>
+            <option value="riks" data-i18n="cust_opt_national">{{ t.cust_opt_national }}</option>
           </select>
-          <button type="submit" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Legg til kanal</button>
+          <button type="submit" data-i18n="cust_add_btn" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cust_add_btn }}</button>
         </form>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Legg til norsk podkast (NRK-serie eller RSS-strøm)</h3>
+        <h3 class="text-sm font-bold text-white" data-i18n="cust_pod_title">{{ t.cust_pod_title }}</h3>
         <form id="custom-podcast-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <input id="pod-title" type="text" required placeholder="Podkastnavn" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <input id="pod-title" type="text" required data-i18n-placeholder="cust_pod_name_ph" placeholder="{{ t.cust_pod_name_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
           <select id="pod-type" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white">
-            <option value="rss">RSS-feed URL</option>
-            <option value="nrk">NRK Serie-ID</option>
+            <option value="rss" data-i18n="cust_pod_opt_rss">{{ t.cust_pod_opt_rss }}</option>
+            <option value="nrk" data-i18n="cust_pod_opt_nrk">{{ t.cust_pod_opt_nrk }}</option>
           </select>
-          <input id="pod-source" type="text" required placeholder="https://.../rss.xml eller f.eks. trygdekontoret" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
-          <input id="pod-author" type="text" placeholder="Utgiver (valgfritt)" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
-          <input id="pod-desc" type="text" placeholder="Kort beskrivelse (valgfritt)" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
-          <button type="submit" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Legg til podkast</button>
+          <input id="pod-source" type="text" required data-i18n-placeholder="cust_pod_src_ph" placeholder="{{ t.cust_pod_src_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
+          <input id="pod-author" type="text" data-i18n-placeholder="cust_pod_author_ph" placeholder="{{ t.cust_pod_author_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white sm:col-span-2" />
+          <input id="pod-desc" type="text" data-i18n-placeholder="cust_pod_desc_ph" placeholder="{{ t.cust_pod_desc_ph }}" class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
+          <button type="submit" data-i18n="cust_pod_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cust_pod_btn }}</button>
         </form>
         <div id="admin-podcasts-list" class="midio-scroll mt-3 max-h-48 space-y-1.5 overflow-y-auto"></div>
       </section>
@@ -1030,10 +1049,10 @@
       <section class="glass-inset rounded-2xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-sm font-bold text-white">Kanalkatalog &amp; Husets favoritter</h3>
-            <p class="mt-0.5 text-xs text-zinc-400">Bruk stjerneknappen for å velge favoritter på forsiden. Innebygde standardkanaler er beskyttet mot sletting.</p>
+            <h3 class="text-sm font-bold text-white" data-i18n="cat_mgmt_title">{{ t.cat_mgmt_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="cat_mgmt_sub">{{ t.cat_mgmt_sub }}</p>
           </div>
-          <button type="button" id="restore-curated-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-white/10">Gjenopprett standardkanaler</button>
+          <button type="button" id="restore-curated-btn" data-i18n="cat_restore_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-white/10">{{ t.cat_restore_btn }}</button>
         </div>
         <div id="admin-stations-list" class="midio-scroll mt-3 max-h-80 space-y-2 overflow-y-auto"></div>
       </section>
@@ -1045,62 +1064,61 @@
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div class="flex flex-wrap items-center gap-2.5">
-              <h3 class="text-sm font-extrabold text-white sm:text-base">Systemoppdatering fra GitHub</h3>
-              <span id="upd-status-badge" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-300">Sjekker...</span>
+              <h3 class="text-sm font-extrabold text-white sm:text-base" data-i18n="upd_title">{{ t.upd_title }}</h3>
+              <span id="upd-status-badge" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-300">{{ t.hw_checking }}</span>
             </div>
-            <p class="mt-1 text-xs text-zinc-400">Henter nyeste versjon direkte fra <code class="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">github.com/4ndr34z/Midio</code>. Beholder database, favoritter, alarmer og HomeKit – med automatisk tilbakerulling ved feil.</p>
+            <p class="mt-1 text-xs text-zinc-400"><span data-i18n="upd_sub_prefix">{{ t.upd_sub_prefix }}</span> <code class="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">github.com/4ndr34z/Midio</code>. <span data-i18n="upd_sub_suffix">{{ t.upd_sub_suffix }}</span></p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
               id="btn-check-update"
+              data-i18n="upd_check_btn"
               class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/10"
-            >Sjekk nå</button>
+            >{{ t.upd_check_btn }}</button>
             <button
               type="button"
               id="btn-run-update"
               class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400"
-            >Oppgrader nå</button>
+            >{{ t.upd_run_btn }}</button>
           </div>
         </div>
 
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3.5">
-            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Installert på denne enheten</span>
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="upd_installed_label">{{ t.upd_installed_label }}</span>
             <p id="upd-installed-sha" class="mt-1 font-mono text-base font-black text-white">---</p>
           </div>
           <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3.5">
-            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Siste versjon på GitHub</span>
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="upd_latest_label">{{ t.upd_latest_label }}</span>
             <p id="upd-latest-sha" class="mt-1 font-mono text-base font-black text-amber-300">---</p>
             <p id="upd-latest-msg" class="mt-0.5 truncate text-[11px] text-zinc-400"></p>
           </div>
         </div>
 
-        <!-- Sanntids fremdriftsboks under oppgradering -->
         <div id="upd-progress-box" class="mt-4 hidden rounded-xl border border-amber-400/50 bg-amber-500/10 p-4">
           <div class="flex items-center justify-between gap-2">
-            <p id="upd-progress-msg" class="text-xs font-extrabold text-amber-200">Forbereder oppgradering...</p>
+            <p id="upd-progress-msg" class="text-xs font-extrabold text-amber-200">{{ t.upd_preparing }}</p>
             <span id="upd-progress-pct" class="font-mono text-xs font-black text-amber-300">0%</span>
           </div>
           <progress id="upd-progress-bar" max="100" value="5" class="midio-progress mt-2.5 h-2 w-full"></progress>
           <pre id="upd-log-tail" class="midio-scroll mt-3 max-h-40 overflow-y-auto rounded-lg bg-black/60 p-3 font-mono text-[11px] text-zinc-300"></pre>
         </div>
 
-        <!-- Valgfri Nattlig Auto-oppdatering -->
         <div class="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-zinc-900/60 px-4 py-3">
           <div>
-            <p class="text-xs font-bold text-white">Automatisk nattlig oppdatering (kl. 04:10)</p>
-            <p class="mt-0.5 text-[11px] text-zinc-400">Oppdaterer kun når ingen lyd spilles og ingen vekkerklokke ringer den neste timen.</p>
+            <p class="text-xs font-bold text-white" data-i18n="upd_auto_title">{{ t.upd_auto_title }}</p>
+            <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="upd_auto_sub">{{ t.upd_auto_sub }}</p>
           </div>
           <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-zinc-200">
             <input type="checkbox" id="upd-auto-cb" class="h-4 w-4 accent-amber-500" />
-            <span>Aktiv</span>
+            <span data-i18n="upd_auto_active">{{ t.upd_auto_active }}</span>
           </label>
         </div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Siste endringer på GitHub</h3>
+        <h3 class="text-sm font-bold text-white" data-i18n="upd_changelog_title">{{ t.upd_changelog_title }}</h3>
         <div id="upd-changelog-list" class="mt-3 space-y-2"></div>
       </section>
     </div>
@@ -1108,8 +1126,8 @@
     <!-- FANE 5: Sikkerhet -->
     <div id="tab-security" class="admin-tab-panel mt-5 hidden space-y-5">
       <section class="glass-inset rounded-2xl p-4">
-        <h3 class="text-sm font-bold text-white">Endre Admin-PIN / passord</h3>
-        <p class="mt-0.5 text-xs text-zinc-400">Avspilling, volum og multi-rom på lokalnettet forblir åpent, mens innstillinger beskyttes med denne koden.</p>
+        <h3 class="text-sm font-bold text-white" data-i18n="sec_pin_title">{{ t.sec_pin_title }}</h3>
+        <p class="mt-0.5 text-xs text-zinc-400" data-i18n="sec_pin_sub">{{ t.sec_pin_sub }}</p>
         <form id="change-pin-form" class="mt-4 flex max-w-md flex-col gap-3">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
           <input
@@ -1118,10 +1136,11 @@
             minlength="4"
             maxlength="64"
             required
-            placeholder="Ny PIN eller passord (minst 4 tegn)"
+            data-i18n-placeholder="sec_pin_ph"
+            placeholder="{{ t.sec_pin_ph }}"
             class="rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2.5 text-sm text-white"
           />
-          <button type="submit" class="self-start rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Oppdater PIN</button>
+          <button type="submit" data-i18n="sec_pin_btn" class="self-start rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.sec_pin_btn }}</button>
         </form>
       </section>
     </div>
