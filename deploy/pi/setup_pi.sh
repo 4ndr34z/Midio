@@ -19,6 +19,8 @@ MIDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DETECTED_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd || true)"
 PI_USER="${MIDIO_PI_USER:-${SUDO_USER:-${DETECTED_USER:-pi}}}"
 PI_UID="$(id -u "${PI_USER}")"
+RAW_HOST="${MIDIO_HOSTNAME:-midio}"
+DISPLAY_NAME="${MIDIO_DEVICE_NAME:-${RAW_HOST^}}"
 DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo arm64)"
 MEM_MB="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)"
 if [[ "${MEM_MB}" -lt 700 ]]; then
@@ -130,7 +132,7 @@ chmod +x "${MIDIO_ROOT}/hostd/hooks/shairport_event.py" "${MIDIO_ROOT}/hostd/hoo
 
 cat >/etc/shairport-sync.conf <<EOF
 general = {
-  name = "Midio";
+  name = "${DISPLAY_NAME}";
   output_backend = "pipewire";
 };
 sessioncontrol = {
@@ -173,6 +175,9 @@ if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f
   cp "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
 fi
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+
+# Sørg for at OwnTone kun ekskluderer denne Pi-ens eget AirPlay-navn (slik at flere Midio-enheter kan strømme til hverandre!)
+sed -i "s/^airplay \".*\" {/airplay \"${DISPLAY_NAME}\" {/" "${MIDIO_ROOT}/deploy/pi/owntone.conf" 2>/dev/null || true
 
 docker rm -f midio-owntone 2>/dev/null || true
 if [[ "${DEB_ARCH}" == "armhf" ]]; then
@@ -217,7 +222,7 @@ After=network-online.target sound.target
 User=${PI_USER}
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
 Environment=MIDIO_HOSTD_SOCK=/run/midio/hostd.sock
-ExecStart=$(command -v librespot) --name "Midio" --backend pulseaudio --bitrate 320 --device-type speaker --onevent ${MIDIO_ROOT}/hostd/hooks/librespot_event.py
+ExecStart=$(command -v librespot) --name "${DISPLAY_NAME}" --backend pulseaudio --bitrate 320 --device-type speaker --onevent ${MIDIO_ROOT}/hostd/hooks/librespot_event.py
 Restart=always
 RestartSec=3
 
@@ -250,7 +255,7 @@ User=${PI_USER}
 Group=${PI_USER}
 WorkingDirectory=${MIDIO_ROOT}
 Environment=MIDIO_ENV=prod
-Environment=MIDIO_DEVICE_NAME=Midio
+Environment=MIDIO_DEVICE_NAME=${DISPLAY_NAME}
 Environment=MIDIO_RUN_DIR=/run/midio
 Environment=MIDIO_STATE_DIR=/var/lib/midio
 Environment=MIDIO_HOSTD_SOCK=/run/midio/hostd.sock

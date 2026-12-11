@@ -539,8 +539,10 @@ tar -C "${MIDIO_ROOT}" \
 RAND_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 RAND_DBPASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 
+DISPLAY_DEVICE_NAME="${PI_HOSTNAME^}"
+
 cat >"${MNT_ROOT}/opt/midio/.env" <<EOF
-MIDIO_DEVICE_NAME=Midio
+MIDIO_DEVICE_NAME=${DISPLAY_DEVICE_NAME}
 SECRET_KEY=${RAND_SECRET}
 POSTGRES_DB=midio
 POSTGRES_USER=midio
@@ -571,6 +573,7 @@ rm -f /boot/firmware/custom.toml /boot/custom.toml
 
 export MIDIO_PI_USER="${PI_USERNAME}"
 export MIDIO_HOSTNAME="${PI_HOSTNAME}"
+export MIDIO_DEVICE_NAME="${DISPLAY_DEVICE_NAME}"
 bash /opt/midio/deploy/pi/setup_pi.sh
 
 systemctl disable midio-firstboot.service || true
