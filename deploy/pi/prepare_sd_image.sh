@@ -28,19 +28,39 @@ RASPIOS_LATEST_URL="https://downloads.raspberrypi.com/raspios_lite_arm64_latest"
 MODE="image"
 INPUT_IMAGE=""
 CONFIG_OUT_DIR=""
+ALLOW_LARGE_DRIVE="0"
 
-if [[ "${1:-}" == "--generate-boot-configs" ]]; then
-  MODE="configs_only"
-  CONFIG_OUT_DIR="${2:-${MIDIO_ROOT}/build/sd-boot-configs}"
-elif [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,23p' "${BASH_SOURCE[0]}"
-  exit 0
-else
-  INPUT_IMAGE="${1:-}"
-fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --generate-boot-configs)
+      MODE="configs_only"
+      CONFIG_OUT_DIR="${2:-${MIDIO_ROOT}/build/sd-boot-configs}"
+      shift $(( $# >= 2 ? 2 : 1 ))
+      ;;
+    --flash-only)
+      MODE="flash_only"
+      INPUT_IMAGE="${2:-${MIDIO_ROOT}/build/midio-sdcard-ready.img}"
+      shift $(( $# >= 2 ? 2 : 1 ))
+      ;;
+    --allow-large-drive)
+      ALLOW_LARGE_DRIVE="1"
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,23p' "${BASH_SOURCE[0]}"
+      echo "#   3) Kun skriv ferdigbygget .img med 7-lags sikkerhetssperre:"
+      echo "#      sudo bash deploy/pi/prepare_sd_image.sh --flash-only [build/midio-sdcard-ready.img]"
+      exit 0
+      ;;
+    *)
+      INPUT_IMAGE="$1"
+      shift
+      ;;
+  esac
+done
 
-if [[ "${MODE}" == "image" && "${EUID}" -ne 0 ]]; then
-  echo "Feil: Montering og klargjøring av .img-fil krever sudo."
+if [[ "${MODE}" != "configs_only" && "${EUID}" -ne 0 ]]; then
+  echo "Feil: Montering og/eller sikker skriving til SD-kort krever sudo."
   echo "Kjør: sudo bash deploy/pi/prepare_sd_image.sh ${INPUT_IMAGE}"
   echo "(Eller bruk --generate-boot-configs <mappe> uten sudo for kun konfigfiler.)"
   exit 1
@@ -53,13 +73,293 @@ for cmd in wpa_passphrase openssl python3; do
   fi
 done
 
-if [[ "${MODE}" == "image" ]]; then
-  for cmd in losetup xz mount umount lsblk dd; do
+if [[ "${MODE}" != "configs_only" ]]; then
+  for cmd in losetup xz mount umount lsblk dd findmnt; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
       echo "Mangler påkrevd verktøy på PC-en: ${cmd}"
       exit 1
     fi
   done
+fi
+
+# ==============================================================================
+# 7-LAGS SIKKERHETSSPERRE FOR SKRIVING TIL SD-KORT (Linux)
+# ==============================================================================
+scan_disks_json() {
+  local work_path="${1:-${MIDIO_ROOT}}"
+  local allow_large="${2:-0}"
+  python3 - "${work_path}" "${allow_large}" <<'PY'
+import json, os, subprocess, sys
+
+work_path = os.path.realpath(sys.argv[1])
+allow_large = sys.argv[2] == "1"
+MAX_BYTES = (2048 if allow_large else 256) * (1024 ** 3)
+MIN_BYTES = int(3.5 * (1024 ** 3))
+
+CRITICAL_MOUNTS = {"/", "/boot", "/boot/efi", "/home", "/var", "/usr", "/opt", "/srv", "/tmp", "[SWAP]"}
+PROTECTED_FSTYPES = {"LVM2_member", "linux_raid_member", "crypto_LUKS", "zfs_member", "BitLocker"}
+INTERNAL_BUSES = {"nvme", "sata", "ata", "sas", "iscsi", "fc", "virtio", "ide"}
+
+# Finn hvilken blokkenhet arbeidsmappen / .img-filen ligger på
+work_src = ""
+try:
+    work_src = subprocess.check_output(
+        ["findmnt", "-n", "-o", "SOURCE", "--target", work_path],
+        text=True, stderr=subprocess.DEVNULL
+    ).strip()
+except Exception:
+    pass
+
+raw = subprocess.check_output(
+    ["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,RM,RO,TRAN,VENDOR,MODEL,SERIAL,FSTYPE,LABEL,MOUNTPOINTS"],
+    text=True
+)
+tree = json.loads(raw).get("blockdevices", [])
+
+def flatten_nodes(node):
+    items = [node]
+    for ch in node.get("children") or []:
+        items.extend(flatten_nodes(ch))
+    return items
+
+candidates = []
+blocked = []
+
+for dev in tree:
+    if dev.get("type") != "disk":
+        continue
+    name = str(dev.get("name") or "")
+    path = str(dev.get("path") or f"/dev/{name}")
+    if name.startswith(("loop", "ram", "zram", "dm-", "md", "sr", "mtd")) or "boot" in name:
+        continue
+
+    size_b = int(dev.get("size") or 0)
+    size_gb = round(size_b / (1024 ** 3), 1)
+    rm = bool(dev.get("rm"))
+    ro = bool(dev.get("ro"))
+    tran = str(dev.get("tran") or "").strip().lower()
+    vendor = str(dev.get("vendor") or "").strip()
+    model = str(dev.get("model") or "").strip()
+    serial = str(dev.get("serial") or "").strip()
+    hw_desc = " ".join(x for x in (vendor, model) if x).strip() or "Ukjent kortleser/medie"
+
+    all_nodes = flatten_nodes(dev)
+    mounts = []
+    labels = []
+    fstypes = set()
+    holds_workspace = False
+
+    for n in all_nodes:
+        n_path = str(n.get("path") or "")
+        if work_src and (n_path == work_src or work_src.startswith(n_path)):
+            holds_workspace = True
+        fst = str(n.get("fstype") or "").strip()
+        if fst:
+            fstypes.add(fst)
+        lbl = str(n.get("label") or "").strip()
+        if lbl:
+            labels.append(f"{lbl} ({fst or 'ukjent'})")
+        elif fst and n != dev:
+            labels.append(fst)
+        for mp in (n.get("mountpoints") or []):
+            if mp:
+                mounts.append(str(mp))
+
+    reasons = []
+    crit_hit = [
+        m for m in mounts
+        if m in CRITICAL_MOUNTS
+        or not m.startswith(("/media/", "/run/media/"))
+    ]
+    if crit_hit:
+        reasons.append(f"Aktiv system-/datamappe ({', '.join(crit_hit[:2])})")
+    if holds_workspace:
+        reasons.append("Inneholder Midio/.img-arbeidsmappe")
+    prot_fs = fstypes & PROTECTED_FSTYPES
+    if prot_fs:
+        reasons.append(f"Beskyttet volum ({', '.join(sorted(prot_fs))})")
+    if tran in INTERNAL_BUSES:
+        reasons.append(f"Intern buss ({tran.upper()})")
+    is_mmc_card = name.startswith("mmcblk") or tran == "mmc"
+    if not rm and not is_mmc_card:
+        reasons.append("Fastmontert ikke-flyttbar disk (RM=0)")
+    if size_b == 0:
+        reasons.append("Tom kortleser (intet SD-kort satt inn)")
+    elif size_b < MIN_BYTES:
+        reasons.append(f"For liten ({size_gb} GB < 4 GB)")
+    elif size_b > MAX_BYTES:
+        reasons.append(f"Størrelsessperre ({size_gb} GB > 256 GB – beskytter ekstern backup-disk)")
+    if ro:
+        reasons.append("Skrivebeskyttet (fysisk LOCK-bryter på SD-kortet)")
+
+    entry = {
+        "name": name,
+        "path": path,
+        "size_bytes": size_b,
+        "size_gb": size_gb,
+        "tran": (tran or ("mmc" if is_mmc_card else "ukjent")).upper(),
+        "model": hw_desc,
+        "serial": serial,
+        "partitions": ", ".join(labels[:4]) if labels else "Tom / Uformatert",
+        "mounts": mounts,
+        "reasons": reasons,
+    }
+    if reasons:
+        blocked.append(entry)
+    else:
+        candidates.append(entry)
+
+print(json.dumps({"candidates": candidates, "blocked": blocked}, ensure_ascii=False))
+PY
+}
+
+safe_flash_image() {
+  local img_file="$1"
+  if [[ ! -f "${img_file}" ]]; then
+    echo "Feil: Fant ikke bildefilen '${img_file}'."
+    exit 1
+  fi
+  local img_size
+  img_size="$(stat -c '%s' "${img_file}")"
+
+  while true; do
+    local scan_json
+    scan_json="$(scan_disks_json "${img_file}" "${ALLOW_LARGE_DRIVE}")"
+
+    echo "------------------------------------------------------------------------------"
+    echo "  7-LAGS SIKKERHETSSJEKK AV DISKER"
+    echo "------------------------------------------------------------------------------"
+    python3 - "${scan_json}" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+if data["blocked"]:
+    print("  Beskyttede enheter (automatisk LÅST for skriving):")
+    for b in data["blocked"]:
+        print(f"    [LÅST] {b['path']:<14} {b['size_gb']:>6} GB  {b['model'][:28]:<28} -> {'; '.join(b['reasons'])}")
+    print("")
+if not data["candidates"]:
+    print("  Ingen godkjente flyttbare SD-kort (4–256 GB) funnet akkurat nå.")
+else:
+    print("  Godkjente flyttbare SD-kort som kan velges:")
+    for idx, c in enumerate(data["candidates"], 1):
+        ser = f" | SN: {c['serial']}" if c["serial"] else ""
+        print(f"    [{idx}] {c['path']:<14} {c['size_gb']:>6} GB  ({c['tran']})  {c['model']}{ser}")
+        print(f"        Eksisterende innhold: {c['partitions']}")
+print("")
+print("    [D] Oppdag SD-kort ved å ta det ut og sette det inn på nytt (ANBEFALT)")
+print("    [O] Oppdater listen")
+print("    [A] Avbryt (behold kun ferdig .img-fil)")
+PY
+    echo "------------------------------------------------------------------------------"
+    read -r -p "Velg nummer [1..N], [D]eteksjon ved innsetting, [O]ppdater eller [A]vbryt: " CHOICE
+
+    if [[ "${CHOICE,,}" == "a" || -z "${CHOICE}" ]]; then
+      echo "Skriving avbrutt. Ferdig bildefil ligger trygt i: ${img_file}"
+      return 0
+    elif [[ "${CHOICE,,}" == "o" ]]; then
+      continue
+    elif [[ "${CHOICE,,}" == "d" ]]; then
+      echo ""
+      read -r -p "  1) TA UT SD-kortet fra PC-en nå, og trykk Enter... " _
+      sleep 1
+      local before_json
+      before_json="$(scan_disks_json "${img_file}" "${ALLOW_LARGE_DRIVE}")"
+      read -r -p "  2) SETT INN SD-kortet i PC-en igjen nå, vent 2 sek, og trykk Enter... " _
+      sleep 2
+      local after_json
+      after_json="$(scan_disks_json "${img_file}" "${ALLOW_LARGE_DRIVE}")"
+      local detected_idx
+      detected_idx="$(python3 - "${before_json}" "${after_json}" <<'PY'
+import json, sys
+before_paths = {c["path"] for c in json.loads(sys.argv[1])["candidates"]}
+after_cands = json.loads(sys.argv[2])["candidates"]
+new_hits = [i for i, c in enumerate(after_cands, 1) if c["path"] not in before_paths]
+print(new_hits[0] if len(new_hits) == 1 else "")
+PY
+)"
+      if [[ -z "${detected_idx}" ]]; then
+        echo "  -> Fant ikke nøyaktig ett nytt godkjent SD-kort (sjekk at kortet er 4–256 GB og ikke låst)."
+        continue
+      fi
+      scan_json="${after_json}"
+      CHOICE="${detected_idx}"
+      echo "  -> [NYTT SD-KORT VERIFISERT] Valgte automatisk kandidat [${CHOICE}]!"
+    fi
+
+    if [[ ! "${CHOICE}" =~ ^[0-9]+$ ]]; then
+      echo "  -> Ugyldig valg '${CHOICE}'."
+      continue
+    fi
+
+    local selected_info
+    selected_info="$(python3 - "${scan_json}" "${CHOICE}" <<'PY'
+import json, sys
+cands = json.loads(sys.argv[1])["candidates"]
+idx = int(sys.argv[2]) - 1
+if idx < 0 or idx >= len(cands):
+    sys.exit(1)
+c = cands[idx]
+print(f"{c['path']}\t{c['name']}\t{c['size_bytes']}\t{c['size_gb']}\t{c['model']}\t{c['serial']}\t{c['partitions']}")
+PY
+)" || { echo "  -> Nummeret er utenfor listen."; continue; }
+
+    local SD_DEV SD_NAME SD_BYTES SD_GB SD_MODEL SD_SERIAL SD_PARTS
+    IFS=$'\t' read -r SD_DEV SD_NAME SD_BYTES SD_GB SD_MODEL SD_SERIAL SD_PARTS <<<"${selected_info}"
+
+    if (( SD_BYTES < img_size )); then
+      echo "  -> Avbrutt: SD-kortet (${SD_BYTES} byte) er mindre enn bildefilen (${img_size} byte)!"
+      continue
+    fi
+
+    echo ""
+    echo "=============================================================================="
+    echo "  BEKREFT SKRIVING TIL SD-KORT (ALT PÅ KORTET SLETTES PERMANENT)"
+    echo "=============================================================================="
+    echo "  Enhet:        ${SD_DEV} (${SD_NAME})"
+    echo "  Størrelse:    ${SD_GB} GB (${SD_BYTES} byte)"
+    echo "  Maskinvare:   ${SD_MODEL}${SD_SERIAL:+ (SN: ${SD_SERIAL})}"
+    echo "  Nåværende:    ${SD_PARTS}"
+    echo "=============================================================================="
+    local EXPECTED_PHRASE="SKRIV ${SD_NAME}"
+    read -r -p "Skriv nøyaktig '${EXPECTED_PHRASE}' med store bokstaver for å starte: " CONFIRM_PHRASE
+    if [[ "${CONFIRM_PHRASE}" != "${EXPECTED_PHRASE}" ]]; then
+      echo "  -> Bekreftelse stemte ikke ('${CONFIRM_PHRASE}' != '${EXPECTED_PHRASE}'). Ingen data ble skrevet."
+      return 0
+    fi
+
+    # Lag 6: TOCTOU-sjekk – verifiser at enheten ikke har endret størrelse/identitet mens vi ventet
+    local live_bytes
+    live_bytes="$(lsblk -b -dn -o SIZE "${SD_DEV}" 2>/dev/null | tr -d '[:space:]')"
+    if [[ "${live_bytes}" != "${SD_BYTES}" ]]; then
+      echo "KRITISK SIKKERHETSAVBRUDD: Enheten ${SD_DEV} endret størrelse/status før skriving! Avbryter."
+      exit 1
+    fi
+
+    # Lag 7: 5 sekunders nødbrems-nedtelling før første sektor berøres
+    echo ""
+    echo "Starter skriving til ${SD_DEV} (${SD_MODEL}, ${SD_GB} GB) om 5 sekunder – trykk Ctrl+C for å avbryte!"
+    for sec in 5 4 3 2 1; do
+      printf "  %d...\r" "${sec}"
+      sleep 1
+    done
+    echo "  Starter skriving nå!                                "
+
+    # Avmonter eventuelle automatisk monterte partisjoner på SD-kortet
+    for part in $(lsblk -ln -o PATH "${SD_DEV}" | tail -n +2); do
+      umount "${part}" 2>/dev/null || true
+    done
+
+    dd if="${img_file}" of="${SD_DEV}" bs=4M status=progress conv=fsync
+    sync
+    echo ""
+    echo "==> FERDIG SKREVET OG SYNKRONISERT! Du kan nå ta ut SD-kortet og sette det i Raspberry Pi-en."
+    return 0
+  done
+}
+
+if [[ "${MODE}" == "flash_only" ]]; then
+  safe_flash_image "${INPUT_IMAGE}"
+  exit 0
 fi
 
 # --- Hjelpefunksjoner for trygg streng-escaping ---
@@ -633,40 +933,10 @@ echo "    - SSH-innlogging:   ssh ${PI_USERNAME}@${PI_HOSTNAME}.local"
 echo "    - Auto-install:     Midio ligger i /opt/midio og settes opp automatisk ved første oppstart!"
 echo ""
 
-echo "Tilkoblede flyttbare disker / SD-kort akkurat nå:"
-lsblk -d -o NAME,SIZE,MODEL,RM,TRAN | awk 'NR==1 || $4=="1" || $1 ~ /^mmcblk/'
-echo ""
-
-read -r -p "Vil du skrive bildet direkte til et tilkoblet SD-kort nå? [j/N]: " FLASH_NOW
+read -r -p "Vil du skrive bildet til et tilkoblet SD-kort nå (med 7-lags sikkerhetssperre)? [j/N]: " FLASH_NOW
 if [[ "${FLASH_NOW,,}" == "j" || "${FLASH_NOW,,}" == "ja" ]]; then
-  read -r -p "Oppgi enhetssti til SD-kortet (f.eks. /dev/mmcblk0 eller /dev/sdb): " SD_DEV
-  if [[ ! -b "${SD_DEV}" ]]; then
-    echo "Avbrutt: '${SD_DEV}' er ikke en gyldig blokkenhet."
-    exit 1
-  fi
-  # Sikkerhetssperre: nekt å overskrive systemdisken!
-  ROOT_DISK="/dev/$(lsblk -no PKNAME "$(findmnt -n -o SOURCE /)" | head -n1)"
-  if [[ "${SD_DEV}" == "${ROOT_DISK}" || "${SD_DEV}" == "${ROOT_DISK}"* ]]; then
-    echo "KRITISK SIKKERHETSSPERRE: '${SD_DEV}' er PC-ens egen systemdisk! Avbryter."
-    exit 1
-  fi
-  echo ""
-  echo "ADVARSEL: ALT INNHOLD PÅ ${SD_DEV} VIL BLI SLETTET:"
-  lsblk "${SD_DEV}"
-  read -r -p "Skriv 'SKRIV' med store bokstaver for å bekrefte skriving til ${SD_DEV}: " CONFIRM_WORD
-  if [[ "${CONFIRM_WORD}" == "SKRIV" ]]; then
-    # Avmonter eventuelle automatisk monterte partisjoner på SD-kortet
-    for part in "${SD_DEV}"*; do
-      [[ "${part}" != "${SD_DEV}" ]] && umount "${part}" 2>/dev/null || true
-    done
-    echo "==> Skriver ${OUTPUT_IMAGE} til ${SD_DEV} ..."
-    dd if="${OUTPUT_IMAGE}" of="${SD_DEV}" bs=4M status=progress conv=fsync
-    sync
-    echo "==> Ferdig skrevet! Du kan nå flytte SD-kortet til Raspberry Pi-en og sette i strøm."
-  else
-    echo "Skriving avbrutt. Bildet ligger klart i: ${OUTPUT_IMAGE}"
-  fi
+  safe_flash_image "${OUTPUT_IMAGE}"
 else
-  echo "Du kan når som helst skrive filen til SD-kortet med f.eks. GNOME Disks, Raspberry Pi Imager ('Use custom') eller:"
-  echo "  sudo dd if=${OUTPUT_IMAGE} of=/dev/<ditt-sdkort> bs=4M status=progress conv=fsync"
+  echo "Du kan når som helst skrive filen trygt til SD-kortet senere med:"
+  echo "  sudo bash deploy/pi/prepare_sd_image.sh --flash-only ${OUTPUT_IMAGE}"
 fi

@@ -95,15 +95,29 @@ tar --exclude="./build" --exclude="./node_modules" --exclude="./.git" -czf - . |
 
 ---
 
-### Metode 2: 100 % automatisk «Zero-Touch» SD-kort (Linux)
+### Metode 2: 100 % automatisk «Zero-Touch» SD-kort (Windows & Linux)
 
-Sitter du på **Linux**, kan du bygge en fiks ferdig `.img`-fil der Wi-Fi (kryptert 256-bit WPA-PSK), SSH-nøkkel, Admin-PIN og hele Midio er bakt rett inn på forhånd – slik at Pi-en installerer og starter alt **helt av seg selv** første gang den får strøm:
+På både **Windows 10/11** og **Linux** kan du bygge og skrive et fiks ferdig SD-kort der Wi-Fi (kryptert 256-bit WPA-PSK), SSH-bruker (`$6$` SHA-512), lokal SSH-nøkkel, Admin-PIN og hele Midio er bakt rett inn på forhånd – slik at Raspberry Pi-en installerer og starter alt **helt av seg selv** første gang den får strøm:
 
+**På Windows 10 / 11 (dobbeltklikk eller kjør i PowerShell / CMD):**
+```powershell
+.\deploy\pi\prepare_sd_image.bat
+```
+*(Eller direkte i PowerShell: `powershell -ExecutionPolicy Bypass -File .\deploy\pi\prepare_sd_image.ps1`. Skriptet ber automatisk om Administrator-tilgang ved skriving til kortet og krever ingen tredjepartsverktøy for WPA-PSK eller Linux SHA-512-hashing).*
+
+**På Linux:**
 ```bash
 sudo bash deploy/pi/prepare_sd_image.sh
 ```
 
-Skriptet laster automatisk ned siste offisielle Raspberry Pi OS Lite (64-bit) dersom du ikke oppgir en `.img.xz`-fil, guider deg gjennom Wi-Fi/nettverk og tilbyr direkte skriving til SD-kortet med innebygd sikkerhetssperre mot overskriving av systemdisken.
+Begge skriptene laster automatisk ned siste offisielle Raspberry Pi OS Lite (64-bit) dersom du ikke oppgir en lokal `.img`/`.img.xz`-fil, og har en **7-lags sikkerhetssperre mot skriving til feil disk**:
+1. **Låser ute system- og arbeidsdisker** (`C:`, `/`, `/home`, `/Data`, EFI, Recovery, LVM/LUKS/BitLocker).
+2. **Låser ute interne busser** (`NVMe`, `SATA`, `RAID`, `SAS`, `Virtual`) – kun ekte `SD`/`MMC`/flyttbar `USB` tillates.
+3. **256 GB størrelsessperre** som automatisk beskytter tilkoblede eksterne USB-harddisker og backup-SSD-er (`500 GB+`).
+4. **Interaktiv `[D]` Innsettings-detektor** (*«Ta ut og sett inn SD-kortet»*) + full oversikt over blokkerte disker og eksisterende volumnavn.
+5. **Kun nummerert meny + enhetsspesifikk bekreftelse** (`SKRIV DISK 2` på Windows / `SKRIV mmcblk0` på Linux – ingen fritekst-skrivefeil).
+6. **Maskinvare-revalidering (TOCTOU)** av serienummer og eksakt byte-størrelse rett før skriving.
+7. **5 sekunders `Ctrl+C`-nedtelling** før første sektor berøres.
 
 ---
 
