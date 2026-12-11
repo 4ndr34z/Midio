@@ -121,10 +121,7 @@ docker compose -f docker-compose.dev.yml up -d --build
 
 ## Vedlikehold & Egen musikk
 
-- **Oppdater en kjørende Raspberry Pi til nyeste versjon** *(beholder favoritter, alarmer og innstillinger)*:
-  ```bash
-  bash deploy/pi/deploy_update.sh pi@midio.local
-  ```
+- **Oppdater med ett klikk i nettleseren:** Åpne **Innstillinger (Admin) &rarr; Oppdatering &rarr; Oppgrader nå** (eller slå på *Automatisk nattlig oppdatering*). Beholder favoritter, alarmer og innstillinger – med automatisk tilbakerulling dersom noe skulle feile. *(Fra terminal kan du også kjøre `bash deploy/pi/deploy_update.sh pi@midio.local`).*
 - **Legg inn egne musikk- eller videofiler:** Kopier filer (eller koble til en delt NAS-mappe) til `/var/lib/midio/owntone-media` på Pi-en, og trykk **Skann bibliotek på nytt** under Innstillinger.
 - **Flere Midio-enheter i samme hus:** Gi hver Pi sitt eget navn i veiviseren (f.eks. `stue` og `kjokken`), så får de hver sin adresse (`http://stue.local`, `http://kjokken.local`) og kan strømme lyd synkront til hverandre.
 

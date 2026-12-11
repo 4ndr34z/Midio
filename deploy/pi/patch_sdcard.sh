@@ -94,6 +94,6 @@ sync
 echo ""
 echo "FERDIG! SD-kortet er oppdatert og trygt avmontert."
 echo "Sett kortet tilbake i Raspberry Pi-en og koble til strøm:"
-echo "  - Port 22 (SSH) åpner umiddelbart: ssh <bruker>@192.168.16.74"
+echo "  - Port 22 (SSH) åpner umiddelbart: ssh <bruker>@midio.local"
 echo "  - Du kan følge resten av oppsettet live via SSH:"
 echo "      sudo tail -f /var/log/midio-firstboot.log"

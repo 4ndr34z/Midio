@@ -282,9 +282,22 @@ WantedBy=multi-user.target
 EOF
 fi
 
-# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på og oppheve Bluetooth rfkill uten full root-tilgang
+# Innebygd OTA-oppgraderingstjeneste (kjører uavhengig av midio-hostd og Docker-containere)
+chmod +x "${MIDIO_ROOT}/deploy/pi/run_self_update.sh" 2>/dev/null || true
+cat >/etc/systemd/system/midio-self-update.service <<EOF
+[Unit]
+Description=Midio Self-Update & Rollback Runner
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=${MIDIO_ROOT}/deploy/pi/run_self_update.sh
+EOF
+
+# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på, starte OTA-oppgradering og oppheve Bluetooth rfkill
 cat >/etc/sudoers.d/midio-tv <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/sbin/rfkill unblock bluetooth
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth
 EOF
 chmod 440 /etc/sudoers.d/midio-tv
 

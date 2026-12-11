@@ -27,6 +27,7 @@ from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.simulator import SimulatorBackend
+from hostd.backends.system_updater import SystemUpdateManager
 from hostd.backends.video_player import VideoController
 
 logging.basicConfig(
@@ -122,6 +123,12 @@ class MidioStateEngine:
             on_toggle_play=self._hw_toggle_play,
             on_cycle_favorite=self._hw_cycle_favorite,
         )
+        self.updater = SystemUpdateManager(
+            state_dir=self.state_dir,
+            midio_root=ROOT_DIR,
+            is_simulator=self.backend.is_simulator,
+        )
+        self._last_auto_update_date = ""
 
         self._scheduler_thread = threading.Thread(
             target=self._background_loop,
@@ -758,8 +765,45 @@ class MidioStateEngine:
                 self._tick_icy_metadata()
                 if tick_count % 2 == 0:
                     self._tick_media_progress()
+                if tick_count % 30 == 0:
+                    self._tick_nightly_auto_update()
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
+
+    def _tick_nightly_auto_update(self) -> None:
+        if not self.updater.auto_update_enabled or self.backend.is_simulator:
+            return
+        now = dt.datetime.now()
+        today_iso = now.date().isoformat()
+        if self._last_auto_update_date == today_iso:
+            return
+        if not (now.hour == 4 and 10 <= now.minute <= 25):
+            return
+
+        with self._lock:
+            if self.playing or self.source != "idle":
+                return
+            alarms_snapshot = list(self.alarms)
+
+        # Sjekk at ingen vekkerklokke skal ringe de neste 60 minuttene
+        now_mins = now.hour * 60 + now.minute
+        weekday_bit = 1 << now.weekday()
+        for al in alarms_snapshot:
+            if not al.get("is_enabled"):
+                continue
+            if not (int(al.get("days_bitmask", 0)) & weekday_bit):
+                continue
+            parts = str(al.get("alarm_time", "00:00"))[:5].split(":")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                al_mins = int(parts[0]) * 60 + int(parts[1])
+                if 0 <= (al_mins - now_mins) <= 60:
+                    return
+
+        self._last_auto_update_date = today_iso
+        st = self.updater.get_status(force_check=True)
+        if st.get("update_available"):
+            logger.info("Nattlig auto-oppdatering: ny versjon %s funnet – starter oppgradering!", st.get("latest_sha"))
+            self.updater.start_upgrade()
 
     def _tick_media_progress(self) -> None:
         with self._lock:
@@ -982,6 +1026,12 @@ class MidioStateEngine:
                 owntone_available=self.airplay_sender.is_available(),
             )
             return {"ok": True, "hardware": report}
+        if cmd == "update_status":
+            return {"ok": True, "updater": self.updater.get_status(force_check=bool(req.get("force_check", False)))}
+        if cmd == "update_start":
+            return self.updater.start_upgrade()
+        if cmd == "update_config":
+            return {"ok": True, "updater": self.updater.set_auto_update(bool(req.get("auto_update_enabled", False)))}
         if cmd == "set_dsp":
             ok = self.backend.set_dsp_profile(str(req.get("profile", "flat")))
             with self._lock:

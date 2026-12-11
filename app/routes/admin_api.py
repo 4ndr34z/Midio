@@ -124,6 +124,8 @@ def admin_overview():
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
     hw_resp = hostd_rpc({"cmd": "hw_test"})
     hw_report = hw_resp.get("hardware", {}) if hw_resp.get("ok") else {}
+    upd_resp = hostd_rpc({"cmd": "update_status", "force_check": False})
+    upd_status = upd_resp.get("updater", {}) if upd_resp.get("ok") else {}
 
     return jsonify({
         "ok": True,
@@ -134,6 +136,7 @@ def admin_overview():
         "room_presets": room_presets,
         "podcast_feeds": podcast_feeds,
         "hardware": hw_report,
+        "updater": upd_status,
         "dsp": host_status.get("dsp", {}),
         "cec": host_status.get("cec", {}),
         "hardware_knob": host_status.get("hardware_knob", {}),
@@ -729,3 +732,38 @@ def admin_hardware_test():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "Kunne ikke kjøre maskinvaretest."}), 502
     return jsonify({"ok": True, "hardware": resp.get("hardware", {})})
+
+
+@admin_api_bp.get("/update/status")
+@admin_required
+def admin_update_status():
+    """Henter versjonsstatus mot GitHub og eventuell pågående oppgraderingslogg."""
+    force_check = request.args.get("check") == "1"
+    resp = hostd_rpc({"cmd": "update_status", "force_check": force_check})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke hente oppdateringsstatus."}), 502
+    return jsonify({"ok": True, "updater": resp.get("updater", {})})
+
+
+@admin_api_bp.post("/update/run")
+@admin_required
+def admin_update_run():
+    """Starter innebygd OTA-oppgradering med automatisk Rollback-vern."""
+    resp = hostd_rpc({"cmd": "update_start"})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte oppgradering.")}), 500
+    log_audit_event("system_upgrade_triggered", _client_ip(), {})
+    return jsonify({"ok": True, "updater": resp.get("updater", {})})
+
+
+@admin_api_bp.post("/update/config")
+@admin_required
+def admin_update_config():
+    """Aktiverer eller deaktiverer valgfri nattlig auto-oppdatering (kl. 04:10)."""
+    body = request.get_json(silent=True) or {}
+    enabled = bool(body.get("auto_update_enabled", False))
+    resp = hostd_rpc({"cmd": "update_config", "auto_update_enabled": enabled})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke lagre oppdateringsinnstilling."}), 500
+    log_audit_event("system_upgrade_config_changed", _client_ip(), {"auto_update_enabled": enabled})
+    return jsonify({"ok": True, "updater": resp.get("updater", {})})

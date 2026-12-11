@@ -4,12 +4,13 @@
 # til kjørende Raspberry Pi over SSH (beholder database, kanaler og HomeKit-paring).
 #
 # Bruk:
-#   bash deploy/pi/deploy_update.sh [pi@192.168.16.74]
+#   bash deploy/pi/deploy_update.sh [pi@midio.local]
 # ==============================================================================
 set -euo pipefail
 
 MIDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TARGET_HOST="${1:-pi@192.168.16.74}"
+TARGET_HOST="${1:-pi@midio.local}"
+LOCAL_HEAD_SHA="$(git -C "${MIDIO_ROOT}" rev-parse HEAD 2>/dev/null || echo "")"
 
 echo "==> Overfører oppdaterte Midio-filer til ${TARGET_HOST} ..."
 tar -C "${MIDIO_ROOT}" \
@@ -19,11 +20,18 @@ tar -C "${MIDIO_ROOT}" \
   --exclude="./.env" \
   --exclude="./.venv" \
   --exclude="__pycache__" \
-  -czf - . | ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" '
+  -czf - . | ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" "LOCAL_HEAD_SHA='${LOCAL_HEAD_SHA}' bash -s" <<'REMOTE_EOF'
     set -euo pipefail
-    sudo mkdir -p /opt/midio
+    sudo mkdir -p /opt/midio /var/lib/midio
     sudo tar -C /opt/midio -xzf -
     sudo chmod +x /opt/midio/deploy/pi/*.sh /opt/midio/hostd/hooks/*.py
+    if [[ -n "${LOCAL_HEAD_SHA:-}" ]]; then
+      sudo python3 - "${LOCAL_HEAD_SHA}" <<'PY'
+import datetime as dt, json, sys
+with open("/var/lib/midio/installed_version.json", "w", encoding="utf-8") as f:
+    json.dump({"sha": sys.argv[1], "installed_at": dt.datetime.now(dt.timezone.utc).isoformat()}, f)
+PY
+    fi
 
     echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
@@ -84,8 +92,19 @@ RestartSec=4
 WantedBy=multi-user.target
 EOF
     fi
+    sudo tee /etc/systemd/system/midio-self-update.service >/dev/null <<EOF
+[Unit]
+Description=Midio Self-Update & Rollback Runner
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/midio/deploy/pi/run_self_update.sh
+EOF
+
     sudo tee /etc/sudoers.d/midio-tv >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/sbin/rfkill unblock bluetooth
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv
 
@@ -144,5 +163,5 @@ WPEOF
       sudo docker-compose up -d --build
     fi
     sudo systemctl restart midio-hostd.service
-    echo "==> Ferdig! AirPlay 2 Multi-rom er nå aktiv på Midio."
-  '
+    echo "==> Ferdig! AirPlay 2 Multi-rom og Oppgraderingstjenesten er nå aktiv på Midio."
+REMOTE_EOF

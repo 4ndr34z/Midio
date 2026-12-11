@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Midio – Selvstendig OTA-oppgraderingstjeneste med automatisk Rollback
+# Kjøres som isolert systemd-enhet (midio-self-update.service) slik at omstart
+# av midio-hostd og Docker-containere aldri avbryter selve oppgraderingen.
+# ==============================================================================
+set -uo pipefail
+
+MIDIO_ROOT="/opt/midio"
+STATE_DIR="/var/lib/midio"
+STATE_FILE="${STATE_DIR}/update_state.json"
+VERSION_FILE="${STATE_DIR}/installed_version.json"
+LOG_FILE="${STATE_DIR}/update.log"
+BACKUP_DIR="${STATE_DIR}/rollback-snapshot"
+ENV_BACKUP="${STATE_DIR}/.env.upgrade.bak"
+REPO_URL="https://github.com/4ndr34z/Midio.git"
+
+mkdir -p "${STATE_DIR}"
+: >"${LOG_FILE}"
+exec >>"${LOG_FILE}" 2>&1
+
+write_state() {
+  local running="$1"
+  local stage="$2"
+  local pct="$3"
+  local msg="$4"
+  local old_sha="${5:-}"
+  local new_sha="${6:-}"
+  python3 - "${STATE_FILE}" "${running}" "${stage}" "${pct}" "${msg}" "${old_sha}" "${new_sha}" <<'PY'
+import datetime as dt, json, os, sys
+path, running, stage, pct, msg, old_sha, new_sha = sys.argv[1:8]
+payload = {
+    "running": running == "1",
+    "stage": stage,
+    "percent": int(pct),
+    "message": msg,
+    "old_sha": old_sha,
+    "new_sha": new_sha,
+    "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f, ensure_ascii=False)
+os.replace(tmp, path)
+PY
+}
+
+get_current_sha() {
+  if [[ -d "${MIDIO_ROOT}/.git" ]]; then
+    git -C "${MIDIO_ROOT}" rev-parse --short=7 HEAD 2>/dev/null || echo "ukjent"
+  elif [[ -f "${VERSION_FILE}" ]]; then
+    python3 -c "import json; print(json.load(open('${VERSION_FILE}')).get('sha','ukjent')[:7])" 2>/dev/null || echo "ukjent"
+  else
+    echo "lokal"
+  fi
+}
+
+OLD_SHA="$(get_current_sha)"
+NEW_SHA="${OLD_SHA}"
+
+echo "[$(date -Is)] Starter Midio systemoppgradering (fra ${OLD_SHA})..."
+write_state "1" "backing_up" "12" "Tar sikkerhetskopi av nåværende versjon og .env..." "${OLD_SHA}" ""
+
+# --- 1. Sikkerhetskopi for automatisk Rollback ---
+if [[ -f "${MIDIO_ROOT}/.env" ]]; then
+  cp -f "${MIDIO_ROOT}/.env" "${ENV_BACKUP}"
+  chmod 600 "${ENV_BACKUP}"
+fi
+
+rm -rf "${BACKUP_DIR}"
+mkdir -p "${BACKUP_DIR}"
+tar -C "${MIDIO_ROOT}" \
+  --exclude="./build" \
+  --exclude="./node_modules" \
+  --exclude="./.git" \
+  --exclude="__pycache__" \
+  -cf - . | tar -C "${BACKUP_DIR}" -xf -
+
+rollback_on_failure() {
+  local reason="$1"
+  echo "[$(date -Is)] FEIL: ${reason}"
+  echo "[$(date -Is)] Starter automatisk tilbakerulling til forrige fungerende versjon (${OLD_SHA})..."
+  write_state "1" "rolling_back" "85" "Feil oppdaget – ruller automatisk tilbake til forrige versjon..." "${OLD_SHA}" "${NEW_SHA}"
+
+  if [[ -d "${BACKUP_DIR}" ]]; then
+    find "${MIDIO_ROOT}" -mindepth 1 -maxdepth 1 ! -name '.env' ! -name '.git' -exec rm -rf {} + 2>/dev/null || true
+    tar -C "${BACKUP_DIR}" -cf - . | tar -C "${MIDIO_ROOT}" -xf -
+  fi
+  if [[ -f "${ENV_BACKUP}" ]]; then
+    cp -f "${ENV_BACKUP}" "${MIDIO_ROOT}/.env"
+    chmod 600 "${MIDIO_ROOT}/.env"
+  fi
+
+  cd "${MIDIO_ROOT}" || exit 1
+  if docker compose version >/dev/null 2>&1; then
+    docker compose up -d --build || true
+  else
+    docker-compose up -d --build || true
+  fi
+  systemctl restart midio-hostd.service || true
+  write_state "0" "failed" "100" "Oppgradering avbrutt (${reason}). Rullet trygt tilbake til ${OLD_SHA}." "${OLD_SHA}" "${OLD_SHA}"
+  exit 1
+}
+
+# --- 2. Hent siste versjon fra offisielt GitHub-repo ---
+write_state "1" "downloading" "30" "Henter siste versjon fra GitHub (4ndr34z/Midio)..." "${OLD_SHA}" ""
+echo "[$(date -Is)] Henter fra ${REPO_URL} ..."
+
+if ! command -v git >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive apt-get install -y git || rollback_on_failure "Kunne ikke installere git"
+fi
+
+git config --system --add safe.directory "${MIDIO_ROOT}" 2>/dev/null || true
+
+if [[ ! -d "${MIDIO_ROOT}/.git" ]]; then
+  git -C "${MIDIO_ROOT}" init -b main || rollback_on_failure "Kunne ikke initialisere git i /opt/midio"
+  git -C "${MIDIO_ROOT}" remote add origin "${REPO_URL}" 2>/dev/null || git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
+else
+  git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
+fi
+
+if ! git -C "${MIDIO_ROOT}" fetch --depth=25 origin main; then
+  rollback_on_failure "Fikk ikke kontakt med GitHub"
+fi
+
+if ! git -C "${MIDIO_ROOT}" reset --hard origin/main; then
+  rollback_on_failure "Kunne ikke pakke ut ny kildekode"
+fi
+
+# Gjenopprett alltid lokal .env (bevarer SECRET_KEY, POSTGRES_PASSWORD, Admin-PIN og enhetsnavn!)
+if [[ -f "${ENV_BACKUP}" ]]; then
+  cp -f "${ENV_BACKUP}" "${MIDIO_ROOT}/.env"
+  chmod 600 "${MIDIO_ROOT}/.env"
+fi
+
+chmod +x "${MIDIO_ROOT}/deploy/pi/"*.sh "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
+NEW_SHA="$(git -C "${MIDIO_ROOT}" rev-parse --short=7 HEAD 2>/dev/null || echo "ny")"
+FULL_SHA="$(git -C "${MIDIO_ROOT}" rev-parse HEAD 2>/dev/null || echo "${NEW_SHA}")"
+
+# --- 3. Oppdater vertstjenester, maskinvareprofil og midio-hostd ---
+write_state "1" "applying_host" "52" "Oppdaterer maskinvareprofil og vertstjenester (${NEW_SHA})..." "${OLD_SHA}" "${NEW_SHA}"
+echo "[$(date -Is)] Kjører maskinvareprofilering og vertsoppdatering..."
+
+bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" || true
+
+DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
+DISP_NAME="${DISP_NAME:-Midio}"
+sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" "${MIDIO_ROOT}/deploy/pi/owntone.conf" 2>/dev/null || true
+chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
+chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
+docker restart midio-owntone 2>/dev/null || true
+
+systemctl daemon-reload
+systemctl restart midio-hostd.service || rollback_on_failure "midio-hostd startet ikke etter kodeoppdatering"
+
+# --- 4. Bygg og start Docker-containere (midio-web & midio-nginx) ---
+write_state "1" "building_containers" "74" "Bygger nytt brukergrensesnitt og web-container (kan ta 20–90 sek)..." "${OLD_SHA}" "${NEW_SHA}"
+echo "[$(date -Is)] Kjører docker compose up -d --build ..."
+
+cd "${MIDIO_ROOT}" || rollback_on_failure "Fant ikke /opt/midio"
+if docker compose version >/dev/null 2>&1; then
+  DOCKER_OK=0
+  docker compose up -d --build && DOCKER_OK=1
+else
+  DOCKER_OK=0
+  docker-compose up -d --build && DOCKER_OK=1
+fi
+
+if [[ "${DOCKER_OK}" -ne 1 ]]; then
+  rollback_on_failure "Docker-bygging av midio-web feilet"
+fi
+
+systemctl restart midio-hostd.service || true
+
+# --- 5. Verifiser /healthz (opptil 60 sekunder, ellers automatisk Rollback!) ---
+write_state "1" "verifying_health" "92" "Verifiserer at Midio svarer friskt på helsesjekk (/healthz)..." "${OLD_SHA}" "${NEW_SHA}"
+echo "[$(date -Is)] Venter på /healthz ..."
+
+HEALTHY=0
+for _ in {1..30}; do
+  if curl -fsS --max-time 3 http://127.0.0.1/healthz 2>/dev/null | grep -q '"ok":true'; then
+    HEALTHY=1
+    break
+  fi
+  sleep 2
+done
+
+if [[ "${HEALTHY}" -ne 1 ]]; then
+  rollback_on_failure "Web-tjenesten bestod ikke /healthz innen 60 sekunder"
+fi
+
+# --- 6. Lagre versjonsbevis og fullfør ---
+python3 - "${VERSION_FILE}" "${FULL_SHA}" <<'PY'
+import datetime as dt, json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump({"sha": sys.argv[2], "installed_at": dt.datetime.now(dt.timezone.utc).isoformat()}, f)
+PY
+
+rm -f "${ENV_BACKUP}"
+echo "[$(date -Is)] Oppgradering til ${NEW_SHA} er fullført og verifisert!"
+write_state "0" "completed" "100" "Oppgradert til versjon ${NEW_SHA} – alle helsesjekker bestått!" "${OLD_SHA}" "${NEW_SHA}"
+exit 0

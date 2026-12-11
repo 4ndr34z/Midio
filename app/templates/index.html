@@ -792,6 +792,10 @@
       <button type="button" data-admin-tab="tab-hardware" class="admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950">Lyd, BT &amp; HomeKit</button>
       <button type="button" data-admin-tab="tab-alarms" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Vekkerklokke</button>
       <button type="button" data-admin-tab="tab-stations" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Kanaler &amp; Import</button>
+      <button type="button" data-admin-tab="tab-update" class="admin-tab-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">
+        <span>Oppdatering</span>
+        <span id="update-tab-dot" class="hidden h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
+      </button>
       <button type="button" data-admin-tab="tab-security" class="admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]">Sikkerhet</button>
     </div>
 
@@ -1035,7 +1039,73 @@
       </section>
     </div>
 
-    <!-- FANE 4: Sikkerhet -->
+    <!-- FANE 4: Systemoppdatering & Automatisk Rollback -->
+    <div id="tab-update" class="admin-tab-panel mt-5 hidden space-y-5">
+      <section class="glass-inset rounded-2xl p-5">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h3 class="text-sm font-extrabold text-white sm:text-base">Systemoppdatering fra GitHub</h3>
+              <span id="upd-status-badge" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-extrabold text-zinc-300">Sjekker...</span>
+            </div>
+            <p class="mt-1 text-xs text-zinc-400">Henter nyeste versjon direkte fra <code class="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">github.com/4ndr34z/Midio</code>. Beholder database, favoritter, alarmer og HomeKit – med automatisk tilbakerulling ved feil.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="btn-check-update"
+              class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/10"
+            >Sjekk nå</button>
+            <button
+              type="button"
+              id="btn-run-update"
+              class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400"
+            >Oppgrader nå</button>
+          </div>
+        </div>
+
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3.5">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Installert på denne enheten</span>
+            <p id="upd-installed-sha" class="mt-1 font-mono text-base font-black text-white">---</p>
+          </div>
+          <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3.5">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Siste versjon på GitHub</span>
+            <p id="upd-latest-sha" class="mt-1 font-mono text-base font-black text-amber-300">---</p>
+            <p id="upd-latest-msg" class="mt-0.5 truncate text-[11px] text-zinc-400"></p>
+          </div>
+        </div>
+
+        <!-- Sanntids fremdriftsboks under oppgradering -->
+        <div id="upd-progress-box" class="mt-4 hidden rounded-xl border border-amber-400/50 bg-amber-500/10 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <p id="upd-progress-msg" class="text-xs font-extrabold text-amber-200">Forbereder oppgradering...</p>
+            <span id="upd-progress-pct" class="font-mono text-xs font-black text-amber-300">0%</span>
+          </div>
+          <progress id="upd-progress-bar" max="100" value="5" class="midio-progress mt-2.5 h-2 w-full"></progress>
+          <pre id="upd-log-tail" class="midio-scroll mt-3 max-h-40 overflow-y-auto rounded-lg bg-black/60 p-3 font-mono text-[11px] text-zinc-300"></pre>
+        </div>
+
+        <!-- Valgfri Nattlig Auto-oppdatering -->
+        <div class="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-zinc-900/60 px-4 py-3">
+          <div>
+            <p class="text-xs font-bold text-white">Automatisk nattlig oppdatering (kl. 04:10)</p>
+            <p class="mt-0.5 text-[11px] text-zinc-400">Oppdaterer kun når ingen lyd spilles og ingen vekkerklokke ringer den neste timen.</p>
+          </div>
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-zinc-200">
+            <input type="checkbox" id="upd-auto-cb" class="h-4 w-4 accent-amber-500" />
+            <span>Aktiv</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="glass-inset rounded-2xl p-4">
+        <h3 class="text-sm font-bold text-white">Siste endringer på GitHub</h3>
+        <div id="upd-changelog-list" class="mt-3 space-y-2"></div>
+      </section>
+    </div>
+
+    <!-- FANE 5: Sikkerhet -->
     <div id="tab-security" class="admin-tab-panel mt-5 hidden space-y-5">
       <section class="glass-inset rounded-2xl p-4">
         <h3 class="text-sm font-bold text-white">Endre Admin-PIN / passord</h3>

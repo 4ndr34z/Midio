@@ -32,6 +32,8 @@
   let multiroomBannerTimer = null;
   let browserAudioBuffering = false;
   let pendingAudioSinkId = "";
+  let upgradePollTimer = null;
+  let upgradeWasRunning = false;
   let toastTimer = null;
   let sseSource = null;
   let sseHealthy = false;
@@ -2391,6 +2393,139 @@
     });
   }
 
+  function renderAdminUpdater(upd) {
+    if (!upd) return;
+    const badge = document.getElementById("upd-status-badge");
+    const tabDot = document.getElementById("update-tab-dot");
+    const instSha = document.getElementById("upd-installed-sha");
+    const latSha = document.getElementById("upd-latest-sha");
+    const latMsg = document.getElementById("upd-latest-msg");
+    const progBox = document.getElementById("upd-progress-box");
+    const progMsg = document.getElementById("upd-progress-msg");
+    const progPct = document.getElementById("upd-progress-pct");
+    const progBar = document.getElementById("upd-progress-bar");
+    const logTail = document.getElementById("upd-log-tail");
+    const autoCb = document.getElementById("upd-auto-cb");
+    const runBtn = document.getElementById("btn-run-update");
+    const checkBtn = document.getElementById("btn-check-update");
+    const changelogWrap = document.getElementById("upd-changelog-list");
+
+    const prog = upd.progress || {};
+    const isRunning = Boolean(prog.running);
+    const hasUpdate = Boolean(upd.update_available);
+
+    if (tabDot) tabDot.classList.toggle("hidden", !hasUpdate);
+    if (instSha) instSha.textContent = upd.installed_sha || "lokal";
+    if (latSha) latSha.textContent = upd.latest_sha ? `${upd.latest_sha}${upd.latest_date ? " • " + upd.latest_date : ""}` : "---";
+    if (latMsg) latMsg.textContent = upd.latest_message || upd.check_error || "";
+    if (autoCb) autoCb.checked = Boolean(upd.auto_update_enabled);
+
+    if (badge) {
+      if (isRunning) {
+        badge.textContent = "Oppgraderer...";
+        badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
+      } else if (prog.stage === "failed") {
+        badge.textContent = "Rullet tilbake";
+        badge.className = "rounded-full border border-rose-400/60 bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-rose-200";
+      } else if (hasUpdate) {
+        badge.textContent = "Ny versjon klar!";
+        badge.className = "rounded-full border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+      } else {
+        badge.textContent = "Oppdatert";
+        badge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
+      }
+    }
+
+    if (runBtn) {
+      runBtn.disabled = isRunning;
+      runBtn.textContent = isRunning ? "Oppgraderer..." : hasUpdate ? "Oppgrader nå" : "Synkroniser / Reparer";
+    }
+    if (checkBtn) {
+      checkBtn.disabled = isRunning;
+    }
+
+    if (progBox) {
+      const showProg = isRunning || prog.stage === "failed" || (upgradeWasRunning && prog.stage === "completed");
+      progBox.classList.toggle("hidden", !showProg);
+      if (showProg) {
+        const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+        if (progMsg) progMsg.textContent = prog.message || "Oppgraderer...";
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progBar) progBar.value = pct;
+        if (logTail) {
+          logTail.textContent = upd.log_tail || "Venter på logglinjer...";
+          logTail.scrollTop = logTail.scrollHeight;
+        }
+      }
+    }
+
+    if (changelogWrap) {
+      clearChildren(changelogWrap);
+      const commits = Array.isArray(upd.commits) ? upd.commits : [];
+      if (!commits.length) {
+        changelogWrap.appendChild(
+          el("p", "text-xs text-zinc-500", upd.check_error || "Trykk «Sjekk nå» for å hente endringslogg fra GitHub.")
+        );
+      } else {
+        commits.forEach((cm) => {
+          const isCurrent = cm.sha && cm.sha === upd.installed_sha;
+          const row = el(
+            "div",
+            isCurrent
+              ? "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2"
+              : "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-zinc-900/80 px-3.5 py-2"
+          );
+          const left = el("div", "min-w-0 flex-1");
+          left.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", cm.message));
+          left.appendChild(el("p", "mt-0.5 font-mono text-[10px] text-zinc-400", `${cm.sha} • ${cm.date}`));
+          row.appendChild(left);
+          if (isCurrent) {
+            row.appendChild(
+              el("span", "rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300", "Installert")
+            );
+          }
+          changelogWrap.appendChild(row);
+        });
+      }
+    }
+
+    if (isRunning) {
+      upgradeWasRunning = true;
+      startUpgradePolling();
+    }
+  }
+
+  function startUpgradePolling() {
+    if (upgradePollTimer) return;
+    upgradePollTimer = setInterval(async () => {
+      try {
+        const res = await apiRequest("/api/admin/update/status");
+        if (res.updater) {
+          renderAdminUpdater(res.updater);
+          const prog = res.updater.progress || {};
+          if (!prog.running) {
+            clearInterval(upgradePollTimer);
+            upgradePollTimer = null;
+            if (prog.stage === "completed") {
+              showToast("Oppgradering fullført! Laster inn ny versjon...");
+              setTimeout(() => window.location.reload(), 1600);
+            } else if (prog.stage === "failed") {
+              showToast(prog.message || "Oppgradering feilet – rullet tilbake.", true);
+            }
+          }
+        }
+      } catch (_err) {
+        // Mens midio-web containeren byttes ut (5–10 sek), vis informativ omstartsmelding uten å avbryte polling!
+        const progMsg = document.getElementById("upd-progress-msg");
+        const progPct = document.getElementById("upd-progress-pct");
+        const progBar = document.getElementById("upd-progress-bar");
+        if (progMsg) progMsg.textContent = "Starter ny web-tjeneste på nytt – venter på helsesjekk...";
+        if (progPct) progPct.textContent = "90%";
+        if (progBar) progBar.value = 90;
+      }
+    }, 2200);
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
@@ -2411,6 +2546,7 @@
       }
 
       renderAdminHardwareReport(data.hardware);
+      renderAdminUpdater(data.updater);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -2980,6 +3116,61 @@
         document.getElementById("default-pin-alert")?.classList.add("hidden");
         showToast("Ny Admin-PIN er lagret!");
       } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Systemoppdatering fra GitHub (Sjekk, Oppgrader nå, Nattlig auto-oppdatering)
+    document.getElementById("btn-check-update")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      showProgressToast("Sjekker GitHub for nye versjoner...");
+      try {
+        const res = await apiRequest("/api/admin/update/status?check=1");
+        btn.disabled = false;
+        if (res.updater) {
+          renderAdminUpdater(res.updater);
+          showToast(
+            res.updater.update_available
+              ? `Ny versjon (${res.updater.latest_sha}) er klar til installasjon!`
+              : "Du kjører allerede nyeste versjon."
+          );
+        }
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("btn-run-update")?.addEventListener("click", async () => {
+      if (!window.confirm("Vil du oppgradere Midio til siste versjon fra GitHub nå? (Tar ca. 30–90 sek. Favoritter, alarmer og innstillinger beholdes).")) {
+        return;
+      }
+      upgradeWasRunning = true;
+      showProgressToast("Starter systemoppgradering med automatisk Rollback-vern...");
+      try {
+        const res = await apiRequest("/api/admin/update/run", "POST", {});
+        if (res.updater) {
+          renderAdminUpdater(res.updater);
+          if (res.updater.is_simulator) {
+            showToast(res.updater.progress?.message || "Simulert i dev-modus.");
+          } else {
+            startUpgradePolling();
+          }
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("upd-auto-cb")?.addEventListener("change", async (ev) => {
+      const enabled = Boolean(ev.target.checked);
+      try {
+        const res = await apiRequest("/api/admin/update/config", "POST", { auto_update_enabled: enabled });
+        if (res.updater) renderAdminUpdater(res.updater);
+        showToast(enabled ? "Automatisk nattlig oppdatering (kl. 04:10) aktivert." : "Automatisk nattlig oppdatering deaktivert.");
+      } catch (err) {
+        ev.target.checked = !enabled;
         showToast(err.message, true);
       }
     });
