@@ -512,6 +512,26 @@
       renderTvStatus(status.tv);
     }
 
+    // Bluetooth-hurtigindikator nederst i Spiller-cockpit
+    if (status.bluetooth) {
+      const btDot = document.getElementById("cockpit-bt-dot");
+      const btLbl = document.getElementById("cockpit-bt-label");
+      const btDevs = Array.isArray(status.bluetooth.devices) ? status.bluetooth.devices : [];
+      const connectedCount = btDevs.filter((d) => d.connected).length;
+      if (btDot && btLbl) {
+        if (status.bluetooth.pairing_active) {
+          btDot.className = "h-1.5 w-1.5 animate-ping rounded-full bg-amber-400";
+          btLbl.textContent = "Bluetooth (Paring åpen)";
+        } else if (connectedCount > 0) {
+          btDot.className = "h-1.5 w-1.5 rounded-full bg-emerald-400";
+          btLbl.textContent = `Bluetooth (${connectedCount} på)`;
+        } else {
+          btDot.className = "h-1.5 w-1.5 rounded-full bg-amber-400";
+          btLbl.textContent = "Bluetooth";
+        }
+      }
+    }
+
     // Synkroniser lokal lyd i nettleseren på denne enheten (hvis aktivert)
     syncBrowserAudioPlayback(status);
   }
@@ -2718,20 +2738,37 @@
       });
     });
 
+    // Hurtigknapp for Bluetooth nederst i Spiller-cockpit -> åpner Bluetooth-kortet i Innstillinger
+    document.getElementById("cockpit-bt-btn")?.addEventListener("click", async () => {
+      if (isAdmin) {
+        openModal("admin-modal");
+        await loadAdminOverview();
+        document.getElementById("bt-start-pair-btn")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else {
+        openModal("login-modal");
+        document.getElementById("admin-pin-input")?.focus();
+        showToast("Skriv inn Admin-PIN for å åpne 2-minutters Bluetooth-paring.");
+      }
+    });
+
     // Bluetooth paring
     document.getElementById("bt-start-pair-btn")?.addEventListener("click", async () => {
+      showProgressToast("Åpner Bluetooth-paring i 2 minutter...");
       try {
         const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "start" });
         renderAdminBluetooth(res.bluetooth);
-        showToast("Bluetooth-paring åpen i 2 minutter.");
+        await refreshPlayerStatus(true);
+        showToast("Bluetooth er nå synlig i 2 minutter – velg enheten på telefonen din!");
       } catch (err) {
         showToast(err.message, true);
       }
     });
     document.getElementById("bt-stop-pair-btn")?.addEventListener("click", async () => {
+      showProgressToast("Lukker paringsmodus...");
       try {
         const res = await apiRequest("/api/admin/bluetooth/pair", "POST", { action: "stop" });
         renderAdminBluetooth(res.bluetooth);
+        await refreshPlayerStatus(true);
         showToast("Bluetooth-paring lukket.");
       } catch (err) {
         showToast(err.message, true);

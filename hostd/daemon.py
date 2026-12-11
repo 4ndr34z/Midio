@@ -539,23 +539,37 @@ class MidioStateEngine:
 
     def _on_external_metadata(self, source: str, meta: dict[str, str]) -> None:
         with self._lock:
+            ev = meta.get("_event", "")
+            if ev == "stop":
+                if self.source == source:
+                    self.source = "idle"
+                    self.playing = False
+                    self.track_title = ""
+                    self.track_artist = ""
+                    self.track_album = ""
+                    self.artwork_file = ""
+                    self._invalidate_aux_cache()
+                    self._bump_rev_locked()
+                return
+
             if self.source != source:
-                # Hvis metadata ankommer fra aktiv shairport-pipe, marker AirPlay som aktiv
-                if source == "airplay" and (meta.get("title") or meta.get("artist")):
-                    self._interrupt_previous_locked("airplay")
-                    self.source = "airplay"
+                if source in {"airplay", "bluetooth"} and (ev == "start" or meta.get("title") or meta.get("artist")):
+                    self._interrupt_previous_locked(source)
+                    self.source = source
                     self.playing = True
                     self.current_station = None
+                    self._invalidate_aux_cache()
                 else:
                     return
             if meta.get("title"):
                 self.track_title = meta["title"]
             if meta.get("artist"):
                 self.track_artist = meta["artist"]
-            if meta.get("album"):
-                self.track_album = meta["album"]
+            if meta.get("album") is not None and (meta.get("album") or source == "bluetooth"):
+                self.track_album = meta.get("album", "")
             if meta.get("artwork"):
                 self.artwork_file = meta["artwork"]
+            self._bump_rev_locked()
 
     def stop_all(self) -> dict[str, Any]:
         with self._lock:

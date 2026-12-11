@@ -85,9 +85,28 @@ WantedBy=multi-user.target
 EOF
     fi
     sudo tee /etc/sudoers.d/midio-tv >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/sbin/rfkill unblock bluetooth
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv
+
+    sudo mkdir -p /etc/wireplumber/wireplumber.conf.d
+    sudo tee /etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf >/dev/null <<'WPEOF'
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+WPEOF
+    if [[ -f /etc/bluetooth/main.conf ]]; then
+      sudo sed -i "s/^#\?Class *=.*/Class = 0x200414/" /etc/bluetooth/main.conf
+      sudo sed -i "s/^#\?JustWorksRepairing *=.*/JustWorksRepairing = always/" /etc/bluetooth/main.conf
+      grep -q "^Class = " /etc/bluetooth/main.conf || sudo sed -i "/^\[General\]/a Class = 0x200414" /etc/bluetooth/main.conf
+      grep -q "^JustWorksRepairing = " /etc/bluetooth/main.conf || sudo sed -i "/^\[General\]/a JustWorksRepairing = always" /etc/bluetooth/main.conf
+    fi
+    sudo /usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
+    sudo systemctl enable --now bluetooth.service 2>/dev/null || true
+    sudo systemctl restart bluetooth.service 2>/dev/null || true
+    XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart wireplumber 2>/dev/null || true
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."

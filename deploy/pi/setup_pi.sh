@@ -282,11 +282,32 @@ WantedBy=multi-user.target
 EOF
 fi
 
-# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på fra Web-UI uten full root-tilgang
+# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på og oppheve Bluetooth rfkill uten full root-tilgang
 cat >/etc/sudoers.d/midio-tv <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/sbin/rfkill unblock bluetooth
 EOF
 chmod 440 /etc/sudoers.d/midio-tv
+
+# Konfigurer Headless Bluetooth A2DP Lydmottaker (WirePlumber uten fysisk skjerm-innlogging + BlueZ Høyttalerklasse)
+mkdir -p /etc/wireplumber/wireplumber.conf.d
+cat >/etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf <<'EOF'
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+EOF
+
+if [[ -f /etc/bluetooth/main.conf ]]; then
+  sed -i 's/^#\?Class *=.*/Class = 0x200414/' /etc/bluetooth/main.conf
+  sed -i 's/^#\?JustWorksRepairing *=.*/JustWorksRepairing = always/' /etc/bluetooth/main.conf
+  grep -q '^Class = ' /etc/bluetooth/main.conf || sed -i '/^\[General\]/a Class = 0x200414' /etc/bluetooth/main.conf
+  grep -q '^JustWorksRepairing = ' /etc/bluetooth/main.conf || sed -i '/^\[General\]/a JustWorksRepairing = always' /etc/bluetooth/main.conf
+fi
+/usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
+systemctl enable --now bluetooth.service 2>/dev/null || true
+systemctl restart bluetooth.service 2>/dev/null || true
+XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart wireplumber 2>/dev/null || true
 
 # Auto-aktiver TV-mottakerne ved oppstart KUN dersom en HDMI-skjerm faktisk er koblet til (0 MB ekstra RAM uten skjerm!)
 HDMI_PRESENT="false"

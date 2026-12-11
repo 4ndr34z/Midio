@@ -297,7 +297,12 @@ class LinuxPiBackend:
         self.cec_auto_wake = False
         self._bt_pairing_until = 0.0
         self._bt_timer: threading.Timer | None = None
+        self._bt_agent_proc: subprocess.Popen[bytes] | None = None
+        self._bt_streaming_active = False
+        self._device_alias = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
         self._stop_event = threading.Event()
+
+        self._ensure_bluetooth_ready()
 
         self._meta_pipe = Path(os.environ.get("MIDIO_SHAIRPORT_PIPE", str(self.run_dir / "shairport-meta")))
         self._meta_thread = threading.Thread(
@@ -306,6 +311,13 @@ class LinuxPiBackend:
             daemon=True,
         )
         self._meta_thread.start()
+
+        self._bt_monitor_thread = threading.Thread(
+            target=self._monitor_bluetooth_audio_loop,
+            name="bt-a2dp-monitor",
+            daemon=True,
+        )
+        self._bt_monitor_thread.start()
 
     # --- Radio, Podkast, DSP & HDMI-CEC via mpv ---
     def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
@@ -471,14 +483,53 @@ class LinuxPiBackend:
             return "minijack"
         return "audio"
 
-    # --- Bluetooth A2DP (BlueZ) ---
+    # --- Bluetooth A2DP (BlueZ + Headless NoInputNoOutput Agent) ---
+    def _ensure_bluetooth_ready(self) -> None:
+        if not shutil.which("bluetoothctl"):
+            return
+        if Path("/usr/sbin/rfkill").is_file():
+            self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
+        time.sleep(0.3)
+        self._run_quiet(["bluetoothctl", "power", "on"])
+        self._run_quiet(["bluetoothctl", "system-alias", self._device_alias])
+        self._run_quiet(["bluetoothctl", "discoverable", "off"])
+        self._run_quiet(["bluetoothctl", "pairable", "off"])
+
+    def _stop_bt_agent(self) -> None:
+        if self._bt_agent_proc is not None and self._bt_agent_proc.poll() is None:
+            try:
+                self._bt_agent_proc.terminate()
+                self._bt_agent_proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    self._bt_agent_proc.kill()
+                except OSError:
+                    pass
+        self._bt_agent_proc = None
+
     def start_bluetooth_pairing(self, duration_sec: int = 120) -> dict[str, Any]:
         dur = max(30, min(300, int(duration_sec)))
         self._bt_pairing_until = time.time() + dur
+        if Path("/usr/sbin/rfkill").is_file():
+            self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
         if shutil.which("bluetoothctl"):
             self._run_quiet(["bluetoothctl", "power", "on"])
+            self._run_quiet(["bluetoothctl", "system-alias", self._device_alias])
             self._run_quiet(["bluetoothctl", "pairable", "on"])
             self._run_quiet(["bluetoothctl", "discoverable", "on"])
+
+        # Start PIN-fri headless paringsagent (NoInputNoOutput) kun mens 2-minuttersvinduet er åpent
+        self._stop_bt_agent()
+        if shutil.which("bt-agent"):
+            try:
+                self._bt_agent_proc = subprocess.Popen(
+                    ["bt-agent", "--capability=NoInputNoOutput"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                self._bt_agent_proc = None
 
         if self._bt_timer is not None:
             self._bt_timer.cancel()
@@ -489,24 +540,39 @@ class LinuxPiBackend:
 
     def stop_bluetooth_pairing(self) -> dict[str, Any]:
         self._bt_pairing_until = 0.0
+        self._stop_bt_agent()
         if shutil.which("bluetoothctl"):
+            # Marker ny-parede enheter som klarerte (trusted) slik at de kan koble til igjen senere
+            self._trust_all_paired_devices()
             self._run_quiet(["bluetoothctl", "discoverable", "off"])
             self._run_quiet(["bluetoothctl", "pairable", "off"])
         return self.bluetooth_status()
 
+    def _trust_all_paired_devices(self) -> None:
+        raw = self._run_capture(["bluetoothctl", "devices", "Paired"])
+        for line in raw.splitlines():
+            parts = line.strip().split(" ", 2)
+            if len(parts) >= 3 and parts[0] == "Device" and MAC_RE.match(parts[1]):
+                mac = parts[1]
+                info = self._run_capture(["bluetoothctl", "info", mac])
+                if "Trusted: no" in info:
+                    self._run_quiet(["bluetoothctl", "trust", mac])
+
     def bluetooth_status(self) -> dict[str, Any]:
         remaining = max(0, int(self._bt_pairing_until - time.time()))
+        if remaining == 0 and self._bt_agent_proc is not None:
+            self._stop_bt_agent()
         devices: list[dict[str, Any]] = []
         if shutil.which("bluetoothctl"):
             raw = self._run_capture(["bluetoothctl", "devices", "Paired"])
-            if not raw:
-                raw = self._run_capture(["bluetoothctl", "devices"])
             for line in raw.splitlines():
                 parts = line.strip().split(" ", 2)
                 if len(parts) >= 3 and parts[0] == "Device" and MAC_RE.match(parts[1]):
                     mac = parts[1]
                     name = parts[2].strip()
                     info = self._run_capture(["bluetoothctl", "info", mac])
+                    if "Trusted: no" in info:
+                        self._run_quiet(["bluetoothctl", "trust", mac])
                     connected = "Connected: yes" in info
                     devices.append({"mac": mac, "name": name, "connected": connected})
         return {
@@ -514,6 +580,68 @@ class LinuxPiBackend:
             "pairing_remaining_sec": remaining,
             "devices": devices,
         }
+
+    def _monitor_bluetooth_audio_loop(self) -> None:
+        """Overvåker aktiv A2DP-lydstrøm og AVRCP-låtinfo («Sist startet vinner»)."""
+        last_title = ""
+        last_artist = ""
+        while not self._stop_event.is_set():
+            time.sleep(2.5)
+            if not shutil.which("busctl"):
+                continue
+            tree = self._run_capture(["busctl", "--system", "tree", "--list", "org.bluez"])
+            if "/dev_" not in tree:
+                if self._bt_streaming_active:
+                    self._bt_streaming_active = False
+                    last_title, last_artist = "", ""
+                    self.on_external_metadata("bluetooth", {"_event": "stop"})
+                continue
+
+            transport_paths = [ln.strip() for ln in tree.splitlines() if "/fd" in ln]
+            player_paths = [ln.strip() for ln in tree.splitlines() if "/player" in ln]
+
+            is_active = False
+            for tp in transport_paths:
+                state_out = self._run_capture([
+                    "busctl", "--system", "get-property", "org.bluez", tp,
+                    "org.bluez.MediaTransport1", "State",
+                ])
+                if '"active"' in state_out:
+                    is_active = True
+                    break
+
+            if is_active:
+                title, artist, album = "", "", ""
+                for pp in player_paths:
+                    track_out = self._run_capture([
+                        "busctl", "--system", "get-property", "org.bluez", pp,
+                        "org.bluez.MediaPlayer1", "Track",
+                    ])
+                    m_title = re.search(r'"Title"\s+s\s+"([^"]*)"', track_out)
+                    m_artist = re.search(r'"Artist"\s+s\s+"([^"]*)"', track_out)
+                    m_album = re.search(r'"Album"\s+s\s+"([^"]*)"', track_out)
+                    if m_title:
+                        title = m_title.group(1).strip()
+                    if m_artist:
+                        artist = m_artist.group(1).strip()
+                    if m_album:
+                        album = m_album.group(1).strip()
+                    if title or artist:
+                        break
+
+                if not self._bt_streaming_active or title != last_title or artist != last_artist:
+                    self._bt_streaming_active = True
+                    last_title, last_artist = title, artist
+                    self.on_external_metadata("bluetooth", {
+                        "_event": "start",
+                        "title": title or "Strømmer via Bluetooth A2DP",
+                        "artist": artist or "Bluetooth Audio",
+                        "album": album,
+                    })
+            elif self._bt_streaming_active:
+                self._bt_streaming_active = False
+                last_title, last_artist = "", ""
+                self.on_external_metadata("bluetooth", {"_event": "stop"})
 
     def remove_bluetooth_device(self, mac: str) -> bool:
         if not MAC_RE.match(mac):
@@ -592,4 +720,5 @@ class LinuxPiBackend:
         self._stop_event.set()
         if self._bt_timer is not None:
             self._bt_timer.cancel()
+        self._stop_bt_agent()
         self.mpv.shutdown()
