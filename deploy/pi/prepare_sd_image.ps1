@@ -890,6 +890,29 @@ while (-not $MidioPin) {
     $pin1 = $null; $pin2 = $null
 }
 
+$RawCountry = (Read-Host "Landkode for radiokatalog og Wi-Fi (f.eks. NO, GB, US, AU, CA, SE, DK, DE) [NO]").Trim().ToUpperInvariant()
+if (-not $RawCountry) { $RawCountry = "NO" }
+if ($RawCountry -eq "UK") { $RawCountry = "GB" }
+if ($RawCountry -notmatch "^[A-Z]{2}$") {
+    Write-Host "  -> Ugyldig kode, bruker NO." -ForegroundColor Yellow
+    $RawCountry = "NO"
+}
+$MidioCountry = $RawCountry
+switch ($MidioCountry) {
+    "NO" { $PiTimezone = "Europe/Oslo";       $PiKeymap = "no" }
+    "GB" { $PiTimezone = "Europe/London";     $PiKeymap = "gb" }
+    "IE" { $PiTimezone = "Europe/Dublin";     $PiKeymap = "gb" }
+    "US" { $PiTimezone = "America/New_York";  $PiKeymap = "us" }
+    "CA" { $PiTimezone = "America/Toronto";   $PiKeymap = "us" }
+    "AU" { $PiTimezone = "Australia/Sydney";  $PiKeymap = "us" }
+    "NZ" { $PiTimezone = "Pacific/Auckland";  $PiKeymap = "us" }
+    "SE" { $PiTimezone = "Europe/Stockholm";  $PiKeymap = "se" }
+    "DK" { $PiTimezone = "Europe/Copenhagen"; $PiKeymap = "dk" }
+    "DE" { $PiTimezone = "Europe/Berlin";     $PiKeymap = "de" }
+    default { $PiTimezone = "UTC";            $PiKeymap = "us" }
+}
+Write-Host "  [OK] Land satt til $MidioCountry (tidssone: $PiTimezone)." -ForegroundColor Green
+
 # ==============================================================================
 # 7. Generering av Bookworm (custom.toml) og Trixie (cloud-init) filer
 # ==============================================================================
@@ -917,11 +940,11 @@ ssid = $ssidEsc
 password = "$WifiPskHex"
 password_encrypted = true
 hidden = $WifiHidden
-country = "NO"
+country = "$MidioCountry"
 
 [locale]
-keymap = "no"
-timezone = "Europe/Oslo"
+keymap = "$PiKeymap"
+timezone = "$PiTimezone"
 "@
 }
 
@@ -964,7 +987,8 @@ users:
     sudo: ALL=(ALL) NOPASSWD:ALL
     groups: [adm, dialout, cdrom, audio, video, plugdev, users, netdev, gpio, i2c, spi]
 ${sshBlock}runcmd:
-  - [ raspi-config, nonint, do_wifi_country, NO ]
+  - [ timedatectl, set-timezone, $PiTimezone ]
+  - [ raspi-config, nonint, do_wifi_country, $MidioCountry ]
   - [ rfkill, unblock, wifi ]
   - [ systemctl, enable, --now, ssh ]
 $bootstrapLine
@@ -1109,6 +1133,7 @@ $RandDbPass = Get-RandomHex -ByteCount 24
 
 Write-LinuxUtf8File -Path (Join-Path $PayloadDir "midio.env") -Content @"
 MIDIO_DEVICE_NAME=$DisplayDeviceName
+MIDIO_COUNTRY=$MidioCountry
 SECRET_KEY=$RandSecret
 POSTGRES_DB=midio
 POSTGRES_USER=midio

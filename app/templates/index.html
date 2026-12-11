@@ -132,6 +132,37 @@
 
       <!-- VISNING 1: Direkteradio -->
       <div id="view-radio" class="space-y-7">
+      <!-- Smart land-forslag når nettleserens land/tidssone avviker fra boksens aktive radioland -->
+      <div id="country-suggest-banner" class="hidden rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.06] to-white/[0.02] p-4 shadow-lg">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-start gap-3">
+            <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/20 text-amber-300">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+              </svg>
+            </span>
+            <div>
+              <p id="country-suggest-title" class="text-xs font-extrabold text-white sm:text-sm"></p>
+              <p id="country-suggest-sub" class="mt-0.5 text-[11px] text-zinc-300"></p>
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              id="country-suggest-apply-btn"
+              class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+            ></button>
+            <button
+              type="button"
+              id="country-suggest-dismiss-btn"
+              data-i18n="country_dismiss_btn"
+              class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10"
+            >{{ t.country_dismiss_btn }}</button>
+          </div>
+        </div>
+      </div>
+
       <section aria-labelledby="favorites-heading">
         <div class="mb-3.5 flex items-center justify-between px-1">
           <div class="flex items-center gap-2">
@@ -153,7 +184,22 @@
       <section aria-labelledby="catalog-heading" class="glass-panel rounded-[2rem] p-4 sm:p-6">
         <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 id="catalog-heading" class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="catalog_heading">{{ t.catalog_heading }}</h2>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h2 id="catalog-heading" class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="catalog_heading">{{ t.catalog_heading }}</h2>
+              <button
+                type="button"
+                id="open-country-settings-btn"
+                data-i18n-title="country_pill_title"
+                title="{{ t.country_pill_title }}"
+                class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25"
+              >
+                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+                </svg>
+                <span id="active-country-pill-label">{{ radio_country|default('NO') }} • {{ radio_country_name|default('Norge') }}</span>
+              </button>
+            </div>
             <p class="mt-0.5 text-xs text-zinc-400">{{ stations|length }} <span data-i18n="catalog_sub_suffix">{{ t.catalog_sub_suffix }}</span></p>
           </div>
           <div class="relative w-full sm:w-72">
@@ -172,11 +218,12 @@
           </div>
         </div>
 
+        {% set is_no = (radio_country|default('NO') == 'NO') %}
         <div class="glass-inset mt-4 flex flex-wrap gap-1.5 rounded-2xl p-1.5" role="tablist" data-i18n-aria="cat_aria" aria-label="{{ t.cat_aria }}">
           <button type="button" data-filter-cat="all" data-i18n="cat_all" class="cat-tab rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow-md">{{ t.cat_all }}</button>
-          <button type="button" data-filter-cat="nrk" data-i18n="cat_nrk" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_nrk }}</button>
-          <button type="button" data-filter-cat="riks" data-i18n="cat_riks" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_riks }}</button>
-          <button type="button" data-filter-cat="lokal" data-i18n="cat_lokal" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_lokal }}</button>
+          <button type="button" data-filter-cat="nrk" data-i18n="{{ 'cat_nrk' if is_no else 'cat_public_intl' }}" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_nrk if is_no else t.cat_public_intl }}</button>
+          <button type="button" data-filter-cat="riks" data-i18n="{{ 'cat_riks' if is_no else 'cat_national_intl' }}" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_riks if is_no else t.cat_national_intl }}</button>
+          <button type="button" data-filter-cat="lokal" data-i18n="{{ 'cat_lokal' if is_no else 'cat_local_intl' }}" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_lokal if is_no else t.cat_local_intl }}</button>
           <button type="button" data-filter-cat="custom" data-i18n="cat_custom" class="cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white">{{ t.cat_custom }}</button>
         </div>
 
@@ -1002,11 +1049,53 @@
 
     <!-- FANE 3: Kanaladministrasjon & Import -->
     <div id="tab-stations" class="admin-tab-panel mt-5 hidden space-y-5">
+      <section id="country-mgmt-card" class="glass-inset rounded-2xl border border-amber-400/25 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white" data-i18n="country_mgmt_title">{{ t.country_mgmt_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="country_mgmt_sub">{{ t.country_mgmt_sub }}</p>
+          </div>
+          <span id="admin-active-country-badge" class="rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 text-xs font-extrabold text-amber-300">{{ radio_country|default('NO') }}</span>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-1.5">
+          {% for c in (supported_countries or []) if c.has_curated %}
+            <button
+              type="button"
+              data-quick-country="{{ c.code }}"
+              class="quick-country-btn rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-300"
+            >{{ c.code }} • {{ c.name_en if lang == 'en' else c.name_nb }}</button>
+          {% endfor %}
+        </div>
+        <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+          <select id="admin-country-select" class="flex-1 rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white">
+            {% for c in (supported_countries or []) %}
+              <option value="{{ c.code }}" {% if c.code == (radio_country|default('NO')) %}selected{% endif %}>
+                {{ c.code }} – {{ c.name_en if lang == 'en' else c.name_nb }}{% if c.has_curated %} ★{% endif %}
+              </option>
+            {% endfor %}
+          </select>
+          <button
+            type="button"
+            id="admin-apply-country-btn"
+            data-i18n="country_apply_btn"
+            class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+          >{{ t.country_apply_btn }}</button>
+        </div>
+      </section>
+
       <section class="glass-inset rounded-2xl p-4">
         <h3 class="text-sm font-bold text-white" data-i18n="rb_title">{{ t.rb_title }}</h3>
         <p class="mt-0.5 text-xs text-zinc-400" data-i18n="rb_sub">{{ t.rb_sub }}</p>
-        <form id="rb-search-form" class="mt-3 flex gap-2">
+        <form id="rb-search-form" class="mt-3 flex flex-col gap-2 sm:flex-row">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <select id="rb-country-select" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white sm:w-52">
+            <option value="ALL" data-i18n="rb_all_countries">{{ t.rb_all_countries }}</option>
+            {% for c in (supported_countries or []) %}
+              <option value="{{ c.code }}" {% if c.code == (radio_country|default('NO')) %}selected{% endif %}>
+                {{ c.code }} – {{ c.name_en if lang == 'en' else c.name_nb }}
+              </option>
+            {% endfor %}
+          </select>
           <input id="rb-query" type="search" data-i18n-placeholder="rb_ph" placeholder="{{ t.rb_ph }}" class="flex-1 rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm text-white" />
           <button type="submit" data-i18n="rb_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.rb_btn }}</button>
         </form>

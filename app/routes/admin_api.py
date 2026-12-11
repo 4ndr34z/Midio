@@ -18,9 +18,15 @@ from app.auth import (
 )
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
+from app.services.country_packs import (
+    SUPPORTED_COUNTRIES,
+    apply_country_pack,
+    get_active_radio_country,
+    normalize_country_code,
+)
 from app.services.radio_catalog import (
     create_or_cache_station_logo,
-    search_norwegian_radiobrowser,
+    search_radiobrowser,
     validate_and_prepare_station,
 )
 from app.validators import (
@@ -72,12 +78,13 @@ def admin_logout():
 @admin_required
 def admin_overview():
     with get_db_conn() as conn:
+        active_country = get_active_radio_country(conn)
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, slug, name, subtitle, stream_url, category, region,
                        logo_filename, accent_color, is_favorite, favorite_order,
-                       codec, bitrate, source
+                       codec, bitrate, source, country_code
                 FROM stations
                 WHERE is_active = TRUE
                 ORDER BY is_favorite DESC, favorite_order ASC, name ASC
@@ -131,6 +138,8 @@ def admin_overview():
         "ok": True,
         "is_admin": is_admin_authenticated(),
         "default_pin_warning": is_default_pin_active(),
+        "radio_country": active_country,
+        "supported_countries": SUPPORTED_COUNTRIES,
         "stations": stations,
         "alarms": alarms,
         "room_presets": room_presets,
@@ -223,24 +232,49 @@ def admin_bt_remove():
 @admin_required
 def admin_radiobrowser_search():
     query = str(request.args.get("q") or "").strip()
+    raw_country = str(request.args.get("country") or "").strip().upper()
+    with get_db_conn() as conn:
+        active_country = get_active_radio_country(conn)
+    search_country = raw_country if raw_country else active_country
     try:
-        results = search_norwegian_radiobrowser(query=query, limit=30)
+        results = search_radiobrowser(query=query, country_code=search_country, limit=30)
     except ValidationError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 502
-    return jsonify({"ok": True, "results": results})
+    return jsonify({"ok": True, "results": results, "country": search_country})
+
+
+@admin_api_bp.post("/stations/country")
+@admin_required
+def admin_switch_radio_country():
+    """Bytter aktiv standardpakke til valgt land og beholder stjernemerkede favoritter og egne kanaler."""
+    body = request.get_json(silent=True) or {}
+    raw_country = str(body.get("country_code") or "").strip().upper()
+    try:
+        with get_db_conn() as conn:
+            result = apply_country_pack(conn, current_app.config["LOGOS_DIR"], raw_country)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    sync_schedules_to_hostd()
+    log_audit_event("radio_country_changed", _client_ip(), result)
+    return jsonify({"ok": True, "result": result})
 
 
 @admin_api_bp.post("/stations")
 @admin_required
 def admin_add_station():
     body = request.get_json(silent=True) or {}
+    with get_db_conn() as conn:
+        active_country = get_active_radio_country(conn)
+
+    station_cc = normalize_country_code(str(body.get("country_code") or ""), fallback=active_country)
     try:
         prepared = validate_and_prepare_station(
             logos_dir=current_app.config["LOGOS_DIR"],
             name=str(body.get("name") or ""),
             stream_url=str(body.get("stream_url") or ""),
             category=str(body.get("category") or "lokal"),
-            region=str(body.get("region") or "Norge"),
+            region=str(body.get("region") or station_cc),
             subtitle=str(body.get("subtitle") or ""),
             codec=str(body.get("codec") or "AAC"),
             bitrate=int(body.get("bitrate") or 128),
@@ -258,12 +292,12 @@ def admin_add_station():
                 """
                 INSERT INTO stations (
                     slug, name, subtitle, stream_url, category, region,
-                    logo_filename, accent_color, is_favorite, favorite_order,
-                    codec, bitrate, source, is_active
+                    logo_filename, accent_color, is_favorite, user_pinned, favorite_order,
+                    codec, bitrate, source, country_code, is_active
                 ) VALUES (
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, 90,
-                    %s, %s, %s, TRUE
+                    %s, %s, %s, %s, 90,
+                    %s, %s, %s, %s, TRUE
                 )
                 ON CONFLICT (slug) DO UPDATE SET
                     name = EXCLUDED.name,
@@ -273,11 +307,13 @@ def admin_add_station():
                     region = EXCLUDED.region,
                     logo_filename = EXCLUDED.logo_filename,
                     is_favorite = EXCLUDED.is_favorite,
+                    user_pinned = EXCLUDED.user_pinned,
                     codec = EXCLUDED.codec,
                     bitrate = EXCLUDED.bitrate,
+                    country_code = EXCLUDED.country_code,
                     is_active = TRUE
                 RETURNING id, slug, name, subtitle, category, region, logo_filename,
-                          accent_color, is_favorite, codec, bitrate, source
+                          accent_color, is_favorite, codec, bitrate, source, country_code
                 """,
                 (
                     prepared["slug"],
@@ -289,16 +325,18 @@ def admin_add_station():
                     prepared["logo_filename"],
                     prepared["accent_color"],
                     is_fav,
+                    is_fav,
                     prepared["codec"],
                     prepared["bitrate"],
                     prepared["source"],
+                    station_cc,
                 ),
             )
             station = cur.fetchone()
         conn.commit()
 
     sync_schedules_to_hostd()
-    log_audit_event("station_added", _client_ip(), {"slug": prepared["slug"]})
+    log_audit_event("station_added", _client_ip(), {"slug": prepared["slug"], "country": station_cc})
     return jsonify({"ok": True, "station": station}), 201
 
 
@@ -312,11 +350,12 @@ def admin_toggle_favorite(station_id: int):
             cur.execute(
                 """
                 UPDATE stations
-                SET is_favorite = %s
+                SET is_favorite = %s,
+                    user_pinned = %s
                 WHERE id = %s AND is_active = TRUE
                 RETURNING id, slug, is_favorite
                 """,
-                (is_fav, station_id),
+                (is_fav, is_fav, station_id),
             )
             updated = cur.fetchone()
         conn.commit()
@@ -374,22 +413,17 @@ def admin_delete_station(station_id: int):
 @admin_api_bp.post("/stations/restore")
 @admin_required
 def admin_restore_curated_stations():
-    """Gjenoppretter eventuelle tidligere skjulte standardkanaler."""
-    with get_db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE stations
-                SET is_active = TRUE
-                WHERE source = 'curated' AND is_active = FALSE
-                RETURNING id
-                """
-            )
-            restored_count = len(cur.fetchall())
-        conn.commit()
+    """Gjenoppretter standardkanaler for det aktive landet."""
+    try:
+        with get_db_conn() as conn:
+            active_country = get_active_radio_country(conn)
+            res = apply_country_pack(conn, current_app.config["LOGOS_DIR"], active_country)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
     sync_schedules_to_hostd()
-    log_audit_event("curated_stations_restored", _client_ip(), {"count": restored_count})
-    return jsonify({"ok": True, "restored_count": restored_count})
+    log_audit_event("curated_stations_restored", _client_ip(), res)
+    return jsonify({"ok": True, "restored_count": res["station_count"], "country_code": res["country_code"]})
 
 
 @admin_api_bp.post("/alarms")

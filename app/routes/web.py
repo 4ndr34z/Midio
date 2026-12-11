@@ -12,6 +12,11 @@ from app.auth import get_csrf_token, is_admin_authenticated, is_default_pin_acti
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc
 from app.i18n import UI_STRINGS, detect_language
+from app.services.country_packs import (
+    SUPPORTED_COUNTRIES,
+    get_active_radio_country,
+    get_country_display_name,
+)
 from app.validators import ValidationError, resolve_contained_path
 
 web_bp = Blueprint("web", __name__)
@@ -20,12 +25,13 @@ web_bp = Blueprint("web", __name__)
 @web_bp.get("/")
 def index():
     with get_db_conn() as conn:
+        radio_country = get_active_radio_country(conn)
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, slug, name, subtitle, category, region,
                        logo_filename, accent_color, is_favorite, favorite_order,
-                       codec, bitrate, source
+                       codec, bitrate, source, country_code
                 FROM stations
                 WHERE is_active = TRUE
                 ORDER BY is_favorite DESC, favorite_order ASC, name ASC
@@ -58,11 +64,15 @@ def index():
     initial_status = host_resp.get("status") if host_resp.get("ok") else None
     lang = detect_language(request)
     t = UI_STRINGS[lang]
+    radio_country_name = get_country_display_name(radio_country, lang)
 
     return render_template(
         "index.html",
         lang=lang,
         t=t,
+        radio_country=radio_country,
+        radio_country_name=radio_country_name,
+        supported_countries=SUPPORTED_COUNTRIES,
         stations=stations,
         favorites=favorites,
         room_presets=room_presets,

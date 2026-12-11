@@ -18,6 +18,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file,
 from app.auth import lan_session_required
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
+from app.services.country_packs import get_active_radio_country
 from app.services.nrk_metadata import get_nrk_live_program
 from app.services.podcasts import (
     fetch_feed_episodes,
@@ -224,7 +225,8 @@ def player_toggle_favorite():
                 cur.execute(
                     """
                     UPDATE stations
-                    SET is_favorite = NOT is_favorite
+                    SET is_favorite = NOT is_favorite,
+                        user_pinned = NOT is_favorite
                     WHERE slug = %s AND is_active = TRUE
                     RETURNING id, slug, name, is_favorite
                     """,
@@ -234,11 +236,12 @@ def player_toggle_favorite():
                 cur.execute(
                     """
                     UPDATE stations
-                    SET is_favorite = %s
+                    SET is_favorite = %s,
+                        user_pinned = %s
                     WHERE slug = %s AND is_active = TRUE
                     RETURNING id, slug, name, is_favorite
                     """,
-                    (bool(explicit_fav), slug),
+                    (bool(explicit_fav), bool(explicit_fav), slug),
                 )
             updated = cur.fetchone()
             if not updated:
@@ -459,25 +462,27 @@ def player_list_podcasts():
 
 @player_api_bp.get("/podcasts/apple-search")
 def player_apple_podcast_search():
-    """Søker direkte i Apple Podcasts-katalogen (eller slår opp Apple Podcasts-lenke fra iPhone)."""
+    """Søker direkte i Apple Podcasts-katalogen i aktivt radioland (eller slår opp Apple Podcasts-lenke fra iPhone)."""
     q = str(request.args.get("q") or "").strip()
     if len(q) < 2:
         return jsonify({"ok": True, "results": []})
 
-    try:
-        results = search_apple_podcasts(q, country="NO", limit=16)
-    except ValidationError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
-
     with get_db_conn() as conn:
+        active_country = get_active_radio_country(conn)
         with conn.cursor() as cur:
             cur.execute("SELECT id, rss_url FROM podcast_feeds WHERE is_active = TRUE AND rss_url <> ''")
             existing = {str(r["rss_url"]).strip(): int(r["id"]) for r in cur.fetchall()}
 
+    requested_country = str(request.args.get("country") or active_country).strip().upper()
+    try:
+        results = search_apple_podcasts(q, country=requested_country, limit=16)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
     for item in results:
         item["saved_feed_id"] = existing.get(item["rss_url"], 0)
 
-    return jsonify({"ok": True, "results": results})
+    return jsonify({"ok": True, "results": results, "country": requested_country})
 
 
 @player_api_bp.post("/podcasts/subscribe")

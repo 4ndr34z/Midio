@@ -40,6 +40,129 @@
   let screencastStream = null;
   let screencastRecorder = null;
   let screencastActive = false;
+  let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
+  let pendingCountrySwitch = "";
+  let openAdminToCountryTab = false;
+
+  const COUNTRY_LABELS = {
+    NO: { nb: "Norge", en: "Norway", curated: true },
+    GB: { nb: "Storbritannia (UK)", en: "United Kingdom", curated: true },
+    US: { nb: "USA", en: "United States", curated: true },
+    AU: { nb: "Australia", en: "Australia", curated: true },
+    CA: { nb: "Canada", en: "Canada", curated: true },
+    SE: { nb: "Sverige", en: "Sweden", curated: false },
+    DK: { nb: "Danmark", en: "Denmark", curated: false },
+    FI: { nb: "Finland", en: "Finland", curated: false },
+    IS: { nb: "Island", en: "Iceland", curated: false },
+    IE: { nb: "Irland", en: "Ireland", curated: false },
+    NZ: { nb: "New Zealand", en: "New Zealand", curated: false },
+    DE: { nb: "Tyskland", en: "Germany", curated: false },
+    NL: { nb: "Nederland", en: "Netherlands", curated: false },
+    BE: { nb: "Belgia", en: "Belgium", curated: false },
+    FR: { nb: "Frankrike", en: "France", curated: false },
+    ES: { nb: "Spania", en: "Spain", curated: false },
+    IT: { nb: "Italia", en: "Italy", curated: false },
+    PT: { nb: "Portugal", en: "Portugal", curated: false },
+    CH: { nb: "Sveits", en: "Switzerland", curated: false },
+    AT: { nb: "Østerrike", en: "Austria", curated: false },
+    PL: { nb: "Polen", en: "Poland", curated: false },
+    CZ: { nb: "Tsjekkia", en: "Czechia", curated: false },
+    JP: { nb: "Japan", en: "Japan", curated: false },
+    BR: { nb: "Brasil", en: "Brazil", curated: false },
+    ZA: { nb: "Sør-Afrika", en: "South Africa", curated: false },
+  };
+
+  function getCountryLabel(code) {
+    const c = String(code || "NO").toUpperCase();
+    const entry = COUNTRY_LABELS[c];
+    if (!entry) return c;
+    return window.MidioI18n && window.MidioI18n.isEn() ? entry.en : entry.nb;
+  }
+
+  function detectBrowserCountry() {
+    // 1. Tidssone er mest pålitelig for fysisk land (mange i Europa/Australia bruker en-US som OS-språk)
+    let tzCountry = "";
+    try {
+      const tz = String(Intl.DateTimeFormat().resolvedOptions().timeZone || "");
+      if (tz === "Europe/Oslo" || tz === "Arctic/Longyearbyen") tzCountry = "NO";
+      else if (["Europe/London", "Europe/Belfast", "Europe/Jersey", "Europe/Guernsey", "Europe/Isle_of_Man"].includes(tz)) tzCountry = "GB";
+      else if (tz === "Europe/Dublin") tzCountry = "IE";
+      else if (tz.startsWith("Australia/")) tzCountry = "AU";
+      else if (tz === "Pacific/Auckland" || tz === "Pacific/Chatham") tzCountry = "NZ";
+      else if (
+        [
+          "America/Toronto",
+          "America/Vancouver",
+          "America/Montreal",
+          "America/Halifax",
+          "America/Edmonton",
+          "America/Winnipeg",
+          "America/St_Johns",
+          "America/Regina",
+        ].includes(tz)
+      ) {
+        tzCountry = "CA";
+      } else if (
+        [
+          "America/New_York",
+          "America/Chicago",
+          "America/Denver",
+          "America/Los_Angeles",
+          "America/Phoenix",
+          "America/Anchorage",
+          "Pacific/Honolulu",
+          "America/Detroit",
+          "America/Boise",
+        ].includes(tz) ||
+        tz.startsWith("America/Indiana/") ||
+        tz.startsWith("America/Kentucky/")
+      ) {
+        tzCountry = "US";
+      } else if (tz === "Europe/Stockholm") tzCountry = "SE";
+      else if (tz === "Europe/Copenhagen") tzCountry = "DK";
+      else if (tz === "Europe/Helsinki") tzCountry = "FI";
+      else if (tz === "Atlantic/Reykjavik") tzCountry = "IS";
+      else if (tz === "Europe/Berlin") tzCountry = "DE";
+      else if (tz === "Europe/Amsterdam") tzCountry = "NL";
+      else if (tz === "Europe/Brussels") tzCountry = "BE";
+      else if (tz === "Europe/Paris") tzCountry = "FR";
+      else if (tz === "Europe/Madrid") tzCountry = "ES";
+      else if (tz === "Europe/Rome") tzCountry = "IT";
+      else if (tz === "Europe/Lisbon") tzCountry = "PT";
+      else if (tz === "Europe/Zurich") tzCountry = "CH";
+      else if (tz === "Europe/Vienna") tzCountry = "AT";
+      else if (tz === "Europe/Warsaw") tzCountry = "PL";
+      else if (tz === "Europe/Prague") tzCountry = "CZ";
+      else if (tz === "Asia/Tokyo") tzCountry = "JP";
+      else if (tz === "America/Sao_Paulo") tzCountry = "BR";
+      else if (tz === "Africa/Johannesburg") tzCountry = "ZA";
+    } catch (_e) {
+      // Ignorer
+    }
+
+    // 2. Sjekk eksplisitt regionskode i navigator.languages (f.eks. en-GB, en-AU, en-CA, nb-NO)
+    let localeCountry = "";
+    const langs = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : [navigator.language || ""];
+    for (const raw of langs) {
+      const parts = String(raw || "").replace("_", "-").split("-");
+      if (parts.length >= 2 && parts[1].length === 2) {
+        const sub = parts[1].toUpperCase() === "UK" ? "GB" : parts[1].toUpperCase();
+        if (COUNTRY_LABELS[sub]) {
+          localeCountry = sub;
+          break;
+        }
+      }
+    }
+
+    // Hvis tidssone peker på et bestemt land (f.eks. Europe/Oslo eller Europe/London), prioriter det over generisk en-US
+    if (tzCountry) {
+      if (localeCountry && localeCountry !== "US" && localeCountry !== tzCountry) {
+        return tzCountry;
+      }
+      return tzCountry;
+    }
+    return localeCountry;
+  }
 
   function tx(nbText, enText) {
     return window.MidioI18n && window.MidioI18n.isEn() ? enText : nbText;
@@ -2695,9 +2818,146 @@
     }, 2200);
   }
 
+  function syncCountryUiLabels() {
+    const pillLbl = document.getElementById("active-country-pill-label");
+    if (pillLbl) {
+      pillLbl.textContent = `${activeRadioCountry} • ${getCountryLabel(activeRadioCountry)}`;
+    }
+    const adminBadge = document.getElementById("admin-active-country-badge");
+    if (adminBadge) {
+      adminBadge.textContent = `${activeRadioCountry} • ${getCountryLabel(activeRadioCountry)}`;
+    }
+    document.querySelectorAll(".quick-country-btn").forEach((btn) => {
+      const code = (btn.getAttribute("data-quick-country") || "").toUpperCase();
+      btn.textContent = `${code} • ${getCountryLabel(code)}`;
+      const isAct = code === activeRadioCountry;
+      btn.className = isAct
+        ? "quick-country-btn rounded-xl border border-amber-400/70 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200"
+        : "quick-country-btn rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-300";
+    });
+    const adminSel = document.getElementById("admin-country-select");
+    if (adminSel) {
+      Array.from(adminSel.options).forEach((opt) => {
+        const c = (opt.value || "").toUpperCase();
+        if (COUNTRY_LABELS[c]) {
+          opt.textContent = `${c} – ${getCountryLabel(c)}${COUNTRY_LABELS[c].curated ? " ★" : ""}`;
+        }
+      });
+    }
+    const rbSel = document.getElementById("rb-country-select");
+    if (rbSel) {
+      Array.from(rbSel.options).forEach((opt) => {
+        const c = (opt.value || "").toUpperCase();
+        if (c === "ALL") {
+          opt.textContent = tx("Alle land (Globalt)", "Worldwide (All countries)");
+        } else if (COUNTRY_LABELS[c]) {
+          opt.textContent = `${c} – ${getCountryLabel(c)}`;
+        }
+      });
+    }
+  }
+
+  function evaluateCountrySuggestionBanner() {
+    const banner = document.getElementById("country-suggest-banner");
+    const titleEl = document.getElementById("country-suggest-title");
+    const subEl = document.getElementById("country-suggest-sub");
+    const applyBtn = document.getElementById("country-suggest-apply-btn");
+    if (!banner || !titleEl || !subEl || !applyBtn) return;
+
+    const detected = detectBrowserCountry();
+    if (!detected || detected === activeRadioCountry || !COUNTRY_LABELS[detected]) {
+      banner.classList.add("hidden");
+      return;
+    }
+    try {
+      if (window.localStorage.getItem(`midio_dismiss_country_${detected}`) === "1") {
+        banner.classList.add("hidden");
+        return;
+      }
+    } catch (_e) {
+      // Ignorer
+    }
+
+    const detName = getCountryLabel(detected);
+    const curName = getCountryLabel(activeRadioCountry);
+    titleEl.textContent = tx(
+      `Ser ut som du er i ${detName} (${detected}) – boksen viser nå radiokanaler for ${curName}.`,
+      `Looks like you're in ${detName} (${detected}) – this Midio box is currently set to ${curName}.`
+    );
+    subEl.textContent = tx(
+      `Vil du bytte standardpakke for radio og Apple Podcasts til ${detName}? Stjernemerkede favoritter og egne kanaler beholdes.`,
+      `Switch the radio & Apple Podcasts catalog to ${detName}? Your starred favorites and custom stations are kept.`
+    );
+    applyBtn.textContent = tx(`Bytt til ${detName}`, `Switch to ${detName}`);
+    applyBtn.dataset.targetCountry = detected;
+    banner.classList.remove("hidden");
+  }
+
+  async function applyRadioCountryPack(targetCode) {
+    const code = String(targetCode || "").trim().toUpperCase();
+    if (!code) return;
+
+    if (!isAdmin) {
+      pendingCountrySwitch = code;
+      openModal("login-modal");
+      document.getElementById("admin-pin-input")?.focus();
+      showToast(
+        tx(
+          `Skriv inn Admin-PIN for å bytte radioland til ${getCountryLabel(code)}.`,
+          `Enter Admin PIN to switch radio country to ${getCountryLabel(code)}.`
+        )
+      );
+      return;
+    }
+
+    const applyBtn = document.getElementById("admin-apply-country-btn");
+    const suggestBtn = document.getElementById("country-suggest-apply-btn");
+    if (applyBtn) applyBtn.disabled = true;
+    if (suggestBtn) suggestBtn.disabled = true;
+
+    const cName = getCountryLabel(code);
+    showProgressToast(
+      tx(
+        `Laster radiokanaler og logoer for ${cName} (${code})...`,
+        `Loading radio stations and logos for ${cName} (${code})...`
+      )
+    );
+
+    try {
+      await apiRequest("/api/admin/stations/country", "POST", { country_code: code });
+      activeRadioCountry = code;
+      document.body.dataset.radioCountry = code;
+      showToast(tx(`Byttet radiokatalog til ${cName}! Oppdaterer...`, `Switched radio catalog to ${cName}! Reloading...`));
+      setTimeout(() => window.location.reload(), 650);
+    } catch (err) {
+      if (applyBtn) applyBtn.disabled = false;
+      if (suggestBtn) suggestBtn.disabled = false;
+      showToast(err.message, true);
+    }
+  }
+
+  function activateAdminTab(tabId) {
+    document.querySelectorAll(".admin-tab-btn").forEach((b) => {
+      const match = b.getAttribute("data-admin-tab") === tabId;
+      b.className = match
+        ? "admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950"
+        : "admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]";
+    });
+    document.querySelectorAll(".admin-tab-panel").forEach((panel) => {
+      panel.classList.toggle("hidden", panel.id !== tabId);
+    });
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
+      if (data.radio_country) {
+        activeRadioCountry = String(data.radio_country).toUpperCase();
+        document.body.dataset.radioCountry = activeRadioCountry;
+        const adminSel = document.getElementById("admin-country-select");
+        if (adminSel) adminSel.value = activeRadioCountry;
+        syncCountryUiLabels();
+      }
       defaultPinWarning = Boolean(data.default_pin_warning);
       const pinAlert = document.getElementById("default-pin-alert");
       if (pinAlert) pinAlert.classList.toggle("hidden", !defaultPinWarning);
@@ -2831,10 +3091,12 @@
       try {
         const res = await apiRequest("/api/admin/stations/restore", "POST", {});
         await loadAdminOverview();
+        const cLabel = getCountryLabel(res.country_code || activeRadioCountry);
         showToast(
-          res.restored_count > 0
-            ? tx(`Gjenopprettet ${res.restored_count} standardkanaler!`, `Restored ${res.restored_count} built-in stations!`)
-            : tx("Alle 40 innebygde standardkanaler er allerede aktive.", "All 40 built-in stations are already active.")
+          tx(
+            `Oppdaterte standardkanaler (${res.restored_count}) for ${cLabel}!`,
+            `Restored default stations (${res.restored_count}) for ${cLabel}!`
+          )
         );
       } catch (err) {
         showToast(err.message, true);
@@ -3031,7 +3293,17 @@
           btnText.textContent = tx("Innstillinger", "Settings");
         }
         closeModal("login-modal");
+        if (pendingCountrySwitch) {
+          const targetCode = pendingCountrySwitch;
+          pendingCountrySwitch = "";
+          await applyRadioCountryPack(targetCode);
+          return;
+        }
         openModal("admin-modal");
+        if (openAdminToCountryTab) {
+          openAdminToCountryTab = false;
+          activateAdminTab("tab-stations");
+        }
         await loadAdminOverview();
       } catch (err) {
         if (errEl) {
@@ -3238,16 +3510,61 @@
       }
     });
 
-    // Radio-Browser søk og import
+    // Land- og radioregion-hendelser (forsidepille, smart forslag og Admin-velger)
+    document.getElementById("open-country-settings-btn")?.addEventListener("click", async () => {
+      if (isAdmin) {
+        openModal("admin-modal");
+        activateAdminTab("tab-stations");
+        await loadAdminOverview();
+      } else {
+        openAdminToCountryTab = true;
+        openModal("login-modal");
+        document.getElementById("admin-pin-input")?.focus();
+      }
+    });
+
+    document.getElementById("country-suggest-apply-btn")?.addEventListener("click", (ev) => {
+      const code = ev.currentTarget.dataset.targetCountry || detectBrowserCountry();
+      if (code) applyRadioCountryPack(code);
+    });
+
+    document.getElementById("country-suggest-dismiss-btn")?.addEventListener("click", () => {
+      const det = detectBrowserCountry();
+      if (det) {
+        try {
+          window.localStorage.setItem(`midio_dismiss_country_${det}`, "1");
+        } catch (_e) {
+          // Ignorer
+        }
+      }
+      document.getElementById("country-suggest-banner")?.classList.add("hidden");
+    });
+
+    document.querySelectorAll(".quick-country-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const code = btn.getAttribute("data-quick-country") || "";
+        const sel = document.getElementById("admin-country-select");
+        if (sel && code) sel.value = code;
+        if (code) applyRadioCountryPack(code);
+      });
+    });
+
+    document.getElementById("admin-apply-country-btn")?.addEventListener("click", () => {
+      const code = document.getElementById("admin-country-select")?.value || "";
+      if (code) applyRadioCountryPack(code);
+    });
+
+    // Radio-Browser søk og import (med landvalg + globalt søk)
     document.getElementById("rb-search-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const q = document.getElementById("rb-query")?.value || "";
+      const rbCountry = document.getElementById("rb-country-select")?.value || activeRadioCountry;
       const box = document.getElementById("rb-results");
       if (!box) return;
       clearChildren(box);
       box.appendChild(el("p", "text-xs text-zinc-400", tx("Søker i radiokanaler...", "Searching radio stations...")));
       try {
-        const data = await apiRequest(`/api/admin/radiobrowser?q=${encodeURIComponent(q)}`);
+        const data = await apiRequest(`/api/admin/radiobrowser?country=${encodeURIComponent(rbCountry)}&q=${encodeURIComponent(q)}`);
         clearChildren(box);
         if (!data.results || !data.results.length) {
           box.appendChild(el("p", "text-xs text-zinc-500", tx("Ingen treff i Radio-Browser.", "No matches in Radio-Browser.")));
@@ -3272,6 +3589,7 @@
                 stream_url: item.stream_url,
                 category: "lokal",
                 region: item.region,
+                country_code: item.country_code || (rbCountry !== "ALL" ? rbCountry : activeRadioCountry),
                 subtitle: item.subtitle,
                 codec: item.codec,
                 bitrate: item.bitrate,
@@ -3520,6 +3838,8 @@
       }
       lastPresetsSignature = "";
       lastSpeakersSignature = "";
+      syncCountryUiLabels();
+      evaluateCountrySuggestionBanner();
       updateBrowserAudioUi();
       if (lastKnownStatus) {
         renderStatus(lastKnownStatus);
@@ -3540,6 +3860,10 @@
         loadAdminOverview();
       }
     });
+
+    // Synkroniser landetiketter og sjekk om nettleserens land/tidssone foreslår annet radioland
+    syncCountryUiLabels();
+    evaluateCountrySuggestionBanner();
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
     refreshPlayerStatus(true);

@@ -73,6 +73,7 @@ services:
     environment:
       MIDIO_ENV: dev
       MIDIO_DEVICE_NAME: "Midio (Simulator)"
+      MIDIO_COUNTRY: ${MIDIO_COUNTRY:-NO}
       SECRET_KEY: ${SECRET_KEY:-dev_only_local_secret_change_in_prod_9f8a7b6c5d}
       MIDIO_ADMIN_PIN: ${MIDIO_ADMIN_PIN:-1234}
       DATABASE_URL: postgresql://midio:${POSTGRES_PASSWORD:-midio_dev_local_only}@postgres:5432/midio

@@ -34,7 +34,10 @@ def search_apple_podcasts(query: str, country: str = "NO", limit: int = 16) -> l
         return []
 
     safe_limit = max(1, min(30, int(limit)))
-    safe_country = "NO" if (country or "NO").upper() == "NO" else "US"
+    norm_country = (country or "NO").strip().upper()
+    if norm_country == "UK":
+        norm_country = "GB"
+    safe_country = norm_country if re.match(r"^[A-Z]{2}$", norm_country) else "US"
 
     apple_match = _APPLE_ID_IN_URL_RE.search(cleaned)
     if apple_match:

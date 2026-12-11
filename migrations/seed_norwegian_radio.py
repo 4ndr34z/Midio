@@ -12,6 +12,7 @@ from typing import Any
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_UP_PATH = BASE_DIR / "migrations" / "001_initial_schema.up.sql"
 SCHEMA_V2_UP_PATH = BASE_DIR / "migrations" / "002_v2_features.up.sql"
+SCHEMA_V3_UP_PATH = BASE_DIR / "migrations" / "003_country_radio.up.sql"
 DEFAULT_LOGOS_DIR = BASE_DIR / "app" / "static" / "logos"
 DEFAULT_ICONS_DIR = BASE_DIR / "app" / "static" / "icons"
 
@@ -863,13 +864,22 @@ def generate_station_logos(logos_dir: Path | None = None) -> None:
 def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None:
     import psycopg
     from werkzeug.security import generate_password_hash
+    from app.services.country_packs import (
+        CURATED_COUNTRY_PACKS,
+        get_default_env_country,
+        normalize_country_code,
+        seed_curated_pack_in_cursor,
+    )
 
-    generate_station_logos(logos_dir)
+    target_logos_dir = logos_dir or DEFAULT_LOGOS_DIR
+    generate_station_logos(target_logos_dir)
     schema_sql = SCHEMA_UP_PATH.read_text(encoding="utf-8")
     schema_v2_sql = SCHEMA_V2_UP_PATH.read_text(encoding="utf-8")
+    schema_v3_sql = SCHEMA_V3_UP_PATH.read_text(encoding="utf-8")
 
     initial_pin = os.environ.get("MIDIO_ADMIN_PIN", "1234").strip() or "1234"
     device_name = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
+    env_country = get_default_env_country()
 
     with psycopg.connect(database_url) as conn:
         with conn.cursor() as cur:
@@ -878,88 +888,71 @@ def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None
             try:
                 cur.execute(schema_sql)
                 cur.execute(schema_v2_sql)
+                cur.execute(schema_v3_sql)
 
-                for st in CURATED_STATIONS:
-                    logo_filename = f"{st['slug']}.svg"
-                    cur.execute(
-                        """
-                        INSERT INTO stations (
-                            slug, name, subtitle, stream_url, homepage_url,
-                            category, region, nrk_channel_id, logo_filename,
-                            accent_color, is_favorite, favorite_order,
-                            codec, bitrate, source, is_active
-                        ) VALUES (
-                            %s, %s, %s, %s, %s,
-                            %s, %s, %s, %s,
-                            %s, %s, %s,
-                            %s, %s, 'curated', TRUE
-                        )
-                        ON CONFLICT (slug) DO UPDATE SET
-                            name = EXCLUDED.name,
-                            subtitle = EXCLUDED.subtitle,
-                            stream_url = EXCLUDED.stream_url,
-                            homepage_url = EXCLUDED.homepage_url,
-                            category = EXCLUDED.category,
-                            region = EXCLUDED.region,
-                            nrk_channel_id = EXCLUDED.nrk_channel_id,
-                            logo_filename = EXCLUDED.logo_filename,
-                            accent_color = EXCLUDED.accent_color,
-                            codec = EXCLUDED.codec,
-                            bitrate = EXCLUDED.bitrate
-                        """,
-                        (
-                            st["slug"],
-                            st["name"],
-                            st["subtitle"],
-                            st["stream_url"],
-                            st["homepage_url"],
-                            st["category"],
-                            st["region"],
-                            st["nrk_channel_id"],
-                            logo_filename,
-                            st["accent_color"],
-                            st["is_favorite"],
-                            st["favorite_order"],
-                            st["codec"],
-                            st["bitrate"],
-                        ),
-                    )
+                # Finn eksisterende lagret radioland (hvis allerede konfigurert)
+                cur.execute("SELECT value_json FROM app_settings WHERE key = 'radio_country'")
+                rc_row = cur.fetchone()
+                active_country = env_country
+                has_saved_country = False
+                if rc_row and rc_row[0]:
+                    raw_val = rc_row[0] if isinstance(rc_row[0], dict) else json.loads(str(rc_row[0]))
+                    if isinstance(raw_val, dict) and raw_val.get("code"):
+                        active_country = normalize_country_code(str(raw_val["code"]), fallback=env_country)
+                        has_saved_country = True
 
-                for pod in CURATED_PODCASTS:
-                    cur.execute(
-                        """
-                        INSERT INTO podcast_feeds (
-                            slug, title, author, description, feed_type,
-                            nrk_series_id, rss_url, logo_filename, accent_color,
-                            sort_order, is_active
-                        ) VALUES (
-                            %s, %s, %s, %s, %s,
-                            %s, '', %s, %s,
-                            %s, TRUE
+                if active_country in CURATED_COUNTRY_PACKS:
+                    seed_curated_pack_in_cursor(cur, target_logos_dir, active_country)
+                elif not has_saved_country:
+                    # Første oppstart med et land uten fast kuratert pakke: hent toppkanaler fra Radio-Browser,
+                    # og fall trygt tilbake til NO dersom enheten starter helt offline.
+                    try:
+                        from app.services.country_packs import apply_country_pack
+                        conn.commit()
+                        apply_country_pack(conn, target_logos_dir, active_country)
+                    except Exception:
+                        seed_curated_pack_in_cursor(cur, target_logos_dir, "NO")
+                        active_country = "NO"
+
+                if active_country == "NO":
+                    for pod in CURATED_PODCASTS:
+                        cur.execute(
+                            """
+                            INSERT INTO podcast_feeds (
+                                slug, title, author, description, feed_type,
+                                nrk_series_id, rss_url, logo_filename, accent_color,
+                                sort_order, is_active
+                            ) VALUES (
+                                %s, %s, %s, %s, %s,
+                                %s, '', %s, %s,
+                                %s, TRUE
+                            )
+                            ON CONFLICT (slug) DO UPDATE SET
+                                title = EXCLUDED.title,
+                                author = EXCLUDED.author,
+                                description = EXCLUDED.description,
+                                nrk_series_id = EXCLUDED.nrk_series_id,
+                                logo_filename = EXCLUDED.logo_filename,
+                                accent_color = EXCLUDED.accent_color
+                            """,
+                            (
+                                pod["slug"],
+                                pod["title"],
+                                pod["author"],
+                                pod["description"],
+                                pod["feed_type"],
+                                pod["nrk_series_id"],
+                                f"{pod['slug']}.svg",
+                                pod["accent_color"],
+                                pod["sort_order"],
+                            ),
                         )
-                        ON CONFLICT (slug) DO UPDATE SET
-                            title = EXCLUDED.title,
-                            author = EXCLUDED.author,
-                            description = EXCLUDED.description,
-                            nrk_series_id = EXCLUDED.nrk_series_id,
-                            logo_filename = EXCLUDED.logo_filename,
-                            accent_color = EXCLUDED.accent_color
-                        """,
-                        (
-                            pod["slug"],
-                            pod["title"],
-                            pod["author"],
-                            pod["description"],
-                            pod["feed_type"],
-                            pod["nrk_series_id"],
-                            f"{pod['slug']}.svg",
-                            pod["accent_color"],
-                            pod["sort_order"],
-                        ),
-                    )
 
                 # Opprett standardinnstillinger kun dersom de ikke finnes fra før
                 default_settings = {
+                    "radio_country": {
+                        "code": active_country,
+                    },
                     "admin_pin_hash": {
                         "hash": generate_password_hash(initial_pin, method="scrypt"),
                         "is_default": initial_pin == "1234",

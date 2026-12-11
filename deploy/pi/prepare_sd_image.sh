@@ -543,6 +543,30 @@ while [[ -z "${MIDIO_PIN}" ]]; do
   unset PIN_1 PIN_2
 done
 
+# --- 4b. Landkode for Radiokanaler, Wi-Fi-frekvenser & Tidssone ---
+read -r -p "Landkode for radiokatalog og Wi-Fi (f.eks. NO, GB, US, AU, CA, SE, DK, DE) [NO]: " RAW_COUNTRY
+MIDIO_COUNTRY="${RAW_COUNTRY:-NO}"
+MIDIO_COUNTRY="${MIDIO_COUNTRY^^}"
+[[ "${MIDIO_COUNTRY}" == "UK" ]] && MIDIO_COUNTRY="GB"
+if [[ ! "${MIDIO_COUNTRY}" =~ ^[A-Z]{2}$ ]]; then
+  echo "  -> Ugyldig kode, bruker NO."
+  MIDIO_COUNTRY="NO"
+fi
+case "${MIDIO_COUNTRY}" in
+  NO) PI_TIMEZONE="Europe/Oslo"; PI_KEYMAP="no" ;;
+  GB) PI_TIMEZONE="Europe/London"; PI_KEYMAP="gb" ;;
+  IE) PI_TIMEZONE="Europe/Dublin"; PI_KEYMAP="gb" ;;
+  US) PI_TIMEZONE="America/New_York"; PI_KEYMAP="us" ;;
+  CA) PI_TIMEZONE="America/Toronto"; PI_KEYMAP="us" ;;
+  AU) PI_TIMEZONE="Australia/Sydney"; PI_KEYMAP="us" ;;
+  NZ) PI_TIMEZONE="Pacific/Auckland"; PI_KEYMAP="us" ;;
+  SE) PI_TIMEZONE="Europe/Stockholm"; PI_KEYMAP="se" ;;
+  DK) PI_TIMEZONE="Europe/Copenhagen"; PI_KEYMAP="dk" ;;
+  DE) PI_TIMEZONE="Europe/Berlin"; PI_KEYMAP="de" ;;
+  *)  PI_TIMEZONE="UTC"; PI_KEYMAP="us" ;;
+esac
+echo "  [OK] Land satt til ${MIDIO_COUNTRY} (tidssone: ${PI_TIMEZONE})."
+
 # --- Funksjon som skriver både custom.toml (Bookworm) og cloud-init (Trixie) ---
 write_custom_toml() {
   local target_file="$1"
@@ -582,11 +606,11 @@ ssid = ${ssid_escaped}
 password = "${WIFI_PSK_HEX}"
 password_encrypted = true
 hidden = ${WIFI_HIDDEN}
-country = "NO"
+country = "${MIDIO_COUNTRY}"
 
 [locale]
-keymap = "no"
-timezone = "Europe/Oslo"
+keymap = "${PI_KEYMAP}"
+timezone = "${PI_TIMEZONE}"
 EOF
 }
 
@@ -634,7 +658,8 @@ EOF
   cat >>"${boot_dir}/user-data" <<EOF
 
 runcmd:
-  - [ raspi-config, nonint, do_wifi_country, NO ]
+  - [ timedatectl, set-timezone, ${PI_TIMEZONE} ]
+  - [ raspi-config, nonint, do_wifi_country, ${MIDIO_COUNTRY} ]
   - [ rfkill, unblock, wifi ]
   - [ systemctl, enable, --now, ssh ]
 EOF
@@ -844,6 +869,7 @@ DISPLAY_DEVICE_NAME="${PI_HOSTNAME^}"
 
 cat >"${MNT_ROOT}/opt/midio/.env" <<EOF
 MIDIO_DEVICE_NAME=${DISPLAY_DEVICE_NAME}
+MIDIO_COUNTRY=${MIDIO_COUNTRY}
 SECRET_KEY=${RAND_SECRET}
 POSTGRES_DB=midio
 POSTGRES_USER=midio

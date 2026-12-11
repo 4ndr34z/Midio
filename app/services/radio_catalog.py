@@ -1,8 +1,9 @@
-"""Serverside søk i Radio-Browser for norske kanaler + lokal logohåndtering."""
+"""Serverside søk i Radio-Browser (alle land + globalt) og lokal logohåndtering."""
 
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from app.validators import (
 from migrations.seed_norwegian_radio import render_svg_logo
 
 RADIO_BROWSER_ENDPOINT = "https://de1.api.radio-browser.info/json/stations/search"
+_ISO_COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 
 ALLOWED_IMAGE_MIMES = {
     "image/png": ".png",
@@ -28,22 +30,28 @@ ALLOWED_IMAGE_MIMES = {
 }
 
 
-def search_norwegian_radiobrowser(query: str = "", limit: int = 30) -> list[dict[str, Any]]:
-    """Søker etter norske radiokanaler på serversiden og filtrerer bort usikre strømme-URLer."""
+def search_radiobrowser(query: str = "", country_code: str = "NO", limit: int = 30) -> list[dict[str, Any]]:
+    """Søker etter radiokanaler i valgt land (ISO-3166 alpha-2) eller globalt ('ALL') på serversiden."""
     safe_limit = max(1, min(60, int(limit)))
-    params = {
-        "countrycode": "NO",
+    norm_cc = (country_code or "NO").strip().upper()
+    if norm_cc != "ALL" and not _ISO_COUNTRY_RE.match(norm_cc):
+        norm_cc = "NO"
+
+    params: dict[str, str] = {
         "hidebroken": "true",
         "order": "clickcount",
         "reverse": "true",
         "limit": str(safe_limit),
     }
+    if norm_cc != "ALL":
+        params["countrycode"] = norm_cc
+
     cleaned_q = (query or "").strip()[:80]
     if cleaned_q:
         params["name"] = cleaned_q
 
     url = f"{RADIO_BROWSER_ENDPOINT}?{urllib.parse.urlencode(params)}"
-    raw, _ = safe_fetch_bytes(url, timeout=6.0, max_bytes=524_288)
+    raw, _ = safe_fetch_bytes(url, timeout=6.5, max_bytes=524_288)
     entries = json.loads(raw.decode("utf-8", errors="replace"))
     if not isinstance(entries, list):
         return []
@@ -63,7 +71,14 @@ def search_norwegian_radiobrowser(query: str = "", limit: int = 30) -> list[dict
         seen_urls.add(stream_url)
 
         tags = str(item.get("tags") or "").strip()
-        state = str(item.get("state") or "Norge").strip() or "Norge"
+        item_cc = str(item.get("countrycode") or (norm_cc if norm_cc != "ALL" else "NO")).strip().upper()[:2]
+        country_name = str(item.get("country") or item_cc or "Radio").strip()
+        state = str(item.get("state") or "").strip()
+        if norm_cc == "ALL":
+            region_label = f"{state}, {item_cc}" if (state and item_cc) else (country_name or item_cc)
+        else:
+            region_label = state or country_name or norm_cc
+
         codec = str(item.get("codec") or "AAC").upper()[:16]
         bitrate = int(item.get("bitrate") or 128)
         favicon = str(item.get("favicon") or "").strip()
@@ -71,13 +86,19 @@ def search_norwegian_radiobrowser(query: str = "", limit: int = 30) -> list[dict
             "name": name[:150],
             "stream_url": stream_url[:1000],
             "homepage_url": str(item.get("homepage") or "")[:500],
-            "region": state[:80],
-            "subtitle": (tags[:160] if tags else f"Lokal-/nisjeradio ({state})"),
+            "country_code": item_cc if _ISO_COUNTRY_RE.match(item_cc) else "NO",
+            "region": region_label[:80],
+            "subtitle": (tags[:160] if tags else f"Live Radio ({region_label[:50]})"),
             "codec": codec or "MP3",
             "bitrate": max(32, min(320, bitrate)),
             "favicon_url": favicon[:500] if favicon.startswith(("http://", "https://")) else "",
         })
     return results
+
+
+def search_norwegian_radiobrowser(query: str = "", limit: int = 30) -> list[dict[str, Any]]:
+    """Bakoverkompatibelt alias for søk i norske kanaler."""
+    return search_radiobrowser(query=query, country_code="NO", limit=limit)
 
 
 def create_or_cache_station_logo(
