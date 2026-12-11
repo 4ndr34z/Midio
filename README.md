@@ -1,65 +1,150 @@
-# Midio – Webbasert Trådløst Hi-Fi-senter for Raspberry Pi 3 / 4 / 5
+<p align="center">
+  <img src="app/static/icons/icon-192.png" alt="Midio Logo" width="112" height="112" />
+</p>
 
-Et headless, selvhostet lydsenter for **Raspberry Pi 3 (3B / 3B+ / 3A+), Pi Zero 2 W, Pi 4 og Pi 5**, styrt fra mobil, nettbrett, PC og **Apple HomeKit**. Inkluderer automatisk maskinvaretest (`deploy/pi/hw_check.sh` og i Admin-panelet) som selvjusterer minne, swap, PostgreSQL og Gunicorn etter om den kjører på en 1 GB RPi 3 eller en 4/8 GB RPi 4/5.
-
-## Funksjoner
-
-- **Norsk Nettradio:** Ferdig kuratert katalog med 40+ verifiserte norske kanaler (NRK riks- og distriktssendinger med sanntids programinfo, P4-gruppen, Bauer Media og lokalradio) + ett-klikks søk og import fra **Radio-Browser** med lokal logocache.
-- **AirPlay 2 Mottaker & Multi-rom Utsender:** Mottar AirPlay 2 med albumcover (`nqptp` + `shairport-sync`) og kan strømme radio, podkaster og lokalt bibliotek synkront ut til andre AirPlay 2-høyttalere i huset (`OwnTone`) med **ett-klikks Rom-scener** (f.eks. *Kjøkken + Stue*, *Hele huset*).
-- **Norske & Internasjonale Podkaster + Apple Podcasts-søk:** Innebygd søk i hele **Apple Podcasts-katalogen** (samt støtte for delingslenker fra iPhone), NRK-podkastkatalog og RSS-strømmer med lokal cover-caching, `-15s` / `+30s` spoling og «Fortsett der du slapp» i PostgreSQL.
-- **Lokalt Lossless Musikkbibliotek:** Spill FLAC, ALAC, WAV og MP3 direkte fra USB-disk eller NAS montert i `/var/lib/midio/owntone-media` – lokalt på DAC eller ut på AirPlay 2 Multi-rom.
-- **Lytt direkte på enheten du sitter på (Mobil / PC):** Egen velger i spilleren (*Kun Pi / Rom*, *Kun her*, *Her + Pi/Rom*) som strømmer radio, podkaster og lokale FLAC/WAV/MP3-filer direkte til nettleseren/hodetelefonene dine via Midios lokale `'self'`-endepunkt (`/api/player/browser-stream`).
-- **Fullskjerms Mobil-PWA, Sanntids Push (SSE) & Låseskjerm:** Installerbar som app på iOS/Android (`/manifest.webmanifest`), øyeblikkelig statusoppdatering uten polling (`/api/player/events`) og Media Session-kontroller på låseskjermen.
-- **DSP Equalizer / Nattmodus & HDMI-CEC:** 5 innebygde lydprofiler (*Direkte*, *Varm*, *Tale*, *Nattmodus*, *Fylde*) via `mpv` Lavfi, samt automatisk HDMI-CEC vekking/standby av tilkoblet forsterker eller TV (`cec-ctl`).
-- **Fysisk Volumhjul & Hurtigknapp:** Plug-and-play støtte for USB- og Bluetooth HID-volumhjul (`/dev/input/event*`) samt konfigurerbar GPIO Rotary Encoder (`KY-040`) på Raspberry Pi 40-pins header.
-- **Apple HomeKit:** Vises både som AirPlay 2-høyttaler og som `Midio Bro` (`HAP-python`) i Apple Hjem-appen, slik at Hjem-automatiseringer kan skru av/på radio og velge favorittkanaler.
-- **Spotify Connect:** Direkte strømming fra Spotify-appen via `librespot`.
-- **Bluetooth A2DP (Zero Trust):** Usynlig til vanlig – kun parede enheter kan spille, mens nye mobiler kobles til via et tidsbegrenset 2-minutters paringsvindu i Admin-panelet.
-- **«Sist startet vinner»:** Automatisk overtakelse og frigjøring mellom Nettradio, Podkast, Lokalt Bibliotek, AirPlay 2, Spotify Connect, Bluetooth og Vekkerklokke.
-- **Vekkerklokke (med Rom-scene) & Sleep-timer:** Ukedagsalarmer som kan vekke enten lokal Pi eller en valgt AirPlay 2 Rom-scene med myk volum-opptrapping (`fade-in`) og lokal WAV-reserve ved nettverksbrudd, samt nedtellingsbasert sleep-timer (`15/30/60/90 min`).
-- **Fleksibel lydutgang:** Bytt mellom I2S DAC HAT (HiFiBerry/IQaudio), USB-DAC, HDMI og 3,5 mm utgang direkte i Admin-panelet.
-- **100 % Self-Hosted & Herdet:** Python (Flask), PostgreSQL 16, Nginx med streng CSP (`'self'`) og 100 % lokalt kompilert Tailwind CSS (null CDN, null Bootstrap, null eksterne fonter).
+<h1 align="center">Midio</h1>
+<p align="center">
+  <strong>Selvhostet Trådløst Hi-Fi- og Multi-romsenter for Raspberry Pi 3, 4 og 5</strong><br/>
+  AirPlay 2 ( inn &amp; ut til alle rom ) &bull; Norsk Nettradio &bull; Apple Podcasts &bull; Lossless FLAC &bull; Spotify Connect &bull; HomeKit
+</p>
 
 ---
 
-## 1. Test lokalt på Linux-PC (Simulator-modus)
+**Midio** gjør en vanlig Raspberry Pi om til en moderne, headless Hi-Fi-streamer du styrer fra mobil, nettbrett, PC/Mac eller Apple Hjem – helt uten skykontoer, reklame eller eksterne CDN-avhengigheter.
 
-Start hele stakken (PostgreSQL, `midio-hostd` i simulator-modus, Flask og Nginx) bundet lokalt til `127.0.0.1:8080`:
+## Høydepunkter
 
-```bash
-docker compose -f docker-compose.dev.yml up -d --build
+- **Norsk Nettradio:** 40+ verifiserte norske kanaler ferdig innebygd (NRK riks- og distriktskanaler med sanntids programinfo, P4-gruppen, Bauer Media og lokalradio) + søk og ett-klikks import fra **Radio-Browser**.
+- **AirPlay 2 begge veier (Mottaker + Multi-rom Utsender):**
+  - *Inn:* Send lyd direkte fra iPhone, iPad eller Mac til `Midio` med albumcover og låtinfo.
+  - *Ut (Multi-rom):* Strøm radio, podkaster og lokale FLAC-filer synkront fra Midio ut til andre AirPlay 2-høyttalere i huset (HomePod, Sonos, Apple TV, lydplanker) med **ett-klikks Rom-scener** (*Kjøkken + Stue*, *Hele huset* osv.).
+- **Apple Podcasts & NRK-podkaster:** Søk direkte i hele **Apple Podcasts-katalogen** (eller lim inn en delingslenke fra iPhone), spol `-15s` / `+30s` og bruk **«Fortsett der du slapp»** på tvers av enheter og rom.
+- **Lytt også på enheten du sitter på:** Velg mellom **`Kun Pi / Rom`**, **`Kun her`** (spiller rett i hodetelefonene på mobilen/PC-en du sitter på) eller **`Her + Pi/Rom`**.
+- **Lokalt Lossless Musikkbibliotek:** Spill `FLAC`, `ALAC`, `WAV` og `MP3` fra USB-disk eller NAS (`/var/lib/midio/owntone-media`).
+- **Spotify Connect, Bluetooth A2DP & Apple HomeKit:** Innebygd `librespot`, låst Bluetooth med 2-minutters paringsvindu og HomeKit-bro for automatiseringer i Apple Hjem.
+- **Vekkerklokke, Sleep-timer, DSP & Maskinvare:** Ukedagsalarmer (med myk `fade-in`, valgfri Rom-scene og lokal WAV-reserve ved nettbrudd), 5 DSP/EQ-profiler (inkl. *Nattmodus*), **HDMI-CEC** forsterkerstyring og støtte for fysisk **USB/Bluetooth/GPIO-volumhjul**.
+
+---
+
+## Støttet maskinvare
+
+Midio har innebygd maskinvaretest (`deploy/pi/hw_check.sh`) som automatisk tilpasser minnebruk, swap, PostgreSQL og Gunicorn etter hvilken modell du bruker:
+
+| Enhet | Støtte | Automatisk profil |
+| :--- | :--- | :--- |
+| **Raspberry Pi 4 / 5** (2–8 GB RAM) | Full støtte | `standard` (Full Hi-Fi-profil) |
+| **Raspberry Pi 3B / 3B+ / 3A+ / Zero 2 W** | Full støtte | `rpi3_lowmem` (Auto-swap 1,5 GB + lavminne-tuning ~420 MB RAM) |
+| **Windows, macOS og Linux** (Docker) | Simulator / Test | Kjører hele grensesnittet lokalt på `http://127.0.0.1:8080` |
+
+*Lydutganger som støttes ut av boksen:* I2S DAC HAT (HiFiBerry, IQaudio, Allo), USB-DAC, HDMI (med HDMI-CEC) og 3,5 mm analog utgang.
+
+---
+
+## Kom i gang på Raspberry Pi (Windows, macOS og Linux)
+
+Du trenger **verken skjerm eller tastatur** koblet til Raspberry Pi-en. Velg metoden som passer maskinen din best:
+
+### Metode 1: Enklest fra Windows, macOS og Linux (med Raspberry Pi Imager)
+
+Dette fungerer helt likt enten du sitter på **Windows 10/11**, **Mac** eller **Linux**:
+
+#### Steg 1 – Skriv SD-kort med Wi-Fi og SSH ferdig påslått
+1. Last ned og åpne gratisprogrammet **[Raspberry Pi Imager](https://www.raspberrypi.com/software/)** (finnes for Windows, macOS og Linux).
+2. Velg:
+   - **Device:** Din Raspberry Pi (`Raspberry Pi 3`, `4` eller `5`)
+   - **OS:** *Raspberry Pi OS (other)* &rarr; **Raspberry Pi OS Lite (64-bit)**
+   - **Storage:** SD-kortet ditt (minst 8 GB)
+3. Klikk **Next** &rarr; **Edit Settings**:
+   - **Set hostname:** `midio`
+   - **Set username and password:** Brukernavn `pi` + ønsket passord
+   - **Configure wireless LAN:** Skriv inn Wi-Fi-navn (SSID), passord og landskode `NO`
+   - Under fanen **Services**: Huk av **Enable SSH** (Use password authentication)
+4. Klikk **Save** &rarr; **Yes** for å skrive kortet. Sett SD-kortet i Pi-en og sett i strømkabelen. Vent ca. 1–2 minutter mens den kobler seg på Wi-Fi.
+
+#### Steg 2 – Installer Midio med én kommando
+
+Åpne **PowerShell** (Windows), **Terminal** (macOS) eller **Terminal** (Linux) i mappen der du har Midio-koden på maskinen din, og kjør:
+
+**På Windows (PowerShell):**
+```powershell
+scp -r . pi@midio.local:/tmp/midio
+ssh pi@midio.local "sudo rm -rf /opt/midio && sudo mv /tmp/midio /opt/midio && sudo bash /opt/midio/deploy/pi/setup_pi.sh"
 ```
 
-Åpne `http://127.0.0.1:8080` i nettleseren:
-- Avspilling, kanalbytte, volum og sleep-timer er åpent.
-- Klikk **Admin** (standard PIN i dev: `1234`) for å teste lydutgangsvelger, Bluetooth-paring, vekkerklokke (inkl. test av offline fallback-lyd), Radio-Browser-import, HomeKit-kode og simulator-knappene for AirPlay 2 / Spotify / Bluetooth.
+**På macOS eller Linux (Terminal):**
+```bash
+tar --exclude="./build" --exclude="./node_modules" --exclude="./.git" -czf - . | ssh pi@midio.local "sudo mkdir -p /opt/midio && sudo tar -C /opt/midio -xzf - && sudo bash /opt/midio/deploy/pi/setup_pi.sh"
+```
+
+*(Har du klonet repoet direkte inne på selve Pi-en over SSH, kjører du bare `sudo bash deploy/pi/setup_pi.sh`).*
+
+#### Steg 3 – Ferdig!
+Åpne **`http://midio.local`** i nettleseren på mobil eller PC:
+- Standard Admin-PIN er **`1234`** (bytt den under **Innstillinger &rarr; Sikkerhet**).
+- På **iPhone (Safari)** eller **Android (Chrome)**: Trykk *Del / Meny &rarr; Legg til på Hjem-skjerm* for å bruke Midio som en fullskjerms mobilapp med eget ikon!
 
 ---
 
-## 2. Headless SD-kort til Raspberry Pi 4 / 5 (Sett Wi-Fi og nettverk før skriving)
+### Metode 2: 100 % automatisk «Zero-Touch» SD-kort (Linux)
 
-Du trenger verken skjerm, tastatur eller nettverkskabel på Pi-en. Kjør klargjøringsskriptet på Linux-PC-en din **før** du skriver bildefilen til SD-kortet:
+Sitter du på **Linux**, kan du bygge en fiks ferdig `.img`-fil der Wi-Fi (kryptert 256-bit WPA-PSK), SSH-nøkkel, Admin-PIN og hele Midio er bakt rett inn på forhånd – slik at Pi-en installerer og starter alt **helt av seg selv** første gang den får strøm:
 
 ```bash
 sudo bash deploy/pi/prepare_sd_image.sh
 ```
 
-*(Har du allerede lastet ned en Raspberry Pi OS Lite 64-bit `.img.xz`-fil, kan du sende stien som argument: `sudo bash deploy/pi/prepare_sd_image.sh ~/Nedlastinger/raspios-lite-arm64.img.xz` – ellers laster skriptet ned nyeste 64-bit image for deg).*
+Skriptet laster automatisk ned siste offisielle Raspberry Pi OS Lite (64-bit) dersom du ikke oppgir en `.img.xz`-fil, guider deg gjennom Wi-Fi/nettverk og tilbyr direkte skriving til SD-kortet med innebygd sikkerhetssperre mot overskriving av systemdisken.
 
-Skriptet spør interaktivt etter:
-1. **Wi-Fi SSID og passord** (konverteres umiddelbart til 256-bit WPA-PSK hash med `wpa_passphrase` – lagres aldri i klartekst).
-2. **DHCP eller Statisk IP** + vertsnavn (standard `midio` &rarr; `http://midio.local`).
-3. **SSH-bruker, passord** (`SHA-512` hash) og eventuell lokal SSH-nøkkel (`~/.ssh/*.pub`).
-4. **Midio Admin-PIN** for web-grensesnittet.
+---
 
-Det produserer en komplett oppstartsklar bildefil (`build/midio-sdcard-ready.img`) der både Wi-Fi/nettverk (støtter både Bookworm `custom.toml` og Trixie `cloud-init`), hele Midio (`/opt/midio`) og automatisk førstegangs-oppsett (`midio-firstboot.service`) er bakt inn – og tilbyr deretter trygg skriving til SD-kortet.
+## Prøv Midio på din egen PC eller Mac først (uten Raspberry Pi)
 
-### Alternativ: Manuelt oppsett på en allerede kjørende Raspberry Pi
+Vil du teste hele brukergrensesnittet, nettradioen, Apple Podcasts-søket og simulatoren på din egen maskin før du setter opp en Raspberry Pi? Alt du trenger er **Docker Desktop** (Windows/macOS) eller **Docker Engine** (Linux).
 
-Hvis du allerede har en kjørende Raspberry Pi OS (64-bit), kopier prosjektet til `/opt/midio` og kjør:
-
+### Windows (PowerShell) / macOS (Terminal) / Linux:
 ```bash
-sudo bash deploy/pi/setup_pi.sh
+docker compose -f docker-compose.dev.yml up -d --build
 ```
 
-Skriptet konfigurerer automatisk Avahi (`http://midio.local`), PipeWire, Bluetooth, AirPlay 2, Spotify Connect, Apple HomeKit-broen og starter den herdede Docker Compose-stakken på port `80`.
+Åpne deretter **`http://127.0.0.1:8080`** i nettleseren:
+- Test avspilling (velg **`Kun her`** under *Lyd på denne enheten* for å høre radio og podkaster rett på PC/Mac!).
+- Logg inn i **Admin** (PIN: `1234`) for å teste vekkerklokker, rom-scener, Radio-Browser-import og simulator-knappene for innkommende AirPlay 2 / Spotify / Bluetooth.
+
+For å stoppe lokal teststakk igjen:
+```bash
+docker compose -f docker-compose.dev.yml down
+```
+
+---
+
+## Hverdagsbruk, Oppdateringer & Ekstrautstyr
+
+### Rull ut oppdateringer til kjørende Raspberry Pi
+- **Fra macOS / Linux (eller Git Bash / WSL på Windows):**
+  ```bash
+  bash deploy/pi/deploy_update.sh pi@midio.local
+  ```
+- *(Beholder database, favoritter, lagrede podkastposisjoner, alarmer og HomeKit-paring).*
+
+### Kjør maskinvare- og RPi 3/4/5-helsesjekk
+Du kan kjøre maskinvaretesten direkte under **Innstillinger &rarr; Lyd, BT & HomeKit &rarr; Kjør maskinvaretest** i nettleseren, eller fra kommandolinjen på Pi-en:
+```bash
+bash /opt/midio/deploy/pi/hw_check.sh
+```
+
+### Legg til egne FLAC / MP3-filer eller koble til NAS
+Legg musikkfiler (eller monter en SMB/NFS-mappe fra NAS) i:
+```text
+/var/lib/midio/owntone-media
+```
+Klikk **Innstillinger &rarr; Skann bibliotek på nytt**, så dukker låtene opp under fanen **Lokalt Bibliotek**.
+
+### Fysisk Volumhjul
+Plugg inn et hvilket som helst trådløst eller kablet **USB / Bluetooth HID-volumhjul** i Pi-en – Midio lytter automatisk til volum opp/ned, mute og play/pause (ingen oppsett nødvendig). Har du en fysisk **GPIO Rotary Encoder (`KY-040`)**, kan du aktivere den og velge BCM-pinner direkte i Admin-panelet.
+
+---
+
+## Sikkerhet & Arkitektur (Zero Trust)
+
+- **100 % Self-Hosted & Offline-robust:** Null CDN-lenker, null Bootstrap, null eksterne fonter. All Tailwind CSS kompileres lokalt under bygg, og kanallogoer/podkast-covere caches lokalt på Pi-en med magic-byte-verifisering.
+- **Herdet nettverk & containere:** `read_only: true` filsystem i containere, `cap_drop: ALL`, `no-new-privileges:true`, isolert internt databasenettverk (`internal: true`), streng Content-Security-Policy (`'self'`), parameteriserte PostgreSQL-spørringer, CSRF-beskyttelse, SSRF/XXE-vern og OwnTone låst til `localhost`.
