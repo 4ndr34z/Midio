@@ -254,11 +254,14 @@ class OwnToneMultiroomController:
 
         if cleaned_q:
             enc = urllib.parse.quote(cleaned_q, safe="")
-            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=60", timeout=3.0)
+            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=120", timeout=3.0)
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
         else:
-            code, data = self._api("/api/library/tracks?limit=60", timeout=3.0)
-            items = data.get("items", []) if code == 200 and isinstance(data, dict) else []
+            code, data = self._api(
+                "/api/search?type=tracks&expression=media_kind+is+music&limit=120",
+                timeout=3.0,
+            )
+            items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
 
         results: list[dict[str, Any]] = []
         if isinstance(items, list):
@@ -272,12 +275,18 @@ class OwnToneMultiroomController:
                 # Map OwnTone container /srv/media til vertens /var/lib/midio/owntone-media for lokal mpv
                 if host_path.startswith("/srv/media/"):
                     host_path = "/var/lib/midio/owntone-media/" + host_path[len("/srv/media/"):]
+                raw_artist = str(tr.get("artist") or "").strip()
+                if not raw_artist or raw_artist == "Unknown artist":
+                    raw_artist = "Lokalt Bibliotek"
+                raw_album = str(tr.get("album") or "").strip()
+                if raw_album == "Unknown album":
+                    raw_album = ""
                 results.append({
                     "uri": uri,
                     "path": host_path,
                     "title": str(tr.get("title") or "Ukjent spor")[:200],
-                    "artist": str(tr.get("artist") or "Ukjent artist")[:160],
-                    "album": str(tr.get("album") or "")[:160],
+                    "artist": raw_artist[:160],
+                    "album": raw_album[:160],
                     "duration_sec": max(0, int(tr.get("length_ms") or 0) // 1000),
                     "codec": str(tr.get("type") or "FLAC").upper()[:20],
                 })
