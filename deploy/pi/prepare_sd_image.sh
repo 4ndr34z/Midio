@@ -340,8 +340,9 @@ runcmd:
 EOF
 
   if [[ "${include_firstboot_cmd}" == "true" ]]; then
+    # Bruk --no-block så cloud-final.service ikke venter på en enhet som har After=cloud-final.service
     cat >>"${boot_dir}/user-data" <<EOF
-  - [ systemctl, enable, --now, midio-firstboot.service ]
+  - [ systemctl, start, --no-block, midio-firstboot.service ]
 EOF
   fi
 
