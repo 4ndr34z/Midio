@@ -20,10 +20,10 @@ tar -C "${MIDIO_ROOT}" \
   --exclude="./.env" \
   --exclude="./.venv" \
   --exclude="__pycache__" \
-  -czf - . | ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" "LOCAL_HEAD_SHA='${LOCAL_HEAD_SHA}' bash -s" <<'REMOTE_EOF'
+  -czf - . | ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" "sudo mkdir -p /opt/midio /var/lib/midio && sudo tar -C /opt/midio -xzf -"
+
+ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" "LOCAL_HEAD_SHA='${LOCAL_HEAD_SHA}' bash -s" <<'REMOTE_EOF'
     set -euo pipefail
-    sudo mkdir -p /opt/midio /var/lib/midio
-    sudo tar -C /opt/midio -xzf -
     sudo chmod +x /opt/midio/deploy/pi/*.sh /opt/midio/hostd/hooks/*.py
     if [[ -n "${LOCAL_HEAD_SHA:-}" ]]; then
       sudo python3 - "${LOCAL_HEAD_SHA}" <<'PY'
