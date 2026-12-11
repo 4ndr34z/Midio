@@ -94,19 +94,29 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def safe_fetch_bytes(url: str, timeout: float = 5.0, max_bytes: int = 262_144) -> tuple[bytes, str]:
+def safe_fetch_bytes(
+    url: str,
+    timeout: float = 5.0,
+    max_bytes: int = 262_144,
+    allow_truncate: bool = False,
+) -> tuple[bytes, str]:
     """Laster ned begrensede data fra en offentlig URL med SSRF-sikker redirect-sjekk."""
     validated = validate_public_stream_url(url)
     opener = urllib.request.build_opener(_SafeRedirectHandler())
     req = urllib.request.Request(
         validated,
-        headers={"User-Agent": "Midio/1.0 (+SelfHosted)", "Accept": "application/json, image/*;q=0.8"},
+        headers={
+            "User-Agent": "Midio/2.0 (+SelfHosted HiFi)",
+            "Accept": "application/json, application/rss+xml, application/xml, text/xml, image/*;q=0.8, */*;q=0.5",
+        },
     )
     try:
         with opener.open(req, timeout=timeout) as resp:
             content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:
+                if allow_truncate:
+                    return data[:max_bytes], content_type
                 raise ValidationError("Ekstern ressurs overskrider tillatt størrelsesgrense.")
             return data, content_type
     except urllib.error.URLError as exc:

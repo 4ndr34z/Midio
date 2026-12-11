@@ -95,8 +95,15 @@ def create_or_cache_station_logo(
 
     if favicon_url:
         try:
-            img_bytes, mime = safe_fetch_bytes(favicon_url, timeout=3.5, max_bytes=200_000)
+            img_bytes, mime = safe_fetch_bytes(favicon_url, timeout=4.5, max_bytes=600_000)
             ext = ALLOWED_IMAGE_MIMES.get(mime)
+            if not ext and len(img_bytes) > 64:
+                if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                    ext = ".png"
+                elif img_bytes.startswith(b"\xff\xd8\xff"):
+                    ext = ".jpg"
+                elif img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+                    ext = ".webp"
             if ext and len(img_bytes) > 64:
                 # Verifiser filsignatur (magic bytes) for å hindre forkledd HTML/SVG-XSS
                 if (

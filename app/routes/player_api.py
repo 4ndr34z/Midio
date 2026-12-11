@@ -7,14 +7,25 @@ import time
 from collections.abc import Generator
 from typing import Any
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
 from app.auth import lan_session_required
 from app.db import get_db_conn
-from app.hostd_client import hostd_rpc
+from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
 from app.services.nrk_metadata import get_nrk_live_program
-from app.services.podcasts import fetch_feed_episodes, resolve_nrk_episode_audio_url
-from app.validators import SINK_ID_RE, SLUG_RE, ValidationError, validate_public_stream_url
+from app.services.podcasts import (
+    fetch_feed_episodes,
+    resolve_nrk_episode_audio_url,
+    search_apple_podcasts,
+)
+from app.services.radio_catalog import create_or_cache_station_logo
+from app.validators import (
+    SINK_ID_RE,
+    SLUG_RE,
+    ValidationError,
+    slugify_name,
+    validate_public_stream_url,
+)
 
 player_api_bp = Blueprint("player_api", __name__, url_prefix="/api/player")
 
@@ -185,6 +196,60 @@ def player_play():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte avspilling.")}), 502
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/favorites/toggle")
+@lan_session_required
+def player_toggle_favorite():
+    """Stjernemerk eller fjern en kanal fra Husets favoritter (uten å slette selve kanalen!)."""
+    body = request.get_json(silent=True) or {}
+    slug = str(body.get("slug") or "").strip().lower()
+    if not SLUG_RE.match(slug):
+        return jsonify({"ok": False, "error": "Ugyldig kanal-ID."}), 400
+
+    explicit_fav = body.get("is_favorite")
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            if explicit_fav is None:
+                cur.execute(
+                    """
+                    UPDATE stations
+                    SET is_favorite = NOT is_favorite
+                    WHERE slug = %s AND is_active = TRUE
+                    RETURNING id, slug, name, is_favorite
+                    """,
+                    (slug,),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE stations
+                    SET is_favorite = %s
+                    WHERE slug = %s AND is_active = TRUE
+                    RETURNING id, slug, name, is_favorite
+                    """,
+                    (bool(explicit_fav), slug),
+                )
+            updated = cur.fetchone()
+            if not updated:
+                return jsonify({"ok": False, "error": "Fant ikke kanalen."}), 404
+
+            cur.execute(
+                """
+                SELECT id, slug, name, subtitle, category, region,
+                       logo_filename, accent_color, is_favorite, favorite_order,
+                       codec, bitrate, source
+                FROM stations
+                WHERE is_active = TRUE AND is_favorite = TRUE
+                ORDER BY favorite_order ASC, name ASC
+                """
+            )
+            favorites = cur.fetchall()
+        conn.commit()
+
+    sync_schedules_to_hostd()
+    return jsonify({"ok": True, "station": updated, "favorites": favorites})
 
 
 @player_api_bp.post("/stop")
@@ -381,6 +446,106 @@ def player_list_podcasts():
             continue_listening = cur.fetchall()
 
     return jsonify({"ok": True, "feeds": feeds, "continue_listening": continue_listening})
+
+
+@player_api_bp.get("/podcasts/apple-search")
+def player_apple_podcast_search():
+    """Søker direkte i Apple Podcasts-katalogen (eller slår opp Apple Podcasts-lenke fra iPhone)."""
+    q = str(request.args.get("q") or "").strip()
+    if len(q) < 2:
+        return jsonify({"ok": True, "results": []})
+
+    try:
+        results = search_apple_podcasts(q, country="NO", limit=16)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, rss_url FROM podcast_feeds WHERE is_active = TRUE AND rss_url <> ''")
+            existing = {str(r["rss_url"]).strip(): int(r["id"]) for r in cur.fetchall()}
+
+    for item in results:
+        item["saved_feed_id"] = existing.get(item["rss_url"], 0)
+
+    return jsonify({"ok": True, "results": results})
+
+
+@player_api_bp.post("/podcasts/subscribe")
+@lan_session_required
+def player_subscribe_podcast():
+    """Legger til en podkast fra Apple Podcasts (med lokalt cachet coverbilde) i Midio."""
+    body = request.get_json(silent=True) or {}
+    title = str(body.get("title") or "").strip()[:160]
+    author = str(body.get("author") or "Apple Podcasts").strip()[:120] or "Apple Podcasts"
+    description = str(body.get("description") or body.get("genre") or "Apple Podcasts").strip()[:240]
+    raw_rss = str(body.get("rss_url") or "").strip()
+    artwork_url = str(body.get("artwork_url") or "").strip()[:600]
+
+    if len(title) < 2:
+        return jsonify({"ok": False, "error": "Podkasttittel mangler."}), 400
+
+    try:
+        validated_rss = validate_public_stream_url(raw_rss)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    slug = f"pod-{slugify_name(title)}"
+    logo_filename = create_or_cache_station_logo(
+        logos_dir=current_app.config["LOGOS_DIR"],
+        slug=slug,
+        name=title,
+        category="custom",
+        accent_color="#a855f7",
+        favicon_url=artwork_url if artwork_url.startswith(("http://", "https://")) else "",
+    )
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM podcast_feeds WHERE is_active = TRUE")
+            if int((cur.fetchone() or {}).get("cnt", 0)) >= 80:
+                return jsonify({"ok": False, "error": "Maks 80 aktive podkaster nådd. Fjern en gammel først."}), 400
+
+            cur.execute(
+                """
+                INSERT INTO podcast_feeds (
+                    slug, title, author, description, feed_type,
+                    nrk_series_id, rss_url, logo_filename, accent_color, sort_order, is_active
+                ) VALUES (%s, %s, %s, %s, 'rss', '', %s, %s, '#a855f7', 50, TRUE)
+                ON CONFLICT (slug) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    author = EXCLUDED.author,
+                    description = EXCLUDED.description,
+                    feed_type = 'rss',
+                    rss_url = EXCLUDED.rss_url,
+                    logo_filename = EXCLUDED.logo_filename,
+                    is_active = TRUE
+                RETURNING id, slug, title, author, description, feed_type,
+                          nrk_series_id, logo_filename, accent_color
+                """,
+                (slug, title, author, description, validated_rss, logo_filename),
+            )
+            feed = cur.fetchone()
+        conn.commit()
+
+    return jsonify({"ok": True, "feed": feed}), 201
+
+
+@player_api_bp.delete("/podcasts/<int:feed_id>")
+@lan_session_required
+def player_unsubscribe_podcast(feed_id: int):
+    """Slutt å følge en podkast fra podkastoversikten."""
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE podcast_feeds SET is_active = FALSE WHERE id = %s AND is_active = TRUE RETURNING id, title",
+                (feed_id,),
+            )
+            removed = cur.fetchone()
+        conn.commit()
+    if not removed:
+        return jsonify({"ok": False, "error": "Fant ikke podkasten."}), 404
+    return jsonify({"ok": True, "removed": removed})
 
 
 @player_api_bp.get("/podcasts/<int:feed_id>/episodes")

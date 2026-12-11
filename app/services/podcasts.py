@@ -1,10 +1,11 @@
-"""Serverside Norske Podkaster (NRK Psapi + RSS med SSRF- og XXE-vern)."""
+"""Serverside Podkaster: Apple Podcasts-søk, iPhone delingslenker, NRK Psapi og RSS (med SSRF- og XXE-vern)."""
 
 from __future__ import annotations
 
 import json
 import re
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -12,12 +13,75 @@ from app.validators import ValidationError, safe_fetch_bytes, slugify_name, vali
 
 _SERIES_ID_RE = re.compile(r"^[a-z0-9_-]{2,80}$")
 _EPISODE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,90}$")
+_APPLE_ID_IN_URL_RE = re.compile(r"podcasts\.apple\.com/[^\s]*?/id(\d{5,15})")
+_ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+
 _EPISODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _CACHE_TTL_SEC = 300.0
 
 
+def search_apple_podcasts(query: str, country: str = "NO", limit: int = 16) -> list[dict[str, Any]]:
+    """Søker i Apple Podcasts-katalogen eller slår opp direkte Apple Podcasts-lenke delt fra iPhone."""
+    cleaned = (query or "").strip()[:240]
+    if len(cleaned) < 2:
+        return []
+
+    safe_limit = max(1, min(30, int(limit)))
+    safe_country = "NO" if (country or "NO").upper() == "NO" else "US"
+
+    apple_match = _APPLE_ID_IN_URL_RE.search(cleaned)
+    if apple_match:
+        apple_id = apple_match.group(1)
+        url = f"https://itunes.apple.com/lookup?id={apple_id}&entity=podcast"
+    else:
+        params = urllib.parse.urlencode({
+            "media": "podcast",
+            "entity": "podcast",
+            "country": safe_country,
+            "limit": str(safe_limit),
+            "term": cleaned,
+        })
+        url = f"https://itunes.apple.com/search?{params}"
+
+    raw, _ = safe_fetch_bytes(url, timeout=6.0, max_bytes=524_288)
+    data = json.loads(raw.decode("utf-8", errors="replace"))
+    entries = data.get("results", [])
+    if not isinstance(entries, list):
+        return []
+
+    results: list[dict[str, Any]] = []
+    seen_feeds: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        feed_url = str(item.get("feedUrl") or "").strip()
+        title = str(item.get("collectionName") or item.get("trackName") or "").strip()
+        if not title or not feed_url.startswith(("http://", "https://")):
+            continue
+        if feed_url in seen_feeds:
+            continue
+        seen_feeds.add(feed_url)
+
+        author = str(item.get("artistName") or "Apple Podcasts").strip()
+        genre = str(item.get("primaryGenreName") or "Podkast").strip()
+        artwork = str(item.get("artworkUrl600") or item.get("artworkUrl100") or "").strip()
+        ep_count = max(0, int(item.get("trackCount") or 0))
+        apple_id_val = str(item.get("collectionId") or item.get("trackId") or "")
+
+        results.append({
+            "apple_id": apple_id_val,
+            "title": title[:160],
+            "author": author[:120],
+            "genre": genre[:60],
+            "episode_count": ep_count,
+            "rss_url": feed_url[:1000],
+            "artwork_url": artwork[:600] if artwork.startswith(("http://", "https://")) else "",
+        })
+    return results
+
+
 def fetch_feed_episodes(feed: dict[str, Any], progress_map: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """Henter de nyeste episodene for en podkast (NRK eller RSS) og fletter inn lagret lytteposisjon."""
+    """Henter de nyeste episodene for en podkast (NRK eller Apple/RSS) og fletter inn lagret lytteposisjon."""
     feed_type = str(feed.get("feed_type") or "nrk")
     cache_key = f"{feed_type}:{feed.get('id')}:{feed.get('nrk_series_id') or feed.get('rss_url')}"
     now = time.time()
@@ -51,7 +115,7 @@ def _fetch_nrk_episodes(series_id: str) -> list[dict[str, Any]]:
     if not _SERIES_ID_RE.match(sid):
         raise ValidationError("Ugyldig NRK-podkast-ID.")
 
-    url = f"https://psapi.nrk.no/radio/catalog/podcast/{sid}/episodes?page=1&pageSize=12"
+    url = f"https://psapi.nrk.no/radio/catalog/podcast/{sid}/episodes?page=1&pageSize=15"
     raw, _ = safe_fetch_bytes(url, timeout=5.0, max_bytes=524_288)
     data = json.loads(raw.decode("utf-8", errors="replace"))
     raw_eps = data.get("_embedded", {}).get("episodes", [])
@@ -100,8 +164,35 @@ def resolve_nrk_episode_audio_url(series_id: str, episode_id: str) -> str:
     raise ValidationError("Fant ingen spillbar lydfil for valgt NRK-episode.")
 
 
+def _parse_itunes_duration(raw_dur: str) -> int:
+    val = (raw_dur or "").strip()
+    if not val:
+        return 0
+    if val.isdigit():
+        return max(0, int(val))
+    parts = val.split(":")
+    try:
+        if len(parts) == 3:
+            return max(0, int(parts[0]) * 3600 + int(parts[1]) * 60 + int(float(parts[2])))
+        if len(parts) == 2:
+            return max(0, int(parts[0]) * 60 + int(float(parts[1])))
+    except ValueError:
+        return 0
+    return 0
+
+
+def _repair_truncated_rss(xml_text: str) -> str:
+    """Dersom en enorm podkast-RSS (>1,8 MB) ble avkortet etter de nyeste episodene, lukk XML pent etter siste </item>."""
+    if "</rss>" in xml_text[-512:].lower():
+        return xml_text
+    last_item_end = xml_text.rfind("</item>")
+    if last_item_end != -1:
+        return xml_text[: last_item_end + len("</item>")] + "</channel></rss>"
+    return xml_text
+
+
 def _fetch_rss_episodes(rss_url: str, feed_slug: str) -> list[dict[str, Any]]:
-    raw, _ = safe_fetch_bytes(rss_url, timeout=6.0, max_bytes=1_048_576)
+    raw, _ = safe_fetch_bytes(rss_url, timeout=8.0, max_bytes=1_800_000, allow_truncate=True)
     xml_text = raw.decode("utf-8", errors="replace")
 
     # Strengt XXE- og DTD-vern før XML-parsing
@@ -109,16 +200,18 @@ def _fetch_rss_episodes(rss_url: str, feed_slug: str) -> list[dict[str, Any]]:
     if "<!DOCTYPE" in upper_head or "<!ENTITY" in upper_head:
         raise ValidationError("RSS-feeden inneholder ulovlige XML DTD/ENTITY-deklarasjoner.")
 
+    xml_text = _repair_truncated_rss(xml_text)
+
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
-        raise ValidationError("Kunne ikke tolke podkast RSS-feed.") from exc
+        raise ValidationError("Kunne ikke tolke podkast RSS-strømmen.") from exc
 
     results: list[dict[str, Any]] = []
     channel = root.find("channel")
     items = channel.findall("item") if channel is not None else root.findall(".//item")
 
-    for idx, item in enumerate(items[:15]):
+    for idx, item in enumerate(items[:20]):
         enclosure = item.find("enclosure")
         if enclosure is None:
             continue
@@ -126,8 +219,15 @@ def _fetch_rss_episodes(rss_url: str, feed_slug: str) -> list[dict[str, Any]]:
         if not audio_url.startswith(("http://", "https://")):
             continue
         title = (item.findtext("title") or f"Episode {idx + 1}").strip()[:220]
-        desc = re.sub(r"<[^>]+>", "", (item.findtext("description") or "")).strip()[:240]
+        raw_desc = (
+            item.findtext(f"{_ITUNES_NS}subtitle")
+            or item.findtext(f"{_ITUNES_NS}summary")
+            or item.findtext("description")
+            or ""
+        )
+        desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_desc)).strip()[:240]
         pub = (item.findtext("pubDate") or "").strip()[:16]
+        dur = _parse_itunes_duration(item.findtext(f"{_ITUNES_NS}duration") or "")
         guid = (item.findtext("guid") or audio_url).strip()
         uid_slug = slugify_name(guid[-64:])
         results.append({
@@ -137,7 +237,7 @@ def _fetch_rss_episodes(rss_url: str, feed_slug: str) -> list[dict[str, Any]]:
             "title": title,
             "subtitle": desc,
             "published_at": pub,
-            "duration_sec": 0,
+            "duration_sec": dur,
             "audio_url": audio_url[:1000],
         })
     return results

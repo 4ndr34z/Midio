@@ -13,6 +13,9 @@
   let currentMuted = false;
   let activeCategory = "all";
   let activeMainView = "radio";
+  let currentPlayingSlug = "";
+  let currentOpenPodcastFeedId = 0;
+  let currentOpenPodcastTitle = "";
   let volumeDebounce = null;
   let librarySearchDebounce = null;
   let speakerSliderBusyUntil = 0;
@@ -319,6 +322,7 @@
     }
 
     // Marker aktiv kanal i kortene
+    currentPlayingSlug = activeSlug;
     document.querySelectorAll("[data-playing-dot]").forEach((dot) => {
       const slug = dot.getAttribute("data-playing-dot");
       if (slug && slug === activeSlug) {
@@ -670,7 +674,7 @@
     }
   }
 
-  // --- Avspillingshandlinger ---
+  // --- Avspillingshandlinger & Direkte Favoritt-stjernemerking ---
   async function playStation(slug) {
     try {
       const data = await apiRequest("/api/player/play", "POST", { slug });
@@ -678,6 +682,125 @@
       showToast("Starter direkteradio...");
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  function createEqIndicatorNode(slug, isPlayingNow) {
+    const wrap = el(
+      "span",
+      isPlayingNow ? "eq-playing flex h-4 items-end gap-0.5 px-1" : "eq-playing hidden h-4 items-end gap-0.5 px-1"
+    );
+    wrap.setAttribute("data-playing-dot", slug);
+    wrap.appendChild(el("span", "eq-bar eq-bar-1 h-3.5 w-1 rounded-full bg-amber-400"));
+    wrap.appendChild(el("span", "eq-bar eq-bar-2 h-4 w-1 rounded-full bg-emerald-400"));
+    wrap.appendChild(el("span", "eq-bar eq-bar-3 h-3 w-1 rounded-full bg-amber-400"));
+    return wrap;
+  }
+
+  function renderFavoritesGrid(favorites) {
+    const grid = document.getElementById("favorites-grid");
+    if (!grid) return;
+    clearChildren(grid);
+
+    if (!favorites || !favorites.length) {
+      grid.appendChild(
+        el(
+          "p",
+          "glass-card col-span-full rounded-2xl p-4 text-sm text-zinc-400",
+          "Ingen favoritter valgt akkurat nå. Klikk på ☆ ved en hvilken som helst kanal i listen under for å feste den her."
+        )
+      );
+      return;
+    }
+
+    favorites.forEach((st) => {
+      const isPlayingNow = Boolean(currentPlayingSlug && currentPlayingSlug === st.slug);
+      const card = el(
+        "div",
+        `station-card glass-card group relative flex items-center gap-2.5 rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5${isPlayingNow ? " station-active-ring" : ""}`
+      );
+      card.setAttribute("data-station-card", st.slug);
+
+      const playBtn = el("button", "flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none");
+      playBtn.type = "button";
+      playBtn.setAttribute("data-action", "play-station");
+      playBtn.setAttribute("data-slug", st.slug);
+
+      const imgWrap = el("div", "relative shrink-0");
+      const img = document.createElement("img");
+      img.src = `/logos/${encodeURIComponent(st.logo_filename)}?v=2`;
+      img.alt = st.name;
+      img.loading = "lazy";
+      img.className = "h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]";
+      imgWrap.appendChild(img);
+
+      const info = el("div", "min-w-0 flex-1");
+      info.appendChild(
+        el(
+          "span",
+          "block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]",
+          st.name
+        )
+      );
+      const meta = el("div", "mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400");
+      meta.appendChild(el("span", "truncate", st.region || "Norge"));
+      meta.appendChild(el("span", "text-zinc-600", "•"));
+      meta.appendChild(el("span", "shrink-0 font-mono text-[10px] text-zinc-400", st.codec || "AAC"));
+      info.appendChild(meta);
+
+      playBtn.appendChild(imgWrap);
+      playBtn.appendChild(info);
+      playBtn.appendChild(createEqIndicatorNode(st.slug, isPlayingNow));
+
+      const starBtn = el(
+        "button",
+        "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500",
+        "★"
+      );
+      starBtn.type = "button";
+      starBtn.setAttribute("data-action", "toggle-favorite");
+      starBtn.setAttribute("data-slug", st.slug);
+      starBtn.setAttribute("data-fav-state", "1");
+      starBtn.title = "Fjern fra Husets favoritter (kanalen beholdes i katalogen)";
+      starBtn.setAttribute("aria-label", `Fjern ${st.name} fra favoritter`);
+
+      card.appendChild(playBtn);
+      card.appendChild(starBtn);
+      grid.appendChild(card);
+    });
+  }
+
+  function syncStationRowStars(slug, isFav) {
+    document.querySelectorAll(`.station-row [data-action="toggle-favorite"][data-slug="${CSS.escape(slug)}"]`).forEach((btn) => {
+      btn.setAttribute("data-fav-state", isFav ? "1" : "0");
+      btn.textContent = isFav ? "★" : "☆";
+      btn.title = isFav ? "Fjern fra Husets favoritter" : "Legg til i Husets favoritter";
+      btn.className = isFav
+        ? "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 text-base text-amber-300 transition hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
+        : "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-base text-zinc-500 transition hover:border-amber-400/40 hover:text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500";
+    });
+  }
+
+  async function toggleStationFavorite(slug, explicitFav = null) {
+    try {
+      const payload = { slug };
+      if (explicitFav !== null) payload.is_favorite = Boolean(explicitFav);
+      const res = await apiRequest("/api/player/favorites/toggle", "POST", payload);
+      if (res.station) {
+        syncStationRowStars(res.station.slug, Boolean(res.station.is_favorite));
+        showToast(
+          res.station.is_favorite
+            ? `La til «${res.station.name}» i Husets favoritter`
+            : `Fjernet «${res.station.name}» fra Husets favoritter (fortsatt i kanallisten)`
+        );
+      }
+      if (Array.isArray(res.favorites)) {
+        renderFavoritesGrid(res.favorites);
+      }
+      return res;
+    } catch (err) {
+      showToast(err.message, true);
+      return null;
     }
   }
 
@@ -740,13 +863,136 @@
     }
   }
 
-  // --- Podkast-oversikt og episoder ---
+  // --- Podkast-oversikt, Apple Podcasts-søk og episoder ---
+  function renderPodcastFeedsGrid(feeds) {
+    const grid = document.getElementById("podcast-feeds-grid");
+    if (!grid) return;
+    clearChildren(grid);
+    if (!feeds || !feeds.length) {
+      grid.appendChild(
+        el(
+          "p",
+          "glass-inset col-span-full rounded-2xl p-4 text-xs text-zinc-400",
+          "Ingen podkaster fulgt akkurat nå. Søk i Apple Podcasts-feltet over for å legge til dine favoritter."
+        )
+      );
+      return;
+    }
+    feeds.forEach((pf) => {
+      const btn = el(
+        "button",
+        "podcast-feed-card glass-card group flex items-center gap-3.5 rounded-2xl p-3.5 text-left transition"
+      );
+      btn.type = "button";
+      btn.setAttribute("data-podcast-feed-id", String(pf.id));
+
+      const img = document.createElement("img");
+      img.src = `/logos/${encodeURIComponent(pf.logo_filename)}`;
+      img.alt = pf.title;
+      img.className = "h-14 w-14 shrink-0 rounded-xl border border-white/10 object-cover shadow-md";
+
+      const txt = el("div", "min-w-0 flex-1");
+      txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-400", pf.author || "Podkast"));
+      txt.appendChild(el("h3", "mt-0.5 truncate text-sm font-extrabold text-white group-hover:text-amber-300", pf.title));
+      txt.appendChild(el("p", "mt-0.5 line-clamp-1 text-xs text-zinc-400", pf.description || ""));
+
+      btn.appendChild(img);
+      btn.appendChild(txt);
+      grid.appendChild(btn);
+    });
+  }
+
   async function loadPodcastsOverview() {
     try {
       const data = await apiRequest("/api/player/podcasts");
       renderContinueListening(data.continue_listening || []);
+      if (Array.isArray(data.feeds)) {
+        renderPodcastFeedsGrid(data.feeds);
+      }
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  async function searchApplePodcastsCatalog(query) {
+    const box = document.getElementById("apple-podcast-results");
+    if (!box) return;
+    const q = (query || "").trim();
+    if (q.length < 2) {
+      box.classList.add("hidden");
+      clearChildren(box);
+      return;
+    }
+    box.classList.remove("hidden");
+    clearChildren(box);
+    box.appendChild(el("p", "py-2 text-xs text-zinc-400", "Søker i Apple Podcasts..."));
+
+    try {
+      const data = await apiRequest(`/api/player/podcasts/apple-search?q=${encodeURIComponent(q)}`);
+      clearChildren(box);
+      const results = data.results || [];
+      if (!results.length) {
+        box.appendChild(el("p", "py-2 text-xs text-zinc-400", "Ingen åpne podkaststrømmer funnet på det søket i Apple Podcasts."));
+        return;
+      }
+
+      results.forEach((item) => {
+        const row = el(
+          "div",
+          "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5"
+        );
+        const info = el("div", "min-w-0 flex-1");
+        info.appendChild(el("p", "truncate text-xs font-extrabold text-white sm:text-sm", item.title));
+        const metaParts = [item.author, item.genre];
+        if (item.episode_count > 0) metaParts.push(`${item.episode_count} ep.`);
+        info.appendChild(el("p", "truncate text-[11px] text-zinc-400", metaParts.filter(Boolean).join(" • ")));
+
+        const actionBtn = el(
+          "button",
+          item.saved_feed_id
+            ? "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
+            : "shrink-0 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+          item.saved_feed_id ? "Åpne episoder" : "+ Følg & åpne"
+        );
+        actionBtn.type = "button";
+        actionBtn.addEventListener("click", async () => {
+          if (item.saved_feed_id) {
+            openPodcastFeed(item.saved_feed_id);
+            return;
+          }
+          actionBtn.disabled = true;
+          actionBtn.textContent = "Henter...";
+          try {
+            const res = await apiRequest("/api/player/podcasts/subscribe", "POST", {
+              title: item.title,
+              author: item.author,
+              genre: item.genre,
+              rss_url: item.rss_url,
+              artwork_url: item.artwork_url,
+            });
+            if (res.feed) {
+              item.saved_feed_id = res.feed.id;
+              actionBtn.textContent = "Åpne episoder";
+              actionBtn.disabled = false;
+              actionBtn.className = "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300";
+              await loadPodcastsOverview();
+              openPodcastFeed(res.feed.id);
+              showToast(`La til «${res.feed.title}» fra Apple Podcasts!`);
+            }
+          } catch (err) {
+            actionBtn.disabled = false;
+            actionBtn.textContent = "+ Følg & åpne";
+            showToast(err.message, true);
+          }
+        });
+
+        row.appendChild(info);
+        row.appendChild(actionBtn);
+        box.appendChild(row);
+      });
+    } catch (err) {
+      clearChildren(box);
+      box.appendChild(el("p", "py-2 text-xs text-rose-400", err.message));
     }
   }
 
@@ -829,6 +1075,8 @@
     try {
       const data = await apiRequest(`/api/player/podcasts/${feedId}/episodes`);
       const feed = data.feed || {};
+      currentOpenPodcastFeedId = Number(feed.id || feedId);
+      currentOpenPodcastTitle = feed.title || "Podkast";
       if (titleEl) titleEl.textContent = feed.title || "Episoder";
       clearChildren(listEl);
 
@@ -1318,7 +1566,7 @@
     if (!list) return;
     clearChildren(list);
     (stations || []).forEach((st) => {
-      const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2");
+      const row = el("div", "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2");
       const left = el("div", "min-w-0 flex-1");
       left.appendChild(el("p", "truncate text-xs font-bold text-zinc-100", st.name));
       left.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${st.category.toUpperCase()} • ${st.region}`));
@@ -1327,35 +1575,44 @@
       const favBtn = el(
         "button",
         st.is_favorite
-          ? "rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-extrabold text-zinc-950"
-          : "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-300",
-        st.is_favorite ? "★ Favoritt" : "☆ Favoritt"
+          ? "rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-xs font-extrabold text-amber-300 hover:bg-amber-500/30"
+          : "rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:border-amber-400/40 hover:text-white",
+        st.is_favorite ? "★ Fjern som favoritt" : "☆ Legg i favoritter"
       );
       favBtn.type = "button";
       favBtn.addEventListener("click", async () => {
-        try {
-          await apiRequest(`/api/admin/stations/${st.id}/favorite`, "POST", { is_favorite: !st.is_favorite });
-          await loadAdminOverview();
-          showToast("Oppdaterte favorittstatus (oppdater siden for å se nytt rutenett).");
-        } catch (err) {
-          showToast(err.message, true);
-        }
+        const res = await toggleStationFavorite(st.slug, !st.is_favorite);
+        if (res) await loadAdminOverview();
       });
-
-      const delBtn = el("button", "rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/10", "Fjern");
-      delBtn.type = "button";
-      delBtn.addEventListener("click", async () => {
-        try {
-          await apiRequest(`/api/admin/stations/${st.id}`, "DELETE");
-          await loadAdminOverview();
-          showToast("Kanal fjernet.");
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      });
-
       right.appendChild(favBtn);
-      right.appendChild(delBtn);
+
+      // Standardkanaler er beskyttet mot utilsiktet sletting – kun importerte/egne kanaler har sletteknapp
+      if (st.source && st.source !== "curated") {
+        const delBtn = el(
+          "button",
+          "rounded-lg border border-rose-500/30 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-500/15",
+          "Slett egen kanal"
+        );
+        delBtn.type = "button";
+        delBtn.addEventListener("click", async () => {
+          if (!window.confirm(`Vil du slette den egendefinerte kanalen «${st.name}» permanent fra katalogen?`)) {
+            return;
+          }
+          try {
+            await apiRequest(`/api/admin/stations/${st.id}`, "DELETE");
+            await loadAdminOverview();
+            showToast(`Slettet kanalen «${st.name}».`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        right.appendChild(delBtn);
+      } else {
+        right.appendChild(
+          el("span", "rounded-lg border border-white/[0.06] bg-black/30 px-2 py-1 text-[10px] font-semibold text-zinc-500", "Standard")
+        );
+      }
+
       row.appendChild(left);
       row.appendChild(right);
       list.appendChild(row);
@@ -1408,15 +1665,72 @@
       });
     });
 
-    // Klikk på podkast-kort
-    document.querySelectorAll("[data-podcast-feed-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const fid = Number(btn.getAttribute("data-podcast-feed-id") || "0");
+    // Delegerte klikk på kanalavspilling, favorittstjerne og podkastkort (fungerer også for dynamiske kort!)
+    document.body.addEventListener("click", (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+
+      const favBtn = target.closest('[data-action="toggle-favorite"]');
+      if (favBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const slug = favBtn.getAttribute("data-slug");
+        if (slug) toggleStationFavorite(slug);
+        return;
+      }
+
+      const playBtn = target.closest('[data-action="play-station"]');
+      if (playBtn) {
+        const slug = playBtn.getAttribute("data-slug");
+        if (slug) playStation(slug);
+        return;
+      }
+
+      const podCard = target.closest("[data-podcast-feed-id]");
+      if (podCard) {
+        const fid = Number(podCard.getAttribute("data-podcast-feed-id") || "0");
         if (fid > 0) openPodcastFeed(fid);
-      });
+      }
+    });
+
+    // Apple Podcasts søk
+    document.getElementById("apple-podcast-search-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const q = document.getElementById("apple-podcast-query")?.value || "";
+      searchApplePodcastsCatalog(q);
+    });
+
+    // Slutt å følge podkast / skjul episodeliste
+    document.getElementById("unfollow-podcast-btn")?.addEventListener("click", async () => {
+      if (!currentOpenPodcastFeedId) return;
+      if (!window.confirm(`Vil du slutte å følge podkasten «${currentOpenPodcastTitle}»?`)) return;
+      try {
+        await apiRequest(`/api/player/podcasts/${currentOpenPodcastFeedId}`, "DELETE");
+        document.getElementById("podcast-episodes-panel")?.classList.add("hidden");
+        currentOpenPodcastFeedId = 0;
+        await loadPodcastsOverview();
+        showToast("Sluttet å følge podkasten.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
     document.getElementById("close-podcast-episodes")?.addEventListener("click", () => {
       document.getElementById("podcast-episodes-panel")?.classList.add("hidden");
+    });
+
+    // Gjenopprett standardkanaler i Admin
+    document.getElementById("restore-curated-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/stations/restore", "POST", {});
+        await loadAdminOverview();
+        showToast(
+          res.restored_count > 0
+            ? `Gjenopprettet ${res.restored_count} standardkanaler!`
+            : "Alle 40 innebygde standardkanaler er allerede aktive."
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
 
     // Søk i lokalt bibliotek
@@ -1426,14 +1740,6 @@
       librarySearchDebounce = setTimeout(() => {
         loadLocalLibrary(libSearch.value.trim());
       }, 220);
-    });
-
-    // Klikk på kanal-kort
-    document.querySelectorAll('[data-action="play-station"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const slug = btn.getAttribute("data-slug");
-        if (slug) playStation(slug);
-      });
     });
 
     // Søk og kategorifiltre for radio

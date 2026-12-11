@@ -327,6 +327,16 @@ def admin_toggle_favorite(station_id: int):
 def admin_delete_station(station_id: int):
     with get_db_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT id, slug, source FROM stations WHERE id = %s AND is_active = TRUE", (station_id,))
+            st_row = cur.fetchone()
+            if not st_row:
+                return jsonify({"ok": False, "error": "Fant ikke kanalen."}), 404
+            if st_row["source"] == "curated":
+                return jsonify({
+                    "ok": False,
+                    "error": "Standardkanaler kan ikke slettes. Klikk på stjerneknappen (★) for å legge til eller fjerne favoritter.",
+                }), 400
+
             cur.execute("SELECT COUNT(*) AS cnt FROM alarms WHERE station_id = %s", (station_id,))
             in_use = int((cur.fetchone() or {}).get("cnt", 0)) > 0
             if in_use:
@@ -353,6 +363,27 @@ def admin_delete_station(station_id: int):
     sync_schedules_to_hostd()
     log_audit_event("station_removed", _client_ip(), {"station_id": station_id})
     return jsonify({"ok": True})
+
+
+@admin_api_bp.post("/stations/restore")
+@admin_required
+def admin_restore_curated_stations():
+    """Gjenoppretter eventuelle tidligere skjulte standardkanaler."""
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE stations
+                SET is_active = TRUE
+                WHERE source = 'curated' AND is_active = FALSE
+                RETURNING id
+                """
+            )
+            restored_count = len(cur.fetchall())
+        conn.commit()
+    sync_schedules_to_hostd()
+    log_audit_event("curated_stations_restored", _client_ip(), {"count": restored_count})
+    return jsonify({"ok": True, "restored_count": restored_count})
 
 
 @admin_api_bp.post("/alarms")

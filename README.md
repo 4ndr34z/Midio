@@ -6,7 +6,7 @@ Et headless, selvhostet lydsenter for **Raspberry Pi 4 / 5**, styrt fra mobil, n
 
 - **Norsk Nettradio:** Ferdig kuratert katalog med 40+ verifiserte norske kanaler (NRK riks- og distriktssendinger med sanntids programinfo, P4-gruppen, Bauer Media og lokalradio) + ett-klikks søk og import fra **Radio-Browser** med lokal logocache.
 - **AirPlay 2 Mottaker & Multi-rom Utsender:** Mottar AirPlay 2 med albumcover (`nqptp` + `shairport-sync`) og kan strømme radio, podkaster og lokalt bibliotek synkront ut til andre AirPlay 2-høyttalere i huset (`OwnTone`) med **ett-klikks Rom-scener** (f.eks. *Kjøkken + Stue*, *Hele huset*).
-- **Norske Podkaster med «Fortsett der du slapp»:** Innebygd NRK-podkastkatalog + egne RSS-strømmer med `-15s` / `+30s` spoling og automatisk lagret lytteposisjon i PostgreSQL.
+- **Norske & Internasjonale Podkaster + Apple Podcasts-søk:** Innebygd søk i hele **Apple Podcasts-katalogen** (samt støtte for delingslenker fra iPhone), NRK-podkastkatalog og RSS-strømmer med lokal cover-caching, `-15s` / `+30s` spoling og «Fortsett der du slapp» i PostgreSQL.
 - **Lokalt Lossless Musikkbibliotek:** Spill FLAC, ALAC, WAV og MP3 direkte fra USB-disk eller NAS montert i `/var/lib/midio/owntone-media` – lokalt på DAC eller ut på AirPlay 2 Multi-rom.
 - **Fullskjerms Mobil-PWA, Sanntids Push (SSE) & Låseskjerm:** Installerbar som app på iOS/Android (`/manifest.webmanifest`), øyeblikkelig statusoppdatering uten polling (`/api/player/events`) og Media Session-kontroller på låseskjermen.
 - **DSP Equalizer / Nattmodus & HDMI-CEC:** 5 innebygde lydprofiler (*Direkte*, *Varm*, *Tale*, *Nattmodus*, *Fylde*) via `mpv` Lavfi, samt automatisk HDMI-CEC vekking/standby av tilkoblet forsterker eller TV (`cec-ctl`).

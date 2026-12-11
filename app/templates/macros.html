@@ -14,68 +14,88 @@
 
 
 {% macro favorite_card(st) %}
-<button
-  type="button"
-  data-action="play-station"
-  data-slug="{{ st.slug }}"
+<div
   data-station-card="{{ st.slug }}"
-  class="station-card glass-card group relative flex items-center gap-3.5 rounded-2xl p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 focus:outline-none focus:ring-2 focus:ring-amber-500/80 active:scale-[0.98]"
+  class="station-card glass-card group relative flex items-center gap-2.5 rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5"
 >
-  <div class="relative shrink-0">
-    <img
-      src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-      alt="{{ st.name }}"
-      loading="lazy"
-      class="h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
-    />
-  </div>
-  <div class="min-w-0 flex-1">
-    <span class="block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
-    <div class="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400">
-      <span class="truncate">{{ st.region }}</span>
-      <span class="text-zinc-600">&bull;</span>
-      <span class="shrink-0 font-mono text-[10px] text-zinc-400">{{ st.codec }}</span>
+  <button
+    type="button"
+    data-action="play-station"
+    data-slug="{{ st.slug }}"
+    class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+  >
+    <div class="relative shrink-0">
+      <img
+        src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
+        alt="{{ st.name }}"
+        loading="lazy"
+        class="h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
+      />
     </div>
-  </div>
-  {{ eq_indicator(st.slug) }}
-  <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.04] text-zinc-400 transition group-hover:bg-amber-500 group-hover:text-zinc-950">
-    <svg class="h-3.5 w-3.5 translate-x-[0.5px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M8 5.14v14l11-7-11-7z" />
-    </svg>
-  </span>
-</button>
+    <div class="min-w-0 flex-1">
+      <span class="block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
+      <div class="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400">
+        <span class="truncate">{{ st.region }}</span>
+        <span class="text-zinc-600">&bull;</span>
+        <span class="shrink-0 font-mono text-[10px] text-zinc-400">{{ st.codec }}</span>
+      </div>
+    </div>
+    {{ eq_indicator(st.slug) }}
+  </button>
+
+  <button
+    type="button"
+    data-action="toggle-favorite"
+    data-slug="{{ st.slug }}"
+    data-fav-state="1"
+    title="Fjern fra Husets favoritter (kanalen beholdes i katalogen)"
+    aria-label="Fjern {{ st.name }} fra favoritter"
+    class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
+  >&#9733;</button>
+</div>
 {% endmacro %}
 
 
 {% macro station_item(st) %}
-<button
-  type="button"
-  data-action="play-station"
-  data-slug="{{ st.slug }}"
+<div
   data-category="{{ st.category }}"
   data-search="{{ (st.name ~ ' ' ~ st.subtitle ~ ' ' ~ st.region ~ ' ' ~ st.category)|lower }}"
   data-station-card="{{ st.slug }}"
-  class="station-row station-card glass-card group flex w-full items-center gap-3.5 rounded-2xl p-3 text-left transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-amber-500/80 active:scale-[0.99]"
+  class="station-row station-card glass-card group flex w-full items-center gap-3 rounded-2xl p-3 transition-all duration-150"
 >
-  <img
-    src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-    alt="{{ st.name }}"
-    loading="lazy"
-    class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.03]"
-  />
-  <div class="min-w-0 flex-1">
-    <div class="flex items-center gap-2">
-      <span class="truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
-      {% if st.is_favorite %}
-      <span class="inline-flex shrink-0 items-center rounded-full border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">&#9733; Favoritt</span>
-      {% endif %}
+  <button
+    type="button"
+    data-action="play-station"
+    data-slug="{{ st.slug }}"
+    class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+  >
+    <img
+      src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
+      alt="{{ st.name }}"
+      loading="lazy"
+      class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.03]"
+    />
+    <div class="min-w-0 flex-1">
+      <div class="flex items-center gap-2">
+        <span class="truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
+      </div>
+      <p class="mt-0.5 truncate text-xs text-zinc-400">{{ st.subtitle or st.region }}</p>
     </div>
-    <p class="mt-0.5 truncate text-xs text-zinc-400">{{ st.subtitle or st.region }}</p>
-  </div>
-  <div class="hidden shrink-0 items-center gap-2 sm:flex">
-    <span class="rounded-lg border border-white/[0.06] bg-black/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300">{{ st.category }}</span>
-    <span class="w-16 text-right font-mono text-[11px] text-zinc-400">{{ st.bitrate }}k</span>
-  </div>
-  {{ eq_indicator(st.slug) }}
-</button>
+    <div class="hidden shrink-0 items-center gap-2 sm:flex">
+      <span class="rounded-lg border border-white/[0.06] bg-black/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300">{{ st.category }}</span>
+      <span class="w-14 text-right font-mono text-[11px] text-zinc-400">{{ st.bitrate }}k</span>
+    </div>
+    {{ eq_indicator(st.slug) }}
+  </button>
+
+  <button
+    type="button"
+    data-action="toggle-favorite"
+    data-slug="{{ st.slug }}"
+    data-fav-state="{{ '1' if st.is_favorite else '0' }}"
+    title="{{ 'Fjern fra Husets favoritter' if st.is_favorite else 'Legg til i Husets favoritter' }}"
+    aria-label="{{ 'Fjern fra favoritter' if st.is_favorite else 'Legg til i favoritter' }}"
+    class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition focus:outline-none focus:ring-2 focus:ring-amber-500 {{ 'border-amber-400/45 bg-amber-500/15 text-base text-amber-300 hover:bg-amber-500/25' if st.is_favorite else 'border-white/10 bg-white/[0.03] text-base text-zinc-500 hover:border-amber-400/40 hover:text-amber-300' }}"
+  >{{ "★" if st.is_favorite else "☆" }}</button>
+</div>
 {% endmacro %}
