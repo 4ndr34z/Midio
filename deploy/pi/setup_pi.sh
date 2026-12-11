@@ -307,7 +307,9 @@ d /run/midio 0775 ${PI_USER} ${PI_USER} -
 p /run/midio/shairport-meta 0664 ${PI_USER} ${PI_USER} -
 EOF
 systemd-tmpfiles --create /etc/tmpfiles.d/midio.conf
-chown -R "${PI_USER}:${PI_USER}" /var/lib/midio
+find /var/lib/midio -mindepth 1 -maxdepth 1 ! -name 'owntone-cache' -exec chown -R "${PI_USER}:${PI_USER}" {} +
+chown "${PI_USER}:${PI_USER}" /var/lib/midio
+chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 
 cat >/etc/systemd/system/midio-hostd.service <<EOF
 [Unit]

@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -55,17 +56,89 @@ class MpvIpcController:
     def __init__(self, ipc_sock: Path) -> None:
         self.ipc_sock = ipc_sock
         self._proc: subprocess.Popen[bytes] | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        with self._lock:
+            self._kill_stale_mpv_locked()
 
     def is_available(self) -> bool:
         return shutil.which("mpv") is not None
+
+    def _find_orphan_mpv_pids_locked(self) -> list[int]:
+        marker = f"--input-ipc-server={self.ipc_sock}".encode("utf-8")
+        own_pid = os.getpid()
+        managed_pid = self._proc.pid if (self._proc is not None and self._proc.poll() is None) else -1
+        pids: list[int] = []
+        proc_root = Path("/proc")
+        if not proc_root.is_dir():
+            return pids
+        for entry in proc_root.iterdir():
+            name = entry.name
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            if pid in (own_pid, managed_pid):
+                continue
+            try:
+                raw_cmd = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if marker in raw_cmd and b"mpv" in raw_cmd:
+                pids.append(pid)
+        return pids
+
+    def _kill_stale_mpv_locked(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=1.0)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    self._proc.kill()
+                except OSError:
+                    pass
+        self._proc = None
+
+        orphan_pids = self._find_orphan_mpv_pids_locked()
+        for pid in orphan_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        if orphan_pids:
+            time.sleep(0.2)
+            for pid in orphan_pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    def _kill_only_orphans_locked(self) -> None:
+        """Dreper eventuelle foreldreløse mpv-prosesser uten å røre den aktive administrerte instansen."""
+        orphan_pids = self._find_orphan_mpv_pids_locked()
+        for pid in orphan_pids:
+            logger.warning("Stopper foreldreløs mpv-prosess (PID %d) på %s", pid, self.ipc_sock)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        if orphan_pids:
+            time.sleep(0.15)
+            for pid in orphan_pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
 
     def ensure_started(self) -> bool:
         if not self.is_available():
             return False
         with self._lock:
+            self._kill_only_orphans_locked()
             if self._proc is not None and self._proc.poll() is None and self.ipc_sock.exists():
                 return True
+
+            # Rydd alltid opp eventuell tidligere eller halvstartet mpv før ny startes
+            self._kill_stale_mpv_locked()
             self.ipc_sock.parent.mkdir(parents=True, exist_ok=True)
             if self.ipc_sock.exists():
                 try:
@@ -100,34 +173,38 @@ class MpvIpcController:
                 stderr=subprocess.DEVNULL,
             )
 
-        for _ in range(25):
-            if self.ipc_sock.exists():
-                return True
-            time.sleep(0.1)
-        return self.ipc_sock.exists()
+            # VIKTIG: Hold låsen helt til mpv faktisk har opprettet IPC-socketen (forhindrer dobbel mpv på RPi 3!)
+            for _ in range(45):
+                if self._proc.poll() is not None:
+                    break
+                if self.ipc_sock.exists():
+                    return True
+                time.sleep(0.1)
+            return self.ipc_sock.exists()
 
     def command(self, args: list[Any]) -> dict[str, Any]:
-        if not self.ensure_started():
-            return {"error": "mpv_unavailable"}
-        payload = json.dumps({"command": args}) + "\n"
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(1.5)
-                sock.connect(str(self.ipc_sock))
-                sock.sendall(payload.encode("utf-8"))
-                buf = b""
-                while b"\n" not in buf:
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        break
-                    buf += chunk
-                for line in buf.decode("utf-8", errors="replace").splitlines():
-                    msg = json.loads(line)
-                    if "error" in msg:
-                        return msg
-        except (OSError, ValueError) as exc:
-            return {"error": str(exc)}
-        return {"error": "empty_response"}
+        with self._lock:
+            if not self.ensure_started():
+                return {"error": "mpv_unavailable"}
+            payload = json.dumps({"command": args}) + "\n"
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(2.0)
+                    sock.connect(str(self.ipc_sock))
+                    sock.sendall(payload.encode("utf-8"))
+                    buf = b""
+                    while b"\n" not in buf:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    for line in buf.decode("utf-8", errors="replace").splitlines():
+                        msg = json.loads(line)
+                        if "error" in msg:
+                            return msg
+            except (OSError, ValueError) as exc:
+                return {"error": str(exc)}
+            return {"error": "empty_response"}
 
     def play_url(self, stream_url: str, loop: bool = False, start_sec: int = 0, af_filter: str = "") -> bool:
         if start_sec > 0:
@@ -161,8 +238,10 @@ class MpvIpcController:
             self.command(["set_property", "af", af_filter])
 
     def stop(self) -> None:
-        if self.ipc_sock.exists():
-            self.command(["stop"])
+        with self._lock:
+            self._kill_only_orphans_locked()
+            if self.ipc_sock.exists():
+                self.command(["stop"])
 
     def set_volume(self, volume: int, muted: bool = False) -> None:
         vol = max(0, min(100, int(volume)))
@@ -189,10 +268,10 @@ class MpvIpcController:
         return idle_resp.get("error") == "success" and idle_resp.get("data") is False
 
     def shutdown(self) -> None:
-        if self.ipc_sock.exists():
-            self.command(["quit"])
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
+        with self._lock:
+            if self.ipc_sock.exists():
+                self.command(["quit"])
+            self._kill_stale_mpv_locked()
 
 
 class LinuxPiBackend:

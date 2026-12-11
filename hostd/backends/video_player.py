@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -78,7 +79,7 @@ class VideoController:
         self.ipc_sock = self.run_dir / "mpv-video.sock"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._pipe_keepalive_fd: int | None = None
         self._paused = False
@@ -86,6 +87,9 @@ class VideoController:
         self._sim_uxplay = True
         self._sim_dlna = True
         self._low_mem = _is_low_memory_board()
+        if not self.is_simulator:
+            with self._lock:
+                self._terminate_mpv_locked()
 
     def _find_ytdlp(self) -> str:
         for candidate in ("/opt/midio-hostd-venv/bin/yt-dlp", shutil.which("yt-dlp") or ""):
@@ -100,11 +104,9 @@ class VideoController:
             return False
 
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None and self.ipc_sock.exists():
-                if not low_latency:
-                    return True
-                # Restart i lav-latens modus for sanntids skjermdeling
-                self._terminate_mpv_locked()
+            if not low_latency and self._proc is not None and self._proc.poll() is None and self.ipc_sock.exists():
+                return True
+            self._terminate_mpv_locked()
 
             self.run_dir.mkdir(parents=True, exist_ok=True)
             if self.ipc_sock.exists():
@@ -154,11 +156,14 @@ class VideoController:
                 stderr=subprocess.DEVNULL,
             )
 
-        for _ in range(30):
-            if self.ipc_sock.exists():
-                return True
-            time.sleep(0.1)
-        return self.ipc_sock.exists()
+            # Hold låsen til IPC-socket faktisk er opprettet (forhindrer dobbel mpv-instans)
+            for _ in range(45):
+                if self._proc.poll() is not None:
+                    break
+                if self.ipc_sock.exists():
+                    return True
+                time.sleep(0.1)
+            return self.ipc_sock.exists()
 
     def _terminate_mpv_locked(self) -> None:
         if self._pipe_keepalive_fd is not None:
@@ -171,9 +176,27 @@ class VideoController:
             try:
                 self._proc.terminate()
                 self._proc.wait(timeout=1.5)
-            except subprocess.SubprocessError:
-                self._proc.kill()
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    self._proc.kill()
+                except OSError:
+                    pass
         self._proc = None
+
+        marker = f"--input-ipc-server={self.ipc_sock}".encode("utf-8")
+        own_pid = os.getpid()
+        proc_root = Path("/proc")
+        if proc_root.is_dir():
+            for entry in proc_root.iterdir():
+                if not entry.name.isdigit() or int(entry.name) == own_pid:
+                    continue
+                try:
+                    raw_cmd = (entry / "cmdline").read_bytes()
+                    if marker in raw_cmd and b"mpv" in raw_cmd:
+                        os.kill(int(entry.name), signal.SIGTERM)
+                except OSError:
+                    pass
+
         if self.ipc_sock.exists():
             try:
                 self.ipc_sock.unlink()

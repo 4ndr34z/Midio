@@ -48,6 +48,7 @@ class MidioStateEngine:
         self.fallback_wav = ROOT_DIR / "hostd" / "assets" / "fallback_alarm.wav"
 
         self._lock = threading.RLock()
+        self._playback_io_lock = threading.Lock()
         self._state_cond = threading.Condition(self._lock)
         self.state_rev = 1
         self._fade_generation = 0
@@ -261,13 +262,18 @@ class MidioStateEngine:
             self.artwork_file = ""
             vol = self.volume
             muted = self.muted
+            play_gen = self._fade_generation
 
-        if use_multiroom:
-            self.backend.stop_radio()
-            ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-        else:
-            self.airplay_sender.stop()
-            ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+        with self._playback_io_lock:
+            with self._lock:
+                if self._fade_generation != play_gen:
+                    return {"ok": True, "status": self.get_status()}
+            if use_multiroom:
+                self.backend.stop_radio()
+                ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+            else:
+                self.airplay_sender.stop()
+                ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
         with self._lock:
             self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
@@ -308,16 +314,21 @@ class MidioStateEngine:
             self.track_album = str(episode.get("subtitle") or "")
             self.artwork_file = ""
             vol, muted = self.volume, self.muted
+            play_gen = self._fade_generation
             self._bump_rev_locked()
 
-        if use_multiroom:
-            self.backend.stop_radio()
-            ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-            if ok and start_sec > 5:
-                self.airplay_sender.seek_relative(start_sec)
-        else:
-            self.airplay_sender.stop()
-            ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=start_sec)
+        with self._playback_io_lock:
+            with self._lock:
+                if self._fade_generation != play_gen:
+                    return {"ok": True, "status": self.get_status()}
+            if use_multiroom:
+                self.backend.stop_radio()
+                ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+                if ok and start_sec > 5:
+                    self.airplay_sender.seek_relative(start_sec)
+            else:
+                self.airplay_sender.stop()
+                ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=start_sec)
         return {"ok": ok, "status": self.get_status()}
 
     def play_library_track(self, track: dict[str, Any]) -> dict[str, Any]:
@@ -555,9 +566,10 @@ class MidioStateEngine:
                 self.volume = self.pre_fade_volume
                 self.sleep_fade_active = False
 
-        self.backend.stop_radio()
-        self.airplay_sender.stop()
-        self.video.stop()
+        with self._playback_io_lock:
+            self.backend.stop_radio()
+            self.airplay_sender.stop()
+            self.video.stop()
         with self._lock:
             self.using_airplay_sender = False
             self.active_stream_url = ""
