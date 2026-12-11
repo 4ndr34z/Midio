@@ -42,6 +42,8 @@ tar -C "${MIDIO_ROOT}" \
     fi
     PI_U="$(whoami)"
     PI_ID="$(id -u "${PI_U}")"
+    DISP_NAME="$(sudo grep "^MIDIO_DEVICE_NAME=" /opt/midio/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d "\r\n\"" || true)"
+    DISP_NAME="${DISP_NAME:-Midio}"
     for grp in docker audio bluetooth input gpio video render tty; do
       getent group "${grp}" >/dev/null 2>&1 && sudo usermod -aG "${grp}" "${PI_U}" || true
     done
@@ -56,7 +58,7 @@ After=network-online.target avahi-daemon.service
 User=${PI_U}
 Group=video
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_ID}
-ExecStart=$(command -v uxplay) -n "Midio TV" -nh -as pipewiresink
+ExecStart=$(command -v uxplay) -n "${DISP_NAME} TV" -nh -as pipewiresink
 Restart=on-failure
 RestartSec=4
 
@@ -74,7 +76,7 @@ After=network-online.target
 User=${PI_U}
 Group=video
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_ID}
-ExecStart=$(command -v gmediarender) -f "Midio TV (DLNA)" --gstout-audiosink=pipewiresink
+ExecStart=$(command -v gmediarender) -f "${DISP_NAME} TV (DLNA)" --gstout-audiosink=pipewiresink
 Restart=on-failure
 RestartSec=4
 
