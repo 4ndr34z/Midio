@@ -1,43 +1,61 @@
 <p align="center">
-  <img src="app/static/icons/icon-192.png" alt="Midio" width="108" height="108" />
+  <img src="app/static/icons/icon-192.png" alt="Midio" width="112" height="112" />
 </p>
 
 <h1 align="center">Midio</h1>
 
 <p align="center">
-  <strong>Gjør en Raspberry Pi om til et komplett, trådløst lyd- og TV-anlegg for hele hjemmet.</strong><br/>
-  Norsk Nettradio &bull; AirPlay 2 &amp; Multi-rom &bull; Spotify Connect &bull; Apple Podcasts &bull; Bluetooth &bull; Trådløs TV
+  <strong>Gjør en Raspberry Pi om til et komplett, selvhostet Hi-Fi-, Multi-rom- og TV-system for hele hjemmet.</strong><br/>
+  AirPlay 2 + Bluetooth Multi-rom &bull; Globale Radiopakker &bull; Apple Podcasts &bull; Spotify Connect &bull; Trådløs TV &bull; Let's Encrypt DNS-01
 </p>
 
 ---
 
-Har du en god høyttaler, en eldre stereo-forsterker eller en TV du ønsker å gjøre moderne og trådløs? **Midio** forvandler en Raspberry Pi (3, 4 eller 5) til en rask og brukervennlig mediespiller som hele familien kan styre rett fra mobilen, nettbrettet eller PC-en – helt uten apper fra App Store, brukerkontoer, abonnementer eller reklame.
+Har du gode høyttalere, en stereo-forsterker, en Bluetooth-høyttaler eller en TV du vil gjøre moderne og trådløs? **Midio** forvandler en Raspberry Pi (3, 4 eller 5) til en lynrask mediespiller som hele husstanden styrer rett fra mobilen, nettbrettet eller PC-en – helt uten apper fra App Store, brukerkontoer, skybinding, abonnementer eller reklame.
+
+Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte (`NO | EN`) uten at musikken stopper.
 
 ---
 
-## Hva får du med Midio?
+## Hva gjør Midio unikt?
 
-### Radio, Podkast og Musikk
-- **Alle norske radiokanaler innebygd:** Over 40 kanaler klare fra start (NRK riks- og distriktskanaler med sanntids programinfo, P4-gruppen, Radio Norge og lokalradio) – pluss innebygd søk for å legge til hundrevis av flere med ett klikk.
-- **Apple Podcasts & NRK-podkaster:** Søk i hele Apple Podcasts-katalogen (eller lim inn en lenke fra iPhone), spol `-15s` / `+30s` og fortsett automatisk akkurat der du slapp.
-- **AirPlay 2, Spotify Connect & Bluetooth:** Spill direkte fra iPhone, iPad, Mac, Android og PC. Den siste kilden du starter tar automatisk over – du slipper å bytte inngang manuelt.
-- **Eget musikkbibliotek:** Spill av din egen musikksamling (`FLAC`, `WAV`, `ALAC`, `MP3`) fra minnepenn, USB-disk eller hjemmeserver (NAS).
+Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromecast og vanlige streamere) enten låser inne i egne økosystemer eller rett og slett ikke støtter:
 
-### Multi-rom i hele huset
-- **Spill til andre høyttalere:** Send nettradio, podkaster eller lokal musikk fra Midio videre til andre **AirPlay 2-høyttalere** i huset (HomePod, Sonos, Apple TV, lydplanker – eller flere Midio-enheter!).
-- **Rom-scener med ett trykk:** Lagre favorittkombinasjoner som *«Kjøkken + Stue»* eller *«Hele huset»* med individuelt volum per rom.
-- **Lytt også på mobilen/PC-en du sitter på:** Velg *«Kun her»* for å høre lyden rett i hodetelefonene på mobilen eller laptopen, eller *«Her + Rom»* for begge deler.
+1. **Hybrid Multi-rom – koble sammen AirPlay 2 *og* vanlige Bluetooth-høyttalere i samme rom:**
+   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom** (f.eks. *Kjøkken* eller *Soverom*). Når du skrur på rommet – eller velger en lagret *Rom-scene* – spiller Midio synkront på **både AirPlay 2-høyttalere og Bluetooth-høyttalere samtidig**, med egen volumslider per høyttaler (og støtte for flere Bluetooth-høyttalere parallelt).
+2. **Toveis Bluetooth med «nabo-sikring»:**
+   Bruk Bluetooth **inn** for å spille fra telefonen til anlegget (usynlig til vanlig, åpnes kun i et 2-minutters paringsvindu når du selv trykker *Start paring*), eller bruk Bluetooth **ut** for å sende radio, podkast og FLAC trådløst til Bluetooth-høyttalere og hodetelefoner.
+3. **Lytt direkte på mobilen eller PC-en du holder i hånden (*«Kun her»* / *«Begge»*):**
+   Vil du ta med deg morgensendingen ut på terrassen med øreplugger på mobilen eller høre på laptopen på hjemmekontoret? Med ett klikk strømmes lyden direkte til nettleseren på enheten du bruker – enten *kun der* (demper stua) eller *samtidig* med resten av huset.
+4. **Nasjonalitetsbevisst Radio & Podkast for 25+ land:**
+   Innebygde, kvalitetssjekkede kanalpakker for **Norge** (40+ NRK riks/distrikt med sanntids programinfo, P4, Radio Norge, lokalradio), **Storbritannia (UK)** (BBC, Classic FM, LBC), **USA** (NPR, KEXP, SomaFM, Jazz24), **Australia** (ABC, Triple J) og **Canada** (CBC) – pluss automatiske Topp-24-pakker for over **20 andre land** og åpent verdensomspennende radiosøk. Midio gjenkjenner land/tidssone i nettleseren og tilpasser både radioforslag og Apple Podcasts-katalogen.
+5. **Ekte HTTPS-sertifikat på lukket hjemmenett (Domeneshop.no, Cloudflare m.fl. uten åpne porter):**
+   Innebygd Let's Encrypt DNS-01-klient henter og fornyer gyldige TLS-sertifikater automatisk via DNS-API (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** og **DuckDNS**) – helt uten å åpne én eneste port i brannmuren/ruteren hjemme.
+6. **Erstatter både lydstreamer og TV-dongle i én boks:**
+   Koblet til HDMI gir samme Raspberry Pi trådløs skjermdublering fra Apple (**AirPlay TV**), casting fra Android/Windows (**DLNA**), avspilling av **YouTube/HLS-nettvideo** og **trådløs PC/Mac-skjermdeling med lyd rett fra nettleseren**.
+7. **Nytt liv til eldre maskinvare (Raspberry Pi 3 &rarr; Pi 5):**
+   Automatisk maskinvaretest ved oppstart tilpasser minnebruk, lydbuffere, database og videooppløsning slik at selv en Raspberry Pi 3 fra 2016 med 1 GB RAM kjører stabilt døgnet rundt.
 
-### Trådløs TV & Video (via HDMI)
-Kobler du Raspberry Pi-en til en TV eller projektor med HDMI, fungerer den også som trådløs TV-mottaker:
-- **Apple AirPlay TV:** Speil skjermen og send video trådløst fra iPhone, iPad og Mac.
-- **Android & Windows Cast (DLNA):** Send video fra apper som VLC og Windows *«Cast to Device»*.
-- **YouTube, Nett-TV & Skjermdeling:** Lim inn en YouTube- eller videolenke for fullskjermsavspilling på TV-en, eller del PC-/Mac-skjermen trådløst rett fra nettleseren.
+---
 
-### Smarte hverdagsfunksjoner
-- **Vekkerklokke & Innsovningstimer:** Våkn mykt til favorittkanalen på valgte ukedager (med innebygd vekketone i reserve dersom internett skulle være nede) – og bruk *Sleep-timer* med myk nedtoning om kvelden.
-- **Lydprofiler (EQ) & Nattmodus:** Bytt raskt mellom *Direkte*, *Varm*, *Tale* (perfekt for nyheter og podkast), *Nattmodus* og *Fylde*.
-- **Apple Hjem & Fysisk volumhjul:** Dukker opp i Apple Hjem for automatiseringer, og støtter trådløse/kablede USB- og Bluetooth-volumhjul rett ut av esken.
+## Full funksjonsoversikt
+
+### Radio, Podkast, Bibliotek & Trådløse Kilder
+- **Direkteradio med sanntidsmetadata:** Ferdige landspakker, kategorifilter, lynraskt søk, ett-klikks import fra Radio-Browser (30 000+ kanaler globalt), egendefinerte strømme-URL-er og **Husets favoritter** (`★`) festet øverst.
+- **Apple Podcasts & RSS-podkaster:** Søk direkte i hele Apple Podcasts-katalogen eller lim inn en delingslenke fra iPhone. Støtter `-15s` / `+30s` spoling, fremdriftslinje og *«Fortsett der du slapp»* på tvers av rom.
+- **Lokalt Hi-Fi Musikkbibliotek:** Spill tapsfri musikk (`FLAC`, `ALAC`, `WAV`, `MP3`) fra lokal mappe, USB-lagring eller nettverksdisk (NAS).
+- **AirPlay 2, Spotify Connect & Bluetooth A2DP (inn):** Spill rett fra favorittappene dine på iOS, Android, Mac og Windows. *«Sist startet kilde vinner»* – ingen manuell bytting av inngang.
+
+### Fast Spillerpanel, Multi-rom & Lydkontroll
+- **Alltid tilgjengelig bunnpanel:** Uansett hvor langt ned du blar i kanaler eller episoder, ligger nåværende spor, stopp/spoling, mastervolum, **Høyttalere** og **Lyd & Timer** fast nederst på skjermen – med støtte for låseskjerm-knapper på mobil og PC (Media Session API).
+- **Samlet «Høyttalere»-meny:** Ett klikk åpner oversikten over alle **AirPlay 2-rom**, **Bluetooth-høyttalere** (med innebygd søk, paring og *Knytt til rom*), lagrede **Rom-scener** og **Denne telefonen / PC-en** – med tydelig fremdriftsindikator mens høyttalere vekkes og synkroniseres.
+- **DSP / EQ-lydprofiler:** Bytt sømløst mellom *Direkte (Pure Hi-Fi)*, *Varm*, *Tale* (løfter stemmer i nyheter og podkast), *Nattmodus* (jevner ut dynamikk sent på kvelden) og *Fylde*.
+
+### Hjemmeautomasjon, Vekkerklokke & Drift
+- **Vekkerklokke med Rom-valg & Offline-reserve:** Planlegg alarmer per ukedag med myk volum-opptoning (*fade-in*) til valgt radiokanal og rom-scene (inkludert kombinerte AirPlay + Bluetooth-rom). Skulle internett falle ut om natten, slår en innebygd lokal vekketone automatisk inn etter 10 sekunder.
+- **Sleep-timer:** Innsovningstimer (15–90 min) som fader lyden mykt ned før den stopper.
+- **Apple HomeKit, HDMI-CEC & Fysisk volumhjul:** Eksponerer favorittkanaler som brytere i Apple Hjem, kan vekke TV/forsterker automatisk over HDMI-CEC, og støtter fysiske USB-/Bluetooth-volumhjul og GPIO dreiehjul (rotary encoder).
+- **Ett-klikks OTA-oppgradering med automatisk Rollback:** Sjekk og installer nye versjoner direkte fra GitHub under *Innstillinger* (eller aktiver nattlig auto-oppdatering kl. 04:10). Systemet tar automatisk sikkerhetskopi og ruller tilbake dersom helsesjekken (`/healthz`) ikke består.
 
 ---
 
@@ -45,89 +63,123 @@ Kobler du Raspberry Pi-en til en TV eller projektor med HDMI, fungerer den også
 
 Du trenger **verken skjerm, mus eller tastatur** koblet til Raspberry Pi-en.
 
-### Alternativ 1: Ferdig «Sett i strøm»-kort (Windows & Linux – enklest!)
+### Alternativ 1: Ferdig «Sett i strøm»-kort (Windows & Linux – anbefalt!)
 
-Midio har en innebygd veiviser som laster ned operativsystemet, setter opp Wi-Fi-nettverket ditt på forhånd og legger inn hele Midio på SD-kortet for deg.
+Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bit), forhåndskonfigurerer Wi-Fi, land/tidssone og legger inn hele Midio-oppsettet på kortet.
 
-1. Sett et microSD-kort (minst 8 GB) i PC-en.
+1. Sett et microSD-kort (minst 8 GB) i kortleseren på PC-en.
 2. Start veiviseren:
-   - **På Windows 10 / 11:** Dobbeltklikk på **`deploy\pi\prepare_sd_image.bat`** *(eller kjør `.\deploy\pi\prepare_sd_image.bat` i PowerShell)*.
-   - **På Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen.
-3. Følg spørsmålene på skjermen (Wi-Fi-navn, Wi-Fi-passord og ønsket PIN-kode for innstillinger).
-   - *Trygt mot feilvalg:* Skriptet låser automatisk ute PC-ens egne harddisker og store USB-backupdisker, og har en egen funksjon som gjenkjenner kortet når du setter det inn.
-4. Flytt SD-kortet til Raspberry Pi-en og sett i strømkabelen.
-   - Første oppstart bruker ca. **6–10 minutter** mens Midio gjør seg klar i bakgrunnen.
-5. Åpne **`http://midio.local`** i nettleseren på mobil eller PC!
+   - **Windows 10 / 11:** Dobbeltklikk på **`deploy\pi\prepare_sd_image.bat`** *(åpner PowerShell med administratorrettigheter)*.
+   - **Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen.
+3. Svar på spørsmålene i veiviseren:
+   - Enhetsnavn (f.eks. `midio`, `stue` eller `kjokken` &rarr; gir adressen `http://navn.local`)
+   - Landskode (f.eks. `NO`, `GB`, `US`, `AU`, `SE`, `DE` – setter riktig radiopakke, tidssone og Wi-Fi-frekvenser)
+   - Wi-Fi-navn (SSID), Wi-Fi-passord og ønsket Admin-PIN
+   - *Innebygd skrivesikring:* Veiviseren blokkerer automatisk systemdisker og store USB-harddisker, og lar deg gjenkjenne riktig SD-kort ved innsetting.
+4. Sett SD-kortet i Raspberry Pi-en og koble til strøm.
+   - Første gangs klargjøring tar ca. **6–10 minutter** i bakgrunnen.
+5. Åpne **`http://midio.local`** (eller navnet du valgte) på mobil, nettbrett eller PC!
 
 ---
 
-### Alternativ 2: Fra Mac (eller med Raspberry Pi Imager)
+### Alternativ 2: Fra Mac (eller manuelt med Raspberry Pi Imager)
 
-1. Åpne gratisprogrammet **[Raspberry Pi Imager](https://www.raspberrypi.com/software/)** og velg **Raspberry Pi OS Lite (64-bit)** og SD-kortet ditt.
-2. Klikk **Edit Settings** før du skriver kortet:
+1. Skriv **Raspberry Pi OS Lite (64-bit)** til SD-kortet med **[Raspberry Pi Imager](https://www.raspberrypi.com/software/)**.
+2. Velg **Edit Settings** før skriving:
    - **Hostname:** `midio`
-   - **Username / Password:** Brukernavn `pi` + valgt passord
-   - **Wireless LAN:** Ditt Wi-Fi-navn, passord og land `NO`
-   - Under fanen **Services**: Kryss av for **Enable SSH**
-3. Sett kortet i Pi-en, koble til strøm og vent 1–2 minutter. Kjør deretter i **Terminal** fra Midio-mappen:
+   - **Username:** `pi` + ønsket passord
+   - **Wireless LAN:** Wi-Fi-navn, passord og landskode (f.eks. `NO`)
+   - **Services:** Kryss av for **Enable SSH**
+3. Sett kortet i Pi-en, sett i strøm og vent 1–2 minutter. Kjør deretter fra Midio-mappen i **Terminal**:
    ```bash
    tar --exclude="./build" --exclude="./node_modules" --exclude="./.git" -czf - . | ssh pi@midio.local "sudo mkdir -p /opt/midio && sudo tar -C /opt/midio -xzf - && sudo bash /opt/midio/deploy/pi/setup_pi.sh"
    ```
-4. Åpne **`http://midio.local`** når installasjonen er ferdig!
+4. Åpne **`http://midio.local`** når installasjonen er fullført!
 
-> **Tips for mobil:** Åpne `http://midio.local` i Safari (iPhone) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»** – da får du Midio som en fullskjerms app med eget ikon!
+> **Tips – få Midio som app på telefonen:** Åpne Midio i Safari (iOS) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»**. Da starter Midio i fullskjerm med eget Hi-Fi-ikon akkurat som en innebygd app.
 
 ---
 
-## Slik bruker du Midio i hverdagen
+## Bruksguide – slik bruker du alle funksjonene
 
-| Hva du vil gjøre | Slik gjør du det |
-| :--- | :--- |
-| **Høre på radio eller podkast** | Åpne `http://midio.local`, trykk på en kanal eller søk opp en podkast. Klikk `★` for å feste favorittene dine øverst. |
-| **Spille via AirPlay 2 eller Spotify** | Velg **Midio** i AirPlay-menyen på iPhone/Mac eller under enheter i Spotify-appen. |
-| **Koble til med Bluetooth** | Gå til **Innstillinger (Admin) &rarr; Start paring (2 min)** første gang du parer telefonen. Etter det kobler telefonen til med ett trykk (Bluetooth er skjult til vanlig så ikke naboer kobler seg på). |
-| **Spille i flere rom samtidig** | Huk av høyttalerne du vil ha med under **AirPlay 2 Multi-rom** i spillerpanelet – eller trykk **`+ Lagre aktive rom`** for å lage en fast hurtigknapp. |
-| **Dele PC-skjerm til TV** | Åpne `https://midio.local/#tv` (godkjenn lokal tilkobling første gang) og trykk **Del skjerm til TV**. |
+### 1. Velge høyttalere, Multi-rom og Rom-scener
+- Trykk på **«Høyttalere»**-knappen nederst til høyre på det faste spillerpanelet – den er alltid ett trykk unna mens du blar.
+- Skru ønskede **AirPlay 2-rom** og/eller **Bluetooth-høyttalere** av eller på uten at musikken stopper, og finjuster volumet individuelt per høyttaler.
+- **Lagre en Rom-scene:** Når du har skrudd på en kombinasjon du liker (f.eks. *Kjøkken + Terrasse Bluetooth*), trykk **`+ Lagre aktive rom`** og gi den et navn. Da får du en hurtigknapp øverst i menyen (og kan bruke scenen i vekkerklokker!). Trykk **`Kun Pi`** for å samle lyden tilbake til selve boksen.
+
+### 2. Koble til en Bluetooth-høyttaler og knytte den til et rom
+1. Sett Bluetooth-høyttaleren (eller hodetelefonene) i **paringsmodus** (blinkende Bluetooth-lampe).
+2. Åpne **«Høyttalere»** nederst til høyre og trykk **`+ Koble til Bluetooth-høyttaler`**.
+3. Når høyttaleren dukker opp i listen:
+   - Velg gjerne **«Knytt til rom»** i nedtrekksmenyen (f.eks. *Kjøkken* eller *Soverom*) hvis du vil at Bluetooth-høyttaleren automatisk skal starte og stoppe sammen med AirPlay-høyttaleren i det rommet – eller la den stå som *Frittstående*.
+   - Trykk **`Koble til`**. Du kan når som helst endre rom-koblingen senere rett på høyttalerkortet.
+
+### 3. Spille lyd *inn* til Midio fra mobil/PC (AirPlay 2, Spotify & Bluetooth)
+- **AirPlay 2 / Spotify Connect:** Velg **Midio** direkte i AirPlay-menyen på iPhone/iPad/Mac eller i enhetslisten i Spotify.
+- **Bluetooth fra telefon til Midio:** Første gang du skal pare en ny telefon, trykk på **Lyd & Timer &rarr; Bluetooth** (eller **Innstillinger &rarr; Lyd & Bluetooth &rarr; Start paring (2 min)**). Velg *Midio* på telefonen. Etter første paring er telefonen klarert og kan koble til når som helst, mens Bluetooth forblir usynlig for uvedkommende.
+
+### 4. Høre lyden på telefonen eller PC-en du bruker nå
+- Åpne **«Høyttalere»**-menyen nederst til høyre og se under **Denne telefonen / PC-en**:
+  - **`Av`:** Lyden spilles kun på Pi-en / valgte rom.
+  - **`Kun her`:** Demper Pi-en og spiller lyden direkte i nettleseren på mobilen/PC-en din.
+  - **`Begge`:** Spiller både på enheten du holder i hånden *og* på Pi-en / valgte rom.
+
+### 5. Bytte språk og radioland (Norge, UK, USA, Australia m.fl.)
+- **Språk (`NO | EN`):** Klikk **`NO`** eller **`EN`** øverst til høyre for å bytte hele brukergrensesnittet umiddelbart.
+- **Radioland & kanalsøk:** Hvis nettleseren din har et annet land enn boksen, foreslår Midio automatisk å bytte kanalpakke øverst på radiosiden. Du kan når som helst bytte land, søke i 30 000+ internasjonale kanaler eller legge inn egne strømme-URL-er under **Innstillinger &rarr; Kanaler & Import** – dine stjernemerkede favoritter og alarmer tas alltid vare på.
+
+### 6. TV, Nettvideo & Trådløs PC-skjermdeling
+1. Koble Raspberry Pi til TV eller projektor med HDMI og trykk på **`TV`**-fanen øverst.
+2. **AirPlay TV / Android & Windows DLNA:** Aktiver mottakerne med ett klikk (på enheter med tilkoblet HDMI-skjerm starter de automatisk). Velg **`Midio TV`** på iPhone/Mac for trådløs skjermdublering.
+3. **YouTube / HLS / Lokale filmer:** Lim inn en videolenke i adressefeltet og trykk **`Spill på TV`**, eller start lokale `.mp4` / `.mkv`-filer fra `/var/lib/midio/owntone-media`.
+4. **Del PC-/Mac-skjerm fra nettleseren:** Åpne Midio over `https://` (trykk knappen *Åpne https-modus* hvis du er på `http://`) og klikk **`Del skjerm til TV`** for å sende hele skjermen, et vindu eller en fane med lyd til TV-en.
+
+### 7. Gyldig HTTPS-sertifikat med DNS-API (f.eks. Domeneshop.no eller Cloudflare)
+Vil du slippe nettleseradvarsel på lokal `https://` for PWA og skjermdeling – uten å åpne porter inn til hjemmenettet?
+1. Opprett en DNS `A`-peker for et underdomene du eier (f.eks. `midio.dittdomene.no`) som peker direkte til Pi-ens lokale LAN-IP (f.eks. `192.168.1.50`), enten hos DNS-leverandøren eller som *Local DNS Record* i ruteren/UniFi.
+2. Gå til **Innstillinger &rarr; Sikkerhet &rarr; HTTPS-sertifikat (Let's Encrypt DNS-API)**.
+3. Velg leverandør (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** eller **DuckDNS**), skriv inn domenenavn og API-nøkkel, og trykk **`Hent / Forny sertifikat nå`**. Midio bekrefter eierskapet via DNS TXT-post, laster inn sertifikatet i Nginx uten nedetid og fornyer det automatisk før utløp.
+
+### 8. Systemoppdatering & Egne mediefiler
+- **Oppdater fra nettleseren:** Gå til **Innstillinger &rarr; System &rarr; Sjekk oppdatering / Oppgrader nå**, eller slå på *Automatisk nattlig oppdatering*.
+- **Legg til egen musikk/video:** Kopier filer (eller monter en SMB/NFS-deling fra NAS) til `/var/lib/midio/owntone-media` og trykk **Skann bibliotek på nytt** under *Innstillinger*.
 
 ---
 
 ## Hvilken Raspberry Pi passer?
 
-Midio tilpasser seg automatisk modellen du bruker:
+Midio profilerer maskinvaren automatisk ved oppstart:
 
-| Modell | Trådløst nett (Wi-Fi) | Passer til |
+| Modell | Trådløst nett (Wi-Fi) | Kapasitet i Midio |
 | :--- | :--- | :--- |
-| **Raspberry Pi 4 eller 5** (2–8 GB) | **2,4 GHz og 5 GHz** | Full pakke inkl. 1080p TV-video og raskest respons |
-| **Raspberry Pi 3 Model B+** | **2,4 GHz og 5 GHz** | All lyd, radio, podkast, multi-rom og 720p TV-video |
-| **Raspberry Pi 3 Model B** *(fra 2016)* **& Zero 2 W** | **Kun 2,4 GHz** *(WPA2)* | All lyd, radio, podkast, multi-rom og 720p TV-video |
+| **Raspberry Pi 4 eller 5** (2–8 GB) | **2,4 GHz og 5 GHz** | Full pakke inkl. 1080p HDMI-video, AirPlay TV og raskest respons |
+| **Raspberry Pi 3 Model B+** (1 GB) | **2,4 GHz og 5 GHz** | All lyd, radio, podkast, AirPlay 2 + Bluetooth multi-rom og 720p TV |
+| **Raspberry Pi 3 Model B** *(2016)* **& Zero 2 W** | **Kun 2,4 GHz** *(WPA2)* | All lyd, radio, podkast, AirPlay 2 + Bluetooth multi-rom og 720p TV |
 
-> **Greit å vite om Wi-Fi:** Eldre *Raspberry Pi 3 Model B* (uten `+`) og *Pi Zero 2 W* har kun 2,4 GHz-antenne. Har du et hjemmenett som kun sender på 5 GHz, bruk et 2,4 GHz-nettverk (eller nettverkskabel) for disse modellene.
->
-> **Lydutganger som støttes:** Vanlig 3,5 mm AUX-kabel, USB-lydkort/DAC, HDMI til TV/receiver og Hi-Fi DAC-kort (HiFiBerry, IQaudio, Allo).
+- **Støttede lydutganger på Pi:** I2S Hi-Fi DAC HAT (HiFiBerry, IQaudio, Allo), USB Audio DAC, HDMI til receiver/lydplanke/TV, 3,5 mm analog AUX og trådløs Bluetooth A2DP-høyttaler.
+- **Tips for eldre RPi 3 Model B (uten `+`):** Denne modellen har kun 2,4 GHz-radio. Bruk et 2,4 GHz Wi-Fi-nett (eller Ethernet-kabel) for best mulig samspill mellom Wi-Fi og Bluetooth.
 
 ---
 
-## Prøv Midio på din egen PC eller Mac først
+## Test Midio lokalt på PC eller Mac (Simulator-modus)
 
-Har du **Docker Desktop** installert, kan du teste hele Midio på maskinen din før du setter opp en Raspberry Pi:
+Med **Docker** installert kan du kjøre hele Midio – inkludert simulert AirPlay 2- og Bluetooth-multirom, landspakker og avspilling direkte i nettleseren – på din egen maskin på under ett minutt:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
-Åpne **`http://127.0.0.1:8080`** i nettleseren (velg **«Kun her»** under *Lyd på denne enheten* for å høre lyden rett på PC/Mac, og bruk PIN **`1234`** for Innstillinger). Stopp igjen med `docker compose -f docker-compose.dev.yml down`.
+- Åpne **`http://127.0.0.1:8080`** i nettleseren.
+- Åpne **Høyttalere** nederst til høyre og velg **`Kun her`** under *Denne telefonen / PC-en* for å lytte til ekte radiostrømmer og podkaster direkte på maskinen.
+- Standard Admin-PIN i utviklingsmodus er **`1234`**.
+- Stopp miljøet med `docker compose -f docker-compose.dev.yml down`.
 
 ---
 
-## Vedlikehold & Egen musikk
+## Arkitektur, Personvern & Sikkerhet
 
-- **Oppdater med ett klikk i nettleseren:** Åpne **Innstillinger (Admin) &rarr; Oppdatering &rarr; Oppgrader nå** (eller slå på *Automatisk nattlig oppdatering*). Beholder favoritter, alarmer og innstillinger – med automatisk tilbakerulling dersom noe skulle feile. *(Fra terminal kan du også kjøre `bash deploy/pi/deploy_update.sh pi@midio.local`).*
-- **Legg inn egne musikk- eller videofiler:** Kopier filer (eller koble til en delt NAS-mappe) til `/var/lib/midio/owntone-media` på Pi-en, og trykk **Skann bibliotek på nytt** under Innstillinger.
-- **Flere Midio-enheter i samme hus:** Gi hver Pi sitt eget navn i veiviseren (f.eks. `stue` og `kjokken`), så får de hver sin adresse (`http://stue.local`, `http://kjokken.local`) og kan strømme lyd synkront til hverandre.
-
----
-
-## Personvern & Teknologi (under panseret)
-
-- **100 % lokalt og privat:** Ingen skytjenester, ingen sporing og ingen eksterne CDN-avhengigheter – alt av grensesnitt, ikoner og kanallogoer lagres og kjøres lokalt på enheten din.
-- **Bygget for å stå på døgnet rundt:** Isolerte Docker-containere (Python/Flask, PostgreSQL, Nginx med HTTP/HTTPS og OwnTone), innebygd maskinvare- og strømsjekk, samt lokal nødbuffer for vekkerklokken.
+- **100 % selvhostet og offline-uavhengig UI:** Ingen skykontoer, ingen telemetri og null eksterne CDN-er, fonter eller tredjepartsskript – alt av Tailwind CSS, ikoner og kanallogoer bygges og caches lokalt.
+- **Herdet Zero-Trust-design:**
+  - Isolerte, `read_only` Docker-containere uten root-rettigheter (`cap_drop: ALL`, `no-new-privileges`), adskilte interne Docker-nettverk (`db_net` uten internett-tilgang) og Nginx med streng `Content-Security-Policy` (`'self'`).
+  - Parameteriserte PostgreSQL-spørringer, CSRF-beskyttelse på alle endringer, SSRF-validering på eksterne strømmer, Fernet-krypterte DNS-API-nøkler og rate-begrenset Admin-autentisering.
+  - Dedikert `midio-hostd` vertstjeneste som styrer PipeWire, BlueZ (`btmgmt` / A2DP), `mpv` IPC, `shairport-sync` (AirPlay 2), `librespot` (Spotify Connect), `OwnTone` (AirPlay 2 multi-rom utsender), `UxPlay` / `gmediarender` (TV) og `HAP-python` (HomeKit) over en lokal UNIX-socket.
