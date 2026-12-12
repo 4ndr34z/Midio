@@ -134,6 +134,7 @@ WPEOF
     if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f /opt/midio/hostd/assets/fallback_alarm.wav ]]; then
       sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
     fi
+    sudo sh -c '[[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge; chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true'
     sudo chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
     sudo chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
     sudo chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true

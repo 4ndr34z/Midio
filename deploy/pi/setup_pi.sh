@@ -177,6 +177,8 @@ python3 "${MIDIO_ROOT}/hostd/assets/generate_fallback_wav.py" || true
 if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" ]]; then
   cp "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
 fi
+[[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge
+chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge || true
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
 
 # Sørg for at OwnTone kun ekskluderer denne Pi-ens eget AirPlay-navn (slik at flere Midio-enheter kan strømme til hverandre!)

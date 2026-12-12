@@ -313,6 +313,9 @@ class LinuxPiBackend:
         self.on_external_metadata = on_external_metadata
         self.mpv = MpvIpcController(self.run_dir / "mpv.sock")
         self._selected_sink = "auto"
+        self._master_volume = 55
+        self._master_muted = False
+        self._has_remote_airplay = False
         self._dsp_profile = "flat"
         self.cec_auto_wake = False
         self._bt_pairing_until = 0.0
@@ -321,6 +324,13 @@ class LinuxPiBackend:
         self._bt_streaming_active = False
         self._device_alias = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
         self._stop_event = threading.Event()
+
+        # Sanntids PCM-bro fra PipeWire (midio_input_bus) til OwnTone FIFO (for iPhone AirPlay / Spotify / BT -> AirPlay 2 Multi-rom)
+        self._bridge_lock = threading.Lock()
+        self._bridge_proc: subprocess.Popen[bytes] | None = None
+        self._bridge_fd: int = -1
+        self._bridge_stop = threading.Event()
+        self._bridge_thread: threading.Thread | None = None
 
         # Utgående Bluetooth-høyttalere (A2DP Sink) med rom-kobling og PipeWire-ruting
         self._bt_lock = threading.RLock()
@@ -332,6 +342,7 @@ class LinuxPiBackend:
         self._load_bt_speakers()
 
         self._ensure_bluetooth_ready()
+        self._sync_pipewire_output_routing()
 
         self._meta_pipe = Path(os.environ.get("MIDIO_SHAIRPORT_PIPE", str(self.run_dir / "shairport-meta")))
         self._meta_thread = threading.Thread(
@@ -432,8 +443,29 @@ class LinuxPiBackend:
     # --- Volum & Lydutganger (PipeWire / PulseAudio / ALSA) ---
     def set_master_volume(self, volume: int, muted: bool) -> None:
         vol = max(0, min(100, int(volume)))
+        self._master_volume = vol
+        self._master_muted = bool(muted)
         self.mpv.set_volume(vol, muted)
+
         if shutil.which("wpctl"):
+            sinks = self._get_pipewire_audio_sinks()
+            bus = next((s for s in sinks if s["name"] == "midio_input_bus"), None)
+            if bus is not None:
+                # Hold multirom-bussen på 100 % unity-gain (slik at OwnTone AirPlay 2 og Bluetooth får uforvrengt signal)
+                self._run_quiet(["wpctl", "set-volume", str(bus["id"]), "1.00"])
+                self._run_quiet(["wpctl", "set-mute", str(bus["id"]), "0"])
+                wired = self._pick_target_wired_sink(sinks)
+                if wired is not None:
+                    self._run_quiet(["wpctl", "set-volume", str(wired["id"]), f"{vol / 100.0:.2f}"])
+                    self._run_quiet(["wpctl", "set-mute", str(wired["id"]), "1" if muted else "0"])
+                with self._bt_lock:
+                    sel_bt = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
+                for entry in sel_bt:
+                    bt_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
+                    if bt_sink is not None:
+                        self._run_quiet(["wpctl", "set-mute", str(bt_sink["id"]), "1" if muted else "0"])
+                return
+
             self._run_quiet(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{vol / 100.0:.2f}"])
             self._run_quiet(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"])
         elif shutil.which("pactl"):
@@ -442,14 +474,30 @@ class LinuxPiBackend:
 
     def list_audio_outputs(self) -> list[dict[str, Any]]:
         outputs: list[dict[str, Any]] = []
-        if shutil.which("pactl"):
+        sinks = self._get_pipewire_audio_sinks()
+        if sinks:
+            target_wired = self._pick_target_wired_sink(sinks)
+            target_id = target_wired["id"] if target_wired else -1
+            for s in sinks:
+                low_name = s["name"].lower()
+                if s["name"] == "midio_input_bus" or "bluez" in low_name:
+                    continue
+                outputs.append({
+                    "id": str(s["id"]),
+                    "label": s["desc"],
+                    "type": self._classify_sink(s["name"], s["desc"]),
+                    "active": s["id"] == target_id,
+                })
+        if not outputs and shutil.which("pactl"):
             raw = self._run_capture(["pactl", "-f", "json", "list", "sinks"])
             default_sink = self._run_capture(["pactl", "get-default-sink"]).strip()
             if raw:
                 try:
-                    sinks = json.loads(raw)
-                    for s in sinks:
+                    p_sinks = json.loads(raw)
+                    for s in p_sinks:
                         name = str(s.get("name", ""))
+                        if name == "midio_input_bus" or "bluez" in name.lower():
+                            continue
                         desc = str(s.get("description") or name)
                         outputs.append({
                             "id": name,
@@ -459,27 +507,6 @@ class LinuxPiBackend:
                         })
                 except ValueError:
                     pass
-        if not outputs and shutil.which("wpctl"):
-            status = self._run_capture(["wpctl", "status"])
-            in_sinks = False
-            for line in status.splitlines():
-                if "Sinks:" in line:
-                    in_sinks = True
-                    continue
-                if in_sinks and ("Sources:" in line or "Filters:" in line or "Streams:" in line):
-                    break
-                if in_sinks:
-                    m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:|$)", line)
-                    if m:
-                        is_def = bool(m.group(1))
-                        sink_id = m.group(2)
-                        desc = m.group(3).strip()
-                        outputs.append({
-                            "id": sink_id,
-                            "label": desc,
-                            "type": self._classify_sink(sink_id, desc),
-                            "active": is_def,
-                        })
         if not outputs:
             outputs.append({
                 "id": "alsa_default",
@@ -493,10 +520,7 @@ class LinuxPiBackend:
         if not SINK_ID_RE.match(sink_id):
             return False
         self._selected_sink = sink_id
-        if shutil.which("pactl") and not sink_id.isdigit():
-            return self._run_quiet(["pactl", "set-default-sink", sink_id])
-        if shutil.which("wpctl") and sink_id.isdigit():
-            return self._run_quiet(["wpctl", "set-default", sink_id])
+        self._sync_pipewire_output_routing()
         return True
 
     @staticmethod
@@ -706,46 +730,86 @@ class LinuxPiBackend:
                 return s
         return None
 
+    def _pick_target_wired_sink(self, sinks: list[dict[str, Any]]) -> dict[str, Any] | None:
+        wired_sinks = [
+            s for s in sinks
+            if "bluez" not in s["name"].lower() and s["name"] != "midio_input_bus"
+        ]
+        if not wired_sinks:
+            return None
+        if self._selected_sink and self._selected_sink != "auto":
+            for s in wired_sinks:
+                if str(s["id"]) == self._selected_sink or s["name"] == self._selected_sink:
+                    return s
+        return wired_sinks[0]
+
+    def _ensure_input_bus_sink(self, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        """Sikrer at virtuell 100 % unity-gain PipeWire-buss (midio_input_bus) er aktiv som standard sink."""
+        all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
+        bus = next((s for s in all_sinks if s["name"] == "midio_input_bus"), None)
+        if bus is None and shutil.which("pw-cli"):
+            self._run_quiet([
+                "pw-cli",
+                "create-node",
+                "adapter",
+                '{ factory.name=support.null-audio-sink node.name=midio_input_bus node.description="Midio Multirom Buss" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }',
+            ])
+            for _ in range(8):
+                time.sleep(0.15)
+                all_sinks = self._get_pipewire_audio_sinks()
+                bus = next((s for s in all_sinks if s["name"] == "midio_input_bus"), None)
+                if bus is not None:
+                    break
+
+        if bus is not None and shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-volume", str(bus["id"]), "1.00"])
+            self._run_quiet(["wpctl", "set-mute", str(bus["id"]), "0"])
+            self._run_quiet(["wpctl", "set-default", str(bus["id"])])
+        return bus
+
+    def set_remote_airplay_active(self, active: bool) -> None:
+        want = bool(active)
+        if want != self._has_remote_airplay:
+            self._has_remote_airplay = want
+            self._sync_pipewire_output_routing()
+
     def _sync_pipewire_output_routing(self) -> None:
         with self._bt_lock:
             selected_entries = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
             self._stop_bt_loopbacks_locked()
 
         sinks = self._get_pipewire_audio_sinks()
-        wired_sinks = [s for s in sinks if "bluez" not in s["name"].lower()]
+        bus = self._ensure_input_bus_sink(sinks)
+        if bus is not None:
+            # Oppdater sink-listen dersom midio_input_bus nettopp ble opprettet
+            if not any(s["name"] == "midio_input_bus" for s in sinks):
+                sinks = self._get_pipewire_audio_sinks()
 
-        if not selected_entries:
-            # Tilbakestill til lokal kablet lydutgang på Pi (DAC / AUX / HDMI)
-            if self._selected_sink != "auto" and self._selected_sink.isdigit() and shutil.which("wpctl"):
-                self._run_quiet(["wpctl", "set-default", self._selected_sink])
-            elif wired_sinks and shutil.which("wpctl"):
-                self._run_quiet(["wpctl", "set-default", str(wired_sinks[0]["id"])])
-            self.mpv.set_audio_device("auto")
-            return
+        wired_target = self._pick_target_wired_sink(sinks)
+        if wired_target is not None and shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-volume", str(wired_target["id"]), f"{self._master_volume / 100.0:.2f}"])
+            self._run_quiet(["wpctl", "set-mute", str(wired_target["id"]), "1" if self._master_muted else "0"])
 
-        active_bt_sinks: list[tuple[dict[str, Any], int]] = []
+        active_bt_sinks: list[dict[str, Any]] = []
         for entry in selected_entries:
             pw_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
             if pw_sink is not None:
                 vol = max(0, min(100, int(entry.get("volume", 60))))
-                active_bt_sinks.append((pw_sink, vol))
+                active_bt_sinks.append(pw_sink)
                 if shutil.which("wpctl"):
                     self._run_quiet(["wpctl", "set-volume", str(pw_sink["id"]), f"{vol / 100.0:.2f}"])
-                    self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "0"])
+                    self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "1" if self._master_muted else "0"])
 
-        if not active_bt_sinks:
+        # Foretrukket PipeWire-buss-arkitektur: alt (shairport-sync, librespot, Bluetooth inn og mpv) spiller
+        # til midio_input_bus, som rutes via pw-loopback til valgte Bluetooth-høyttalere og/eller lokal DAC.
+        if bus is not None and shutil.which("pw-loopback"):
             self.mpv.set_audio_device("auto")
-            return
+            loop_targets: list[dict[str, Any]] = list(active_bt_sinks)
+            if not active_bt_sinks and not self._has_remote_airplay and wired_target is not None:
+                loop_targets.append(wired_target)
 
-        primary_sink, _ = active_bt_sinks[0]
-        if shutil.which("wpctl"):
-            self._run_quiet(["wpctl", "set-default", str(primary_sink["id"])])
-        self.mpv.set_audio_device(f"pipewire/{primary_sink['name']}")
-
-        # Hvis 2+ Bluetooth-høyttalere er valgt samtidig, speil lydstrømmen via PipeWire pw-loopback
-        if len(active_bt_sinks) > 1 and shutil.which("pw-loopback"):
             with self._bt_lock:
-                for extra_sink, _ in active_bt_sinks[1:]:
+                for dst in loop_targets:
                     try:
                         proc = subprocess.Popen(
                             [
@@ -753,9 +817,9 @@ class LinuxPiBackend:
                                 "--capture-props",
                                 "stream.capture.sink=true",
                                 "-C",
-                                primary_sink["name"],
+                                bus["name"],
                                 "-P",
-                                extra_sink["name"],
+                                dst["name"],
                             ],
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL,
@@ -764,6 +828,141 @@ class LinuxPiBackend:
                         self._bt_loopback_procs.append(proc)
                     except OSError:
                         pass
+            return
+
+        # Reserve-ruting dersom pw-cli / pw-loopback ikke er tilgjengelig
+        if not active_bt_sinks:
+            if wired_target is not None and shutil.which("wpctl"):
+                self._run_quiet(["wpctl", "set-default", str(wired_target["id"])])
+            self.mpv.set_audio_device("auto")
+            return
+
+        primary_sink = active_bt_sinks[0]
+        if shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-default", str(primary_sink["id"])])
+        self.mpv.set_audio_device(f"pipewire/{primary_sink['name']}")
+
+    def is_inbound_pipe_feeder_active(self) -> bool:
+        with self._bridge_lock:
+            return self._bridge_proc is not None and self._bridge_proc.poll() is None
+
+    def start_inbound_pipe_feeder(self, fifo_path: Path) -> bool:
+        """Starter sanntids PCM-mating (44.1kHz 16-bit stereo) fra midio_input_bus til OwnTone FIFO."""
+        if not shutil.which("pw-record"):
+            return False
+
+        with self._bridge_lock:
+            if self._bridge_proc is not None and self._bridge_proc.poll() is None:
+                return True
+            self._stop_inbound_pipe_feeder_locked()
+
+            bus = self._ensure_input_bus_sink()
+            target_node = bus["name"] if bus is not None else "@DEFAULT_AUDIO_SINK@"
+
+            try:
+                if not fifo_path.exists():
+                    fifo_path.parent.mkdir(parents=True, exist_ok=True)
+                    os.mkfifo(fifo_path, 0o666)
+                    os.chmod(fifo_path, 0o666)
+                fd = os.open(str(fifo_path), os.O_RDWR | os.O_NONBLOCK)
+            except OSError as exc:
+                logger.warning("Kunne ikke åpne OwnTone FIFO %s: %s", fifo_path, exc)
+                return False
+
+            # Tøm eventuelle gamle bytes i FIFO-bufferen før ny avspilling
+            while True:
+                try:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+
+            try:
+                proc = subprocess.Popen(
+                    [
+                        "pw-record",
+                        "--target",
+                        target_node,
+                        "-P",
+                        "stream.capture.sink=true",
+                        "--rate=44100",
+                        "--channels=2",
+                        "--format=s16",
+                        "--raw",
+                        "--latency=40ms",
+                        "-",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                os.close(fd)
+                logger.warning("Kunne ikke starte pw-record for multirom-bro: %s", exc)
+                return False
+
+            stop_ev = threading.Event()
+            self._bridge_proc = proc
+            self._bridge_fd = fd
+            self._bridge_stop = stop_ev
+
+            def _pump_loop() -> None:
+                out_stream = proc.stdout
+                if out_stream is None:
+                    return
+                while not stop_ev.is_set():
+                    try:
+                        data = out_stream.read(4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    try:
+                        os.write(fd, data)
+                    except BlockingIOError:
+                        # Ikke blokker PipeWire dersom OwnTone fortsatt vekker AirPlay-høyttalere
+                        pass
+                    except OSError:
+                        break
+
+            pump_thread = threading.Thread(target=_pump_loop, name="midio-airplay-bridge-pump", daemon=True)
+            self._bridge_thread = pump_thread
+            pump_thread.start()
+            return True
+
+    def _stop_inbound_pipe_feeder_locked(self) -> None:
+        self._bridge_stop.set()
+        if self._bridge_proc is not None:
+            if self._bridge_proc.poll() is None:
+                try:
+                    self._bridge_proc.terminate()
+                    self._bridge_proc.wait(timeout=0.8)
+                except (OSError, subprocess.SubprocessError):
+                    try:
+                        self._bridge_proc.kill()
+                    except OSError:
+                        pass
+            self._bridge_proc = None
+        if self._bridge_fd >= 0:
+            try:
+                while True:
+                    if not os.read(self._bridge_fd, 65536):
+                        break
+            except (BlockingIOError, OSError):
+                pass
+            try:
+                os.close(self._bridge_fd)
+            except OSError:
+                pass
+            self._bridge_fd = -1
+        self._bridge_thread = None
+
+    def stop_inbound_pipe_feeder(self) -> None:
+        with self._bridge_lock:
+            self._stop_inbound_pipe_feeder_locked()
 
     def has_selected_bluetooth_speakers(self) -> bool:
         with self._bt_lock:
@@ -1454,6 +1653,8 @@ class LinuxPiBackend:
                                     art_file = self.artwork_dir / "airplay_cover.bin"
                                     art_file.write_bytes(raw)
                                     current["artwork"] = "airplay_cover.bin"
+                                elif code in {"pbeg", "prsm"}:
+                                    self.on_external_metadata("airplay", {"_event": "start", **current})
                                 if code in {"minm", "asar", "PICT"}:
                                     self.on_external_metadata("airplay", dict(current))
                             buf = ""
@@ -1496,6 +1697,7 @@ class LinuxPiBackend:
         if self._bt_timer is not None:
             self._bt_timer.cancel()
         self._stop_bt_agent()
+        self.stop_inbound_pipe_feeder()
         with self._bt_lock:
             self._stop_bt_loopbacks_locked()
         self.mpv.shutdown()

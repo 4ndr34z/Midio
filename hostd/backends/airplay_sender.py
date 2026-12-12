@@ -6,15 +6,19 @@ import json
 import logging
 import os
 import re
+import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("midio.airplay_sender")
 
 SPEAKER_ID_RE = re.compile(r"^[0-9a-zA-Z_.:-]{1,80}$")
 PIN_CODE_RE = re.compile(r"^[0-9]{4}$")
+BRIDGE_FIFO_NAME = "midio_live_bridge"
 
 
 class OwnToneMultiroomController:
@@ -35,6 +39,9 @@ class OwnToneMultiroomController:
             {"id": "sim_soundbar", "name": "Soundbar", "type": "AirPlay 2", "selected": False, "volume": 50, "requires_auth": False},
         ]
         self._sim_playing_url = ""
+        media_dir = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
+        self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
+        self._bridge_pipe_uri_cache = ""
 
     def _api(self, path: str, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 3.0) -> tuple[int, Any]:
         url = f"{self.base_url}{path}"
@@ -182,6 +189,55 @@ class OwnToneMultiroomController:
         self._api("/api/player/stop", method="PUT", timeout=2.5)
         self._api("/api/queue/clear", method="PUT", timeout=2.5)
 
+    def ensure_bridge_pipe_uri(self) -> str:
+        """Oppretter (om nødvendig) og slår opp OwnTone library-URI for sanntids PCM-bro (midio_live_bridge)."""
+        if self._is_sim:
+            return "sim:pipe:bridge"
+
+        try:
+            self.bridge_fifo_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.bridge_fifo_path.exists() and not stat.S_ISFIFO(self.bridge_fifo_path.stat().st_mode):
+                self.bridge_fifo_path.unlink()
+            if not self.bridge_fifo_path.exists():
+                os.mkfifo(self.bridge_fifo_path, 0o666)
+                os.chmod(self.bridge_fifo_path, 0o666)
+        except OSError as exc:
+            logger.warning("Kunne ikke opprette OwnTone FIFO %s: %s", self.bridge_fifo_path, exc)
+            return ""
+
+        def _find_pipe_uri() -> str:
+            code, data = self._api(
+                f"/api/search?type=tracks&query={BRIDGE_FIFO_NAME}&limit=10",
+                timeout=2.5,
+            )
+            if code != 200 or not isinstance(data, dict):
+                return ""
+            items = data.get("tracks", {}).get("items", [])
+            if isinstance(items, list):
+                for tr in items:
+                    if not isinstance(tr, dict):
+                        continue
+                    path_str = str(tr.get("path") or "")
+                    uri_str = str(tr.get("uri") or "").strip()
+                    if uri_str and (tr.get("data_kind") == "pipe" or path_str.endswith(f"/{BRIDGE_FIFO_NAME}")):
+                        return uri_str
+            return ""
+
+        if self._bridge_pipe_uri_cache:
+            return self._bridge_pipe_uri_cache
+
+        uri = _find_pipe_uri()
+        if not uri:
+            self.rescan_local_library()
+            for _ in range(7):
+                time.sleep(0.4)
+                uri = _find_pipe_uri()
+                if uri:
+                    break
+        if uri:
+            self._bridge_pipe_uri_cache = uri
+        return uri
+
     def set_master_volume(self, volume: int, muted: bool = False) -> None:
         vol = 0 if muted else max(0, min(100, int(volume)))
         if self._is_sim:
@@ -276,6 +332,8 @@ class OwnToneMultiroomController:
                 if not uri:
                     continue
                 host_path = str(tr.get("path") or "").strip()
+                if tr.get("data_kind") == "pipe" or BRIDGE_FIFO_NAME in host_path:
+                    continue
                 # Map OwnTone container /srv/media til vertens /var/lib/midio/owntone-media for lokal mpv
                 if host_path.startswith("/srv/media/"):
                     host_path = "/var/lib/midio/owntone-media/" + host_path[len("/srv/media/"):]

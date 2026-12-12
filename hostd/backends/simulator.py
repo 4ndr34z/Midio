@@ -329,6 +329,20 @@ class SimulatorBackend:
         self._bt_speakers.pop(mac, None)
         return True
 
+    def set_remote_airplay_active(self, active: bool) -> None:
+        self._has_remote_airplay = bool(active)
+
+    def is_inbound_pipe_feeder_active(self) -> bool:
+        return getattr(self, "_sim_pipe_active", False)
+
+    def start_inbound_pipe_feeder(self, fifo_path: Path) -> bool:
+        self._sim_pipe_active = True
+        return True
+
+    def stop_inbound_pipe_feeder(self) -> None:
+        self._sim_pipe_active = False
+
     def shutdown(self) -> None:
+        self._sim_pipe_active = False
         if self.mpv.is_available():
             self.mpv.shutdown()

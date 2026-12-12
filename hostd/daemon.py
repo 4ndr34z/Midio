@@ -74,6 +74,7 @@ class MidioStateEngine:
         self.current_library_uri = ""
         self.using_airplay_sender = False
         self.using_local_backend = False
+        self.inbound_airplay_bridge_active = False
         self.track_title = ""
         self.track_artist = ""
         self.track_album = ""
@@ -108,6 +109,9 @@ class MidioStateEngine:
         self.airplay_sender = OwnToneMultiroomController(
             env_mode=env_mode,
             own_device_name=self.device_name,
+        )
+        self.backend.set_remote_airplay_active(
+            self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
         )
         self.video = VideoController(
             run_dir=self.run_dir,
@@ -231,13 +235,18 @@ class MidioStateEngine:
         prev = self.source
         if prev in {"radio", "podcast", "library", "alarm"} and next_source not in {"radio", "podcast", "library", "alarm"}:
             self.backend.stop_radio()
-            if self.using_airplay_sender:
+            if self.using_airplay_sender and next_source not in {"airplay", "spotify", "bluetooth"}:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         elif prev in {"video", "screencast"} and next_source != prev:
             self.video.stop()
         elif prev in {"airplay", "spotify", "bluetooth"} and prev != next_source:
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
             self.backend.interrupt_external_source(prev)
+            if next_source not in {"radio", "podcast", "library", "alarm", "airplay", "spotify", "bluetooth"}:
+                self.airplay_sender.stop()
+                self.using_airplay_sender = False
         self.alarm_fallback_active = False
         if next_source != "podcast":
             self.current_podcast = None
@@ -272,25 +281,88 @@ class MidioStateEngine:
         - AirPlay 2 + Bluetooth samtidig: (True, True)
         """
         want_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        self.backend.set_remote_airplay_active(want_airplay)
         want_local = (not want_airplay) or self.backend.has_selected_bluetooth_speakers()
         return want_airplay, want_local
 
     def _reconcile_live_output_engines(self) -> None:
-        """Starter/stopper AirPlay 2 (OwnTone) og lokal PipeWire/Bluetooth (mpv) sømløst midt i avspilling."""
+        """Starter/stopper AirPlay 2 (OwnTone), multirom PCM-bro og lokal PipeWire/Bluetooth sømløst midt i avspilling."""
         want_airplay, want_local = self._active_engine_targets()
         with self._lock:
             active_src = self.source
-            is_live = self.playing and active_src in {"radio", "podcast", "library", "alarm"} and not self.alarm_fallback_active
-            if not is_live:
+            is_playing = self.playing
+            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth"}
+            is_live_internal = (
+                is_playing
+                and active_src in {"radio", "podcast", "library", "alarm"}
+                and not self.alarm_fallback_active
+            )
+            was_bridge = self.inbound_airplay_bridge_active
+            vol, muted = self.volume, self.muted
+
+            if not is_inbound_ext and not is_live_internal:
+                self.inbound_airplay_bridge_active = False
                 self.using_airplay_sender = want_airplay
                 self.using_local_backend = False
-                return
+                if not was_bridge:
+                    return
+
+        # 1. Innkommende strømming fra iPhone/Mac (AirPlay 2 inn), Spotify Connect eller Bluetooth inn:
+        #    PipeWire (midio_input_bus) ruter allerede til Bluetooth-høyttalere/lokal DAC; her videresendes
+        #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
+        if is_inbound_ext:
+            with self._playback_io_lock:
+                with self._lock:
+                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth"}
+                    vol, muted = self.volume, self.muted
+                if not still_ext:
+                    self.backend.stop_inbound_pipe_feeder()
+                    return
+
+                if want_airplay:
+                    feeder_alive = self.backend.is_inbound_pipe_feeder_active()
+                    if not was_bridge or not feeder_alive:
+                        pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                        ok_bridge = False
+                        if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                            ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
+                            if not ok_bridge:
+                                self.backend.stop_inbound_pipe_feeder()
+                        with self._lock:
+                            self.inbound_airplay_bridge_active = ok_bridge
+                            self.using_airplay_sender = ok_bridge
+                            self.using_local_backend = False
+                            self._bump_rev_locked()
+                else:
+                    self.backend.stop_inbound_pipe_feeder()
+                    if was_bridge:
+                        self.airplay_sender.stop()
+                    with self._lock:
+                        self.inbound_airplay_bridge_active = False
+                        self.using_airplay_sender = False
+                        self.using_local_backend = False
+                        self._bump_rev_locked()
+            return
+
+        if not is_live_internal:
+            with self._playback_io_lock:
+                self.backend.stop_inbound_pipe_feeder()
+                if was_bridge:
+                    self.airplay_sender.stop()
+            return
+
+        # 2. Intern avspilling (Radio, Podkast, Lokalt FLAC-bibliotek, Alarm)
+        if was_bridge:
+            self.backend.stop_inbound_pipe_feeder()
+
+        with self._lock:
+            self.inbound_airplay_bridge_active = False
             url = self.active_stream_url
             if active_src == "alarm" and not url and self.current_station:
                 url = str(self.current_station.get("stream_url") or "")
             lib_uri = self.current_library_uri
             lib_path = self.current_library_path
-            was_airplay = self.using_airplay_sender
+            was_airplay = self.using_airplay_sender and not was_bridge
             was_local = self.using_local_backend
             vol, muted = self.volume, self.muted
             pos = self.media_position_sec if active_src in {"podcast", "library"} else 0
@@ -607,6 +679,7 @@ class MidioStateEngine:
         if source not in {"airplay", "spotify", "bluetooth"}:
             return {"ok": False, "error": "Ukjent kilde"}
 
+        need_reconcile = False
         with self._lock:
             if event == "start":
                 self._interrupt_previous_locked(source)
@@ -624,6 +697,8 @@ class MidioStateEngine:
                 self.track_album = album
                 if source == "bluetooth" and isinstance(self.backend, SimulatorBackend):
                     self.backend.set_simulated_bt_connected(True)
+                self._bump_rev_locked()
+                need_reconcile = True
             elif event == "stop":
                 if self.source == source:
                     self.source = "idle"
@@ -632,12 +707,22 @@ class MidioStateEngine:
                     self.track_artist = ""
                     self.track_album = ""
                     self.artwork_file = ""
+                    self._bump_rev_locked()
+                    need_reconcile = True
                 if source == "bluetooth" and isinstance(self.backend, SimulatorBackend):
                     self.backend.set_simulated_bt_connected(False)
+
+        if need_reconcile:
+            threading.Thread(
+                target=self._reconcile_live_output_engines,
+                name="ext-event-bridge",
+                daemon=True,
+            ).start()
 
         return {"ok": True, "status": self.get_status()}
 
     def _on_external_metadata(self, source: str, meta: dict[str, str]) -> None:
+        need_reconcile = False
         with self._lock:
             ev = meta.get("_event", "")
             if ev == "stop":
@@ -650,26 +735,34 @@ class MidioStateEngine:
                     self.artwork_file = ""
                     self._invalidate_aux_cache()
                     self._bump_rev_locked()
-                return
+                    need_reconcile = True
+            else:
+                if self.source != source:
+                    if source in {"airplay", "bluetooth"} and (ev == "start" or meta.get("title") or meta.get("artist")):
+                        self._interrupt_previous_locked(source)
+                        self.source = source
+                        self.playing = True
+                        self.current_station = None
+                        self._invalidate_aux_cache()
+                        need_reconcile = True
+                    else:
+                        return
+                if meta.get("title"):
+                    self.track_title = meta["title"]
+                if meta.get("artist"):
+                    self.track_artist = meta["artist"]
+                if meta.get("album") is not None and (meta.get("album") or source == "bluetooth"):
+                    self.track_album = meta.get("album", "")
+                if meta.get("artwork"):
+                    self.artwork_file = meta["artwork"]
+                self._bump_rev_locked()
 
-            if self.source != source:
-                if source in {"airplay", "bluetooth"} and (ev == "start" or meta.get("title") or meta.get("artist")):
-                    self._interrupt_previous_locked(source)
-                    self.source = source
-                    self.playing = True
-                    self.current_station = None
-                    self._invalidate_aux_cache()
-                else:
-                    return
-            if meta.get("title"):
-                self.track_title = meta["title"]
-            if meta.get("artist"):
-                self.track_artist = meta["artist"]
-            if meta.get("album") is not None and (meta.get("album") or source == "bluetooth"):
-                self.track_album = meta.get("album", "")
-            if meta.get("artwork"):
-                self.artwork_file = meta["artwork"]
-            self._bump_rev_locked()
+        if need_reconcile:
+            threading.Thread(
+                target=self._reconcile_live_output_engines,
+                name="ext-meta-bridge",
+                daemon=True,
+            ).start()
 
     def stop_all(self) -> dict[str, Any]:
         with self._lock:
@@ -692,10 +785,12 @@ class MidioStateEngine:
         self.icy_watcher.set_target("")
 
         with self._playback_io_lock:
+            self.backend.stop_inbound_pipe_feeder()
             self.backend.stop_radio()
             self.airplay_sender.stop()
             self.video.stop()
         with self._lock:
+            self.inbound_airplay_bridge_active = False
             self.using_airplay_sender = False
             self.using_local_backend = False
             self.active_stream_url = ""
@@ -870,10 +965,19 @@ class MidioStateEngine:
                 self._tick_icy_metadata()
                 if tick_count % 2 == 0:
                     self._tick_media_progress()
+                if tick_count % 4 == 0:
+                    self._tick_inbound_bridge_watchdog()
                 if tick_count % 30 == 0:
                     self._tick_nightly_auto_update()
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
+
+    def _tick_inbound_bridge_watchdog(self) -> None:
+        with self._lock:
+            is_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth"}
+            bridge_on = self.inbound_airplay_bridge_active
+        if is_ext and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
+            self._reconcile_live_output_engines()
 
     def _tick_nightly_auto_update(self) -> None:
         if not self.updater.auto_update_enabled or self.backend.is_simulator:

@@ -147,6 +147,9 @@ bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" |
 DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
 DISP_NAME="${DISP_NAME:-Midio}"
 sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" "${MIDIO_ROOT}/deploy/pi/owntone.conf" 2>/dev/null || true
+mkdir -p /var/lib/midio/owntone-media
+[[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge
+chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true
 chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
 chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 docker restart midio-owntone 2>/dev/null || true
