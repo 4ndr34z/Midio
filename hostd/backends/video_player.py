@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hostd.backends.ble_proximity import AirPlayBleProximityBeacon, detect_primary_lan_ipv4
-from hostd.backends.hdmi_hud import render_qr_svg, write_conference_hud_atomic
+from hostd.backends.hdmi_hud import render_qr_svg, write_conference_hud_atomic, write_now_playing_hud_atomic
 from hostd.backends.mice_miracast import MiceMiracastReceiver
 
 logger = logging.getLogger("midio.video")
@@ -201,6 +201,7 @@ class VideoController:
         on_miracast_start: Callable[[str], None] | None = None,
         on_miracast_stop: Callable[[], None] | None = None,
         get_now_playing_summary: Callable[[], str] | None = None,
+        get_now_playing_display: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir or run_dir
@@ -210,8 +211,10 @@ class VideoController:
         self.on_miracast_start = on_miracast_start
         self.on_miracast_stop = on_miracast_stop
         self.get_now_playing_summary = get_now_playing_summary
+        self.get_now_playing_display = get_now_playing_display
 
         self.ipc_sock = self.run_dir / "mpv-video.sock"
+        self.mpv_log_path = self.run_dir / "mpv-video.log"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
         self.hud_svg_path = self.run_dir / "conference_hud.svg"
         self.uxplay_cfg_path = self.run_dir / "uxplay_config.json"
@@ -228,6 +231,9 @@ class VideoController:
         self._sim_dlna = True
         self._low_mem = _is_low_memory_board()
         self._stop_event = threading.Event()
+        self._hud_dirty_event = threading.Event()
+        self._hud_last_dirty_ts = 0.0
+        self._hud_display_mode = "conference"  # "conference" | "now_playing"
 
         # Møteroms- og nærhetskonfigurasjon
         self._mode = "home"  # "home" (ingen PIN) | "conference" (4-sifret roterende PIN + HUD)
@@ -510,6 +516,11 @@ class VideoController:
                 return candidate
         return ""
 
+    def notify_media_state_changed(self) -> None:
+        """Utløser rask oppdatering av HDMI-skjermen ved kanalbytte, nytt albumcover eller stopp."""
+        self._hud_last_dirty_ts = time.monotonic()
+        self._hud_dirty_event.set()
+
     def _pause_uxplay_for_exclusive_drm(self) -> None:
         """Frigir DRM Master fra UxPlay når mpv skal spille aktiv video (/cast, Miracast, YouTube eller lokal film)."""
         if self.is_simulator or not shutil.which("uxplay"):
@@ -520,11 +531,18 @@ class VideoController:
                 subprocess.run(
                     ["sudo", "-n", "/usr/bin/systemctl", "stop", "midio-uxplay.service"],
                     capture_output=True,
-                    timeout=4.0,
+                    timeout=5.0,
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
+            # Vent til UxPlay/kmssink faktisk har sluppet DRM Master før mpv åpner /dev/dri/card*
+            deadline = time.monotonic() + 1.8
+            while time.monotonic() < deadline:
+                if not self._service_active("midio-uxplay.service"):
+                    break
+                time.sleep(0.1)
+            time.sleep(0.15)
 
     def _resume_uxplay_after_drm(self) -> None:
         if self.is_simulator or not self._uxplay_paused_for_mpv:
@@ -705,74 +723,120 @@ class VideoController:
                 f"best[height<={max_h}][vcodec^=avc]/best[height<={max_h}]/best"
             )
 
-            cmd = [
-                "mpv",
-                "--no-config",
-                "--no-terminal",
-                "--idle=yes",
-                "--fs",
-                "--hwdec=auto-safe",
-                "--vo=gpu,drm",
-                f"--input-ipc-server={self.ipc_sock}",
-            ]
-            if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            headless_drm = not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
+            is_vc4 = Path("/sys/module/vc4").is_dir()
+            drm_dev = ""
+            drm_conn = ""
+            drm_mode = ""
+            if headless_drm:
                 hdmi_info = detect_hdmi_displays(allow_probe=True)
                 drm_dev = str(hdmi_info.get("drm_device") or "").strip()
                 drm_conn = str(hdmi_info.get("drm_connector") or "").strip()
                 drm_mode = str(hdmi_info.get("safe_drm_mode") or "").strip()
-                if drm_dev and drm_conn:
-                    cmd.extend([
-                        "--gpu-context=drm",
+
+            def _build_mpv_cmd(force_plain_drm: bool = False) -> list[str]:
+                # På RPi vc4 (Linux 6.12+/6.18) unngår --hwdec=no v4l2m2m DMA_DRM-krasj under Miracast/H.264
+                hwdec_arg = "--hwdec=no" if (headless_drm and is_vc4) else "--hwdec=auto-safe"
+                vo_arg = "--vo=drm" if force_plain_drm else "--vo=gpu,drm"
+                built = [
+                    "mpv",
+                    "--no-config",
+                    "--no-terminal",
+                    "--idle=yes",
+                    "--fs",
+                    hwdec_arg,
+                    vo_arg,
+                    f"--input-ipc-server={self.ipc_sock}",
+                ]
+                if headless_drm and drm_dev and drm_conn:
+                    if not force_plain_drm:
+                        built.append("--gpu-context=drm")
+                    built.extend([
                         f"--drm-device={drm_dev}",
                         f"--drm-connector={drm_conn}",
                     ])
                     if drm_mode:
-                        cmd.append(f"--drm-mode={drm_mode}")
-            if static_image:
-                cmd.extend([
-                    "--no-audio",
-                    "--keep-open=yes",
-                    "--image-display-duration=inf",
-                ])
-            elif low_latency:
-                cmd.extend([
-                    "--keep-open=no",
-                    "--profile=low-latency",
-                    "--cache=no",
-                    "--untimed",
-                ])
-                if raw_mpegts:
-                    cmd.extend([
-                        "--demuxer=lavf",
-                        "--demuxer-lavf-format=mpegts",
-                        "--demuxer-lavf-probesize=65536",
-                        "--demuxer-lavf-analyzeduration=0.2",
+                        built.append(f"--drm-mode={drm_mode}")
+                if static_image:
+                    built.extend([
+                        "--no-audio",
+                        "--keep-open=yes",
+                        "--image-display-duration=inf",
                     ])
-            else:
-                cmd.extend([
-                    "--keep-open=no",
-                    "--cache=yes",
-                    "--demuxer-max-bytes=12MiB" if self._low_mem else "--demuxer-max-bytes=32MiB",
-                    f"--ytdl-format={ytdl_fmt}",
-                ])
-                ytdlp_bin = self._find_ytdlp()
-                if ytdlp_bin:
-                    cmd.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp_bin}")
+                elif low_latency:
+                    built.extend([
+                        "--keep-open=no",
+                        "--profile=low-latency",
+                        "--cache=no",
+                        "--framedrop=vo",
+                    ])
+                    if raw_mpegts:
+                        built.extend([
+                            "--demuxer=lavf",
+                            "--demuxer-lavf-format=mpegts",
+                            "--demuxer-lavf-probesize=1048576",
+                            "--demuxer-lavf-analyzeduration=1.5",
+                        ])
+                    else:
+                        built.append("--untimed")
+                else:
+                    built.extend([
+                        "--keep-open=no",
+                        "--cache=yes",
+                        "--demuxer-max-bytes=12MiB" if self._low_mem else "--demuxer-max-bytes=32MiB",
+                        f"--ytdl-format={ytdl_fmt}",
+                    ])
+                    ytdlp_bin = self._find_ytdlp()
+                    if ytdlp_bin:
+                        built.append(f"--script-opts=ytdl_hook-ytdl_path={ytdlp_bin}")
+                return built
 
-            self._proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            attempts = [False, True] if headless_drm else [False]
+            for force_drm in attempts:
+                self._terminate_mpv_locked()
+                cmd = _build_mpv_cmd(force_plain_drm=force_drm)
+                log_fh = None
+                try:
+                    log_fh = open(self.mpv_log_path, "wb")
+                except OSError:
+                    log_fh = None
+                try:
+                    self._proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=log_fh if log_fh is not None else subprocess.DEVNULL,
+                    )
+                finally:
+                    if log_fh is not None:
+                        try:
+                            log_fh.close()
+                        except OSError:
+                            pass
 
-            for _ in range(45):
-                if self._proc.poll() is not None:
-                    break
-                if self.ipc_sock.exists():
+                for _ in range(45):
+                    if self._proc.poll() is not None:
+                        break
+                    if self.ipc_sock.exists():
+                        return True
+                    time.sleep(0.1)
+
+                if self.ipc_sock.exists() and self._proc is not None and self._proc.poll() is None:
                     return True
-                time.sleep(0.1)
-            return self.ipc_sock.exists()
+
+                err_tail = ""
+                if self.mpv_log_path.is_file():
+                    try:
+                        err_tail = self.mpv_log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+                    except OSError:
+                        pass
+                logger.warning(
+                    "mpv video-oppstart feilet (vo=%s, rc=%s): %s",
+                    "drm" if force_drm else "gpu,drm",
+                    self._proc.poll() if self._proc is not None else "?",
+                    err_tail or "ingen stderr",
+                )
+            return False
 
     def _terminate_mpv_locked(self) -> None:
         if self._pipe_keepalive_fd is not None:
@@ -894,26 +958,40 @@ class VideoController:
         self._ipc_cmd(["set_property", "mute", bool(muted)])
         return True, str(self.screencast_pipe), new_token
 
-    def _handle_miracast_stream_start(self, client_name: str, ts_pipe: Path) -> None:
+    def _handle_miracast_stream_start(self, client_name: str, media_source: str | Path) -> bool:
         """Kalles når en Windows (Win+K) eller Linux (GNOME) maskin starter MS-MICE/Miracast-strøm."""
-        logger.info("Starter HDMI-dekoding av Miracast-strøm fra «%s»", client_name)
+        target = str(media_source)
+        logger.info("Starter HDMI-dekoding av Miracast-strøm fra «%s» (%s)", client_name, target)
+        started_ok = False
         with self._lock:
             self._active_cast_token = ""
             self._paused = False
             if self.is_simulator:
                 self._sim_playing = True
                 self._active_media_kind = "miracast"
+                started_ok = True
             else:
                 if self._ensure_mpv_video(low_latency=True, raw_mpegts=True):
                     self._active_media_kind = "miracast"
-                    self._ipc_cmd(["loadfile", str(ts_pipe), "replace"])
+                    res = self._ipc_cmd(["loadfile", target, "replace"])
                     self._ipc_cmd(["set_property", "pause", False])
+                    started_ok = res.get("error") == "success"
+                    if not started_ok:
+                        logger.warning("mpv loadfile feilet for Miracast (%s): %s", target, res)
+                        self._terminate_mpv_locked()
+                        self._active_media_kind = "idle"
+
+        if not started_ok:
+            self._resume_uxplay_after_drm()
+            self._refresh_standby_hud_if_idle(force=True)
+            return False
 
         if self.on_miracast_start is not None:
             try:
                 self.on_miracast_start(client_name)
             except Exception as exc:
                 logger.debug("on_miracast_start callback-feil: %s", exc)
+        return True
 
     def _handle_miracast_stream_stop(self) -> None:
         was_miracast = False
@@ -959,8 +1037,16 @@ class VideoController:
         host_short = socket.gethostname().split(".")[0].strip() or "midio"
         host_local = f"{host_short}.local"
         cast_url = f"https://{host_local}/cast"
+
+        np_display: dict[str, Any] = {}
+        if self.get_now_playing_display is not None:
+            try:
+                np_display = self.get_now_playing_display() or {}
+            except Exception:
+                np_display = {}
+
         now_playing = ""
-        if self.get_now_playing_summary is not None:
+        if not np_display.get("active") and self.get_now_playing_summary is not None:
             try:
                 now_playing = self.get_now_playing_summary() or ""
             except Exception:
@@ -974,31 +1060,76 @@ class VideoController:
                 fb_target_w, fb_target_h, _ = geom
 
         minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-        sig = f"{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{fb_target_w}x{fb_target_h}"
+        show_now_playing = bool(np_display.get("active"))
+        if show_now_playing:
+            # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
+            pos_bucket = (int(np_display.get("position_sec") or 0) // 5) * 5
+            dur_val = int(np_display.get("duration_sec") or 0)
+            sig = (
+                f"np|{minute_key}|{room_name}|{pin_code}|{require_pin}|"
+                f"{np_display.get('source','')}|{np_display.get('title','')}|{np_display.get('artist','')}|"
+                f"{np_display.get('album','')}|{np_display.get('program_title','')}|{np_display.get('station_name','')}|"
+                f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
+                f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
+                f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
+                f"{np_display.get('multiroom_label','')}|{fb_target_w}x{fb_target_h}"
+            )
+        else:
+            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{fb_target_w}x{fb_target_h}"
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
                 return
 
-            ok_svg = write_conference_hud_atomic(
-                self.hud_svg_path,
-                room_name=room_name,
-                cast_url=cast_url,
-                pin_code=pin_code,
-                require_pin=require_pin,
-                lan_ip="" if lan_ip.startswith("127.") else lan_ip,
-                hostname_local=host_local,
-                ble_active=bool(ble_on),
-                mice_active=bool(mice_on),
-                uxplay_active=bool(ux_on),
-                now_playing_text=now_playing,
-                low_res=self._low_mem,
-                target_w=fb_target_w,
-                target_h=fb_target_h,
-            )
+            if show_now_playing:
+                ok_svg = write_now_playing_hud_atomic(
+                    self.hud_svg_path,
+                    room_name=room_name,
+                    source=str(np_display.get("source") or "radio"),
+                    title=str(np_display.get("title") or ""),
+                    artist=str(np_display.get("artist") or ""),
+                    album=str(np_display.get("album") or ""),
+                    program_title=str(np_display.get("program_title") or ""),
+                    station_name=str(np_display.get("station_name") or ""),
+                    codec=str(np_display.get("codec") or ""),
+                    bitrate=int(np_display.get("bitrate") or 0),
+                    accent_color=str(np_display.get("accent_color") or ""),
+                    artwork_path=str(np_display.get("artwork_path") or ""),
+                    station_logo_path=str(np_display.get("station_logo_path") or ""),
+                    position_sec=int(np_display.get("position_sec") or 0),
+                    duration_sec=int(np_display.get("duration_sec") or 0),
+                    volume=int(np_display.get("volume") or 55),
+                    muted=bool(np_display.get("muted", False)),
+                    multiroom_label=str(np_display.get("multiroom_label") or ""),
+                    cast_url=cast_url,
+                    pin_code=pin_code,
+                    require_pin=require_pin,
+                    hostname_local=host_local,
+                    low_res=self._low_mem,
+                    target_w=fb_target_w,
+                    target_h=fb_target_h,
+                )
+            else:
+                ok_svg = write_conference_hud_atomic(
+                    self.hud_svg_path,
+                    room_name=room_name,
+                    cast_url=cast_url,
+                    pin_code=pin_code,
+                    require_pin=require_pin,
+                    lan_ip="" if lan_ip.startswith("127.") else lan_ip,
+                    hostname_local=host_local,
+                    ble_active=bool(ble_on),
+                    mice_active=bool(mice_on),
+                    uxplay_active=bool(ux_on),
+                    now_playing_text=now_playing,
+                    low_res=self._low_mem,
+                    target_w=fb_target_w,
+                    target_h=fb_target_h,
+                )
             if not ok_svg:
                 return
 
+            self._hud_display_mode = "now_playing" if show_now_playing else "conference"
             if self.is_simulator:
                 self._last_hud_signature = sig
                 self._active_media_kind = "hud"
@@ -1077,8 +1208,28 @@ class VideoController:
                     self._restart_uxplay_if_active()
                     self._refresh_standby_hud_if_idle(force=True)
 
-            # 2. Oppdater klokke og status på HDMI-velkomstskjermen hvert 10. sekund
-            if ticks % 40 == 0:
+            # 1b. Overvåk at mpv ikke har avsluttet uventet under aktiv Miracast-økt
+            if not self.is_simulator and ticks % 8 == 0:
+                mpv_died = False
+                with self._lock:
+                    if self._active_media_kind == "miracast" and self._proc is not None and self._proc.poll() is not None:
+                        mpv_died = True
+                if mpv_died:
+                    err_tail = ""
+                    if self.mpv_log_path.is_file():
+                        try:
+                            err_tail = self.mpv_log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+                        except OSError:
+                            pass
+                    logger.warning("mpv avsluttet uventet under Miracast – avbryter økt og gjenoppretter HDMI: %s", err_tail or "ingen logg")
+                    self.mice_receiver.abort_active_session()
+
+            # 2. Oppdater HDMI umiddelbart ved medie-/låt-/coverendring (med 0.35s debounce), ellers hvert 5./10. sekund
+            dirty_ready = self._hud_dirty_event.is_set() and (time.monotonic() - self._hud_last_dirty_ts) >= 0.35
+            periodic_tick = (ticks % 20 == 0) if self._hud_display_mode == "now_playing" else (ticks % 40 == 0)
+            if dirty_ready or periodic_tick:
+                if dirty_ready:
+                    self._hud_dirty_event.clear()
                 try:
                     self._refresh_standby_hud_if_idle(force=False)
                 except Exception as exc:
@@ -1267,6 +1418,7 @@ class VideoController:
             room_name = self._room_name
             pin_val = self._pin_code if include_pin else ""
             media_kind = self._active_media_kind
+            hud_mode = self._hud_display_mode
             ux_connected = self._uxplay_client_connected
 
         return {
@@ -1292,6 +1444,7 @@ class VideoController:
                 "require_pin": mode == "conference",
                 "show_standby_hud": show_hud,
                 "hud_displaying": media_kind == "hud",
+                "hud_mode": hud_mode,
                 "room_name": room_name,
                 "cast_path": "/cast",
                 "pin_code": pin_val,

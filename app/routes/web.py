@@ -18,7 +18,7 @@ from app.services.country_packs import (
     get_active_radio_country,
     get_country_display_name,
 )
-from app.services.live_metadata import LIVE_ART_DIR, detect_image_mime
+from app.services.live_metadata import LIVE_ART_DIR, detect_image_mime, resolve_live_art_file
 from app.validators import ValidationError, resolve_contained_path
 
 _LIVE_ART_ID_RE = re.compile(r"^[a-f0-9]{24}$")
@@ -252,10 +252,12 @@ def serve_live_radio_artwork(art_id: str):
     clean_id = (art_id or "").strip().lower()
     if not _LIVE_ART_ID_RE.match(clean_id):
         abort(404)
-    try:
-        art_path = resolve_contained_path(LIVE_ART_DIR, f"{clean_id}.bin")
-    except ValidationError:
-        abort(404)
+    art_path = resolve_live_art_file(clean_id)
+    if art_path is None:
+        try:
+            art_path = resolve_contained_path(LIVE_ART_DIR, f"{clean_id}.bin")
+        except ValidationError:
+            abort(404)
     if not art_path.is_file():
         abort(404)
 

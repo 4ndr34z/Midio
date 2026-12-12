@@ -30,6 +30,7 @@ from hostd.backends.simulator import SimulatorBackend
 from hostd.backends.system_updater import SystemUpdateManager
 from hostd.backends.video_player import VideoController
 from hostd.icy_watcher import IcyStreamWatcher
+from hostd.live_metadata import enrich_live_playback_metadata, resolve_live_art_file
 
 logging.basicConfig(
     level=logging.INFO,
@@ -114,6 +115,10 @@ class MidioStateEngine:
         self.backend.set_remote_airplay_active(
             self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
         )
+        self._live_meta_lock = threading.Lock()
+        self._live_meta_event = threading.Event()
+        self._live_display_meta: dict[str, str] = {}
+
         self.video = VideoController(
             run_dir=self.run_dir,
             media_dir=Path("/var/lib/midio/owntone-media"),
@@ -123,6 +128,7 @@ class MidioStateEngine:
             on_miracast_start=self._on_miracast_start,
             on_miracast_stop=self._on_miracast_stop,
             get_now_playing_summary=self._get_now_playing_summary,
+            get_now_playing_display=self._get_now_playing_display,
         )
 
         self.homekit = HomeKitBridgeManager(
@@ -154,6 +160,13 @@ class MidioStateEngine:
             daemon=True,
         )
         self._scheduler_thread.start()
+
+        self._live_meta_thread = threading.Thread(
+            target=self._live_metadata_worker_loop,
+            name="midio-live-meta",
+            daemon=True,
+        )
+        self._live_meta_thread.start()
 
     def _load_cached_schedules(self) -> None:
         if not self.cache_file.exists():
@@ -191,6 +204,10 @@ class MidioStateEngine:
     def _bump_rev_locked(self) -> None:
         self.state_rev += 1
         self._state_cond.notify_all()
+        if hasattr(self, "_live_meta_event"):
+            self._live_meta_event.set()
+        if hasattr(self, "video"):
+            self.video.notify_media_state_changed()
 
     def _hw_volume_step(self, delta: int) -> None:
         with self._lock:
@@ -248,7 +265,8 @@ class MidioStateEngine:
         elif prev in {"video", "screencast", "miracast"} and next_source != prev:
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
-            self.video.stop()
+            if next_source != "miracast":
+                self.video.stop()
             if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
@@ -592,6 +610,178 @@ class MidioStateEngine:
             if artist and title:
                 return f"{artist} – {title}"[:88]
             return (title or artist)[:88]
+
+    @staticmethod
+    def _resolve_station_logo_path(logo_filename: str) -> str:
+        clean = (logo_filename or "").strip()
+        if not clean or "/" in clean or "\\" in clean or ".." in clean:
+            return ""
+        for base in (Path("/var/lib/midio/logos"), ROOT_DIR / "app" / "static" / "logos"):
+            try:
+                base_res = base.resolve()
+                cand = (base_res / clean).resolve()
+                if base_res in cand.parents and cand.is_file():
+                    return str(cand)
+            except OSError:
+                continue
+        return ""
+
+    def _media_identity_key_locked(self) -> str:
+        st_slug = str((self.current_station or {}).get("slug") or "")
+        return f"{self.source}|{st_slug}|{self.active_stream_url}|{self.radio_icy_raw}|{self.track_artist}|{self.track_title}"
+
+    def _live_metadata_worker_loop(self) -> None:
+        """Henter sanntids låtmetadata og albumbilder i bakgrunnen for HDMI «Spiller nå» (også uten åpent web-UI)."""
+        last_poll_ts = 0.0
+        last_identity = ""
+        while not self._stop_event.is_set():
+            triggered = self._live_meta_event.wait(timeout=4.0)
+            self._live_meta_event.clear()
+            if self._stop_event.is_set():
+                return
+
+            with self._lock:
+                is_media = self.playing and self.source in {"radio", "podcast", "library", "airplay", "spotify", "bluetooth", "alarm"}
+                if not is_media or self.alarm_fallback_active:
+                    with self._live_meta_lock:
+                        self._live_display_meta = {}
+                    last_identity = ""
+                    continue
+
+                identity = self._media_identity_key_locked()
+                now = time.monotonic()
+                poll_interval = 18.0 if self.source in {"radio", "alarm"} else 60.0
+                if identity == last_identity and not (triggered and (now - last_poll_ts) >= 2.0) and (now - last_poll_ts) < poll_interval:
+                    continue
+
+                snapshot: dict[str, Any] = {
+                    "playing": True,
+                    "source": self.source,
+                    "alarm_fallback_active": self.alarm_fallback_active,
+                    "station": dict(self.current_station) if isinstance(self.current_station, dict) else None,
+                    "track": {
+                        "title": self.track_title,
+                        "artist": self.track_artist,
+                        "album": self.track_album,
+                        "artwork_file": self.artwork_file,
+                        "icy_raw": self.radio_icy_raw,
+                        "icy_art_url": self.radio_icy_art_url,
+                    },
+                }
+
+            try:
+                enrich_live_playback_metadata(snapshot)
+            except Exception as exc:
+                logger.debug("Bakgrunns-metadataoppslag feilet: %s", exc)
+                continue
+
+            last_poll_ts = time.monotonic()
+            last_identity = identity
+
+            tr = snapshot.get("track") if isinstance(snapshot.get("track"), dict) else {}
+            live_art_url = str(tr.get("live_artwork_url") or "").strip()
+            resolved_file = resolve_live_art_file(live_art_url) if live_art_url else None
+            enriched = {
+                "identity": identity,
+                "source": str(snapshot.get("source") or ""),
+                "artist": str(tr.get("artist") or "").strip(),
+                "title": str(tr.get("title") or "").strip(),
+                "album": str(tr.get("album") or "").strip(),
+                "program_title": str(tr.get("program_title") or "").strip(),
+                "artwork_path": str(resolved_file) if resolved_file is not None else "",
+            }
+
+            changed = False
+            with self._live_meta_lock:
+                if enriched != self._live_display_meta:
+                    self._live_display_meta = enriched
+                    changed = True
+
+            if changed and hasattr(self, "video"):
+                self.video.notify_media_state_changed()
+
+    def _get_now_playing_display(self) -> dict[str, Any]:
+        """Returnerer komplett «Spiller nå»-datagrunnlag (inkl. albumbilde og kanallogo) for HDMI-skjermen."""
+        with self._lock:
+            if not self.playing or self.source in {"idle", "video", "screencast", "miracast"}:
+                return {"active": False}
+
+            src = self.source
+            st = dict(self.current_station) if isinstance(self.current_station, dict) else {}
+            title = (self.track_title or "").strip()
+            artist = (self.track_artist or "").strip()
+            album = (self.track_album or "").strip()
+            art_token = (self.artwork_file or "").strip()
+            pos_sec = int(self.media_position_sec or 0)
+            dur_sec = int(self.media_duration_sec or 0)
+            vol = int(self.volume)
+            muted = bool(self.muted)
+            multi_ap = bool(self.using_airplay_sender)
+            alarm_fb = bool(self.alarm_fallback_active)
+            identity = self._media_identity_key_locked()
+
+        program_title = ""
+        live_art_path = ""
+        with self._live_meta_lock:
+            cached = dict(self._live_display_meta)
+        if cached and cached.get("identity") == identity and not alarm_fb:
+            if cached.get("title"):
+                title = cached["title"]
+            if cached.get("artist"):
+                artist = cached["artist"]
+            if cached.get("album"):
+                album = cached["album"]
+            program_title = cached.get("program_title", "")
+            live_art_path = cached.get("artwork_path", "")
+
+        artwork_path = ""
+        artwork_sig = ""
+        if art_token:
+            ap_cover = self.run_dir / "artwork" / "airplay_cover.bin"
+            try:
+                st_info = ap_cover.stat()
+                if st_info.st_size >= 128:
+                    artwork_path = str(ap_cover)
+                    artwork_sig = f"ap:{st_info.st_mtime_ns}:{st_info.st_size}"
+            except OSError:
+                pass
+        if not artwork_path and live_art_path and Path(live_art_path).is_file():
+            try:
+                st_info = Path(live_art_path).stat()
+                artwork_path = live_art_path
+                artwork_sig = f"live:{live_art_path}:{st_info.st_mtime_ns}:{st_info.st_size}"
+            except OSError:
+                pass
+
+        station_logo_path = self._resolve_station_logo_path(str(st.get("logo_filename") or ""))
+        multi_label = ""
+        if multi_ap and self.backend.has_selected_bluetooth_speakers():
+            multi_label = "MULTI-ROM • AIRPLAY 2 + BT"
+        elif multi_ap:
+            multi_label = "MULTI-ROM • AIRPLAY 2"
+        elif self.backend.has_selected_bluetooth_speakers():
+            multi_label = "BLUETOOTH-HØYTTALER"
+
+        return {
+            "active": True,
+            "source": src,
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "program_title": program_title,
+            "station_name": str(st.get("name") or "").strip(),
+            "codec": str(st.get("codec") or "").strip(),
+            "bitrate": int(st.get("bitrate") or 0) if str(st.get("bitrate") or "").isdigit() else 0,
+            "accent_color": str(st.get("accent_color") or "").strip(),
+            "artwork_path": artwork_path,
+            "artwork_sig": artwork_sig,
+            "station_logo_path": station_logo_path,
+            "position_sec": pos_sec,
+            "duration_sec": dur_sec,
+            "volume": vol,
+            "muted": muted,
+            "multiroom_label": multi_label,
+        }
 
     def _on_miracast_start(self, client_name: str) -> None:
         if self.backend.cec_auto_wake:
@@ -1564,6 +1754,7 @@ class MidioStateEngine:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._live_meta_event.set()
         with self._state_cond:
             self._state_cond.notify_all()
         self.hw_controls.shutdown()

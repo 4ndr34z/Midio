@@ -147,19 +147,37 @@ def strip_rtp_to_mpegts(packet: bytes) -> bytes:
         if sync_idx < 0:
             return b""
         payload = payload[sync_idx:]
-    return payload
+    # Trim til hele 188-byte MPEG-TS-pakker slik at dekoderen aldri mister pakkesynk
+    aligned_len = (len(payload) // 188) * 188
+    if aligned_len <= 0:
+        return b""
+    return payload[:aligned_len]
 
 
 _DOCKER_INTERNAL_NET = ipaddress.IPv4Network("172.24.0.0/14")
 
 
-def _is_lan_peer_ip(ip_str: str) -> bool:
-    """Zero-Trust SSRF-vern: tillat kun tilbakekobling til ekte LAN/link-local-klienter (avviser loopback og Docker-subnett)."""
-    cleaned = ip_str.strip()
+def _normalize_ip_str(ip_str: str) -> str:
+    cleaned = (ip_str or "").strip()
     if cleaned.startswith("::ffff:"):
         cleaned = cleaned[7:]
     if "%" in cleaned:
         cleaned = cleaned.split("%", 1)[0]
+    try:
+        return str(ipaddress.ip_address(cleaned))
+    except ValueError:
+        return cleaned
+
+
+def _pick_free_local_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tmp:
+        tmp.bind(("127.0.0.1", 0))
+        return int(tmp.getsockname()[1])
+
+
+def _is_lan_peer_ip(ip_str: str) -> bool:
+    """Zero-Trust SSRF-vern: tillat kun tilbakekobling til ekte LAN/link-local-klienter (avviser loopback og Docker-subnett)."""
+    cleaned = _normalize_ip_str(ip_str)
     try:
         ip_obj = ipaddress.ip_address(cleaned)
         if ip_obj.is_loopback or ip_obj.is_multicast or ip_obj.is_unspecified:
@@ -180,7 +198,7 @@ class MiceMiracastReceiver:
         device_name: str,
         low_mem: bool = False,
         is_simulator: bool = False,
-        on_stream_start: Callable[[str, Path], None] | None = None,
+        on_stream_start: Callable[[str, str], bool | None] | None = None,
         on_stream_stop: Callable[[], None] | None = None,
     ) -> None:
         self.run_dir = run_dir
@@ -190,7 +208,6 @@ class MiceMiracastReceiver:
         self.on_stream_start = on_stream_start
         self.on_stream_stop = on_stream_stop
 
-        self.ts_pipe = self.run_dir / "miracast.ts.pipe"
         self.rtp_port = DEFAULT_RTP_UDP_PORT
 
         self._lock = threading.RLock()
@@ -198,6 +215,8 @@ class MiceMiracastReceiver:
         self._streaming = False
         self._active_client_name = ""
         self._active_client_ip = ""
+        self._session_gen = 0
+        self._session_thread: threading.Thread | None = None
 
         self._server_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
@@ -429,9 +448,10 @@ class MiceMiracastReceiver:
                 conn, addr = srv.accept()
             except OSError:
                 break
-            peer_ip = str(addr[0])
-            if peer_ip.startswith("::ffff:"):
-                peer_ip = peer_ip[7:]
+            raw_ip = str(addr[0])
+            scope_id = int(addr[3]) if len(addr) >= 4 else 0
+            peer_ip = _normalize_ip_str(raw_ip)
+            is_ipv6 = ":" in peer_ip
             if not _is_lan_peer_ip(peer_ip):
                 logger.warning("Avviste MS-MICE-tilkobling fra ikke-lokal IP: %s", peer_ip)
                 try:
@@ -442,17 +462,27 @@ class MiceMiracastReceiver:
 
             threading.Thread(
                 target=self._handle_mice_control_client,
-                args=(conn, peer_ip),
+                args=(conn, peer_ip, scope_id, is_ipv6),
                 name=f"mice-client-{peer_ip}",
                 daemon=True,
             ).start()
 
-    def _handle_mice_control_client(self, conn: socket.socket, peer_ip: str) -> None:
-        conn.settimeout(30.0)
+    def _handle_mice_control_client(
+        self,
+        conn: socket.socket,
+        peer_ip: str,
+        scope_id: int = 0,
+        is_ipv6: bool = False,
+    ) -> None:
+        # Hold TCP 7250-kontrollforbindelsen åpen under hele økten (GNOME Network Displays forventer persistent MICE-socket)
+        conn.settimeout(2.0)
         buf = b""
         try:
             while not self._stop_event.is_set():
-                chunk = conn.recv(4096)
+                try:
+                    chunk = conn.recv(4096)
+                except socket.timeout:
+                    continue
                 if not chunk:
                     break
                 buf += chunk
@@ -476,16 +506,24 @@ class MiceMiracastReceiver:
                             logger.warning("Ugyldig MS-MICE RTSP-port %d fra %s", rtsp_port, peer_ip)
                             return
                         logger.info("MS-MICE SOURCE_READY fra «%s» (%s:%d)", client_name, peer_ip, rtsp_port)
-                        # Avbryt eventuell gammel økt («Sist startet vinner») og start WFD RTSP M1-M7
+                        # Avbryt eventuell gammel økt rent («Sist startet vinner») og vent på opprydding før ny startes
                         self.abort_active_session()
-                        time.sleep(0.1)
-                        self._session_abort.clear()
-                        threading.Thread(
-                            target=self._run_wfd_rtsp_and_rtp_session,
-                            args=(peer_ip, rtsp_port, client_name),
-                            name=f"wfd-rtsp-{peer_ip}",
-                            daemon=True,
-                        ).start()
+                        with self._lock:
+                            prev_thread = self._session_thread
+                        if prev_thread is not None and prev_thread.is_alive():
+                            prev_thread.join(timeout=2.0)
+                        with self._lock:
+                            self._session_gen += 1
+                            gen = self._session_gen
+                            self._session_abort.clear()
+                            sess_t = threading.Thread(
+                                target=self._run_wfd_rtsp_and_rtp_session,
+                                args=(peer_ip, rtsp_port, client_name, gen, scope_id, is_ipv6),
+                                name=f"wfd-rtsp-{peer_ip}",
+                                daemon=True,
+                            )
+                            self._session_thread = sess_t
+                        sess_t.start()
                     elif cmd == MICE_CMD_STOP_PROJECTION:
                         with self._lock:
                             is_owner = bool(self._active_client_ip and self._active_client_ip == peer_ip)
@@ -495,6 +533,8 @@ class MiceMiracastReceiver:
                         else:
                             logger.warning("Ignorerte uautorisert MS-MICE STOP_PROJECTION fra %s", peer_ip)
                         return
+                    else:
+                        logger.debug("Mottok MS-MICE kommando 0x%02x fra %s", cmd, peer_ip)
         except OSError:
             pass
         finally:
@@ -503,38 +543,60 @@ class MiceMiracastReceiver:
             except OSError:
                 pass
 
-    def _run_wfd_rtsp_and_rtp_session(self, source_ip: str, rtsp_port: int, client_name: str) -> None:
-        """Gjennomfører WFD RTSP M1–M7 forhandling og pumper UDP RTP MPEG-TS til mpv DRM/KMS."""
+    def _connect_rtsp_socket(self, source_ip: str, rtsp_port: int, scope_id: int, is_ipv6: bool) -> socket.socket:
+        if is_ipv6:
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            sock.settimeout(6.0)
+            sock.connect((source_ip, rtsp_port, 0, scope_id))
+            return sock
+        return socket.create_connection((source_ip, rtsp_port), timeout=6.0)
+
+    def _run_wfd_rtsp_and_rtp_session(
+        self,
+        source_ip: str,
+        rtsp_port: int,
+        client_name: str,
+        session_gen: int = 0,
+        scope_id: int = 0,
+        is_ipv6: bool = False,
+    ) -> None:
+        """Gjennomfører WFD RTSP M1–M7 forhandling og videresender ren MPEG-TS atomisk over lokal UDP til mpv."""
         udp_sock: socket.socket | None = None
+        tx_sock: socket.socket | None = None
         rtsp: socket.socket | None = None
-        pipe_keepalive_fd = -1
-        pipe_write_fd = -1
         notified_start = False
 
         try:
-            # 1. Klargjør lokal UDP RTP-socket og MPEG-TS FIFO-rør
-            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # 1. Klargjør UDP RTP-mottaker (IPv4 eller IPv6) og lokal loopback UDP MPEG-TS-port for mpv
+            if is_ipv6:
+                udp_sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    udp_sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                except OSError:
+                    pass
+                udp_sock.bind(("::", 0))
+            else:
+                udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                udp_sock.bind(("0.0.0.0", 0))
             try:
-                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1_048_576)
+                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2_097_152)
             except OSError:
                 pass
-            udp_sock.bind(("0.0.0.0", 0))
             local_rtp_port = int(udp_sock.getsockname()[1])
             udp_sock.settimeout(1.0)
 
-            self.run_dir.mkdir(parents=True, exist_ok=True)
-            if self.ts_pipe.exists():
-                try:
-                    self.ts_pipe.unlink()
-                except OSError:
-                    pass
-            os.mkfifo(self.ts_pipe, 0o666)
-            os.chmod(self.ts_pipe, 0o666)
-            pipe_keepalive_fd = os.open(str(self.ts_pipe), os.O_RDWR | os.O_NONBLOCK)
+            local_ts_port = _pick_free_local_udp_port()
+            local_media_url = f"udp://127.0.0.1:{local_ts_port}?fifo_size=2097152&overrun_nonfatal=1"
+            tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1_048_576)
+            except OSError:
+                pass
 
             # 2. Koble til kildens WFD RTSP-port
-            rtsp = socket.create_connection((source_ip, rtsp_port), timeout=6.0)
+            rtsp = self._connect_rtsp_socket(source_ip, rtsp_port, scope_id, is_ipv6)
             rtsp.settimeout(8.0)
             with self._lock:
                 self._rtsp_sock = rtsp
@@ -542,8 +604,9 @@ class MiceMiracastReceiver:
                 self._active_client_name = client_name
                 self._active_client_ip = source_ip
 
-            cseq_out = 100
-            presentation_url = f"rtsp://{source_ip}/wfd1.0/streamid=0"
+            cseq_out = 0
+            host_uri = f"[{source_ip}]" if is_ipv6 else source_ip
+            presentation_url = f"rtsp://{host_uri}/wfd1.0/streamid=0"
             session_id = ""
             pending_method_by_cseq: dict[int, str] = {}
 
@@ -559,27 +622,38 @@ class MiceMiracastReceiver:
                 _send_rtsp("\r\n".join(lines) + "\r\n\r\n")
                 return cseq_out
 
-            # Start UDP RTP -> FIFO pumpetråd parallelt slik at første keyframe fanges øyeblikkelig ved M7 PLAY
+            def _ensure_player_ready() -> bool:
+                nonlocal notified_start
+                if notified_start:
+                    return True
+                notified_start = True
+                if self.on_stream_start is not None:
+                    res = self.on_stream_start(client_name, local_media_url)
+                    if res is False:
+                        logger.warning("Miracast-avspiller klarte ikke å starte for «%s»", client_name)
+                        return False
+                return True
+
+            # Start UDP RTP -> lokal MPEG-TS UDP loopback pumpetråd (atomiske 188-byte-justerte datagrammer, 0 FIFO-blokkering)
             rtp_pump_stop = threading.Event()
+            rtp_packets_seen = 0
 
             def _rtp_pump() -> None:
-                nonlocal pipe_write_fd, notified_start
+                nonlocal rtp_packets_seen
                 last_pkt_ts = time.monotonic()
                 while not rtp_pump_stop.is_set() and not self._session_abort.is_set():
                     try:
                         pkt, sender_addr = udp_sock.recvfrom(65535)
                     except socket.timeout:
-                        if notified_start and (time.monotonic() - last_pkt_ts) > 10.0:
-                            logger.info("Miracast RTP-tidsavbrudd (10s uten pakker) fra %s", source_ip)
+                        if rtp_packets_seen > 0 and (time.monotonic() - last_pkt_ts) > 12.0:
+                            logger.info("Miracast RTP-tidsavbrudd (12s uten pakker) fra %s", source_ip)
                             self._session_abort.set()
                             break
                         continue
                     except OSError:
                         break
 
-                    sender_ip = str(sender_addr[0])
-                    if sender_ip.startswith("::ffff:"):
-                        sender_ip = sender_ip[7:]
+                    sender_ip = _normalize_ip_str(str(sender_addr[0]))
                     if sender_ip != source_ip:
                         continue
 
@@ -587,31 +661,21 @@ class MiceMiracastReceiver:
                     if not ts_bytes:
                         continue
                     last_pkt_ts = time.monotonic()
+                    rtp_packets_seen += 1
+                    if rtp_packets_seen == 1:
+                        logger.info("Mottar Miracast RTP/MPEG-TS fra «%s» (%s -> lokal UDP :%d)", client_name, source_ip, local_ts_port)
 
-                    if not notified_start:
-                        notified_start = True
-                        if self.on_stream_start is not None:
-                            self.on_stream_start(client_name, self.ts_pipe)
-
-                    if pipe_write_fd < 0:
-                        try:
-                            pipe_write_fd = os.open(str(self.ts_pipe), os.O_WRONLY | os.O_NONBLOCK)
-                        except OSError:
-                            continue
                     try:
-                        os.write(pipe_write_fd, ts_bytes)
-                    except BlockingIOError:
-                        pass
+                        tx_sock.sendto(ts_bytes, ("127.0.0.1", local_ts_port))
                     except OSError:
-                        break
+                        continue
 
             pump_thread = threading.Thread(target=_rtp_pump, name=f"wfd-rtp-{source_ip}", daemon=True)
             pump_thread.start()
 
-            # 3. Les og besvar WFD RTSP M1–M7 + Keepalive
+            # 3. Les og besvar WFD RTSP M1–M7 + M16 Keep-Alive
             rx_buf = b""
             rtsp.settimeout(2.0)
-            last_ka_ts = time.monotonic()
 
             while not self._session_abort.is_set() and not self._stop_event.is_set():
                 try:
@@ -620,9 +684,6 @@ class MiceMiracastReceiver:
                         break
                     rx_buf += chunk
                 except socket.timeout:
-                    if session_id and (time.monotonic() - last_ka_ts) >= 24.0:
-                        last_ka_ts = time.monotonic()
-                        _send_request("GET_PARAMETER", presentation_url, [f"Session: {session_id}"])
                     continue
                 except OSError:
                     break
@@ -649,22 +710,34 @@ class MiceMiracastReceiver:
                     body_text = rest[:content_len].decode("utf-8", errors="replace")
                     rx_buf = rest[content_len:]
                     cseq_val = headers.get("cseq", "1")
+                    req_session = headers.get("session", "").strip()
 
                     # A. RTSP-svar fra kilden på våre egne forespørsler (M2, M6 SETUP, M7 PLAY)
-                    if first_line.startswith("RTSP/1.0"):
+                    if first_line.startswith("RTSP/"):
                         try:
                             resp_cseq = int(cseq_val)
                         except ValueError:
                             resp_cseq = -1
                         orig_method = pending_method_by_cseq.pop(resp_cseq, "")
-                        if orig_method == "SETUP" and " 200 " in first_line:
+                        is_ok = " 200 " in first_line
+                        if not is_ok:
+                            logger.warning("WFD RTSP %s fikk avslag fra %s: %s", orig_method or "RESP", source_ip, first_line)
+                            if orig_method in {"SETUP", "PLAY"}:
+                                self._session_abort.set()
+                                break
+                            continue
+
+                        if orig_method == "SETUP":
                             raw_sess = headers.get("session", "")
                             session_id = raw_sess.split(";", 1)[0].strip() or "1"
-                            # M7: Start avspilling!
+                            # Start mpv og frigi DRM fra UxPlay FØR M7 PLAY slik at aller første keyframe fanges!
+                            if not _ensure_player_ready():
+                                self._session_abort.set()
+                                break
                             _send_request("PLAY", presentation_url, [f"Session: {session_id}"])
                         continue
 
-                    # B. Innkommende RTSP-forespørsel fra kilden (M1 OPTIONS, M3 GET_PARAMETER, M4/M5 SET_PARAMETER)
+                    # B. Innkommende RTSP-forespørsel fra kilden (M1 OPTIONS, M3 GET_PARAMETER, M4/M5 SET_PARAMETER, M16 Keep-Alive)
                     parts = first_line.split()
                     method = parts[0].upper() if parts else ""
 
@@ -679,22 +752,29 @@ class MiceMiracastReceiver:
 
                     elif method == "GET_PARAMETER":
                         if not body_text.strip():
-                            # M16 Keep-Alive
-                            _send_rtsp(f"RTSP/1.0 200 OK\r\nCSeq: {cseq_val}\r\n\r\n")
+                            # M16 Keep-Alive (ekko Session-header hvis kilden sendte den)
+                            sess_line = f"Session: {req_session}\r\n" if req_session else ""
+                            _send_rtsp(f"RTSP/1.0 200 OK\r\nCSeq: {cseq_val}\r\n{sess_line}\r\n")
                             continue
 
+                        # Støtt både Constrained Baseline (01) og High (02) -> 03, samt H.264 Level 3.1-4.2 (1F / 07)
+                        # Kritisk for GNOME Network Displays (OpenH264 / x264 / VA-API) og Windows 10/11!
+                        native_code = "28" if self.low_mem else "40"  # 720p60 / 1080p60
+                        level_mask = "07" if self.low_mem else "1F"
                         cea_mask = "0000007F" if self.low_mem else "0001FFFF"
                         cap_map = {
                             "wfd_audio_codecs": "LPCM 00000003 00, AAC 00000001 00",
-                            "wfd_video_formats": f"00 00 02 04 {cea_mask} 157C7FFF 00000FFF 00 0000 0000 00 none none",
+                            "wfd_video_formats": f"{native_code} 00 03 {level_mask} {cea_mask} 157C7FFF 00000FFF 00 0000 0000 00 none none",
                             "wfd_3d_video_formats": "none",
                             "wfd_content_protection": "none",
                             "wfd_display_edid": "none",
                             "wfd_coupled_sink": "none",
                             "wfd_client_rtp_ports": f"RTP/AVP/UDP;unicast {local_rtp_port} 0 mode=play",
                             "wfd_uibc_capability": "none",
+                            "wfd_uibc_setting": "disable",
                             "wfd_connector_type": "05",
                             "wfd_standby_resume_capability": "none",
+                            "wfd_route": "primary",
                             "wfd_i2c": "none",
                         }
                         requested = [ln.strip() for ln in body_text.splitlines() if ln.strip()]
@@ -727,7 +807,8 @@ class MiceMiracastReceiver:
                                 presentation_url = cand_url
 
                         m_trig = re.search(r"wfd_trigger_method:\s*(\S+)", body_text, re.IGNORECASE)
-                        _send_rtsp(f"RTSP/1.0 200 OK\r\nCSeq: {cseq_val}\r\n\r\n")
+                        sess_line = f"Session: {req_session}\r\n" if req_session else ""
+                        _send_rtsp(f"RTSP/1.0 200 OK\r\nCSeq: {cseq_val}\r\n{sess_line}\r\n")
 
                         if m_trig:
                             trig = m_trig.group(1).strip().upper()
@@ -738,7 +819,8 @@ class MiceMiracastReceiver:
                                     [f"Transport: RTP/AVP/UDP;unicast;client_port={local_rtp_port}"],
                                 )
                             elif trig == "PLAY" and session_id:
-                                _send_request("PLAY", presentation_url, [f"Session: {session_id}"])
+                                if _ensure_player_ready():
+                                    _send_request("PLAY", presentation_url, [f"Session: {session_id}"])
                             elif trig == "PAUSE" and session_id:
                                 _send_request("PAUSE", presentation_url, [f"Session: {session_id}"])
                             elif trig == "TEARDOWN":
@@ -752,13 +834,9 @@ class MiceMiracastReceiver:
             pump_thread.join(timeout=1.5)
         except OSError as exc:
             logger.info("WFD Miracast-økt mot %s avsluttet: %s", source_ip, exc)
+        except Exception as exc:
+            logger.warning("Uventet feil i WFD Miracast-økt mot %s: %s", source_ip, exc)
         finally:
-            for fd in (pipe_write_fd, pipe_keepalive_fd):
-                if fd >= 0:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
             if rtsp is not None:
                 try:
                     rtsp.close()
@@ -769,20 +847,23 @@ class MiceMiracastReceiver:
                     udp_sock.close()
                 except OSError:
                     pass
-            if self.ts_pipe.exists():
+            if tx_sock is not None:
                 try:
-                    self.ts_pipe.unlink()
+                    tx_sock.close()
                 except OSError:
                     pass
 
+            is_latest_session = False
             with self._lock:
                 if self._rtsp_sock is rtsp:
                     self._rtsp_sock = None
-                self._streaming = False
-                self._active_client_name = ""
-                self._active_client_ip = ""
+                if session_gen == 0 or self._session_gen == session_gen:
+                    self._streaming = False
+                    self._active_client_name = ""
+                    self._active_client_ip = ""
+                    is_latest_session = True
 
-            if notified_start and self.on_stream_stop is not None:
+            if notified_start and is_latest_session and self.on_stream_stop is not None:
                 self.on_stream_stop()
 
     def status(self) -> dict[str, Any]:
