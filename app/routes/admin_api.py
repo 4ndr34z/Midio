@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request, session
 
@@ -18,6 +19,19 @@ from app.auth import (
 )
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
+from app.services.acme_dns import (
+    DNS_PROVIDERS,
+    PROVIDER_MAP,
+    build_dns_driver,
+    decrypt_credentials,
+    encrypt_credentials,
+    get_certificate_info,
+    mask_secret_preview,
+    parse_and_validate_domains,
+    read_acme_progress,
+    spawn_certificate_issuance,
+    validate_acme_email,
+)
 from app.services.country_packs import (
     SUPPORTED_COUNTRIES,
     apply_country_pack,
@@ -43,6 +57,99 @@ admin_api_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
 
 def _client_ip() -> str:
     return (request.remote_addr or "0.0.0.0")[:64]
+
+
+def _get_raw_tls_setting(conn) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT value_json FROM app_settings WHERE key = 'tls_acme_config'")
+        row = cur.fetchone()
+    if not row:
+        return {}
+    val = row["value_json"] if isinstance(row, dict) else row[0]
+    if isinstance(val, str):
+        try:
+            val = json.loads(val)
+        except ValueError:
+            return {}
+    return val if isinstance(val, dict) else {}
+
+
+def _build_public_tls_state(conn) -> dict[str, Any]:
+    secret_key = str(current_app.config["SECRET_KEY"])
+    tls_dir = current_app.config["TLS_DIR"]
+    raw_cfg = _get_raw_tls_setting(conn)
+    creds = decrypt_credentials(secret_key, str(raw_cfg.get("encrypted_creds") or ""))
+    has_token = bool(creds.get("api_token"))
+    has_secret = bool(creds.get("api_secret"))
+
+    return {
+        "providers": DNS_PROVIDERS,
+        "config": {
+            "provider": str(raw_cfg.get("provider") or "domeneshop"),
+            "domains": ", ".join(raw_cfg.get("domains") or []),
+            "email": str(raw_cfg.get("email") or ""),
+            "staging": bool(raw_cfg.get("staging", False)),
+            "auto_renew": bool(raw_cfg.get("auto_renew", True)),
+            "has_credentials": has_token,
+            "has_secret": has_secret,
+            "token_masked": mask_secret_preview(creds.get("api_token", "")),
+        },
+        "certificate": get_certificate_info(tls_dir),
+        "progress": read_acme_progress(tls_dir),
+    }
+
+
+def _save_tls_config_from_body(conn, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    secret_key = str(current_app.config["SECRET_KEY"])
+    existing = _get_raw_tls_setting(conn)
+    prev_creds = decrypt_credentials(secret_key, str(existing.get("encrypted_creds") or ""))
+
+    provider = str(body.get("provider") or existing.get("provider") or "domeneshop").strip().lower()
+    if provider not in PROVIDER_MAP:
+        raise ValidationError("Ugyldig DNS-API-leverandør.")
+
+    raw_domains = body.get("domains") if "domains" in body else existing.get("domains", [])
+    domains = parse_and_validate_domains(raw_domains)
+    email = validate_acme_email(str(body.get("email") if "email" in body else existing.get("email") or ""))
+    staging = bool(body.get("staging", existing.get("staging", False)))
+    auto_renew = bool(body.get("auto_renew", existing.get("auto_renew", True)))
+
+    new_tok = str(body.get("api_token") or "").strip()
+    new_sec = str(body.get("api_secret") or "").strip()
+    same_provider = provider == str(existing.get("provider") or "")
+
+    final_tok = new_tok if new_tok else (prev_creds.get("api_token", "") if same_provider else "")
+    final_sec = new_sec if new_sec else (prev_creds.get("api_secret", "") if same_provider else "")
+
+    prov_meta = PROVIDER_MAP[provider]
+    if "api_token" in prov_meta["fields"] and not final_tok:
+        raise ValidationError(f"Oppgi API-token for {prov_meta['name']}.")
+    if "api_secret" in prov_meta["fields"] and not final_sec:
+        raise ValidationError(f"Oppgi API-hemlighet (Secret) for {prov_meta['name']}.")
+
+    creds = {"api_token": final_tok, "api_secret": final_sec}
+    record = {
+        "provider": provider,
+        "domains": domains,
+        "email": email,
+        "staging": staging,
+        "auto_renew": auto_renew,
+        "encrypted_creds": encrypt_credentials(secret_key, creds),
+    }
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES ('tls_acme_config', %s::jsonb, NOW())
+            ON CONFLICT (key) DO UPDATE SET
+                value_json = EXCLUDED.value_json,
+                updated_at = NOW()
+            """,
+            (json.dumps(record),),
+        )
+    conn.commit()
+    return record, creds
 
 
 @admin_api_bp.post("/login")
@@ -79,6 +186,7 @@ def admin_logout():
 def admin_overview():
     with get_db_conn() as conn:
         active_country = get_active_radio_country(conn)
+        tls_state = _build_public_tls_state(conn)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -146,6 +254,7 @@ def admin_overview():
         "podcast_feeds": podcast_feeds,
         "hardware": hw_report,
         "updater": upd_status,
+        "tls": tls_state,
         "dsp": host_status.get("dsp", {}),
         "cec": host_status.get("cec", {}),
         "hardware_knob": host_status.get("hardware_knob", {}),
@@ -801,3 +910,77 @@ def admin_update_config():
         return jsonify({"ok": False, "error": "Kunne ikke lagre oppdateringsinnstilling."}), 500
     log_audit_event("system_upgrade_config_changed", _client_ip(), {"auto_update_enabled": enabled})
     return jsonify({"ok": True, "updater": resp.get("updater", {})})
+
+
+@admin_api_bp.get("/tls/status")
+@admin_required
+def admin_tls_status():
+    """Henter aktivt TLS-sertifikat og sanntidsfremdrift for ACME DNS-01."""
+    with get_db_conn() as conn:
+        tls_state = _build_public_tls_state(conn)
+    return jsonify({"ok": True, "tls": tls_state})
+
+
+@admin_api_bp.post("/tls/config")
+@admin_required
+def admin_tls_save_or_test():
+    """Lagrer krypterte DNS-API-nøkler (f.eks. Domeneshop.no) og tester valgfritt DNS-sonetilgang."""
+    body = request.get_json(silent=True) or {}
+    test_dns = bool(body.get("test_dns", False))
+    try:
+        with get_db_conn() as conn:
+            cfg, creds = _save_tls_config_from_body(conn, body)
+            test_msg = ""
+            if test_dns:
+                driver = build_dns_driver(cfg["provider"], creds["api_token"], creds["api_secret"])
+                test_msg = driver.test_zone_access(cfg["domains"])
+            tls_state = _build_public_tls_state(conn)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    log_audit_event(
+        "tls_dns_tested" if test_dns else "tls_config_saved",
+        _client_ip(),
+        {"provider": cfg["provider"], "domains": cfg["domains"], "staging": cfg["staging"]},
+    )
+    return jsonify({"ok": True, "test_message": test_msg, "tls": tls_state})
+
+
+@admin_api_bp.post("/tls/issue")
+@admin_required
+def admin_tls_issue_certificate():
+    """Starter asynkron Let's Encrypt DNS-01 sertifikatutstedelse og laster inn i Nginx."""
+    body = request.get_json(silent=True) or {}
+    tls_dir = current_app.config["TLS_DIR"]
+    try:
+        with get_db_conn() as conn:
+            if body.get("domains") or body.get("provider") or body.get("api_token"):
+                cfg, creds = _save_tls_config_from_body(conn, body)
+            else:
+                cfg = _get_raw_tls_setting(conn)
+                if not cfg.get("domains") or not cfg.get("provider"):
+                    raise ValidationError("Konfigurer domenenavn og DNS-API-nøkkel først.")
+                creds = decrypt_credentials(str(current_app.config["SECRET_KEY"]), str(cfg.get("encrypted_creds") or ""))
+                if not creds.get("api_token"):
+                    raise ValidationError("DNS-API-token mangler.")
+
+            spawn_certificate_issuance(
+                tls_dir=tls_dir,
+                provider_id=str(cfg["provider"]),
+                api_token=creds["api_token"],
+                api_secret=creds["api_secret"],
+                domains=list(cfg["domains"]),
+                email=str(cfg.get("email") or ""),
+                staging=bool(cfg.get("staging", False)),
+                on_reload_nginx=lambda: hostd_rpc({"cmd": "reload_tls"}),
+            )
+            tls_state = _build_public_tls_state(conn)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    log_audit_event(
+        "tls_certificate_requested",
+        _client_ip(),
+        {"provider": cfg["provider"], "domains": cfg["domains"], "staging": cfg.get("staging", False)},
+    )
+    return jsonify({"ok": True, "tls": tls_state})

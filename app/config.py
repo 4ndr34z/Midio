@@ -18,6 +18,7 @@ class Config:
     HOSTD_SOCK = os.environ.get("MIDIO_HOSTD_SOCK", "/run/midio/hostd.sock")
     RUN_DIR = Path(os.environ.get("MIDIO_RUN_DIR", "/run/midio"))
     LOGOS_DIR = Path(os.environ.get("MIDIO_LOGOS_DIR", str(BASE_DIR / "app" / "static" / "logos")))
+    TLS_DIR = Path(os.environ.get("MIDIO_TLS_DIR", "/srv/midio/tls"))
 
     # Sesjons- og cookie-herding
     SESSION_COOKIE_NAME = "midio_session"

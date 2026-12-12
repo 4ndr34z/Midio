@@ -1032,6 +1032,22 @@ class MidioStateEngine:
             return self.updater.start_upgrade()
         if cmd == "update_config":
             return {"ok": True, "updater": self.updater.set_auto_update(bool(req.get("auto_update_enabled", False)))}
+        if cmd == "reload_tls":
+            if self.backend.is_simulator:
+                return {"ok": True, "reloaded": "simulator"}
+            try:
+                res = subprocess.run(
+                    ["docker", "exec", "midio-nginx", "nginx", "-s", "reload"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=8,
+                    text=True,
+                    check=False,
+                )
+                return {"ok": res.returncode == 0, "detail": (res.stdout or res.stderr).strip()[:200]}
+            except (OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "error": str(exc)[:200]}
         if cmd == "set_dsp":
             ok = self.backend.set_dsp_profile(str(req.get("profile", "flat")))
             with self._lock:

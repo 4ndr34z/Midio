@@ -80,6 +80,7 @@ services:
       MIDIO_HOSTD_SOCK: /run/midio/hostd.sock
       MIDIO_RUN_DIR: /run/midio
       MIDIO_LOGOS_DIR: /var/lib/midio/logos
+      MIDIO_TLS_DIR: /srv/midio/tls
     volumes:
       - midio_dev_run:/run/midio
       - midio_dev_logos:/var/lib/midio/logos
@@ -124,6 +125,14 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    command: >
+      sh -c "(last=''; while sleep 15; do
+        cur=$$(sha256sum /etc/nginx/tls/midio.crt 2>/dev/null | cut -d' ' -f1);
+        if [ -n \"$$last\" ] && [ -n \"$$cur\" ] && [ \"$$cur\" != \"$$last\" ]; then
+          nginx -s reload 2>/dev/null || true;
+        fi;
+        [ -n \"$$cur\" ] && last=\"$$cur\";
+      done) & exec nginx -g 'daemon off;'"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s

@@ -34,6 +34,10 @@
   let pendingAudioSinkId = "";
   let upgradePollTimer = null;
   let upgradeWasRunning = false;
+  let tlsPollTimer = null;
+  let tlsWasRunning = false;
+  let latestTlsProviders = [];
+  let latestTlsConfig = null;
   let toastTimer = null;
   let sseSource = null;
   let sseHealthy = false;
@@ -2948,6 +2952,199 @@
     });
   }
 
+  function syncTlsProviderFields() {
+    const provSel = document.getElementById("tls-provider");
+    const tokLabel = document.getElementById("tls-token-label");
+    const tokInput = document.getElementById("tls-api-token");
+    const secWrap = document.getElementById("tls-secret-wrap");
+    const secLabel = document.getElementById("tls-secret-label");
+    const secInput = document.getElementById("tls-api-secret");
+    const helpEl = document.getElementById("tls-provider-help");
+    if (!provSel) return;
+
+    const pid = provSel.value || "domeneshop";
+    const meta = latestTlsProviders.find((p) => p.id === pid) || {
+      id: pid,
+      fields: ["domeneshop", "porkbun"].includes(pid) ? ["api_token", "api_secret"] : ["api_token"],
+      token_label_nb: "API-token",
+      token_label_en: "API Token",
+      secret_label_nb: "API-hemlighet (Secret)",
+      secret_label_en: "API Secret",
+      help_nb: "",
+      help_en: "",
+    };
+
+    const isEn = Boolean(window.MidioI18n && window.MidioI18n.isEn());
+    if (tokLabel) tokLabel.textContent = (isEn ? meta.token_label_en : meta.token_label_nb) || tx("API-token", "API Token");
+    const needsSecret = Array.isArray(meta.fields) && meta.fields.includes("api_secret");
+    if (secWrap) secWrap.classList.toggle("hidden", !needsSecret);
+    if (secLabel && needsSecret) {
+      secLabel.textContent = (isEn ? meta.secret_label_en : meta.secret_label_nb) || tx("API-hemlighet (Secret)", "API Secret");
+    }
+    if (helpEl) {
+      helpEl.textContent = isEn ? meta.help_en || "" : meta.help_nb || "";
+    }
+
+    const sameSavedProv = Boolean(latestTlsConfig && latestTlsConfig.provider === pid);
+    if (tokInput) {
+      tokInput.placeholder =
+        sameSavedProv && latestTlsConfig.has_credentials
+          ? tx(
+              `Lagret (${latestTlsConfig.token_masked}) – la stå tom for å beholde`,
+              `Saved (${latestTlsConfig.token_masked}) – leave blank to keep`
+            )
+          : tx("Lim inn API-token...", "Paste API token...");
+    }
+    if (secInput) {
+      secInput.placeholder =
+        sameSavedProv && latestTlsConfig.has_secret
+          ? tx("Lagret kryptert – la stå tom for å beholde", "Saved encrypted – leave blank to keep")
+          : tx("Lim inn API-secret...", "Paste API secret...");
+    }
+  }
+
+  function renderAdminTls(tls, overwriteInputs = true) {
+    if (!tls) return;
+    if (Array.isArray(tls.providers) && tls.providers.length) {
+      latestTlsProviders = tls.providers;
+    }
+    if (tls.config) {
+      latestTlsConfig = tls.config;
+    }
+
+    const cert = tls.certificate || {};
+    const cfg = tls.config || {};
+    const prog = tls.progress || {};
+    const isRunning = Boolean(prog.running);
+
+    const badge = document.getElementById("tls-status-badge");
+    const domsEl = document.getElementById("tls-cert-domains");
+    const issEl = document.getElementById("tls-cert-issuer");
+    const expEl = document.getElementById("tls-cert-expiry");
+
+    if (domsEl) {
+      const sanList = Array.isArray(cert.san_domains) && cert.san_domains.length ? cert.san_domains : [cert.subject_cn || "midio.local"];
+      domsEl.textContent = sanList.join(", ");
+    }
+    if (issEl) {
+      issEl.textContent = cert.is_self_signed
+        ? tx("Lokalt selvsignert (Self-Signed)", "Local Self-Signed")
+        : cert.issuer_cn || "Let's Encrypt";
+      issEl.className = cert.is_self_signed
+        ? "mt-1 truncate text-xs font-extrabold text-amber-300"
+        : "mt-1 truncate text-xs font-extrabold text-emerald-300";
+    }
+    if (expEl) {
+      expEl.textContent = cert.not_after
+        ? `${cert.not_after} (${cert.days_remaining} ${tx("dager igjen", "days left")})`
+        : "";
+    }
+
+    if (badge) {
+      if (isRunning) {
+        badge.textContent = tx("Bestiller DNS-01...", "Issuing DNS-01...");
+        badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
+      } else if (cert.is_self_signed) {
+        badge.textContent = tx("Selvsignert", "Self-Signed");
+        badge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
+      } else if (cert.is_staging) {
+        badge.textContent = "Let's Encrypt Staging";
+        badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-300";
+      } else {
+        badge.textContent = tx("Gyldig Let's Encrypt", "Trusted Let's Encrypt");
+        badge.className = "rounded-full border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+      }
+    }
+
+    if (overwriteInputs && cfg) {
+      const provSel = document.getElementById("tls-provider");
+      const domInput = document.getElementById("tls-domains");
+      const emailInput = document.getElementById("tls-email");
+      const stageCb = document.getElementById("tls-staging-cb");
+      const renewCb = document.getElementById("tls-autorenew-cb");
+      if (provSel && cfg.provider) provSel.value = cfg.provider;
+      if (domInput && cfg.domains !== undefined && !domInput.value) domInput.value = cfg.domains;
+      else if (domInput && cfg.domains) domInput.value = cfg.domains;
+      if (emailInput && cfg.email !== undefined) emailInput.value = cfg.email;
+      if (stageCb) stageCb.checked = Boolean(cfg.staging);
+      if (renewCb) renewCb.checked = cfg.auto_renew !== false;
+    }
+    syncTlsProviderFields();
+
+    const testBtn = document.getElementById("btn-tls-test-dns");
+    const issueBtn = document.getElementById("btn-tls-issue");
+    if (testBtn) testBtn.disabled = isRunning;
+    if (issueBtn) {
+      issueBtn.disabled = isRunning;
+      issueBtn.textContent = isRunning
+        ? tx("Henter sertifikat via DNS-01...", "Issuing certificate via DNS-01...")
+        : tx("Hent / Forny sertifikat nå", "Issue / Renew certificate now");
+    }
+
+    const progBox = document.getElementById("tls-progress-box");
+    const progMsg = document.getElementById("tls-progress-msg");
+    const progPct = document.getElementById("tls-progress-pct");
+    const progBar = document.getElementById("tls-progress-bar");
+    const logTail = document.getElementById("tls-log-tail");
+    if (progBox) {
+      const showProg = isRunning || prog.stage === "failed" || (tlsWasRunning && prog.stage === "completed");
+      progBox.classList.toggle("hidden", !showProg);
+      if (showProg) {
+        const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+        if (progMsg) progMsg.textContent = trB(prog.message) || tx("Arbeider...", "Working...");
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progBar) progBar.value = pct;
+        if (logTail) {
+          const lines = Array.isArray(prog.logs) ? prog.logs.map((ln) => trB(ln)) : [];
+          logTail.textContent = lines.join("\n") || "";
+          logTail.scrollTop = logTail.scrollHeight;
+        }
+      }
+    }
+
+    if (isRunning) {
+      tlsWasRunning = true;
+      startTlsIssuancePolling();
+    }
+  }
+
+  function startTlsIssuancePolling() {
+    if (tlsPollTimer) return;
+    tlsPollTimer = setInterval(async () => {
+      try {
+        const res = await apiRequest("/api/admin/tls/status");
+        if (res.tls) {
+          renderAdminTls(res.tls, false);
+          const prog = res.tls.progress || {};
+          if (!prog.running) {
+            clearInterval(tlsPollTimer);
+            tlsPollTimer = null;
+            if (prog.stage === "completed") {
+              showToast(tx("Nytt HTTPS-sertifikat er aktivt i Nginx!", "New HTTPS certificate is active in Nginx!"));
+            } else if (prog.stage === "failed") {
+              showToast(trB(prog.message) || tx("Sertifikatbestilling feilet.", "Certificate issuance failed."), true);
+            }
+          }
+        }
+      } catch (_e) {
+        // Ignorer kort nettverksglipp
+      }
+    }, 2200);
+  }
+
+  function collectTlsFormPayload(testDns = false) {
+    return {
+      provider: document.getElementById("tls-provider")?.value || "domeneshop",
+      domains: (document.getElementById("tls-domains")?.value || "").trim(),
+      email: (document.getElementById("tls-email")?.value || "").trim(),
+      api_token: (document.getElementById("tls-api-token")?.value || "").trim(),
+      api_secret: (document.getElementById("tls-api-secret")?.value || "").trim(),
+      staging: Boolean(document.getElementById("tls-staging-cb")?.checked),
+      auto_renew: Boolean(document.getElementById("tls-autorenew-cb")?.checked),
+      test_dns: Boolean(testDns),
+    };
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
@@ -2976,6 +3173,7 @@
 
       renderAdminHardwareReport(data.hardware);
       renderAdminUpdater(data.updater);
+      renderAdminTls(data.tls);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -3638,6 +3836,47 @@
       }
     });
 
+    // HTTPS / Let's Encrypt DNS-API (Domeneshop.no, Cloudflare, Hetzner m.fl.)
+    document.getElementById("tls-provider")?.addEventListener("change", () => {
+      syncTlsProviderFields();
+    });
+
+    document.getElementById("btn-tls-test-dns")?.addEventListener("click", async () => {
+      const btn = document.getElementById("btn-tls-test-dns");
+      if (btn) btn.disabled = true;
+      showProgressToast(tx("Tester DNS-API-tilkobling og sone...", "Testing DNS API credentials and zone..."));
+      try {
+        const res = await apiRequest("/api/admin/tls/config", "POST", collectTlsFormPayload(true));
+        const tokInput = document.getElementById("tls-api-token");
+        const secInput = document.getElementById("tls-api-secret");
+        if (tokInput) tokInput.value = "";
+        if (secInput) secInput.value = "";
+        if (res.tls) renderAdminTls(res.tls);
+        showToast(trB(res.test_message) || tx("DNS-API lagret og verifisert!", "DNS API saved and verified!"));
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("tls-acme-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      tlsWasRunning = true;
+      showProgressToast(tx("Starter Let's Encrypt DNS-01 sertifikatbestilling...", "Starting Let's Encrypt DNS-01 certificate request..."));
+      try {
+        const res = await apiRequest("/api/admin/tls/issue", "POST", collectTlsFormPayload(false));
+        const tokInput = document.getElementById("tls-api-token");
+        const secInput = document.getElementById("tls-api-secret");
+        if (tokInput) tokInput.value = "";
+        if (secInput) secInput.value = "";
+        if (res.tls) renderAdminTls(res.tls);
+        startTlsIssuancePolling();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     // Bytt Admin-PIN
     document.getElementById("change-pin-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -3839,6 +4078,7 @@
       lastPresetsSignature = "";
       lastSpeakersSignature = "";
       syncCountryUiLabels();
+      syncTlsProviderFields();
       evaluateCountrySuggestionBanner();
       updateBrowserAudioUi();
       if (lastKnownStatus) {
@@ -3863,6 +4103,7 @@
 
     // Synkroniser landetiketter og sjekk om nettleserens land/tidssone foreslår annet radioland
     syncCountryUiLabels();
+    syncTlsProviderFields();
     evaluateCountrySuggestionBanner();
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt

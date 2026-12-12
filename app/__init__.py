@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import threading
+import time
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
@@ -10,11 +13,17 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.auth import get_csrf_token, verify_csrf_request
 from app.config import Config
-from app.db import init_db_pool
-from app.hostd_client import sync_schedules_to_hostd
+from app.db import get_db_conn, init_db_pool
+from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
 from app.routes.admin_api import admin_api_bp
 from app.routes.player_api import player_api_bp
 from app.routes.web import web_bp
+from app.services.acme_dns import (
+    decrypt_credentials,
+    get_certificate_info,
+    read_acme_progress,
+    run_certificate_issuance_sync,
+)
 from migrations.seed_norwegian_radio import bootstrap_database
 
 logging.basicConfig(
@@ -77,5 +86,40 @@ def create_app() -> Flask:
 
     with app.app_context():
         sync_schedules_to_hostd()
+
+    def _tls_auto_renewal_worker() -> None:
+        time.sleep(45.0)
+        while True:
+            try:
+                tls_dir = app.config["TLS_DIR"]
+                cert_info = get_certificate_info(tls_dir)
+                prog = read_acme_progress(tls_dir)
+                if not prog.get("running") and not cert_info.get("is_self_signed") and int(cert_info.get("days_remaining", 999)) <= 30:
+                    with get_db_conn() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT value_json FROM app_settings WHERE key = 'tls_acme_config'")
+                            row = cur.fetchone()
+                    cfg = (row["value_json"] if isinstance(row, dict) else row[0]) if row else {}
+                    if isinstance(cfg, str):
+                        cfg = json.loads(cfg)
+                    if isinstance(cfg, dict) and cfg.get("auto_renew", True) and cfg.get("domains") and cfg.get("provider"):
+                        creds = decrypt_credentials(str(app.config["SECRET_KEY"]), str(cfg.get("encrypted_creds") or ""))
+                        if creds.get("api_token"):
+                            logger.info("Starter automatisk ACME DNS-01 sertifikatfornyelse (%s dager igjen)...", cert_info.get("days_remaining"))
+                            run_certificate_issuance_sync(
+                                tls_dir=tls_dir,
+                                provider_id=str(cfg["provider"]),
+                                api_token=creds["api_token"],
+                                api_secret=creds["api_secret"],
+                                domains=list(cfg["domains"]),
+                                email=str(cfg.get("email") or ""),
+                                staging=bool(cfg.get("staging", False)),
+                                on_reload_nginx=lambda: hostd_rpc({"cmd": "reload_tls"}),
+                            )
+            except Exception as exc:
+                logger.debug("TLS auto-fornyelsessjekk hoppet over: %s", exc)
+            time.sleep(12 * 3600)
+
+    threading.Thread(target=_tls_auto_renewal_worker, daemon=True, name="midio-tls-autorenew").start()
 
     return app
