@@ -139,6 +139,7 @@ cat >/etc/shairport-sync.conf <<EOF
 general = {
   name = "${DISPLAY_NAME}";
   output_backend = "pulseaudio";
+  ignore_volume_control = "yes";
 };
 sessioncontrol = {
   run_this_before_entering_active_state = "${MIDIO_ROOT}/hostd/hooks/shairport_event.py start";

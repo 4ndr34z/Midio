@@ -722,9 +722,30 @@ class MidioStateEngine:
         return {"ok": True, "status": self.get_status()}
 
     def _on_external_metadata(self, source: str, meta: dict[str, str]) -> None:
+        ev = meta.get("_event", "")
+        if ev == "volume_delta":
+            with self._lock:
+                if not self.playing or self.source != source:
+                    return
+                cur_vol = self.volume
+            if meta.get("mute") == "1":
+                threading.Thread(target=self.set_volume, kwargs={"muted": True}, daemon=True).start()
+            else:
+                try:
+                    delta = int(meta.get("delta") or "0")
+                except ValueError:
+                    delta = 0
+                if delta != 0:
+                    next_vol = max(0, min(100, cur_vol + delta))
+                    threading.Thread(
+                        target=self.set_volume,
+                        kwargs={"volume": next_vol, "muted": False},
+                        daemon=True,
+                    ).start()
+            return
+
         need_reconcile = False
         with self._lock:
-            ev = meta.get("_event", "")
             if ev == "stop":
                 if self.source == source:
                     self.source = "idle"

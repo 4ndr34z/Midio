@@ -151,10 +151,20 @@ mkdir -p /run/midio /var/lib/midio/owntone-media
 chmod 0777 /run/midio 2>/dev/null || true
 [[ -p /run/midio/shairport-meta ]] || mkfifo -m 0666 /run/midio/shairport-meta
 chmod 0666 /run/midio/shairport-meta 2>/dev/null || true
-if [[ -f /etc/shairport-sync.conf ]] && grep -q 'output_backend = "pipewire"' /etc/shairport-sync.conf; then
-  sed -i 's/output_backend = "pipewire"/output_backend = "pulseaudio"/' /etc/shairport-sync.conf
-  systemctl reset-failed shairport-sync 2>/dev/null || true
-  systemctl restart shairport-sync 2>/dev/null || true
+if [[ -f /etc/shairport-sync.conf ]]; then
+  SHAIRPORT_CHANGED=0
+  if grep -q 'output_backend = "pipewire"' /etc/shairport-sync.conf; then
+    sed -i 's/output_backend = "pipewire"/output_backend = "pulseaudio"/' /etc/shairport-sync.conf
+    SHAIRPORT_CHANGED=1
+  fi
+  if ! grep -q 'ignore_volume_control' /etc/shairport-sync.conf; then
+    sed -i '/output_backend = /a \  ignore_volume_control = "yes";' /etc/shairport-sync.conf
+    SHAIRPORT_CHANGED=1
+  fi
+  if [[ "${SHAIRPORT_CHANGED}" -eq 1 ]]; then
+    systemctl reset-failed shairport-sync 2>/dev/null || true
+    systemctl restart shairport-sync 2>/dev/null || true
+  fi
 fi
 [[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge
 chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true

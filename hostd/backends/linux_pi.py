@@ -1634,6 +1634,8 @@ class LinuxPiBackend:
     # --- AirPlay 2 shairport-sync metadata-leser ---
     def _read_shairport_metadata_loop(self) -> None:
         current: dict[str, str] = {"title": "", "artist": "", "album": ""}
+        last_airplay_db: float | None = None
+        last_vol_push_ts = 0.0
         while not self._stop_event.is_set():
             if not self._meta_pipe.exists():
                 time.sleep(2.0)
@@ -1660,8 +1662,34 @@ class LinuxPiBackend:
                                     art_file = self.artwork_dir / "airplay_cover.bin"
                                     art_file.write_bytes(raw)
                                     current["artwork"] = "airplay_cover.bin"
-                                elif code in {"pbeg", "prsm"}:
+                                elif code in {"abeg", "pbeg"}:
+                                    last_airplay_db = None
                                     self.on_external_metadata("airplay", {"_event": "start", **current})
+                                elif code == "prsm":
+                                    self.on_external_metadata("airplay", {"_event": "start", **current})
+                                elif code == "pend":
+                                    last_airplay_db = None
+                                elif code == "pvol" and raw:
+                                    try:
+                                        ap_db = float(raw.decode("ascii", errors="ignore").split(",")[0].strip())
+                                        now_ts = time.monotonic()
+                                        if ap_db <= -140.0:
+                                            last_airplay_db = -30.0
+                                            self.on_external_metadata("airplay", {"_event": "volume_delta", "mute": "1"})
+                                        elif -30.5 <= ap_db <= 0.5:
+                                            if last_airplay_db is None:
+                                                last_airplay_db = ap_db
+                                            elif (now_ts - last_vol_push_ts) >= 0.22:
+                                                delta_pct = int(round(((ap_db - last_airplay_db) / 30.0) * 100.0))
+                                                if abs(delta_pct) >= 2:
+                                                    last_airplay_db = ap_db
+                                                    last_vol_push_ts = now_ts
+                                                    self.on_external_metadata(
+                                                        "airplay",
+                                                        {"_event": "volume_delta", "delta": str(delta_pct)},
+                                                    )
+                                    except (ValueError, IndexError):
+                                        pass
                                 if code in {"minm", "asar", "PICT"}:
                                     self.on_external_metadata("airplay", dict(current))
                             buf = ""
