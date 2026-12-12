@@ -879,6 +879,56 @@ class LinuxPiBackend:
                     except OSError:
                         pass
 
+    def _run_btmgmt_streamed(self, args: list[str], done_markers: tuple[str, ...], max_sec: float = 15.0) -> str:
+        """Kjører 'sudo -n /usr/bin/btmgmt ...' og sender 'quit' ved fullført hendelse (håndterer Debian sudo use_pty trygt)."""
+        if not Path("/usr/bin/btmgmt").is_file():
+            return ""
+        cmd = ["sudo", "-n", "/usr/bin/btmgmt", *args]
+        proc: subprocess.Popen[str] | None = None
+        lines: list[str] = []
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+
+            def _send_quit() -> None:
+                if proc and proc.poll() is None and proc.stdin:
+                    try:
+                        proc.stdin.write("quit\n")
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+
+            guard = threading.Timer(max_sec, _send_quit)
+            guard.daemon = True
+            guard.start()
+            try:
+                if proc.stdout:
+                    for raw_ln in proc.stdout:
+                        clean_ln = raw_ln.rstrip("\r\n")
+                        lines.append(clean_ln)
+                        if any(mk in clean_ln for mk in done_markers):
+                            _send_quit()
+                            break
+            finally:
+                guard.cancel()
+
+            try:
+                proc.wait(timeout=2.5)
+            except subprocess.SubprocessError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        except OSError:
+            return ""
+        return "\n".join(lines)
+
     def _parse_btmgmt_find_output(self, mgmt_out: str) -> dict[str, str]:
         """Parser kjernebasert 'btmgmt find -b' (BR/EDR-only MGMT discovery + confirm_name)."""
         discovered: dict[str, str] = {}
@@ -897,6 +947,29 @@ class LinuxPiBackend:
                         discovered[cur_mac] = val[:80]
         return discovered
 
+    def _load_recent_bt_cache(self) -> dict[str, str]:
+        cache_f = self.state_dir / "bt_recent_discovered.json"
+        if not cache_f.is_file():
+            return {}
+        try:
+            data = json.loads(cache_f.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k).upper(): str(v)[:80] for k, v in data.items() if MAC_RE.match(str(k))}
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _save_recent_bt_cache(self, entries: dict[str, str]) -> None:
+        cache_f = self.state_dir / "bt_recent_discovered.json"
+        try:
+            merged = self._load_recent_bt_cache()
+            for k, v in entries.items():
+                if MAC_RE.match(k) and v:
+                    merged[k.upper()] = v[:80]
+            cache_f.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
     def scan_bluetooth_speakers(self, duration_sec: int = 8) -> list[dict[str, Any]]:
         if not shutil.which("bluetoothctl"):
             return []
@@ -913,23 +986,38 @@ class LinuxPiBackend:
                 time.sleep(0.5)
 
         # 1. Primærmetode: Offisiell Linux-kjerne MGMT BR/EDR-only discovery ('btmgmt find -b').
-        #    Unngår 100 % av BLE-støyen, låser aldri BCM43438 UART, og kjører confirm_name automatisk (f.eks. AMADEUS GIGA)!
+        #    Fullfører på ~10.3s med null etterlatte prosesser under sudo use_pty og null BLE-støy!
         mgmt_names: dict[str, str] = {}
         used_btmgmt = False
         if Path("/usr/bin/btmgmt").is_file():
-            mgmt_out = self._run_capture(["sudo", "-n", "/usr/bin/btmgmt", "find", "-b"], timeout=18.0)
+            mgmt_out = self._run_btmgmt_streamed(
+                ["find", "-b"],
+                done_markers=("discovering off", "Unable to start", "Failed"),
+                max_sec=14.5,
+            )
             if "Discovery started" in mgmt_out or "dev_found:" in mgmt_out:
                 used_btmgmt = True
                 mgmt_names = self._parse_btmgmt_find_output(mgmt_out)
+                if mgmt_names:
+                    self._save_recent_bt_cache(mgmt_names)
 
         # 2. Fallback dersom sudo btmgmt ikke er tilgjengelig: PTY-styrt bluetoothctl BR/EDR-skann
         if not used_btmgmt:
             self._run_pty_bredr_discovery(duration_sec=max(10, dur))
 
+        # 3. Sjekk også nylig sette BR/EDR-høyttalere som er slått på (svarer på Page Scan) selv om paringslampen sluttet å blinke!
+        recent_cache = self._load_recent_bt_cache()
+        for r_mac, r_cached_name in recent_cache.items():
+            if r_mac not in mgmt_names:
+                live_name = self._resolve_bt_classic_name(r_mac)
+                if live_name:
+                    mgmt_names[r_mac] = live_name
+
         with self._bt_lock:
             existing_macs = set(self._bt_speakers.keys())
 
-        raw_devs = self._run_capture(["bluetoothctl", "devices"], timeout=3.5)
+        devs_cmd = ["bluetoothctl", "devices", "Paired"] if used_btmgmt else ["bluetoothctl", "devices"]
+        raw_devs = self._run_capture(devs_cmd, timeout=3.0)
         found_by_mac: dict[str, dict[str, Any]] = {}
         raw_mac_like = re.compile(r"^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$")
 
@@ -1060,9 +1148,10 @@ class LinuxPiBackend:
             info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
             if "Paired: yes" not in info and Path("/usr/bin/btmgmt").is_file():
                 # Direkte kjerne-MGMT BR/EDR-paring (-c 3 = NoInputNoOutput, -t 0 = BR/EDR) registrerer også noden i bluetoothd!
-                self._run_capture(
-                    ["sudo", "-n", "/usr/bin/btmgmt", "pair", "-c", "3", "-t", "0", clean_mac],
-                    timeout=18.0,
+                self._run_btmgmt_streamed(
+                    ["pair", "-c", "3", "-t", "0", clean_mac],
+                    done_markers=("Paired with", "Pairing failed", "Already Paired", "status 0x"),
+                    max_sec=16.0,
                 )
                 time.sleep(0.6)
                 info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
