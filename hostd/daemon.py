@@ -318,24 +318,42 @@ class MidioStateEngine:
     def _active_engine_targets(self) -> tuple[bool, bool]:
         """Returnerer (want_airplay_owntone, want_local_mpv_pipewire).
 
-        - Kun Pi (ingen AirPlay, ingen BT): (False, True)
-        - Kun Bluetooth / TV (HDMI) (ingen AirPlay): (False, True)
-        - Kun AirPlay 2 (AirPlay på, ingen BT, ingen TV HDMI): (True, False)
-        - AirPlay 2 + Bluetooth og/eller TV (HDMI) samtidig: (True, True)
+        - Kun Pi / HDMI / Bluetooth (ingen AirPlay 2): (False, True)
+        - Kun AirPlay 2 (ingen HDMI, ingen BT): (True, False)
+        - AirPlay 2 + TV (HDMI) / Bluetooth med OwnTone Master-synk (midio_owntone_out): (True, False) -> 100 % synkront!
+        - AirPlay 2 + TV (HDMI) / Bluetooth (fallback uten OwnTone PulseAudio): (True, True) -> Unified PCM Bus
         """
         with self._lock:
             downstream_receiver = self._is_downstream_owntone_airplay_locked()
+            is_muted = bool(self.muted)
         if downstream_receiver:
+            self.backend.set_owntone_sync_bus_active(False)
             self.backend.set_remote_airplay_active(False)
+            if self.airplay_sender.is_available():
+                self.airplay_sender.set_local_sync_output(selected=False)
             return False, True
 
         want_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        has_local_extra = self.backend.has_selected_bluetooth_speakers() or self.backend.has_selected_hdmi_speaker()
+
+        if want_airplay and has_local_extra and self.airplay_sender.has_local_sync_output():
+            self.backend.set_remote_airplay_active(True)
+            self.backend.set_owntone_sync_bus_active(True)
+            sync_cfg = self.backend.get_audio_sync_config()
+            ok_sync = self.airplay_sender.set_local_sync_output(
+                selected=True,
+                volume=(0 if is_muted else 100),
+                offset_ms=int(sync_cfg.get("owntone_offset_ms", 0)),
+            )
+            if ok_sync:
+                return True, False
+            self.backend.set_owntone_sync_bus_active(False)
+
+        self.backend.set_owntone_sync_bus_active(False)
         self.backend.set_remote_airplay_active(want_airplay)
-        want_local = (
-            (not want_airplay)
-            or self.backend.has_selected_bluetooth_speakers()
-            or self.backend.has_selected_hdmi_speaker()
-        )
+        if self.airplay_sender.is_available():
+            self.airplay_sender.set_local_sync_output(selected=False)
+        want_local = (not want_airplay) or has_local_extra
         return want_airplay, want_local
 
     def _start_internal_playback_io_locked(
@@ -1801,10 +1819,20 @@ class MidioStateEngine:
         if cmd == "set_audio_sync":
             cfg = self.backend.set_audio_sync_config(
                 airplay_delay_ms=req.get("airplay_delay_ms"),
+                airplay_trim_ms=req.get("airplay_trim_ms"),
                 bt_latency_ms=req.get("bt_latency_ms"),
                 hdmi_latency_ms=req.get("hdmi_latency_ms"),
                 reset=bool(req.get("reset", False)),
             )
+            # Oppdater OwnTone sin PulseAudio offset_ms umiddelbart dersom Master-synk er aktiv!
+            if cfg.get("mode") == "owntone_master" and self.airplay_sender.is_available():
+                with self._lock:
+                    is_muted = bool(self.muted)
+                self.airplay_sender.set_local_sync_output(
+                    selected=True,
+                    volume=(0 if is_muted else 100),
+                    offset_ms=int(cfg.get("owntone_offset_ms", 0)),
+                )
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "audio_sync": cfg, "status": self.get_status()}

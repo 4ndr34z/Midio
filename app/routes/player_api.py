@@ -389,6 +389,7 @@ def player_set_audio_sync():
 
     bounds = {
         "airplay_delay_ms": (500, 4000),
+        "airplay_trim_ms": (-500, 500),
         "bt_latency_ms": (0, 800),
         "hdmi_latency_ms": (0, 800),
     }

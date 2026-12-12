@@ -114,7 +114,9 @@ def render_owntone_conf(exclude_names: set[str], raop_peers: set[str]) -> str:
         "\tpipe_bits_per_sample = 16\n"
         "}\n\n"
         "audio {\n"
-        '\ttype = "disabled"\n'
+        '\tnickname = "Midio Synk"\n'
+        '\ttype = "pulseaudio"\n'
+        '\tserver = "127.0.0.1"\n'
         "}\n"
     ]
     for ex_name in sorted(exclude_names):
@@ -241,29 +243,96 @@ class OwnToneMultiroomController:
         code, _ = self._api("/api/config", timeout=1.5)
         return code == 200
 
+    def _raw_outputs(self) -> list[dict[str, Any]]:
+        if self._is_sim:
+            return []
+        code, data = self._api("/api/outputs", timeout=2.0)
+        if code != 200 or not isinstance(data, dict):
+            return []
+        outputs = data.get("outputs")
+        return [it for it in outputs if isinstance(it, dict)] if isinstance(outputs, list) else []
+
+    def get_local_sync_output(self) -> dict[str, Any] | None:
+        """Finner OwnTone sin innebygde PulseAudio-utgang (rutes til midio_owntone_out) for <2 ms multirom-synk."""
+        if self._is_sim:
+            return None
+        outputs = self._raw_outputs()
+        pulse_outs = [
+            it for it in outputs
+            if str(it.get("type") or "").strip().lower() in {"pulseaudio", "pulse", "pipewire"}
+        ]
+        if not pulse_outs:
+            return None
+        # Foretrekk eksplisitt vår dedikerte midio_owntone_out / Midio Synk Utgang (unngå alltid midio_input_bus!)
+        for it in pulse_outs:
+            low = str(it.get("name") or "").strip().lower()
+            if "midio synk utgang" in low or "midio_owntone_out" in low:
+                return it
+        # Filtrer alltid bort midio_input_bus (ellers oppstår lydsløyfe ved FIFO-bro!)
+        safe_outs = [
+            it for it in pulse_outs
+            if "midio_input_bus" not in str(it.get("name") or "").lower()
+            and "midio multirom buss" not in str(it.get("name") or "").lower()
+        ]
+        return safe_outs[0] if safe_outs else None
+
+    def has_local_sync_output(self) -> bool:
+        return self.get_local_sync_output() is not None
+
+    def set_local_sync_output(
+        self,
+        selected: bool,
+        volume: int = 100,
+        offset_ms: int | None = None,
+    ) -> bool:
+        """Aktiverer/deaktiverer OwnTone sin lokale PulseAudio-synkutgang og setter millisekund-offset live."""
+        if self._is_sim:
+            return False
+        out = self.get_local_sync_output()
+        if out is None:
+            return False
+        out_id = str(out.get("id") or "").strip()
+        if not out_id:
+            return False
+
+        # Sikre at ingen andre (uønskede) PulseAudio-utganger i OwnTone står på samtidig (forhindrer lydsløyfe!)
+        for other in self._raw_outputs():
+            otype = str(other.get("type") or "").strip().lower()
+            oid = str(other.get("id") or "").strip()
+            if otype in {"pulseaudio", "pulse", "pipewire"} and oid and oid != out_id and other.get("selected"):
+                self._api(f"/api/outputs/{urllib.parse.quote(oid)}", method="PUT", payload={"selected": False})
+
+        payload: dict[str, Any] = {
+            "selected": bool(selected),
+            "volume": max(0, min(100, int(volume))),
+        }
+        if offset_ms is not None:
+            payload["offset_ms"] = max(-1000, min(1000, int(offset_ms)))
+        code, _ = self._api(
+            f"/api/outputs/{urllib.parse.quote(out_id)}",
+            method="PUT",
+            payload=payload,
+            timeout=3.0,
+        )
+        return 200 <= code < 300
+
     def list_speakers(self) -> list[dict[str, Any]]:
         if self._is_sim:
             return [dict(s) for s in self._sim_speakers]
 
-        code, data = self._api("/api/outputs", timeout=2.0)
-        if code != 200 or not isinstance(data, dict):
-            return []
-
-        outputs = data.get("outputs")
-        if not isinstance(outputs, list):
+        outputs = self._raw_outputs()
+        if not outputs:
             return []
 
         result: list[dict[str, Any]] = []
         for item in outputs:
-            if not isinstance(item, dict):
-                continue
             out_id = str(item.get("id") or "").strip()
             name = str(item.get("name") or "").strip()
             out_type = str(item.get("type") or "").strip()
             if not out_id or not name:
                 continue
 
-            # Forhindre lydsløyfe: filtrer kun bort denne Pi-ens egen Shairport-Sync / UxPlay-mottaker!
+            # Forhindre lydsløyfe: filtrer bort denne Pi-ens egen Shairport-Sync / UxPlay-mottaker
             lowered = name.lower()
             if out_type.lower().startswith("airplay") and lowered in {
                 self.own_device_name,
@@ -271,21 +340,20 @@ class OwnToneMultiroomController:
                 f"{self.own_device_name} tv",
             }:
                 continue
-            if out_type.lower() in {"fifo", "rcp", "chromecast"}:
+            # Skjul interne/lokale PulseAudio/ALSA-utganger i OwnTone (styres automatisk via «TV (HDMI)» og Bluetooth)
+            if out_type.lower() in {"fifo", "rcp", "chromecast", "alsa", "pulse", "pulseaudio", "pipewire"}:
                 continue
 
-            display_type = "Lokal Pi" if out_type.lower() in {"alsa", "pulse", "pulseaudio", "pipewire"} else "AirPlay 2"
             result.append({
                 "id": out_id,
-                "name": "Raspberry Pi (Lokal utgang)" if display_type == "Lokal Pi" else name,
-                "type": display_type,
+                "name": name,
+                "type": "AirPlay 2",
                 "selected": bool(item.get("selected", False)),
                 "volume": max(0, min(100, int(item.get("volume", 50)))),
                 "requires_auth": bool(item.get("requires_auth", False)),
             })
 
-        # Sorter slik at Lokal Pi eller valgte rom vises øverst, deretter alfabetisk
-        result.sort(key=lambda x: (0 if x["type"] == "Lokal Pi" else 1, not x["selected"], x["name"].lower()))
+        result.sort(key=lambda x: (not x["selected"], x["name"].lower()))
         return result
 
     def has_selected_remote_speakers(self) -> bool:
@@ -440,6 +508,17 @@ class OwnToneMultiroomController:
         if self._is_sim:
             return
         self._api(f"/api/player/volume?volume={vol}", method="PUT", timeout=2.0)
+        # Hold OwnTone sin lokale PulseAudio-synkutgang på 100 % unity-gain (eller 0 ved demp) så HDMI/BT-volum styres separat
+        sync_out = self.get_local_sync_output()
+        if sync_out is not None and sync_out.get("selected"):
+            oid = str(sync_out.get("id") or "").strip()
+            if oid:
+                self._api(
+                    f"/api/outputs/{urllib.parse.quote(oid)}",
+                    method="PUT",
+                    payload={"volume": 0 if muted else 100},
+                    timeout=2.0,
+                )
 
     def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Aktiverer en lagret rom-scene (og kobler fra rom som ikke inngår i scenen)."""

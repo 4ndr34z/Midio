@@ -332,6 +332,31 @@ EOF
   systemctl reload dbus 2>/dev/null || true
 fi
 
+# Aktiver lokal PipeWire-Pulse TCP (127.0.0.1:4713) og ruting til midio_owntone_out for <2 ms OwnTone Master-synk (HDMI + BT + AirPlay 2)
+mkdir -p /etc/pipewire/pipewire-pulse.conf.d
+cat >/etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf <<'EOF'
+pulse.properties = {
+    server.address = [
+        "unix:native"
+        "tcp:127.0.0.1:4713"
+    ]
+}
+
+pulse.rules = [
+    {
+        matches = [
+            { application.name = "~(?i).*owntone.*" }
+            { application.name = "~(?i).*forked-daapd.*" }
+        ]
+        actions = {
+            update-props = {
+                target.object = "midio_owntone_out"
+            }
+        }
+    }
+]
+EOF
+
 # Konfigurer Headless Bluetooth A2DP Lydmottaker (WirePlumber uten fysisk skjerm-innlogging + BlueZ Høyttalerklasse)
 mkdir -p /etc/wireplumber/wireplumber.conf.d
 cat >/etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf <<'EOF'
@@ -351,7 +376,7 @@ fi
 /usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
 systemctl enable --now bluetooth.service 2>/dev/null || true
 systemctl restart bluetooth.service 2>/dev/null || true
-XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart wireplumber 2>/dev/null || true
+XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
 
 # Auto-aktiver TV-mottakerne ved oppstart KUN dersom en HDMI-skjerm faktisk er koblet til (0 MB ekstra RAM uten skjerm!)
 HDMI_PRESENT="false"

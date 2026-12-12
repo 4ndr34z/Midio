@@ -180,7 +180,34 @@ chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 
 HOSTD_USER="$(systemctl show -p User --value midio-hostd.service 2>/dev/null || true)"
 HOSTD_USER="${HOSTD_USER:-pi}"
+HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
 chown "${HOSTD_USER}:${HOSTD_USER}" /var/lib/midio/owntone.conf 2>/dev/null || true
+
+# Aktiver lokal PipeWire-Pulse TCP (127.0.0.1:4713) og ruting til midio_owntone_out før OwnTone restartes
+mkdir -p /etc/pipewire/pipewire-pulse.conf.d
+cat >/etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf <<'EOF'
+pulse.properties = {
+    server.address = [
+        "unix:native"
+        "tcp:127.0.0.1:4713"
+    ]
+}
+
+pulse.rules = [
+    {
+        matches = [
+            { application.name = "~(?i).*owntone.*" }
+            { application.name = "~(?i).*forked-daapd.*" }
+        ]
+        actions = {
+            update-props = {
+                target.object = "midio_owntone_out"
+            }
+        }
+    }
+]
+EOF
+XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" sudo -u "${HOSTD_USER}" XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" systemctl --user restart pipewire-pulse 2>/dev/null || true
 
 # Sørg for at midio-owntone monterer /var/lib/midio/owntone.conf (slik at git-treet i /opt/midio alltid er 100 % rent)
 if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf'; then
@@ -200,7 +227,6 @@ if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep
 else
   docker restart midio-owntone 2>/dev/null || true
 fi
-HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
 
 if command -v uxplay >/dev/null 2>&1; then
   chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" 2>/dev/null || true

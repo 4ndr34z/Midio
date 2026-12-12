@@ -25,12 +25,37 @@ logger = logging.getLogger("midio.backend.pi")
 
 # Standard lydsynk-konstanter (ms) for samkjøring av HDMI TV, Bluetooth A2DP og OwnTone AirPlay 2
 DEFAULT_AUDIO_SYNC: dict[str, int] = {
-    "airplay_delay_ms": 2330,  # OwnTone start_buffer_ms (2250 ms) + pw-record bro (~80 ms)
+    "airplay_delay_ms": 2330,  # Fallback-forsinkelse dersom OwnTone PulseAudio master-synk ikke er tilgjengelig
+    "airplay_trim_ms": 0,      # Direkte finjustering (-500..+500 ms) på OwnTone PulseAudio offset_ms mot AirPlay 2
     "bt_latency_ms": 180,      # Typisk Bluetooth A2DP SBC/AAC kodek + radio-latens
     "hdmi_latency_ms": 40,     # Typisk TV HDMI bilde/lyd-prosessering
 }
 
 _F_SETPIPE_SZ = 1031
+_INTERNAL_VIRTUAL_SINKS = {"midio_input_bus", "midio_owntone_out"}
+
+_PIPEWIRE_PULSE_LOCAL_TCP_CONF = """# Midio: Lokal TCP 127.0.0.1:4713 for OwnTone Master-synk (HDMI + Bluetooth + AirPlay 2)
+pulse.properties = {
+    server.address = [
+        "unix:native"
+        "tcp:127.0.0.1:4713"
+    ]
+}
+
+pulse.rules = [
+    {
+        matches = [
+            { application.name = "~(?i).*owntone.*" }
+            { application.name = "~(?i).*forked-daapd.*" }
+        ]
+        actions = {
+            update-props = {
+                target.object = "midio_owntone_out"
+            }
+        }
+    }
+]
+"""
 
 
 def compute_sync_delays_ms(
@@ -38,26 +63,54 @@ def compute_sync_delays_ms(
     has_bt: bool,
     has_wired_or_hdmi: bool,
     sync_cfg: dict[str, int] | None = None,
+    owntone_master_sync: bool = False,
 ) -> dict[str, int]:
-    """Beregner nøyaktig PipeWire loopback-forsinkelse (ms) for HDMI/lokal og Bluetooth så alle rom spiller i takt."""
+    """Beregner eksakt loopback-forsinkelse (ms) og OwnTone PulseAudio offset_ms så HDMI, BT og AirPlay 2 er i takt."""
     cfg = dict(DEFAULT_AUDIO_SYNC)
     if sync_cfg:
         cfg.update(sync_cfg)
     ap_ms = max(500, min(4000, int(cfg.get("airplay_delay_ms", 2330))))
+    trim_ms = max(-500, min(500, int(cfg.get("airplay_trim_ms", 0))))
     bt_ms = max(0, min(800, int(cfg.get("bt_latency_ms", 180))))
     hdmi_ms = max(0, min(800, int(cfg.get("hdmi_latency_ms", 40))))
 
-    # Finn tregeste aktive utgang og forsink raskere utganger nøyaktig til samme tidspunkt
+    # Primærmodus: OwnTone synkroniserer selv sin lokale PulseAudio-utgang (midio_owntone_out) mot AirPlay 2 (<2 ms)!
+    # Her trenger vi kun kompensere for egen maskinvarelatens (HDMI-TV / Bluetooth A2DP) + evt. brukerens trim.
+    if has_airplay and owntone_master_sync:
+        if has_bt and has_wired_or_hdmi:
+            local_target = max(bt_ms, hdmi_ms)
+            return {
+                "hdmi_delay_ms": max(0, local_target - hdmi_ms),
+                "bt_delay_ms": max(0, local_target - bt_ms),
+                "owntone_offset_ms": max(-1000, min(1000, -local_target + trim_ms)),
+                "target_ms": local_target,
+            }
+        if has_bt:
+            return {
+                "hdmi_delay_ms": 0,
+                "bt_delay_ms": 0,
+                "owntone_offset_ms": max(-1000, min(1000, -bt_ms + trim_ms)),
+                "target_ms": bt_ms,
+            }
+        return {
+            "hdmi_delay_ms": 0,
+            "bt_delay_ms": 0,
+            "owntone_offset_ms": max(-1000, min(1000, -hdmi_ms + trim_ms)),
+            "target_ms": hdmi_ms,
+        }
+
+    # Sekundærmodus: uten OwnTone Master-synk (kun lokal HDMI+BT, eller fallback hvis PulseAudio TCP er utilgjengelig)
     if has_airplay:
-        target_ms = ap_ms
+        target_ms = max(500, min(4000, ap_ms + trim_ms))
     elif has_bt and has_wired_or_hdmi:
         target_ms = max(bt_ms, hdmi_ms)
     else:
-        return {"hdmi_delay_ms": 0, "bt_delay_ms": 0, "target_ms": 0}
+        return {"hdmi_delay_ms": 0, "bt_delay_ms": 0, "owntone_offset_ms": 0, "target_ms": 0}
 
     return {
         "hdmi_delay_ms": max(0, target_ms - hdmi_ms) if has_wired_or_hdmi else 0,
         "bt_delay_ms": max(0, target_ms - bt_ms) if has_bt else 0,
+        "owntone_offset_ms": 0,
         "target_ms": target_ms,
     }
 
@@ -359,6 +412,7 @@ class LinuxPiBackend:
         self._master_volume = 55
         self._master_muted = False
         self._has_remote_airplay = False
+        self._use_owntone_sync_bus = False
         self._dsp_profile = "flat"
         self.cec_auto_wake = False
         self._bt_pairing_until = 0.0
@@ -397,6 +451,7 @@ class LinuxPiBackend:
         self._load_audio_sync_state()
 
         self._ensure_bluetooth_ready()
+        self._ensure_pipewire_pulse_local_tcp()
         self._sync_pipewire_output_routing()
         if self._boot_selected_bt_macs:
             threading.Thread(
@@ -560,7 +615,7 @@ class LinuxPiBackend:
             target_id = target_wired["id"] if target_wired else -1
             for s in sinks:
                 low_name = s["name"].lower()
-                if s["name"] == "midio_input_bus" or "bluez" in low_name:
+                if s["name"] in _INTERNAL_VIRTUAL_SINKS or "bluez" in low_name:
                     continue
                 outputs.append({
                     "id": str(s["id"]),
@@ -576,7 +631,7 @@ class LinuxPiBackend:
                     p_sinks = json.loads(raw)
                     for s in p_sinks:
                         name = str(s.get("name", ""))
-                        if name == "midio_input_bus" or "bluez" in name.lower():
+                        if name in _INTERNAL_VIRTUAL_SINKS or "bluez" in name.lower():
                             continue
                         desc = str(s.get("description") or name)
                         outputs.append({
@@ -823,6 +878,7 @@ class LinuxPiBackend:
                 raw = json.loads(self._sync_state_file.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(raw.get("airplay_delay_ms", DEFAULT_AUDIO_SYNC["airplay_delay_ms"]))))
+                    self._audio_sync["airplay_trim_ms"] = max(-500, min(500, int(raw.get("airplay_trim_ms", DEFAULT_AUDIO_SYNC["airplay_trim_ms"]))))
                     self._audio_sync["bt_latency_ms"] = max(0, min(800, int(raw.get("bt_latency_ms", DEFAULT_AUDIO_SYNC["bt_latency_ms"]))))
                     self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(raw.get("hdmi_latency_ms", DEFAULT_AUDIO_SYNC["hdmi_latency_ms"]))))
             except (OSError, ValueError):
@@ -841,14 +897,18 @@ class LinuxPiBackend:
             cfg = dict(self._audio_sync)
             has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
             has_hdmi = bool(self._hdmi_selected) or (not has_bt and not self._has_remote_airplay)
+            use_master = bool(self._use_owntone_sync_bus)
         delays = compute_sync_delays_ms(
             has_airplay=bool(self._has_remote_airplay),
             has_bt=has_bt,
             has_wired_or_hdmi=has_hdmi,
             sync_cfg=cfg,
+            owntone_master_sync=use_master,
         )
         return {
             **cfg,
+            "mode": "owntone_master" if use_master else "pipewire_local",
+            "owntone_offset_ms": delays["owntone_offset_ms"],
             "active_hdmi_delay_ms": delays["hdmi_delay_ms"],
             "active_bt_delay_ms": delays["bt_delay_ms"],
         }
@@ -856,6 +916,7 @@ class LinuxPiBackend:
     def set_audio_sync_config(
         self,
         airplay_delay_ms: int | None = None,
+        airplay_trim_ms: int | None = None,
         bt_latency_ms: int | None = None,
         hdmi_latency_ms: int | None = None,
         reset: bool = False,
@@ -865,6 +926,8 @@ class LinuxPiBackend:
                 self._audio_sync = dict(DEFAULT_AUDIO_SYNC)
             if airplay_delay_ms is not None:
                 self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(airplay_delay_ms)))
+            if airplay_trim_ms is not None:
+                self._audio_sync["airplay_trim_ms"] = max(-500, min(500, int(airplay_trim_ms)))
             if bt_latency_ms is not None:
                 self._audio_sync["bt_latency_ms"] = max(0, min(800, int(bt_latency_ms)))
             if hdmi_latency_ms is not None:
@@ -967,7 +1030,7 @@ class LinuxPiBackend:
         all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
         hdmi_sinks = [
             s for s in all_sinks
-            if s["name"] != "midio_input_bus"
+            if s["name"] not in _INTERNAL_VIRTUAL_SINKS
             and "bluez" not in s["name"].lower()
             and self._classify_sink(s["name"], s["desc"]) == "hdmi"
         ]
@@ -977,7 +1040,7 @@ class LinuxPiBackend:
             all_sinks = self._get_pipewire_audio_sinks()
             hdmi_sinks = [
                 s for s in all_sinks
-                if s["name"] != "midio_input_bus"
+                if s["name"] not in _INTERNAL_VIRTUAL_SINKS
                 and "bluez" not in s["name"].lower()
                 and self._classify_sink(s["name"], s["desc"]) == "hdmi"
             ]
@@ -1077,7 +1140,7 @@ class LinuxPiBackend:
     def _pick_target_wired_sink(self, sinks: list[dict[str, Any]]) -> dict[str, Any] | None:
         wired_sinks = [
             s for s in sinks
-            if "bluez" not in s["name"].lower() and s["name"] != "midio_input_bus"
+            if "bluez" not in s["name"].lower() and s["name"] not in _INTERNAL_VIRTUAL_SINKS
         ]
         if not wired_sinks:
             return None
@@ -1086,6 +1149,67 @@ class LinuxPiBackend:
                 if str(s["id"]) == self._selected_sink or s["name"] == self._selected_sink:
                     return s
         return wired_sinks[0]
+
+    @staticmethod
+    def _is_local_tcp_port_open(port: int) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.4):
+                return True
+        except OSError:
+            return False
+
+    def _ensure_pipewire_pulse_local_tcp(self) -> None:
+        """Aktiverer 127.0.0.1:4713 og OwnTone-rutingsregel i brukerens pipewire-pulse (uten sudo) for <2 ms multirom-synk."""
+        if not shutil.which("systemctl"):
+            return
+        conf_dir = Path.home() / ".config" / "pipewire" / "pipewire-pulse.conf.d"
+        conf_file = conf_dir / "50-midio-local-tcp.conf"
+        changed = False
+        try:
+            conf_dir.mkdir(parents=True, exist_ok=True)
+            existing = conf_file.read_text(encoding="utf-8") if conf_file.is_file() else ""
+            if existing != _PIPEWIRE_PULSE_LOCAL_TCP_CONF:
+                conf_file.write_text(_PIPEWIRE_PULSE_LOCAL_TCP_CONF, encoding="utf-8")
+                changed = True
+        except OSError as exc:
+            logger.debug("Kunne ikke skrive %s: %s", conf_file, exc)
+            return
+
+        if changed or not self._is_local_tcp_port_open(4713):
+            logger.info("Aktiverer lokal PipeWire-Pulse TCP (127.0.0.1:4713) for OwnTone Master-synk...")
+            self._run_quiet(["systemctl", "--user", "restart", "pipewire-pulse.service"], timeout=4.0)
+            for _ in range(10):
+                if self._is_local_tcp_port_open(4713):
+                    break
+                time.sleep(0.2)
+
+    def _ensure_owntone_out_sink(self, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        """Sikrer dedikert virtuell PipeWire-sink (midio_owntone_out) for OwnTone sin synkroniserte lokale utgang (0 feedback)."""
+        all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
+        out_bus = next((s for s in all_sinks if s["name"] == "midio_owntone_out"), None)
+        if out_bus is None and shutil.which("pw-cli"):
+            self._run_quiet([
+                "pw-cli",
+                "create-node",
+                "adapter",
+                '{ factory.name=support.null-audio-sink node.name=midio_owntone_out node.description="Midio Synk Utgang" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }',
+            ])
+            for _ in range(8):
+                time.sleep(0.15)
+                all_sinks = self._get_pipewire_audio_sinks()
+                out_bus = next((s for s in all_sinks if s["name"] == "midio_owntone_out"), None)
+                if out_bus is not None:
+                    break
+        if out_bus is not None and shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-volume", str(out_bus["id"]), "1.00"])
+            self._run_quiet(["wpctl", "set-mute", str(out_bus["id"]), "0"])
+        return out_bus
+
+    def set_owntone_sync_bus_active(self, active: bool) -> None:
+        want = bool(active)
+        if want != self._use_owntone_sync_bus:
+            self._use_owntone_sync_bus = want
+            self._sync_pipewire_output_routing()
 
     def _ensure_input_bus_sink(self, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         """Sikrer at virtuell 100 % unity-gain PipeWire-buss (midio_input_bus) er aktiv som standard sink."""
@@ -1126,10 +1250,11 @@ class LinuxPiBackend:
 
         sinks = self._get_pipewire_audio_sinks()
         bus = self._ensure_input_bus_sink(sinks)
-        if bus is not None:
-            # Oppdater sink-listen dersom midio_input_bus nettopp ble opprettet
-            if not any(s["name"] == "midio_input_bus" for s in sinks):
-                sinks = self._get_pipewire_audio_sinks()
+        owntone_out = self._ensure_owntone_out_sink(sinks)
+        if (bus is not None and not any(s["name"] == "midio_input_bus" for s in sinks)) or (
+            owntone_out is not None and not any(s["name"] == "midio_owntone_out" for s in sinks)
+        ):
+            sinks = self._get_pipewire_audio_sinks()
 
         wired_target = self._pick_target_wired_sink(sinks)
         if wired_target is not None and shutil.which("wpctl"):
@@ -1153,8 +1278,9 @@ class LinuxPiBackend:
                     self._run_quiet(["wpctl", "set-volume", str(pw_sink["id"]), f"{vol / 100.0:.2f}"])
                     self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "1" if self._master_muted else "0"])
 
-        # Foretrukket PipeWire-buss-arkitektur: alt (shairport-sync, librespot, Bluetooth inn og mpv) spiller
-        # til midio_input_bus, som rutes via pw-loopback med millisekund-synkronisert --delay til HDMI TV, Bluetooth og lokal DAC.
+        # Foretrukket PipeWire-buss-arkitektur:
+        # - Når OwnTone Master-synk er aktiv (AirPlay 2 + HDMI/BT): fang fra midio_owntone_out (allerede sample-synkronisert med AirPlay 2!)
+        # - Ellers (kun lokal HDMI og/eller Bluetooth): fang fra midio_input_bus
         if bus is not None and shutil.which("pw-loopback"):
             self.mpv.set_audio_device("auto")
             loop_entries: list[tuple[dict[str, Any], str]] = [(s, "bt") for s in active_bt_sinks]
@@ -1162,6 +1288,9 @@ class LinuxPiBackend:
                 loop_entries.append((hdmi_sink, "hdmi"))
             if not loop_entries and not self._has_remote_airplay and wired_target is not None:
                 loop_entries.append((wired_target, "hdmi"))
+
+            use_master_src = bool(self._use_owntone_sync_bus and owntone_out is not None)
+            capture_bus_name = owntone_out["name"] if use_master_src else bus["name"]
 
             has_bt_active = bool(active_bt_sinks)
             has_hdmi_active = any(kind == "hdmi" for _, kind in loop_entries)
@@ -1172,6 +1301,7 @@ class LinuxPiBackend:
                 has_bt=has_bt_active,
                 has_wired_or_hdmi=has_hdmi_active,
                 sync_cfg=sync_cfg,
+                owntone_master_sync=use_master_src,
             )
 
             seen_names: set[str] = set()
@@ -1188,7 +1318,7 @@ class LinuxPiBackend:
                         "--capture-props",
                         "stream.capture.sink=true",
                         "-C",
-                        bus["name"],
+                        capture_bus_name,
                         "-P",
                         dst["name"],
                     ]

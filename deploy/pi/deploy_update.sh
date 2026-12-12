@@ -128,7 +128,30 @@ WPEOF
     sudo /usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
     sudo systemctl enable --now bluetooth.service 2>/dev/null || true
     sudo systemctl restart bluetooth.service 2>/dev/null || true
-    XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart wireplumber 2>/dev/null || true
+    sudo mkdir -p /etc/pipewire/pipewire-pulse.conf.d
+    sudo tee /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf >/dev/null <<'PWE'
+pulse.properties = {
+    server.address = [
+        "unix:native"
+        "tcp:127.0.0.1:4713"
+    ]
+}
+
+pulse.rules = [
+    {
+        matches = [
+            { application.name = "~(?i).*owntone.*" }
+            { application.name = "~(?i).*forked-daapd.*" }
+        ]
+        actions = {
+            update-props = {
+                target.object = "midio_owntone_out"
+            }
+        }
+    }
+]
+PWE
+    XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."

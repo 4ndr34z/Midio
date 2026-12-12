@@ -3279,17 +3279,18 @@
   let audioSyncBound = false;
   function renderAudioSync(sync) {
     if (!sync) return;
-    const apRange = document.getElementById("sync-airplay-range");
+    const trimRange = document.getElementById("sync-trim-range");
     const btRange = document.getElementById("sync-bt-range");
     const hdmiRange = document.getElementById("sync-hdmi-range");
-    const apVal = document.getElementById("sync-airplay-val");
+    const trimVal = document.getElementById("sync-trim-val");
     const btVal = document.getElementById("sync-bt-val");
     const hdmiVal = document.getElementById("sync-hdmi-val");
     const summary = document.getElementById("audio-sync-active-summary");
     const resetBtn = document.getElementById("audio-sync-reset-btn");
 
-    if (apRange && document.activeElement !== apRange && sync.airplay_delay_ms != null) {
-      apRange.value = String(sync.airplay_delay_ms);
+    const curTrim = Number(sync.airplay_trim_ms || 0);
+    if (trimRange && document.activeElement !== trimRange) {
+      trimRange.value = String(curTrim);
     }
     if (btRange && document.activeElement !== btRange && sync.bt_latency_ms != null) {
       btRange.value = String(sync.bt_latency_ms);
@@ -3297,25 +3298,32 @@
     if (hdmiRange && document.activeElement !== hdmiRange && sync.hdmi_latency_ms != null) {
       hdmiRange.value = String(sync.hdmi_latency_ms);
     }
-    if (apVal && sync.airplay_delay_ms != null) apVal.textContent = `${sync.airplay_delay_ms} ms`;
+    if (trimVal) trimVal.textContent = `${curTrim > 0 ? "+" : ""}${curTrim} ms`;
     if (btVal && sync.bt_latency_ms != null) btVal.textContent = `${sync.bt_latency_ms} ms`;
     if (hdmiVal && sync.hdmi_latency_ms != null) hdmiVal.textContent = `${sync.hdmi_latency_ms} ms`;
     if (summary) {
       const hd = Number(sync.active_hdmi_delay_ms || 0);
       const bd = Number(sync.active_bt_delay_ms || 0);
-      summary.textContent =
-        hd > 0 || bd > 0
-          ? tx(
-              `Aktiv synk-kompensasjon nå: HDMI +${hd} ms, Bluetooth +${bd} ms`,
-              `Active sync delay now: HDMI +${hd} ms, Bluetooth +${bd} ms`
-            )
-          : tx(
-              "Ingen ekstra forsinkelse aktiv (kun én lydsti i bruk).",
-              "No extra delay active (single audio path in use)."
-            );
+      const off = Number(sync.owntone_offset_ms || 0);
+      if (sync.mode === "owntone_master") {
+        summary.textContent = tx(
+          `OwnTone Master-synk aktiv (offset ${off > 0 ? "+" : ""}${off} ms, HDMI +${hd} ms)`,
+          `OwnTone Master Sync active (offset ${off > 0 ? "+" : ""}${off} ms, HDMI +${hd} ms)`
+        );
+      } else if (hd > 0 || bd > 0) {
+        summary.textContent = tx(
+          `Aktiv lokal synk-kompensasjon: HDMI +${hd} ms, Bluetooth +${bd} ms`,
+          `Active local sync delay: HDMI +${hd} ms, Bluetooth +${bd} ms`
+        );
+      } else {
+        summary.textContent = tx(
+          "Ingen ekstra forsinkelse aktiv (kun én lydsti i bruk).",
+          "No extra delay active (single audio path in use)."
+        );
+      }
     }
 
-    if (!audioSyncBound && apRange && btRange && hdmiRange) {
+    if (!audioSyncBound && trimRange && btRange && hdmiRange) {
       audioSyncBound = true;
       const sendSync = async (payload) => {
         try {
@@ -3326,8 +3334,9 @@
           showToast(err.message, true);
         }
       };
-      apRange.addEventListener("input", () => {
-        if (apVal) apVal.textContent = `${apRange.value} ms`;
+      trimRange.addEventListener("input", () => {
+        const v = Number(trimRange.value);
+        if (trimVal) trimVal.textContent = `${v > 0 ? "+" : ""}${v} ms`;
       });
       btRange.addEventListener("input", () => {
         if (btVal) btVal.textContent = `${btRange.value} ms`;
@@ -3335,7 +3344,7 @@
       hdmiRange.addEventListener("input", () => {
         if (hdmiVal) hdmiVal.textContent = `${hdmiRange.value} ms`;
       });
-      apRange.addEventListener("change", () => sendSync({ airplay_delay_ms: Number(apRange.value) }));
+      trimRange.addEventListener("change", () => sendSync({ airplay_trim_ms: Number(trimRange.value) }));
       btRange.addEventListener("change", () => sendSync({ bt_latency_ms: Number(btRange.value) }));
       hdmiRange.addEventListener("change", () => sendSync({ hdmi_latency_ms: Number(hdmiRange.value) }));
       if (resetBtn) {
