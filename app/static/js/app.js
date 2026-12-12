@@ -2461,15 +2461,23 @@
         audio: true,
       });
 
-      // Prioriter H.264 først for direkte GPU-maskinvaredekoding (v4l2m2m) på Raspberry Pi!
-      const mimeCandidates = [
-        "video/webm;codecs=h264,opus",
-        "video/webm;codecs=avc1,opus",
-        "video/mp4;codecs=avc1",
-        "video/webm;codecs=vp8,opus",
-        "video/webm",
-        "video/mp4",
-      ];
+      // Prioriter strømmebar WebM (H.264 først, deretter VP8) og utelat opus dersom lydspor mangler
+      const hasCastAudio = stream.getAudioTracks().length > 0;
+      const mimeCandidates = hasCastAudio
+        ? [
+            "video/webm;codecs=h264,opus",
+            "video/webm;codecs=avc1,opus",
+            "video/webm;codecs=vp8,opus",
+            "video/webm",
+            "video/mp4;codecs=avc1",
+          ]
+        : [
+            "video/webm;codecs=h264",
+            "video/webm;codecs=avc1",
+            "video/webm;codecs=vp8",
+            "video/webm",
+            "video/mp4;codecs=avc1",
+          ];
       let chosenMime = "";
       if (typeof MediaRecorder !== "undefined") {
         for (const cand of mimeCandidates) {
@@ -2492,6 +2500,13 @@
       }
       if (startRes.status) renderStatus(startRes.status);
 
+      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 3_200_000 } : { videoBitsPerSecond: 3_200_000 };
+      let recorder = null;
+      try {
+        recorder = new MediaRecorder(stream, recOpts);
+      } catch (_mimeErr) {
+        recorder = new MediaRecorder(stream);
+      }
       screencastStream = stream;
       screencastActive = true;
       const startBtn = document.getElementById("tv-start-screencast-btn");
@@ -2507,8 +2522,6 @@
         statusTxt.classList.remove("hidden");
       }
 
-      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 3_200_000 } : { videoBitsPerSecond: 3_200_000 };
-      const recorder = new MediaRecorder(stream, recOpts);
       screencastRecorder = recorder;
 
       let uploadChain = Promise.resolve();
@@ -3385,10 +3398,49 @@
     bindMicSyncControls();
   }
 
+  const MIC_SYNC_GAIN_STORAGE_KEY = "midio_mic_sync_gain";
   let micSyncBound = false;
   let micSyncRunning = false;
   let micSyncAbortCtrl = null;
   let micSyncSelectedTarget = "hdmi";
+  let micSyncGain = 4.0;
+  let micSyncActiveGainNode = null;
+
+  function loadMicSyncGain() {
+    try {
+      const raw = window.localStorage.getItem(MIC_SYNC_GAIN_STORAGE_KEY);
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 12) {
+        return Math.round(parsed * 2) / 2;
+      }
+    } catch (_) {}
+    return 4.0;
+  }
+
+  function formatMicSyncGain(val) {
+    const clamped = Math.max(1, Math.min(12, Number(val) || 4));
+    const db = Math.round(20 * Math.log10(clamped));
+    return `+${db} dB (${clamped.toFixed(1)}×)`;
+  }
+
+  function applyMicSyncGain(val, persist) {
+    const clamped = Math.max(1, Math.min(12, Math.round((Number(val) || 4) * 2) / 2));
+    micSyncGain = clamped;
+    const rangeEl = document.getElementById("mic-sync-gain-range");
+    const valEl = document.getElementById("mic-sync-gain-value");
+    if (rangeEl && Number(rangeEl.value) !== clamped) rangeEl.value = String(clamped);
+    if (valEl) valEl.textContent = formatMicSyncGain(clamped);
+    if (micSyncActiveGainNode) {
+      try {
+        micSyncActiveGainNode.gain.value = clamped;
+      } catch (_) {}
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(MIC_SYNC_GAIN_STORAGE_KEY, String(clamped));
+      } catch (_) {}
+    }
+  }
 
   function getActiveSyncPathFlags() {
     const speakers = Array.isArray(lastKnownStatus?.airplay_speakers) ? lastKnownStatus.airplay_speakers : [];
@@ -3423,18 +3475,23 @@
     if (stepEl && text) stepEl.textContent = text;
   }
 
-  function setMicSyncLevel(level) {
+  function setMicSyncLevel(level, opts) {
     const bar = document.getElementById("mic-sync-level");
     const lbl = document.getElementById("mic-sync-level-label");
     const clamped = Math.max(0, Math.min(100, Math.round(level)));
     if (bar) bar.value = clamped;
     if (lbl) {
-      lbl.textContent =
-        clamped >= 18
-          ? tx("Godt signal", "Good signal")
-          : clamped >= 5
-            ? tx("Svakt signal", "Low signal")
-            : tx("Stille", "Quiet");
+      if (opts && opts.clipping) {
+        lbl.textContent = tx("For høyt (klipper)", "Too loud (clipping)");
+      } else if (opts && opts.finalPeak) {
+        lbl.textContent = tx(`Toppnivå: ${clamped} %`, `Peak level: ${clamped}%`);
+      } else if (clamped >= 35) {
+        lbl.textContent = tx(`Godt signal (${clamped} %)`, `Good signal (${clamped}%)`);
+      } else if (clamped >= 15) {
+        lbl.textContent = tx(`Svakt signal (${clamped} %)`, `Low signal (${clamped}%)`);
+      } else {
+        lbl.textContent = tx("Stille", "Quiet");
+      }
     }
   }
 
@@ -3585,6 +3642,12 @@
     let mediaStream = null;
     let audioCtx = null;
     let mediaSource = null;
+    let gainNode = null;
+    let analyserNode = null;
+    let meterSilentGain = null;
+    let meterRafId = 0;
+    let sessionPeakLevel = 0;
+    let wasAborted = false;
     let sessionStarted = false;
 
     try {
@@ -3605,6 +3668,53 @@
         await audioCtx.resume();
       }
       mediaSource = audioCtx.createMediaStreamSource(mediaStream);
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = micSyncGain;
+      micSyncActiveGainNode = gainNode;
+      mediaSource.connect(gainNode);
+
+      // Kontinuerlig live nivåmåler (også under oppvarming og mellom målesteg)
+      analyserNode = audioCtx.createAnalyser();
+      analyserNode.fftSize = 2048;
+      meterSilentGain = audioCtx.createGain();
+      meterSilentGain.gain.value = 0;
+      gainNode.connect(analyserNode);
+      analyserNode.connect(meterSilentGain);
+      meterSilentGain.connect(audioCtx.destination);
+
+      const meterFloatBuf = new Float32Array(analyserNode.fftSize);
+      const meterByteBuf = new Uint8Array(analyserNode.fftSize);
+      let meterHeldPct = 0;
+      let meterLastPeakMs = 0;
+      let meterLastFrameMs = performance.now();
+
+      const tickMicMeter = () => {
+        if (!analyserNode || !micSyncRunning) return;
+        const now = performance.now();
+        const dtSec = Math.max(0, Math.min(0.2, (now - meterLastFrameMs) / 1000));
+        meterLastFrameMs = now;
+
+        if (typeof analyserNode.getFloatTimeDomainData === "function") {
+          analyserNode.getFloatTimeDomainData(meterFloatBuf);
+        } else {
+          analyserNode.getByteTimeDomainData(meterByteBuf);
+          for (let i = 0; i < meterByteBuf.length; i++) {
+            meterFloatBuf[i] = (meterByteBuf[i] - 128) / 128;
+          }
+        }
+
+        const info = window.MidioMicSync.computeSignalLevel(meterFloatBuf, micSyncGain);
+        if (info.pct > sessionPeakLevel) sessionPeakLevel = info.pct;
+        if (info.pct >= meterHeldPct) {
+          meterHeldPct = info.pct;
+          meterLastPeakMs = now;
+        } else if (now - meterLastPeakMs > 450) {
+          meterHeldPct = Math.max(info.pct, meterHeldPct - dtSec * 38);
+        }
+        setMicSyncLevel(meterHeldPct, { clipping: info.clipping });
+        meterRafId = window.requestAnimationFrame(tickMicMeter);
+      };
+      meterRafId = window.requestAnimationFrame(tickMicMeter);
 
       const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
       const targetArg = hasAirplay && hasHdmi && hasBt ? micSyncSelectedTarget : "auto";
@@ -3619,14 +3729,22 @@
       sessionStarted = true;
       const sess = startRes.session;
       const chirpSpec = sess.chirp || {};
-      const bounds = sess.reference === "airplay" ? { min: 0, max: 2000 } : { min: -350, max: 1450 };
+      const bounds =
+        sess.reference === "airplay"
+          ? { min: 0, max: 2000, anchorMs: Number(sess.base_delay_ms) || 730 }
+          : { min: -350, max: 1450, anchorMs: Number(sess.base_delay_ms) || 0 };
       const offsets = window.MidioMicSync.pickCalibrationOffsets(sess.base_delay_ms, sess.reference);
 
       const measurements = [];
+      const calcSettleMs = (dMs) => {
+        const safeDelay = Math.max(0, Number(dMs) || 0);
+        return Math.max(sess.reference === "airplay" ? 1150 : 750, safeDelay + 450);
+      };
 
-      // Steg 1: Sett første offset og vent til AirPlay 2/OwnTone er varm
+      // Steg 1: Sett første offset og vent til både OwnTone AirPlay 2 og pw-loopback delay-buffer er fulle
       await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[0] });
-      const warmupMs = sess.reference === "airplay" ? 3300 : 900;
+      const warmupMs =
+        sess.reference === "airplay" ? Math.max(4400, Math.max(0, offsets[0]) + 3400) : calcSettleMs(offsets[0]);
       setMicSyncProgress(
         20,
         tx("Venter på stabil lydstrøm fra høyttalerne...", "Waiting for stable audio stream from speakers...")
@@ -3637,31 +3755,33 @@
       setMicSyncProgress(32, tx("Måling 1 av 2 – lytter etter begge høyttalerne...", "Measurement 1 of 2 – listening..."));
       const rec1 = await window.MidioMicSync.recordMicrophoneChunk(
         audioCtx,
-        mediaSource,
+        gainNode,
         3900,
-        setMicSyncLevel,
-        signal
+        null,
+        signal,
+        { appliedGain: micSyncGain }
       );
       const m1 = window.MidioMicSync.analyzeRecordingGap(rec1.samples, rec1.sampleRate, chirpSpec);
       m1.delayMs = offsets[0];
       measurements.push(m1);
 
-      // Måling 2
+      // Måling 2 (vent til ny pw-loopback --delay buffer er 100 % fylt!)
       setMicSyncProgress(56, tx("Måling 2 av 2 – finner eksakt fortegn og avvik...", "Measurement 2 of 2 – resolving sign..."));
       await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[1] });
-      await sleepAbortable(650, signal);
+      await sleepAbortable(calcSettleMs(offsets[1]), signal);
       const rec2 = await window.MidioMicSync.recordMicrophoneChunk(
         audioCtx,
-        mediaSource,
+        gainNode,
         3900,
-        setMicSyncLevel,
-        signal
+        null,
+        signal,
+        { appliedGain: micSyncGain }
       );
       const m2 = window.MidioMicSync.analyzeRecordingGap(rec2.samples, rec2.sampleRate, chirpSpec);
       m2.delayMs = offsets[1];
       measurements.push(m2);
 
-      let sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds);
+      let sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds, chirpSpec);
 
       // Ekstra kontrollmåling (punkt 3) hvis ett punkt traff nær 0 eller spredningen var > 16 ms
       const needThird =
@@ -3671,18 +3791,19 @@
       if (needThird) {
         setMicSyncProgress(74, tx("Ekstra kontrollmåling for høyere presisjon...", "Extra check measurement for accuracy..."));
         await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[2] });
-        await sleepAbortable(650, signal);
+        await sleepAbortable(calcSettleMs(offsets[2]), signal);
         const rec3 = await window.MidioMicSync.recordMicrophoneChunk(
           audioCtx,
-          mediaSource,
+          gainNode,
           3900,
-          setMicSyncLevel,
-          signal
+          null,
+          signal,
+          { appliedGain: micSyncGain }
         );
         const m3 = window.MidioMicSync.analyzeRecordingGap(rec3.samples, rec3.sampleRate, chirpSpec);
         m3.delayMs = offsets[2];
         measurements.push(m3);
-        sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds);
+        sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds, chirpSpec);
       }
 
       if (!sol.ok) {
@@ -3700,8 +3821,8 @@
         if (!anySignal) {
           msgTitle = tx("Hørte ikke testtonene tydelig nok", "Test tones were too quiet");
           msgDetail = tx(
-            "Skru opp volumet litt på høyttalerne og flytt mobilen nærmere, så prøv på nytt.",
-            "Increase speaker volume slightly, move closer, and try again."
+            "Skru opp mikrofonforsterkningen eller volumet på høyttalerne og flytt mobilen nærmere, så prøv på nytt.",
+            "Increase microphone gain or speaker volume, move closer, and try again."
           );
         } else if (sol.reason === "only_one_speaker") {
           msgTitle = tx("Hørte bare én av høyttalerne", "Only heard one speaker");
@@ -3720,16 +3841,17 @@
         return;
       }
 
-      // Verifiseringssteg med den nyberegnede forsinkelsen
+      // Verifiseringssteg med den nyberegnede forsinkelsen (vent til pw-loopback delay-buffer er fylt!)
       setMicSyncProgress(88, tx("Verifiserer synkronisering...", "Verifying synchronization..."));
       await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: sol.optimalDelayMs });
-      await sleepAbortable(600, signal);
+      await sleepAbortable(calcSettleMs(sol.optimalDelayMs), signal);
       const recVer = await window.MidioMicSync.recordMicrophoneChunk(
         audioCtx,
-        mediaSource,
+        gainNode,
         2600,
-        setMicSyncLevel,
-        signal
+        null,
+        signal,
+        { appliedGain: micSyncGain }
       );
       const mVer = window.MidioMicSync.analyzeRecordingGap(recVer.samples, recVer.sampleRate, chirpSpec, {
         minSepMs: 12,
@@ -3771,6 +3893,7 @@
         } catch (_) {}
       }
       if (err && err.message === "ABORTED") {
+        wasAborted = true;
         setMicSyncProgress(0, tx("Avbrutt", "Cancelled"));
       } else {
         const msg =
@@ -3785,6 +3908,31 @@
     } finally {
       micSyncRunning = false;
       micSyncAbortCtrl = null;
+      micSyncActiveGainNode = null;
+      if (meterRafId) {
+        window.cancelAnimationFrame(meterRafId);
+        meterRafId = 0;
+      }
+      if (analyserNode) {
+        try {
+          analyserNode.disconnect();
+        } catch (_) {}
+      }
+      if (meterSilentGain) {
+        try {
+          meterSilentGain.disconnect();
+        } catch (_) {}
+      }
+      if (gainNode) {
+        try {
+          gainNode.disconnect();
+        } catch (_) {}
+      }
+      if (mediaSource) {
+        try {
+          mediaSource.disconnect();
+        } catch (_) {}
+      }
       if (mediaStream) {
         mediaStream.getTracks().forEach((t) => {
           try {
@@ -3797,7 +3945,11 @@
           await audioCtx.close();
         } catch (_) {}
       }
-      setMicSyncLevel(0);
+      if (wasAborted || sessionPeakLevel <= 0) {
+        setMicSyncLevel(0);
+      } else {
+        setMicSyncLevel(sessionPeakLevel, { finalPeak: true });
+      }
       if (startBtn) {
         const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
         const canRun = Boolean(
@@ -3823,6 +3975,14 @@
     const closeBtn = document.getElementById("mic-sync-close-btn");
     const cancelBtn = document.getElementById("mic-sync-cancel-btn");
     const startBtn = document.getElementById("mic-sync-start-btn");
+    const gainRange = document.getElementById("mic-sync-gain-range");
+
+    applyMicSyncGain(loadMicSyncGain(), false);
+    if (gainRange) {
+      gainRange.addEventListener("input", () => {
+        applyMicSyncGain(Number(gainRange.value), true);
+      });
+    }
 
     if (openSpeakersBtn) openSpeakersBtn.addEventListener("click", openMicSyncModal);
     if (openAdminBtn) openAdminBtn.addEventListener("click", openMicSyncModal);

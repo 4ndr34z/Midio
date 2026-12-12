@@ -72,15 +72,24 @@
     wakeLock = null;
   }
 
-  function pickHardwareFriendlyMime() {
-    // Prioriter H.264 (AVC1) først slik at Raspberry Pi dekoder i GPU-maskinvare (v4l2m2m) med minimal latens!
-    const candidates = [
-      "video/webm;codecs=h264,opus",
-      "video/webm;codecs=avc1,opus",
-      "video/mp4;codecs=avc1",
-      "video/webm;codecs=vp8,opus",
-      "video/webm",
-    ];
+  function pickHardwareFriendlyMime(hasAudio) {
+    // Prioriter strømmebar WebM (H.264 først, deretter VP8) for sanntids-HTTP til mpv uten moov-seek,
+    // og utelat opus når brukeren deler skjerm uten lyd (viktig på Linux/Wayland og macOS).
+    const candidates = hasAudio
+      ? [
+          "video/webm;codecs=h264,opus",
+          "video/webm;codecs=avc1,opus",
+          "video/webm;codecs=vp8,opus",
+          "video/webm",
+          "video/mp4;codecs=avc1",
+        ]
+      : [
+          "video/webm;codecs=h264",
+          "video/webm;codecs=avc1",
+          "video/webm;codecs=vp8",
+          "video/webm",
+          "video/mp4;codecs=avc1",
+        ];
     if (typeof MediaRecorder !== "undefined") {
       for (const cand of candidates) {
         if (MediaRecorder.isTypeSupported(cand)) {
@@ -153,18 +162,31 @@
       : tx("Møteromspresentasjon (Nettleser)", "Room Presentation (Browser)");
 
     let stream = null;
+    const videoConstraints = {
+      width: { ideal: 1920, max: 1920 },
+      height: { ideal: 1080, max: 1080 },
+      frameRate: { ideal: 30, max: 30 },
+    };
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
-        },
+        video: videoConstraints,
         audio: true,
       });
-    } catch (_err) {
-      showToast(tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
-      return;
+    } catch (capErr) {
+      if (capErr && capErr.name !== "NotAllowedError" && capErr.name !== "AbortError") {
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } catch (_fallbackErr) {
+          showToast(tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
+          return;
+        }
+      } else {
+        showToast(tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
+        return;
+      }
     }
 
     try {
@@ -183,23 +205,39 @@
       return;
     }
 
-    const chosenMime = pickHardwareFriendlyMime();
+    const hasAudio = stream.getAudioTracks().length > 0;
+    const chosenMime = pickHardwareFriendlyMime(hasAudio);
     const codecBadge = document.getElementById("cast-codec-badge");
     if (codecBadge) {
-      codecBadge.textContent = chosenMime.includes("h264") || chosenMime.includes("avc1") ? "H.264 HW" : "WebM Live";
+      codecBadge.textContent = chosenMime.includes("h264") || chosenMime.includes("avc1") ? "H.264 Live" : "WebM Live";
+    }
+
+    let recorder = null;
+    try {
+      const recOpts = chosenMime
+        ? { mimeType: chosenMime, videoBitsPerSecond: 3_500_000 }
+        : { videoBitsPerSecond: 3_500_000 };
+      try {
+        recorder = new MediaRecorder(stream, recOpts);
+      } catch (_mimeErr) {
+        recorder = new MediaRecorder(stream);
+      }
+    } catch (recErr) {
+      stream.getTracks().forEach((t) => t.stop());
+      apiJson("/api/player/tv/screencast/stop", "POST", {}).catch(() => {});
+      showToast(
+        recErr?.message || tx("Nettleseren kunne ikke starte skjermopptak.", "Browser could not start screen recording."),
+        true
+      );
+      return;
     }
 
     activeStream = stream;
+    activeRecorder = recorder;
     castingActive = true;
     frozen = false;
     await requestWakeLock();
     syncUiState();
-
-    const recOpts = chosenMime
-      ? { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 }
-      : { videoBitsPerSecond: 3_500_000 };
-    const recorder = new MediaRecorder(stream, recOpts);
-    activeRecorder = recorder;
 
     let uploadChain = Promise.resolve();
     recorder.ondataavailable = (chunkEv) => {
@@ -218,6 +256,11 @@
             credentials: "same-origin",
           });
           if (!resp.ok && (resp.status === 409 || resp.status === 403)) {
+            const errData = await resp.json().catch(() => ({}));
+            showToast(
+              errData.error || tx("Tilkoblingen til TV-mottakeren ble brutt.", "Connection to TV receiver was lost."),
+              true
+            );
             stopPresentation(false);
           }
         } catch (_netErr) {
@@ -232,7 +275,16 @@
       });
     });
 
-    recorder.start(200);
+    try {
+      recorder.start(200);
+    } catch (startErr) {
+      await stopPresentation(true);
+      showToast(
+        startErr?.message || tx("Kunne ikke starte videostrømmen.", "Could not start video stream."),
+        true
+      );
+      return;
+    }
     showToast(tx("Presentasjon startet på TV!", "Presentation started on TV!"));
   }
 

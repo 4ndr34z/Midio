@@ -299,11 +299,81 @@
     };
   }
 
+  function solveSubset(subset, minD, maxD, periodMs, singleTolMs, anchorMs) {
+    const candLists = subset.map((m) => {
+      if (m.singlePeak) {
+        return [{ val: m.delayMs, isSingle: true, wrapped: false }];
+      }
+      const list = [
+        { val: m.delayMs - m.gapMs, isSingle: false, wrapped: false },
+        { val: m.delayMs + m.gapMs, isSingle: false, wrapped: false },
+      ];
+      // Håndter periodisk wrap-around dersom faktisk avstand > periodMs / 2 (kun når gapMs > 35 % av perioden)
+      if (periodMs > 0 && m.gapMs > periodMs * 0.35) {
+        const altGap = periodMs - m.gapMs;
+        list.push({ val: m.delayMs - altGap, isSingle: false, wrapped: true });
+        list.push({ val: m.delayMs + altGap, isSingle: false, wrapped: true });
+      }
+      return list;
+    });
+
+    let bestCombo = null;
+    let bestScore = Infinity;
+    let bestResidual = Infinity;
+
+    function search(idx, picked) {
+      if (idx === candLists.length) {
+        const precise = picked.filter((p) => !p.isSingle);
+        const pool = precise.length ? precise : picked;
+        const avg = pool.reduce((a, p) => a + p.val, 0) / pool.length;
+
+        // For singlePeak (avstand < minSepMs) er enhver løsning innen ±singleTolMs konsistent
+        let maxDev = 0;
+        for (let i = 0; i < picked.length; i++) {
+          const p = picked[i];
+          const rawDev = Math.abs(p.val - avg);
+          const effDev = p.isSingle ? Math.max(0, rawDev - singleTolMs) : rawDev;
+          if (effDev > maxDev) maxDev = effDev;
+        }
+        const spread = maxDev * 2;
+        let penalty = 0;
+        if (avg < minD) penalty += (minD - avg) * 3;
+        if (avg > maxD) penalty += (avg - maxD) * 3;
+        const wrapPen = picked.reduce((a, p) => a + (p.wrapped ? 1.5 : 0), 0);
+        const anchorPen = typeof anchorMs === "number" ? Math.abs(avg - anchorMs) * 0.002 : 0;
+        const score = spread + penalty + wrapPen + anchorPen;
+        if (score < bestScore) {
+          bestScore = score;
+          bestResidual = spread;
+          bestCombo = picked.slice();
+        }
+        return;
+      }
+      for (let i = 0; i < candLists[idx].length; i++) {
+        picked.push(candLists[idx][i]);
+        search(idx + 1, picked);
+        picked.pop();
+      }
+    }
+
+    search(0, []);
+    if (!bestCombo) return null;
+    const precise = bestCombo.filter((p) => !p.isSingle);
+    const pool = precise.length ? precise : bestCombo;
+    const meanVal = pool.reduce((a, p) => a + p.val, 0) / pool.length;
+    return {
+      meanVal,
+      clamped: Math.max(minD, Math.min(maxD, Math.round(meanVal))),
+      residualMs: Number(bestResidual.toFixed(1)),
+      preciseCount: precise.length,
+    };
+  }
+
   /**
    * Løser for optimal forsinkelse D* (ms) gitt 2 eller flere målinger { delayMs, gapMs, singlePeak }.
-   * Håndterer fortegn og avdekker automatisk dersom bare én høyttaler var hørbar.
+   * Håndterer fortegn, periodisk wrap-around, 2-av-3 outlier-avvisning og avdekker kun én hørbar høyttaler.
    */
-  function solveOptimalDelay(measurements, bounds) {
+  function solveOptimalDelay(measurements, bounds, spec) {
     const valid = (measurements || []).filter((m) => m && m.ok);
     if (valid.length < 2) {
       return { ok: false, reason: "insufficient_measurements" };
@@ -326,69 +396,71 @@
 
     const minD = bounds && typeof bounds.min === "number" ? bounds.min : -400;
     const maxD = bounds && typeof bounds.max === "number" ? bounds.max : 2000;
+    const anchorMs = bounds && typeof bounds.anchorMs === "number" ? bounds.anchorMs : null;
+    const periodMs = spec && typeof spec.period_ms === "number" ? spec.period_ms : DEFAULT_CHIRP_SPEC.period_ms;
+    const singleTolMs = 18;
 
-    // Lag kandidatliste per måling
-    const candLists = valid.map((m) => {
-      if (m.singlePeak) {
-        return [{ val: m.delayMs, isSingle: true }];
-      }
-      return [
-        { val: m.delayMs - m.gapMs, isSingle: false },
-        { val: m.delayMs + m.gapMs, isSingle: false },
-      ];
-    });
-
-    // Utforsk alle kombinasjoner (2^k, typisk 4 eller 8 stk)
-    let bestCombo = null;
-    let bestScore = Infinity;
-    let bestResidual = Infinity;
-
-    function search(idx, picked) {
-      if (idx === candLists.length) {
-        const vals = picked.map((p) => p.val);
-        const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-        const spread = Math.max.apply(null, vals) - Math.min.apply(null, vals);
-        // Straff kandidater som havner langt utenfor gyldig område
-        let penalty = 0;
-        if (avg < minD) penalty += (minD - avg) * 3;
-        if (avg > maxD) penalty += (avg - maxD) * 3;
-        const score = spread + penalty;
-        if (score < bestScore) {
-          bestScore = score;
-          bestResidual = spread;
-          bestCombo = picked.slice();
-        }
-        return;
-      }
-      for (let i = 0; i < candLists[idx].length; i++) {
-        picked.push(candLists[idx][i]);
-        search(idx + 1, picked);
-        picked.pop();
-      }
-    }
-
-    search(0, []);
-    if (!bestCombo) {
+    const full = solveSubset(valid, minD, maxD, periodMs, singleTolMs, anchorMs);
+    if (!full) {
       return { ok: false, reason: "no_solution" };
     }
 
-    // Beregn sluttverdi (prioriter to-topps-målinger som har ±1 ms presisjon fremfor singlePeak ±18 ms)
-    const precise = bestCombo.filter((p) => !p.isSingle);
-    const pool = precise.length ? precise : bestCombo;
-    const meanVal = pool.reduce((a, p) => a + p.val, 0) / pool.length;
-    const clamped = Math.max(minD, Math.min(maxD, Math.round(meanVal)));
+    if (full.residualMs <= 35) {
+      return {
+        ok: true,
+        reason: "ok",
+        optimalDelayMs: full.clamped,
+        rawOptimalMs: Number(full.meanVal.toFixed(1)),
+        residualMs: full.residualMs,
+        droppedOutlier: false,
+      };
+    }
+
+    // Robust 2-av-3 konsensus: hvis én måling (typisk oppstart/støy) var en outlier, men to godt
+    // separerte målinger stemmer overens innen <= 22 ms, bruk konsensus-paret (verifiseres rett etterpå!).
+    if (valid.length >= 3) {
+      let bestPairSol = null;
+      let bestPairRank = Infinity;
+      for (let i = 0; i < valid.length; i++) {
+        for (let j = i + 1; j < valid.length; j++) {
+          const a = valid[i];
+          const b = valid[j];
+          if (Math.abs(a.delayMs - b.delayMs) < 60) continue;
+          if (a.singlePeak && b.singlePeak) continue;
+          const sub = solveSubset([a, b], minD, maxD, periodMs, singleTolMs, anchorMs);
+          if (!sub || sub.residualMs > 22 || sub.preciseCount < 1) continue;
+          // Foretrekk lavest spredning, to-topps-par og senere målinger (etter full oppvarming)
+          const rank = sub.residualMs - (sub.preciseCount >= 2 ? 4 : 0) - (i + j) * 0.5;
+          if (rank < bestPairRank) {
+            bestPairRank = rank;
+            bestPairSol = sub;
+          }
+        }
+      }
+      if (bestPairSol) {
+        return {
+          ok: true,
+          reason: "ok",
+          optimalDelayMs: bestPairSol.clamped,
+          rawOptimalMs: Number(bestPairSol.meanVal.toFixed(1)),
+          residualMs: bestPairSol.residualMs,
+          droppedOutlier: true,
+        };
+      }
+    }
 
     return {
-      ok: bestResidual <= 35,
-      reason: bestResidual <= 35 ? "ok" : "inconsistent",
-      optimalDelayMs: clamped,
-      rawOptimalMs: Number(meanVal.toFixed(1)),
-      residualMs: Number(bestResidual.toFixed(1)),
+      ok: false,
+      reason: "inconsistent",
+      optimalDelayMs: full.clamped,
+      rawOptimalMs: Number(full.meanVal.toFixed(1)),
+      residualMs: full.residualMs,
+      droppedOutlier: false,
     };
   }
 
   /**
-   * Velger 3 godt separerte test-forsinkelser rundt baseDelayMs.
+   * Velger 3 godt separerte, symmetriske test-forsinkelser rundt baseDelayMs (unngår >500 ms wrap-around).
    */
   function pickCalibrationOffsets(baseDelayMs, reference) {
     const minD = reference === "airplay" ? 0 : -350;
@@ -398,30 +470,66 @@
     let d1;
     let d2;
     let d3;
-    if (base + 280 <= maxD && base + 100 <= maxD) {
-      d1 = base + 280;
-      d2 = base + 100;
-      d3 = base - 160 >= minD ? base - 160 : Math.min(maxD, base + 420);
+    if (base + 180 <= maxD && base - 140 >= minD) {
+      d1 = base + 180;
+      d2 = base - 140;
+      d3 = base + 40;
+    } else if (base + 320 <= maxD) {
+      d1 = base + 140;
+      d2 = base + 320;
+      d3 = Math.max(minD, base);
     } else {
-      d1 = Math.max(minD, base - 280);
-      d2 = Math.max(minD, base - 100);
-      d3 = base + 160 <= maxD ? base + 160 : Math.max(minD, base - 420);
+      d1 = Math.max(minD, base - 140);
+      d2 = Math.max(minD, base - 320);
+      d3 = Math.min(maxD, base);
     }
     return [d1, d2, d3];
   }
 
   /**
-   * Tar opp rå mono-PCM fra aktiv mikrofon i durationMs og melder løpende RMS-nivå (0..100).
+   * Beregner logaritmisk nivå (0..100 %) ut fra dBFS på forsterket PCM-buffer,
+   * tilpasset korte 50 ms kalibrerings-chirps og rå iOS-mikrofon med stort headroom.
    */
-  function recordMicrophoneChunk(audioCtx, mediaSource, durationMs, onLevel, abortSignal) {
+  function computeSignalLevel(samples, appliedGain) {
+    if (!samples || !samples.length) {
+      return { pct: 0, rms: 0, peak: 0, db: -120, clipping: false };
+    }
+    let sumSq = 0;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i];
+      sumSq += v * v;
+      const av = Math.abs(v);
+      if (av > peak) peak = av;
+    }
+    const rms = Math.sqrt(sumSq / samples.length);
+    const gain = Math.max(1, Number(appliedGain) || 1);
+    const rawPeak = peak / gain;
+    const eff = Math.max(rms * 1.4, peak * 0.65);
+    const db = 20 * Math.log10(Math.max(eff, 1e-6));
+    const pct = Math.max(0, Math.min(100, Math.round(((db + 54) / 48) * 100)));
+    return {
+      pct,
+      rms,
+      peak,
+      db: Number(db.toFixed(1)),
+      clipping: rawPeak >= 0.96,
+    };
+  }
+
+  /**
+   * Tar opp rå mono-PCM fra aktiv mikrofon (eller GainNode) i durationMs og melder løpende nivå (0..100).
+   */
+  function recordMicrophoneChunk(audioCtx, mediaSource, durationMs, onLevel, abortSignal, options) {
     return new Promise((resolve, reject) => {
       const sampleRate = audioCtx.sampleRate || 48000;
       const targetSamples = Math.round((sampleRate * durationMs) / 1000);
       const chunks = [];
       let collected = 0;
       let finished = false;
+      const appliedGain = options && typeof options.appliedGain === "number" ? options.appliedGain : 1;
 
-      const bufSize = 4096;
+      const bufSize = 2048;
       const processor = audioCtx.createScriptProcessor(bufSize, 1, 1);
       // Silent gain node slik at ScriptProcessor kjører i Safari/iOS uten å sende mikrofonlyd til mobilhøyttaler!
       const zeroGain = audioCtx.createGain();
@@ -454,6 +562,9 @@
         abortSignal.addEventListener("abort", onAbort, { once: true });
       }
 
+      let heldPct = 0;
+      let lastPeakTs = 0;
+
       processor.onaudioprocess = (ev) => {
         if (finished) return;
         const inp = ev.inputBuffer.getChannelData(0);
@@ -463,11 +574,15 @@
         collected += copy.length;
 
         if (typeof onLevel === "function") {
-          let sumSq = 0;
-          for (let i = 0; i < copy.length; i++) sumSq += copy[i] * copy[i];
-          const rms = Math.sqrt(sumSq / copy.length);
-          const level = Math.max(0, Math.min(100, Math.round(Math.min(1, rms * 10) * 100)));
-          onLevel(level);
+          const info = computeSignalLevel(copy, appliedGain);
+          const now = Date.now();
+          if (info.pct >= heldPct) {
+            heldPct = info.pct;
+            lastPeakTs = now;
+          } else if (now - lastPeakTs > 420) {
+            heldPct = Math.max(info.pct, heldPct - 4);
+          }
+          onLevel(Math.round(heldPct), info);
         }
 
         if (collected >= targetSamples) {
@@ -496,6 +611,7 @@
     analyzeRecordingGap,
     solveOptimalDelay,
     pickCalibrationOffsets,
+    computeSignalLevel,
     recordMicrophoneChunk,
   };
 });

@@ -581,17 +581,18 @@ class MiceMiracastReceiver:
                 udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 udp_sock.bind(("0.0.0.0", 0))
             try:
-                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2_097_152)
+                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262_144)
             except OSError:
                 pass
             local_rtp_port = int(udp_sock.getsockname()[1])
             udp_sock.settimeout(1.0)
 
             local_ts_port = _pick_free_local_udp_port()
-            local_media_url = f"udp://127.0.0.1:{local_ts_port}?fifo_size=2097152&overrun_nonfatal=1"
+            # Merk: FFmpeg udp:// fifo_size måles i antall 188-byte TS-pakker! 1024 pakker ≈ 192 KB (hindrer flersekunders kø)
+            local_media_url = f"udp://127.0.0.1:{local_ts_port}?fifo_size=1024&buffer_size=262144&overrun_nonfatal=1"
             tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
-                tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1_048_576)
+                tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262_144)
             except OSError:
                 pass
 
@@ -757,11 +758,13 @@ class MiceMiracastReceiver:
                             _send_rtsp(f"RTSP/1.0 200 OK\r\nCSeq: {cseq_val}\r\n{sess_line}\r\n")
                             continue
 
-                        # Støtt både Constrained Baseline (01) og High (02) -> 03, samt H.264 Level 3.1-4.2 (1F / 07)
-                        # Kritisk for GNOME Network Displays (OpenH264 / x264 / VA-API) og Windows 10/11!
-                        native_code = "28" if self.low_mem else "40"  # 720p60 / 1080p60
-                        level_mask = "07" if self.low_mem else "1F"
-                        cea_mask = "0000007F" if self.low_mem else "0001FFFF"
+                        # Støtt både Constrained Baseline (01) og High (02) -> 03 for full kompatibilitet med
+                        # GNOME Network Displays (OpenH264 / x264 / VA-API) og Windows 10/11, men foretrekk
+                        # 1080p30 (0x38) / 720p30 (0x28) og begrens CEA til <= 1080p30 / 720p60 (0x000000FF)
+                        # slik at software-dekoding på Pi vc4 holder null etterslep!
+                        native_code = "28" if self.low_mem else "38"  # 720p30 / 1080p30
+                        level_mask = "07" if self.low_mem else "0F"   # opptil H.264 Level 3.2 / 4.0
+                        cea_mask = "0000007F" if self.low_mem else "000000FF"
                         cap_map = {
                             "wfd_audio_codecs": "LPCM 00000003 00, AAC 00000001 00",
                             "wfd_video_formats": f"{native_code} 00 03 {level_mask} {cea_mask} 157C7FFF 00000FFF 00 0000 0000 00 none none",

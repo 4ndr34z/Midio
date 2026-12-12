@@ -206,8 +206,9 @@ class SimulatorBackend:
         if self._bt_devices:
             self._bt_devices[0]["connected"] = connected
 
-    def set_owntone_sync_bus_active(self, active: bool) -> None:
+    def set_owntone_sync_bus_active(self, active: bool) -> bool:
         self._use_owntone_sync_bus = bool(active)
+        return True
 
     def get_audio_sync_config(self) -> dict[str, Any]:
         has_bt = self.has_selected_bluetooth_speakers()

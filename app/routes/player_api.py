@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
 import time
 import urllib.error
@@ -1296,7 +1297,7 @@ def player_tv_screencast_start():
         "label": label,
         "pin": pin,
         "admin_bypass": is_adm,
-    })
+    }, timeout=15.0)
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
             log_audit_event("room_pin_failed", actor_ip)
@@ -1305,7 +1306,8 @@ def player_tv_screencast_start():
                 "error_code": "invalid_room_pin",
                 "error": "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
             }), 403
-        return jsonify({"ok": False, "error": "Kunne ikke klargjøre HDMI-skjermdeling."}), 502
+        err_msg = str(resp.get("error") or "Kunne ikke klargjøre HDMI-skjermdeling.")
+        return jsonify({"ok": False, "error": err_msg}), 502
 
     session["cast_token"] = str(resp.get("cast_token") or "")
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
@@ -1314,7 +1316,7 @@ def player_tv_screencast_start():
 @player_api_bp.post("/tv/screencast/chunk")
 @lan_session_required
 def player_tv_screencast_chunk():
-    """Mottar 200–250ms binære WebM/fMP4-skjermdelingspakker og mater dem rett inn i HDMI-mpv FIFO."""
+    """Mottar 200–250ms binære WebM/fMP4-skjermdelingspakker og sender dem atomisk til hostd over UNIX-socket."""
     if not is_admin_authenticated():
         tok = str(session.get("cast_token") or "")
         if not tok:
@@ -1329,35 +1331,27 @@ def player_tv_screencast_chunk():
     if len(chunk) > 2_800_000:
         return jsonify({"ok": False, "error": "Videopakke er for stor."}), 413
 
-    run_dir: Path = current_app.config["RUN_DIR"]
-    try:
-        pipe_path = resolve_contained_path(run_dir, "screencast.pipe")
-        st_mode = pipe_path.stat().st_mode
-    except (ValidationError, OSError):
-        return jsonify({"ok": False, "error": "Skjermdelingskanal er ikke aktiv."}), 409
-
-    if not stat.S_ISFIFO(st_mode):
-        return jsonify({"ok": False, "error": "Ugyldig mottakerrør."}), 409
-
     if current_app.config["ENV_MODE"] == "dev":
         return jsonify({"ok": True, "bytes": len(chunk)})
 
-    fd = -1
+    run_dir: Path = current_app.config["RUN_DIR"]
     try:
-        fd = os.open(str(pipe_path), os.O_WRONLY | os.O_NONBLOCK)
-        written = os.write(fd, chunk)
-        return jsonify({"ok": True, "bytes": written})
-    except BlockingIOError:
-        # Hvis mpv-bufferen er midlertidig full på en tregere Pi 3, slipp enkeltpakke uten å låse tråd
-        return jsonify({"ok": True, "bytes": 0, "dropped": True})
+        sock_path = resolve_contained_path(run_dir, "screencast.sock")
+        st_mode = sock_path.stat().st_mode
+    except (ValidationError, OSError):
+        return jsonify({"ok": False, "error": "Skjermdelingskanal er ikke aktiv."}), 409
+
+    if not stat.S_ISSOCK(st_mode):
+        return jsonify({"ok": False, "error": "Ugyldig mottakerkanal."}), 409
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(3.0)
+            client.connect(str(sock_path))
+            client.sendall(chunk)
+        return jsonify({"ok": True, "bytes": len(chunk)})
     except OSError:
-        return jsonify({"ok": False, "error": "Skjermdelingsrør ble lukket."}), 409
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        return jsonify({"ok": False, "error": "Skjermdelingskanalen ble lukket av TV-mottakeren."}), 409
 
 
 @player_api_bp.post("/tv/screencast/stop")

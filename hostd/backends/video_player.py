@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import logging
 import os
+import queue
 import secrets
 import shutil
 import signal
@@ -188,6 +189,190 @@ def _has_established_tcp_on_port(local_port: int) -> bool:
     return False
 
 
+class _ScreencastBridge:
+    """Sikker UNIX-socket (/run/midio/screencast.sock) -> lokal 127.0.0.1 HTTP-strøm for mpv (/cast).
+
+    Omgår Linux fs.protected_fifos mellom Docker non-root (UID 10001) og hostd,
+    unngår 64 KB FIFO partial-write korrupsjon, og bufrer WebM-header-chunk til mpv kobler til.
+    """
+
+    def __init__(self, sock_path: Path) -> None:
+        self.sock_path = sock_path
+        self._stop = threading.Event()
+        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=96)
+        self._header_chunk: bytes = b""
+        self._header_lock = threading.Lock()
+        self._unix_srv: socket.socket | None = None
+        self._tcp_srv: socket.socket | None = None
+        self._active_mpv_conn: socket.socket | None = None
+        self._conn_lock = threading.Lock()
+        self._path_token = secrets.token_hex(12)
+        self._stream_url = ""
+
+    def start(self) -> str:
+        self.sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.sock_path.exists():
+            try:
+                self.sock_path.unlink()
+            except OSError:
+                pass
+
+        unix_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        unix_srv.bind(str(self.sock_path))
+        os.chmod(self.sock_path, 0o666)
+        unix_srv.listen(16)
+        unix_srv.settimeout(0.5)
+        self._unix_srv = unix_srv
+
+        tcp_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tcp_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tcp_srv.bind(("127.0.0.1", 0))
+        tcp_port = int(tcp_srv.getsockname()[1])
+        tcp_srv.listen(4)
+        tcp_srv.settimeout(0.5)
+        self._tcp_srv = tcp_srv
+
+        self._stream_url = f"http://127.0.0.1:{tcp_port}/{self._path_token}.webm"
+        threading.Thread(target=self._unix_accept_loop, name="midio-cast-unix", daemon=True).start()
+        threading.Thread(target=self._http_serve_loop, name="midio-cast-http", daemon=True).start()
+        return self._stream_url
+
+    def _unix_accept_loop(self) -> None:
+        while not self._stop.is_set():
+            srv = self._unix_srv
+            if srv is None:
+                break
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(2.5)
+                parts: list[bytes] = []
+                total = 0
+                while total < 3_000_000:
+                    data = conn.recv(65536)
+                    if not data:
+                        break
+                    parts.append(data)
+                    total += len(data)
+                if parts:
+                    payload = b"".join(parts)
+                    with self._header_lock:
+                        if not self._header_chunk:
+                            self._header_chunk = payload
+                    try:
+                        self._queue.put(payload, timeout=0.5)
+                    except queue.Full:
+                        # Slipp enkeltpakke kun dersom mpv er midlertidig overbelastet
+                        pass
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def _http_serve_loop(self) -> None:
+        expected_path = f"/{self._path_token}.webm"
+        served_once = False
+        while not self._stop.is_set():
+            srv = self._tcp_srv
+            if srv is None:
+                break
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            with self._conn_lock:
+                self._active_mpv_conn = conn
+            try:
+                conn.settimeout(3.0)
+                req_buf = b""
+                while b"\r\n\r\n" not in req_buf and len(req_buf) < 4096:
+                    part = conn.recv(1024)
+                    if not part:
+                        break
+                    req_buf += part
+                first_line = req_buf.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+                tokens = first_line.split()
+                method = tokens[0].upper() if tokens else "GET"
+                req_path = tokens[1].split("?", 1)[0] if len(tokens) > 1 else ""
+                if req_path != expected_path:
+                    conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    continue
+
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: video/webm\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+                if method == "HEAD":
+                    continue
+
+                conn.settimeout(5.0)
+                if served_once:
+                    with self._header_lock:
+                        hdr = self._header_chunk
+                    if hdr:
+                        conn.sendall(hdr)
+                served_once = True
+
+                while not self._stop.is_set():
+                    try:
+                        chunk = self._queue.get(timeout=0.4)
+                    except queue.Empty:
+                        continue
+                    if chunk is None:
+                        break
+                    conn.sendall(chunk)
+            except OSError:
+                pass
+            finally:
+                with self._conn_lock:
+                    if self._active_mpv_conn is conn:
+                        self._active_mpv_conn = None
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        for sock_attr in ("_unix_srv", "_tcp_srv"):
+            s = getattr(self, sock_attr, None)
+            setattr(self, sock_attr, None)
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        with self._conn_lock:
+            c = self._active_mpv_conn
+            self._active_mpv_conn = None
+        if c is not None:
+            try:
+                c.close()
+            except OSError:
+                pass
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if self.sock_path.exists():
+            try:
+                self.sock_path.unlink()
+            except OSError:
+                pass
+
+
 class VideoController:
     """Styrer HDMI-video, Møteroms-velkomstskjerm (HUD), /cast, UxPlay + BLE-nærhet, MS-MICE/Miracast og DLNA."""
 
@@ -216,6 +401,7 @@ class VideoController:
         self.ipc_sock = self.run_dir / "mpv-video.sock"
         self.mpv_log_path = self.run_dir / "mpv-video.log"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
+        self.screencast_sock = self.run_dir / "screencast.sock"
         self.hud_svg_path = self.run_dir / "conference_hud.svg"
         self.uxplay_cfg_path = self.run_dir / "uxplay_config.json"
         self.uxplay_rc_path = self.run_dir / "uxplayrc"
@@ -224,6 +410,7 @@ class VideoController:
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._pipe_keepalive_fd: int | None = None
+        self._screencast_bridge: _ScreencastBridge | None = None
         self._paused = False
         self._active_media_kind = "idle"  # idle | hud | video | screencast | miracast
         self._sim_playing = False
@@ -781,21 +968,37 @@ class VideoController:
                         "--image-display-duration=inf",
                     ])
                 elif low_latency:
+                    # NB: --profile=low-latency setter vd-lavc-threads=1 som gjør at software H.264-dekoding
+                    # på Raspberry Pi faller bakpå og bygger sekunder med forsinkelse. Vi overstyrer til
+                    # flertrådet low-delay-dekoding + minimal demuxer-probe og framedrop i både dekoder og VO!
                     built.extend([
                         "--keep-open=no",
                         "--profile=low-latency",
                         "--cache=no",
-                        "--framedrop=vo",
+                        "--demuxer-readahead-secs=0",
+                        "--demuxer-max-bytes=512KiB",
+                        "--vd-lavc-threads=2" if self._low_mem else "--vd-lavc-threads=4",
+                        "--vd-lavc-fast",
+                        "--vd-lavc-o=flags=low_delay",
+                        "--framedrop=decoder+vo",
+                        "--video-latency-hacks=yes",
+                        "--audio-buffer=0.04",
                     ])
                     if raw_mpegts:
                         built.extend([
                             "--demuxer=lavf",
                             "--demuxer-lavf-format=mpegts",
-                            "--demuxer-lavf-probesize=1048576",
-                            "--demuxer-lavf-analyzeduration=1.5",
+                            "--demuxer-lavf-probesize=65536",
+                            "--demuxer-lavf-analyzeduration=0.25",
+                            "--demuxer-lavf-o=fflags=+nobuffer+discardcorrupt,flags=low_delay",
                         ])
                     else:
-                        built.append("--untimed")
+                        built.extend([
+                            "--demuxer-lavf-probesize=65536",
+                            "--demuxer-lavf-analyzeduration=0.25",
+                            "--demuxer-lavf-o=fflags=+nobuffer,flags=low_delay",
+                            "--untimed",
+                        ])
                 else:
                     built.extend([
                         "--keep-open=no",
@@ -856,6 +1059,12 @@ class VideoController:
             return False
 
     def _terminate_mpv_locked(self) -> None:
+        if self._screencast_bridge is not None:
+            try:
+                self._screencast_bridge.stop()
+            except Exception:
+                pass
+            self._screencast_bridge = None
         if self._pipe_keepalive_fd is not None:
             try:
                 os.close(self._pipe_keepalive_fd)
@@ -943,10 +1152,11 @@ class VideoController:
         return res.get("error") == "success"
 
     def start_screencast_receiver(self, volume: int = 75, muted: bool = False) -> tuple[bool, str, str]:
-        """Oppretter sanntids FIFO-rør og unikt økt-token for trådløs skjermdeling fra nettleseren (/cast)."""
+        """Starter UNIX-socket-bro (/run/midio/screencast.sock) og lav-latens mpv for trådløs skjermdeling (/cast)."""
         self.mice_receiver.abort_active_session()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         new_token = secrets.token_urlsafe(24)
+        stream_url = ""
         with self._lock:
             self._terminate_mpv_locked()
             self._active_cast_token = ""
@@ -955,25 +1165,41 @@ class VideoController:
                     self.screencast_pipe.unlink()
                 except OSError:
                     pass
-            os.mkfifo(self.screencast_pipe, 0o666)
-            os.chmod(self.screencast_pipe, 0o666)
-            self._pipe_keepalive_fd = os.open(str(self.screencast_pipe), os.O_RDWR | os.O_NONBLOCK)
             self._paused = False
             if self.is_simulator:
                 self._sim_playing = True
                 self._active_media_kind = "screencast"
                 self._active_cast_token = new_token
-                return True, str(self.screencast_pipe), new_token
+                return True, str(self.screencast_sock), new_token
 
             if not self._ensure_mpv_video(low_latency=True):
                 return False, "", ""
+
+            bridge = _ScreencastBridge(self.screencast_sock)
+            try:
+                stream_url = bridge.start()
+            except OSError as exc:
+                logger.warning("Kunne ikke opprette screencast-socket %s: %s", self.screencast_sock, exc)
+                bridge.stop()
+                self._terminate_mpv_locked()
+                return False, "", ""
+
+            self._screencast_bridge = bridge
             self._active_media_kind = "screencast"
             self._active_cast_token = new_token
 
-        self._ipc_cmd(["loadfile", str(self.screencast_pipe), "replace"])
+        res = self._ipc_cmd(["loadfile", stream_url, "replace"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
-        return True, str(self.screencast_pipe), new_token
+        self._ipc_cmd(["set_property", "pause", False])
+        if res.get("error") != "success":
+            logger.warning("mpv loadfile feilet for /cast (%s): %s", stream_url, res)
+            with self._lock:
+                self._terminate_mpv_locked()
+                self._active_media_kind = "idle"
+                self._active_cast_token = ""
+            return False, "", ""
+        return True, str(self.screencast_sock), new_token
 
     def _handle_miracast_stream_start(self, client_name: str, media_source: str | Path) -> bool:
         """Kalles når en Windows (Win+K) eller Linux (GNOME) maskin starter MS-MICE/Miracast-strøm."""

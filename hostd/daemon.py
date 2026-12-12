@@ -362,15 +362,15 @@ class MidioStateEngine:
 
         if want_airplay and has_local_extra and self.airplay_sender.has_local_sync_output():
             self.backend.set_remote_airplay_active(True)
-            self.backend.set_owntone_sync_bus_active(True)
-            sync_cfg = self.backend.get_audio_sync_config()
-            ok_sync = self.airplay_sender.set_local_sync_output(
-                selected=True,
-                volume=(0 if is_muted else 100),
-                offset_ms=int(sync_cfg.get("owntone_offset_ms", 0)),
-            )
-            if ok_sync:
-                return True, False
+            if self.backend.set_owntone_sync_bus_active(True):
+                sync_cfg = self.backend.get_audio_sync_config()
+                ok_sync = self.airplay_sender.set_local_sync_output(
+                    selected=True,
+                    volume=(0 if is_muted else 100),
+                    offset_ms=int(sync_cfg.get("owntone_offset_ms", 0)),
+                )
+                if ok_sync:
+                    return True, False
             self.backend.set_owntone_sync_bus_active(False)
 
         self.backend.set_owntone_sync_bus_active(False)
@@ -533,10 +533,17 @@ class MidioStateEngine:
                 if not want_airplay:
                     self.airplay_sender.stop()
 
+            ok_ap = True
             if want_airplay and (not was_airplay or was_bridge) and ap_target:
-                self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
-                if pos > 5 and active_src in {"podcast", "library"}:
+                ok_ap = self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
+                if ok_ap and pos > 5 and active_src in {"podcast", "library"}:
                     self.airplay_sender.seek_relative(pos)
+                elif not ok_ap:
+                    logger.warning("OwnTone play_stream feilet under omruting; beholder lokal HDMI/BT-avspilling")
+                    self.backend.set_owntone_sync_bus_active(False)
+                    self.backend.set_remote_airplay_active(False)
+                    want_airplay = False
+                    want_local = True
             elif not want_airplay and was_airplay:
                 self.airplay_sender.stop()
 
@@ -1046,6 +1053,10 @@ class MidioStateEngine:
                     "error": err_msg or "Kunne ikke aktivere TV (HDMI)-lyd.",
                     "airplay_speakers": self.list_all_speakers(),
                 }
+            if selected is None:
+                with self._lock:
+                    self._bump_rev_locked()
+                return {"ok": True, "airplay_speakers": self.list_all_speakers(), "status": self.get_status()}
         elif sid.lower().startswith("bt_"):
             ok, err_msg = self.backend.set_bluetooth_speaker_state(
                 sid,

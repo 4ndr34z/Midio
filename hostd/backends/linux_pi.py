@@ -33,7 +33,7 @@ DEFAULT_AUDIO_SYNC: dict[str, int] = {
 }
 
 OWNTONE_FIFO_LEAD_MS = 900      # OwnTone FIFO-utgang slipper PCM 900 ms før AirPlay 2 spiller (offset_ms = -900)
-OWNTONE_FIFO_PIPELINE_MS = 80   # Fast lokal PipeWire-kjede (pw-cat 30 ms + pw-loopback 30 ms + ALSA ~20 ms)
+OWNTONE_FIFO_PIPELINE_MS = 170  # Fast lokal PipeWire-kjede (pw-cat 120 ms + pw-loopback 30 ms + ALSA ~20 ms)
 
 _F_SETPIPE_SZ = 1031
 _INTERNAL_VIRTUAL_SINKS = {"midio_input_bus", "midio_owntone_out"}
@@ -585,13 +585,32 @@ class LinuxPiBackend:
         )
         self._bt_monitor_thread.start()
 
+    @staticmethod
+    def _hdmi_pct_to_wpctl(pct: int) -> str:
+        """Mapper 0..100 % til PipeWire wpctl-skala med naturlig TV/HDMI-volumkurve (gain ≈ (pct/100)^1.5)."""
+        p = max(0, min(100, int(pct)))
+        if p <= 0:
+            return "0.00"
+        return f"{(p / 100.0) ** 0.5:.3f}"
+
+    def _is_pipewire_bus_active(self) -> bool:
+        if not shutil.which("wpctl") or not shutil.which("pw-loopback"):
+            return False
+        sinks = self._get_pipewire_audio_sinks()
+        return any(s["name"] == "midio_input_bus" for s in sinks)
+
     # --- Radio, Podkast, DSP & HDMI-CEC via mpv ---
     def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
         if self.cec_auto_wake:
             self.cec_power(True)
         af_str = DSP_PROFILES.get(self._dsp_profile, DSP_PROFILES["flat"])["af"]
         ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
-        self.mpv.set_volume(volume, muted)
+        # Når PipeWire-bussen (midio_input_bus -> pw-loopback -> HDMI/BT) er aktiv, må mpv holde 100 % unity-gain
+        # for å unngå dobbel kubisk volumdemping (vol^3 * hdmi_vol^3 = -15 til -25 dB for lavt på TV!).
+        if self._is_pipewire_bus_active():
+            self.mpv.set_volume(100, False)
+        else:
+            self.mpv.set_volume(volume, muted)
         return ok
 
     def seek_relative(self, delta_sec: int) -> bool:
@@ -669,46 +688,62 @@ class LinuxPiBackend:
     # --- Volum & Lydutganger (PipeWire / PulseAudio / ALSA) ---
     def set_master_volume(self, volume: int, muted: bool) -> None:
         vol = max(0, min(100, int(volume)))
+        prev_master = self._master_volume
+        delta = vol - prev_master
         self._master_volume = vol
         self._master_muted = bool(muted)
-        # Når PCM-broen mater OwnTone fra midio_input_bus må mpv holde 100 % unity-gain (volum styres per utgang)
-        if self.is_inbound_pipe_feeder_active():
-            self.mpv.set_volume(100, False)
-        else:
-            self.mpv.set_volume(vol, muted)
 
         if shutil.which("wpctl"):
             sinks = self._get_pipewire_audio_sinks()
             bus = next((s for s in sinks if s["name"] == "midio_input_bus"), None)
             if bus is not None:
-                # Hold multirom-bussen på 100 % unity-gain (slik at OwnTone AirPlay 2 og Bluetooth får uforvrengt signal)
+                # Hold mpv og multirom-bussen på 100 % unity-gain (volum og demp styres kun én gang, per fysisk utgang!)
+                self.mpv.set_volume(100, False)
                 self._run_quiet(["wpctl", "set-volume", str(bus["id"]), "1.00"])
                 self._run_quiet(["wpctl", "set-mute", str(bus["id"]), "0"])
-                wired = self._pick_target_wired_sink(sinks)
-                if wired is not None:
-                    self._run_quiet(["wpctl", "set-volume", str(wired["id"]), f"{vol / 100.0:.2f}"])
-                    self._run_quiet(["wpctl", "set-mute", str(wired["id"]), "1" if muted else "0"])
                 with self._bt_lock:
                     sel_bt = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
                     hdmi_sel = bool(self._hdmi_selected)
-                if hdmi_sel:
-                    hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
-                    if hdmi_sink is not None:
-                        self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if muted else "0"])
-                        if not sel_bt and not self._has_remote_airplay:
-                            self._hdmi_volume = vol
-                            self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), f"{vol / 100.0:.2f}"])
+                    cur_hdmi_vol = max(0, min(100, int(self._hdmi_volume)))
+
+                hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False) if hdmi_sel else None
+                wired = self._pick_target_wired_sink(sinks)
+                if wired is not None and (hdmi_sink is None or wired["id"] != hdmi_sink["id"]):
+                    w_val = self._hdmi_pct_to_wpctl(vol) if self._classify_sink(wired["name"], wired["desc"]) == "hdmi" else f"{vol / 100.0:.2f}"
+                    self._run_quiet(["wpctl", "set-volume", str(wired["id"]), w_val])
+                    self._run_quiet(["wpctl", "set-mute", str(wired["id"]), "1" if muted else "0"])
+
+                if hdmi_sel and hdmi_sink is not None:
+                    self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if muted else "0"])
+                    new_hdmi_vol = cur_hdmi_vol
+                    if not sel_bt and not self._has_remote_airplay:
+                        new_hdmi_vol = vol
+                    elif delta != 0:
+                        new_hdmi_vol = max(0, min(100, cur_hdmi_vol + delta))
+                    if new_hdmi_vol != cur_hdmi_vol:
+                        with self._bt_lock:
+                            self._hdmi_volume = new_hdmi_vol
+                            self._save_hdmi_audio_state_locked()
+                    self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), self._hdmi_pct_to_wpctl(new_hdmi_vol)])
+
                 for entry in sel_bt:
                     bt_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
                     if bt_sink is not None:
                         self._run_quiet(["wpctl", "set-mute", str(bt_sink["id"]), "1" if muted else "0"])
                 return
 
+            if self.is_inbound_pipe_feeder_active():
+                self.mpv.set_volume(100, False)
+            else:
+                self.mpv.set_volume(vol, muted)
             self._run_quiet(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{vol / 100.0:.2f}"])
             self._run_quiet(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"])
         elif shutil.which("pactl"):
+            self.mpv.set_volume(vol, muted)
             self._run_quiet(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"])
             self._run_quiet(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"])
+        else:
+            self.mpv.set_volume(vol, muted)
 
     def list_audio_outputs(self) -> list[dict[str, Any]]:
         outputs: list[dict[str, Any]] = []
@@ -1227,11 +1262,13 @@ class LinuxPiBackend:
         volume: int | None = None,
     ) -> tuple[bool, str]:
         with self._bt_lock:
-            want_sel = self._hdmi_selected if selected is None else bool(selected)
+            prev_sel = bool(self._hdmi_selected)
+            want_sel = prev_sel if selected is None else bool(selected)
             want_vol = self._hdmi_volume if volume is None else max(0, min(100, int(volume)))
 
+        hdmi_sink: dict[str, Any] | None = None
         if want_sel:
-            hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=True)
+            hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=(not prev_sel))
             if hdmi_sink is None:
                 return False, "Fant ingen aktiv HDMI-lydutgang. Sjekk at TV-en er koblet til med HDMI-kabel."
 
@@ -1239,6 +1276,12 @@ class LinuxPiBackend:
             self._hdmi_selected = want_sel
             self._hdmi_volume = want_vol
             self._save_hdmi_audio_state_locked()
+
+        # Sømløs volumjustering uten å restarte pw-loopback når kun volumet endres
+        if prev_sel == want_sel and want_sel and hdmi_sink is not None and shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), self._hdmi_pct_to_wpctl(want_vol)])
+            self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if self._master_muted else "0"])
+            return True, ""
 
         self._sync_pipewire_output_routing()
         if want_sel and self.cec_auto_wake:
@@ -1353,11 +1396,30 @@ class LinuxPiBackend:
             fifo_path = self._sync_fifo_path
             try:
                 fifo_path.parent.mkdir(parents=True, exist_ok=True)
-                if fifo_path.exists() and not stat.S_ISFIFO(fifo_path.stat().st_mode):
-                    fifo_path.unlink()
-                if not fifo_path.exists():
+                if fifo_path.exists():
+                    st = fifo_path.stat()
+                    if not stat.S_ISFIFO(st.st_mode):
+                        fifo_path.unlink()
+                        os.mkfifo(fifo_path, 0o666)
+                        try:
+                            os.chmod(fifo_path, 0o666)
+                        except OSError:
+                            pass
+                    elif (st.st_mode & 0o666) != 0o666:
+                        try:
+                            os.chmod(fifo_path, 0o666)
+                        except OSError:
+                            pass
+                else:
                     os.mkfifo(fifo_path, 0o666)
-                os.chmod(fifo_path, 0o666)
+                    try:
+                        os.chmod(fifo_path, 0o666)
+                    except OSError:
+                        pass
+
+                if not os.access(fifo_path, os.R_OK):
+                    logger.warning("Ingen lesetilgang til OwnTone synk-FIFO %s", fifo_path)
+                    return False
             except OSError as exc:
                 logger.warning("Kunne ikke klargjøre OwnTone synk-FIFO %s: %s", fifo_path, exc)
                 return False
@@ -1395,7 +1457,7 @@ class LinuxPiBackend:
                             "--rate=44100",
                             "--channels=2",
                             "--format=s16",
-                            "--latency=30ms",
+                            "--latency=120ms",
                             "--target",
                             "midio_owntone_out",
                             "-",
@@ -1404,6 +1466,11 @@ class LinuxPiBackend:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
+                    if proc.stdin is not None:
+                        try:
+                            fcntl.fcntl(proc.stdin.fileno(), _F_SETPIPE_SZ, 262144)
+                        except OSError:
+                            pass
                     self._sync_play_proc = proc
                     return proc
                 except OSError as exc:
@@ -1418,6 +1485,13 @@ class LinuxPiBackend:
                         if fd < 0:
                             try:
                                 fd = os.open(str(fifo_path), os.O_RDONLY | os.O_NONBLOCK)
+                                try:
+                                    fcntl.fcntl(fd, _F_SETPIPE_SZ, 524288)
+                                except OSError:
+                                    try:
+                                        fcntl.fcntl(fd, _F_SETPIPE_SZ, 262144)
+                                    except OSError:
+                                        pass
                             except OSError:
                                 stop_ev.wait(0.1)
                                 continue
@@ -1517,13 +1591,24 @@ class LinuxPiBackend:
         if t is not None and t.is_alive():
             t.join(timeout=0.8)
 
-    def set_owntone_sync_bus_active(self, active: bool) -> None:
+    def set_owntone_sync_bus_active(self, active: bool) -> bool:
         want = bool(active)
-        if want != self._use_owntone_sync_bus:
-            self._use_owntone_sync_bus = want
+        if want:
+            if not self._ensure_owntone_sync_reader():
+                if self._use_owntone_sync_bus:
+                    self._use_owntone_sync_bus = False
+                    self._sync_pipewire_output_routing()
+                return False
+            if not self._use_owntone_sync_bus:
+                self._use_owntone_sync_bus = True
+                self._sync_pipewire_output_routing()
+            return bool(self._use_owntone_sync_bus)
+        if self._use_owntone_sync_bus:
+            self._use_owntone_sync_bus = False
             self._sync_pipewire_output_routing()
-        elif want:
-            self._ensure_owntone_sync_reader()
+        else:
+            self._stop_owntone_sync_reader()
+        return True
 
     def _ensure_input_bus_sink(self, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         """Sikrer at virtuell 100 % unity-gain PipeWire-buss (midio_input_bus) er aktiv som standard sink."""
@@ -1570,17 +1655,18 @@ class LinuxPiBackend:
         ):
             sinks = self._get_pipewire_audio_sinks()
 
-        wired_target = self._pick_target_wired_sink(sinks)
-        if wired_target is not None and shutil.which("wpctl"):
-            self._run_quiet(["wpctl", "set-volume", str(wired_target["id"]), f"{self._master_volume / 100.0:.2f}"])
-            self._run_quiet(["wpctl", "set-mute", str(wired_target["id"]), "1" if self._master_muted else "0"])
-
         hdmi_sink: dict[str, Any] | None = None
         if hdmi_selected:
             hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
             if hdmi_sink is not None and shutil.which("wpctl"):
-                self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), f"{hdmi_vol / 100.0:.2f}"])
+                self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), self._hdmi_pct_to_wpctl(hdmi_vol)])
                 self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if self._master_muted else "0"])
+
+        wired_target = self._pick_target_wired_sink(sinks)
+        if wired_target is not None and shutil.which("wpctl") and (hdmi_sink is None or wired_target["id"] != hdmi_sink["id"]):
+            w_val = self._hdmi_pct_to_wpctl(self._master_volume) if self._classify_sink(wired_target["name"], wired_target["desc"]) == "hdmi" else f"{self._master_volume / 100.0:.2f}"
+            self._run_quiet(["wpctl", "set-volume", str(wired_target["id"]), w_val])
+            self._run_quiet(["wpctl", "set-mute", str(wired_target["id"]), "1" if self._master_muted else "0"])
 
         active_bt_sinks: list[dict[str, Any]] = []
         for entry in selected_entries:
@@ -1605,7 +1691,10 @@ class LinuxPiBackend:
 
             use_master_src = bool(self._use_owntone_sync_bus and owntone_out is not None)
             if use_master_src:
-                self._ensure_owntone_sync_reader()
+                if not self._ensure_owntone_sync_reader():
+                    logger.warning("OwnTone synk-leser utilgjengelig; faller tilbake til midio_input_bus for HDMI/BT")
+                    self._use_owntone_sync_bus = False
+                    use_master_src = False
             else:
                 self._stop_owntone_sync_reader()
             capture_bus_name = owntone_out["name"] if use_master_src else bus["name"]

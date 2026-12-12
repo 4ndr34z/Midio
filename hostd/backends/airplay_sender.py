@@ -159,6 +159,8 @@ class OwnToneMultiroomController:
         self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
         self.sync_out_fifo_path = Path(os.environ.get("MIDIO_OWNTONE_SYNC_FIFO", SYNC_OUT_FIFO_HOST_DEFAULT))
         self._bridge_pipe_uri_cache = ""
+        self._last_master_volume: int | None = None
+        self._pre_mute_volumes: dict[str, int] = {}
 
         if not self._is_sim:
             self.ensure_sync_out_fifo()
@@ -176,11 +178,26 @@ class OwnToneMultiroomController:
             return p
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            if p.exists() and not stat.S_ISFIFO(p.stat().st_mode):
-                p.unlink()
-            if not p.exists():
+            if p.exists():
+                st = p.stat()
+                if not stat.S_ISFIFO(st.st_mode):
+                    p.unlink()
+                    os.mkfifo(p, 0o666)
+                    try:
+                        os.chmod(p, 0o666)
+                    except OSError:
+                        pass
+                elif (st.st_mode & 0o666) != 0o666:
+                    try:
+                        os.chmod(p, 0o666)
+                    except OSError:
+                        pass
+            else:
                 os.mkfifo(p, 0o666)
-            os.chmod(p, 0o666)
+                try:
+                    os.chmod(p, 0o666)
+                except OSError:
+                    pass
         except OSError as exc:
             logger.debug("Kunne ikke forberede OwnTone synk-FIFO %s: %s", p, exc)
         return p
@@ -489,8 +506,25 @@ class OwnToneMultiroomController:
             method="POST",
             timeout=6.0,
         )
-        if 200 <= code < 300 and volume is not None:
-            self.set_master_volume(volume)
+        if 200 <= code < 300:
+            # Ikke skaler ned individuelle AirPlay 2-høyttalervolumer ved strømstart!
+            # Hold kun Midio Synk (FIFO) på 100 % unity-gain (eller 0 hvis dempet).
+            is_muted = volume is not None and int(volume) <= 0
+            if volume is not None and not is_muted:
+                self._last_master_volume = max(0, min(100, int(volume)))
+            if is_muted:
+                self.set_master_volume(0, muted=True)
+            else:
+                sync_out = self.get_local_sync_output()
+                if sync_out is not None and sync_out.get("selected") and int(sync_out.get("volume", 100)) != 100:
+                    oid = str(sync_out.get("id") or "").strip()
+                    if oid:
+                        self._api(
+                            f"/api/outputs/{urllib.parse.quote(oid)}",
+                            method="PUT",
+                            payload={"volume": 100},
+                            timeout=2.0,
+                        )
         return 200 <= code < 300
 
     def stop(self) -> None:
@@ -550,21 +584,61 @@ class OwnToneMultiroomController:
         return uri
 
     def set_master_volume(self, volume: int, muted: bool = False) -> None:
-        vol = 0 if muted else max(0, min(100, int(volume)))
+        vol = max(0, min(100, int(volume)))
         if self._is_sim:
+            self._last_master_volume = vol
             return
-        self._api(f"/api/player/volume?volume={vol}", method="PUT", timeout=2.0)
-        # Hold OwnTone sin lokale PulseAudio-synkutgang på 100 % unity-gain (eller 0 ved demp) så HDMI/BT-volum styres separat
+
+        # VIKTIG: Ikke bruk PUT /api/player/volume når Midio Synk (FIFO) er på 100 %!
+        # OwnTone sin master-volumskalering bruker maks(outputs)=100 som nevner og halverer ellers
+        # AirPlay 2-høyttalerne gang på gang ned mot 0–5 %. Juster i stedet valgte AirPlay-rom individuelt.
+        selected_ap = [sp for sp in self.list_speakers() if sp["selected"] and sp["type"] == "AirPlay 2"]
         sync_out = self.get_local_sync_output()
-        if sync_out is not None and sync_out.get("selected"):
-            oid = str(sync_out.get("id") or "").strip()
-            if oid:
+        sync_oid = str(sync_out.get("id") or "").strip() if (sync_out is not None and sync_out.get("selected")) else ""
+
+        if muted:
+            if not self._pre_mute_volumes:
+                self._pre_mute_volumes = {sp["id"]: int(sp["volume"]) for sp in selected_ap}
+            for sp in selected_ap:
                 self._api(
-                    f"/api/outputs/{urllib.parse.quote(oid)}",
+                    f"/api/outputs/{urllib.parse.quote(sp['id'])}",
                     method="PUT",
-                    payload={"volume": 0 if muted else 100},
+                    payload={"volume": 0},
                     timeout=2.0,
                 )
+            if sync_oid:
+                self._api(
+                    f"/api/outputs/{urllib.parse.quote(sync_oid)}",
+                    method="PUT",
+                    payload={"volume": 0},
+                    timeout=2.0,
+                )
+            self._last_master_volume = vol
+            return
+
+        restored_vols = self._pre_mute_volumes
+        self._pre_mute_volumes = {}
+        delta = (vol - self._last_master_volume) if self._last_master_volume is not None else 0
+        self._last_master_volume = vol
+
+        for sp in selected_ap:
+            base_v = restored_vols.get(sp["id"], int(sp["volume"]))
+            new_v = max(0, min(100, base_v + delta))
+            if new_v != int(sp["volume"]):
+                self._api(
+                    f"/api/outputs/{urllib.parse.quote(sp['id'])}",
+                    method="PUT",
+                    payload={"volume": new_v},
+                    timeout=2.0,
+                )
+
+        if sync_oid and int(sync_out.get("volume", 100)) != 100:
+            self._api(
+                f"/api/outputs/{urllib.parse.quote(sync_oid)}",
+                method="PUT",
+                payload={"volume": 100},
+                timeout=2.0,
+            )
 
     def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Aktiverer en lagret rom-scene (og kobler fra rom som ikke inngår i scenen)."""
