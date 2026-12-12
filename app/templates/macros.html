@@ -64,29 +64,28 @@
   data-category="{{ st.category }}"
   data-search="{{ (st.name ~ ' ' ~ st.subtitle ~ ' ' ~ st.region ~ ' ' ~ st.category)|lower }}"
   data-station-card="{{ st.slug }}"
-  class="station-row station-card glass-card group flex w-full items-center gap-3 rounded-2xl p-3 transition-all duration-150"
+  class="station-row station-card glass-card group flex w-full items-center gap-2.5 rounded-2xl p-3 transition-all duration-150 hover:-translate-y-0.5"
 >
   <button
     type="button"
     data-action="play-station"
     data-slug="{{ st.slug }}"
-    class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+    class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
   >
     <img
       src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
       alt="{{ st.name }}"
       loading="lazy"
-      class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.03]"
+      class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.04]"
     />
     <div class="min-w-0 flex-1">
-      <div class="flex items-center gap-2">
-        <span class="truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
-      </div>
+      <span class="block truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300">{{ st.name }}</span>
       <p class="mt-0.5 truncate text-xs text-zinc-400">{{ st.subtitle or st.region }}</p>
-    </div>
-    <div class="hidden shrink-0 items-center gap-2 sm:flex">
-      <span class="rounded-lg border border-white/[0.06] bg-black/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300">{{ st.category }}</span>
-      <span class="w-14 text-right font-mono text-[11px] text-zinc-400">{{ st.bitrate }}k</span>
+      <div class="mt-1 flex items-center gap-1.5 text-[10px] text-zinc-500">
+        <span class="truncate">{{ st.region }}</span>
+        <span>&bull;</span>
+        <span class="shrink-0 font-mono">{{ st.codec }} {{ st.bitrate }}k</span>
+      </div>
     </div>
     {{ eq_indicator(st.slug, t) }}
   </button>

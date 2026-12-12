@@ -443,8 +443,8 @@
     }
     if (heroEq) {
       heroEq.className = playing
-        ? "eq-playing flex h-4 items-end gap-0.5"
-        : "eq-idle flex h-4 items-end gap-0.5";
+        ? "eq-playing flex h-3.5 shrink-0 items-end gap-0.5"
+        : "eq-idle flex h-3.5 shrink-0 items-end gap-0.5";
     }
 
     const techBadge = document.getElementById("stream-tech-badge");
@@ -564,7 +564,7 @@
 
     if (seekBox) {
       seekBox.classList.toggle("hidden", !isSeekable);
-      seekBox.classList.toggle("grid", isSeekable);
+      seekBox.classList.toggle("flex", isSeekable);
     }
     if (progBox && progBar && posText && durText) {
       const pos = Math.max(0, Number(status.media_position_sec) || 0);
@@ -601,30 +601,40 @@
       }
     });
 
-    // Volum og mute
+    // Volum og mute (synkroniser både desktop bunnpanel og mobil volumkontroll i Høyttalere-popup)
     if (typeof status.volume === "number" && !volumeDebounce) {
       currentVolume = status.volume;
       const slider = document.getElementById("volume-slider");
+      const mobSlider = document.getElementById("mobile-volume-slider");
       const volVal = document.getElementById("volume-value");
-      const mobVol = document.getElementById("mobile-vol-label");
+      const mobVolVal = document.getElementById("mobile-volume-value");
       if (slider) slider.value = String(currentVolume);
+      if (mobSlider) mobSlider.value = String(currentVolume);
       if (volVal) volVal.textContent = `${currentVolume} %`;
-      if (mobVol) mobVol.textContent = `${currentVolume}%`;
+      if (mobVolVal) mobVolVal.textContent = `${currentVolume} %`;
     }
     currentMuted = Boolean(status.muted);
     const muteBtn = document.getElementById("btn-mute-toggle");
+    const mobMuteBtn = document.getElementById("mobile-mute-btn");
     const muteLabel = document.getElementById("mute-label");
     const muteIconSound = document.getElementById("mute-icon-sound");
     const muteIconMuted = document.getElementById("mute-icon-muted");
-    if (muteLabel) muteLabel.textContent = currentMuted ? tx("Lyd på", "Unmute") : tx("Demp", "Mute");
+    const muteText = currentMuted ? tx("Lyd på", "Unmute") : tx("Demp", "Mute");
+    if (muteLabel) muteLabel.textContent = muteText;
+    if (mobMuteBtn) {
+      mobMuteBtn.textContent = muteText;
+      mobMuteBtn.className = currentMuted
+        ? "rounded-lg border border-rose-400/55 bg-rose-500/20 px-2.5 py-1 text-[11px] font-extrabold text-rose-200 transition"
+        : "rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 transition hover:border-amber-400/50";
+    }
     if (muteIconSound && muteIconMuted) {
       muteIconSound.classList.toggle("hidden", currentMuted);
       muteIconMuted.classList.toggle("hidden", !currentMuted);
     }
     if (muteBtn) {
       muteBtn.className = currentMuted
-        ? "flex items-center justify-center gap-2 rounded-2xl border border-rose-400/55 bg-rose-500/15 px-4 py-3 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
-        : "flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-3 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/[0.09] focus:outline-none focus:ring-2 focus:ring-amber-500";
+        ? "flex items-center gap-1.5 rounded-xl border border-rose-400/55 bg-rose-500/20 px-2.5 py-1 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500"
+        : "flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs font-bold text-zinc-200 transition hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500";
     }
 
     // Sleep-timer badge
@@ -733,6 +743,54 @@
     return Array.isArray(latestSpeakersCache) && latestSpeakersCache.some((s) => s.selected && s.type === "AirPlay 2");
   }
 
+  function updateBottomSpeakersButton() {
+    const btn = document.getElementById("toggle-speakers-popover-btn");
+    const lbl = document.getElementById("speakers-btn-label");
+    const icon = document.getElementById("speakers-btn-icon");
+    const spin = document.getElementById("speakers-btn-spinner");
+    if (!btn || !lbl) return;
+
+    const isBusy = pendingSpeakerOps.size > 0 || pendingRoomPresetId !== null || browserAudioBuffering;
+    const remoteSelected = Array.isArray(latestSpeakersCache)
+      ? latestSpeakersCache.filter((s) => s.selected && s.type === "AirPlay 2")
+      : [];
+
+    icon?.classList.toggle("hidden", isBusy);
+    spin?.classList.toggle("hidden", !isBusy);
+
+    if (isBusy) {
+      lbl.textContent = tx("Kobler...", "Linking...");
+    } else if (browserAudioMode === "only") {
+      lbl.textContent = tx("Kun her", "Only here");
+    } else if (browserAudioMode === "both" && remoteSelected.length > 0) {
+      lbl.textContent = tx(`Her + Pi + ${remoteSelected.length}`, `Here + Pi + ${remoteSelected.length}`);
+    } else if (browserAudioMode === "both") {
+      lbl.textContent = tx("Her + Pi", "Here + Pi");
+    } else if (remoteSelected.length === 1) {
+      lbl.textContent = `Pi + ${trB(remoteSelected[0].name)}`;
+    } else if (remoteSelected.length > 1) {
+      lbl.textContent = tx(`Pi + ${remoteSelected.length} rom`, `Pi + ${remoteSelected.length} rooms`);
+    } else {
+      lbl.textContent = tx("Høyttalere", "Speakers");
+    }
+
+    const popOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
+    const extraActive = remoteSelected.length > 0 || browserAudioMode !== "off";
+    if (popOpen) {
+      btn.className =
+        "inline-flex items-center gap-2 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-zinc-950");
+    } else if (extraActive) {
+      btn.className =
+        "inline-flex items-center gap-2 rounded-2xl border border-emerald-400/60 bg-emerald-500/20 px-3 py-2.5 text-xs font-extrabold text-emerald-200 shadow-md transition hover:border-emerald-300 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-emerald-300");
+    } else {
+      btn.className =
+        "inline-flex items-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-amber-400");
+    }
+  }
+
   function updateBrowserAudioUi() {
     const roomsOn = hasActiveRemoteRooms();
     const badge = document.getElementById("browser-audio-badge");
@@ -759,16 +817,17 @@
       const mode = btn.getAttribute("data-browser-audio");
       const active = mode === browserAudioMode;
       if (mode === "off") {
-        btn.textContent = roomsOn ? tx("Pi + Rom", "Pi + Rooms") : tx("Kun Pi", "Pi Only");
+        btn.textContent = tx("Av", "Off");
       } else if (mode === "only") {
-        btn.textContent = tx("Kun her", "Here Only");
+        btn.textContent = tx("Kun her", "Only here");
       } else if (mode === "both") {
-        btn.textContent = roomsOn ? tx("Her + Pi/Rom", "Here + Pi/Rooms") : tx("Her + Pi", "Here + Pi");
+        btn.textContent = tx("Begge", "Both");
       }
       btn.className = active
         ? "browser-audio-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
         : "browser-audio-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white";
     });
+    updateBottomSpeakersButton();
   }
 
   function syncBrowserAudioPlayback(status, forceRestart = false) {
@@ -1069,6 +1128,7 @@
       const roomsWord = tx("Rom", "Rooms");
       mobRoomsBtn.textContent = isBusy ? `${roomsWord}...` : selectedRemote > 0 ? `${roomsWord} (${selectedRemote})` : roomsWord;
     }
+    updateBottomSpeakersButton();
 
     if (Date.now() < speakerSliderBusyUntil && !isBusy) return;
     const pendingArr = Array.from(pendingSpeakerOps.entries());
@@ -1497,12 +1557,14 @@
     const clamped = Math.max(0, Math.min(100, vol));
     currentVolume = clamped;
     const slider = document.getElementById("volume-slider");
+    const mobSlider = document.getElementById("mobile-volume-slider");
     const volVal = document.getElementById("volume-value");
-    const mobVol = document.getElementById("mobile-vol-label");
+    const mobVolVal = document.getElementById("mobile-volume-value");
     const audioEl = document.getElementById("browser-local-audio");
     if (slider) slider.value = String(clamped);
+    if (mobSlider) mobSlider.value = String(clamped);
     if (volVal) volVal.textContent = `${clamped} %`;
-    if (mobVol) mobVol.textContent = `${clamped}%`;
+    if (mobVolVal) mobVolVal.textContent = `${clamped} %`;
     if (audioEl) audioEl.volume = clamped / 100;
 
     const payload = { volume: clamped };
@@ -1519,15 +1581,15 @@
     }
   }
 
-  // --- Hovedvisning: Direkteradio / Podkaster / Lokalt Bibliotek ---
+  // --- Hovedvisning: Direkteradio / Podkaster / Lokalt Bibliotek / TV ---
   function switchMainView(viewName) {
     activeMainView = viewName;
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
       const v = tab.getAttribute("data-main-view");
       const active = v === viewName;
       tab.className = active
-        ? "main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 shadow-md sm:text-sm"
-        : "main-view-tab flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:text-sm";
+        ? "main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow-md lg:flex-initial"
+        : "main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white lg:flex-initial";
     });
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
     document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
@@ -2215,8 +2277,46 @@
     }
   }
 
-  // --- Admin-panel opptegning (100 % DOM API, null innerHTML) ---
+  // --- Popovers (Høyttalere & Lyd/Timer) og Admin-modaler (100 % DOM API, null innerHTML) ---
+  function closeAllPopovers() {
+    const spPop = document.getElementById("speakers-popover");
+    const sndPop = document.getElementById("sound-popover");
+    const spBtn = document.getElementById("toggle-speakers-popover-btn");
+    const sndBtn = document.getElementById("toggle-sound-popover-btn");
+    spPop?.classList.add("hidden");
+    sndPop?.classList.add("hidden");
+    spBtn?.setAttribute("aria-expanded", "false");
+    sndBtn?.setAttribute("aria-expanded", "false");
+    if (sndBtn) {
+      sndBtn.className =
+        "inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500";
+    }
+    updateBottomSpeakersButton();
+  }
+
+  function togglePopover(popoverId) {
+    const target = document.getElementById(popoverId);
+    if (!target) return;
+    const willOpen = target.classList.contains("hidden");
+    closeAllPopovers();
+    if (willOpen) {
+      target.classList.remove("hidden");
+      if (popoverId === "speakers-popover") {
+        document.getElementById("toggle-speakers-popover-btn")?.setAttribute("aria-expanded", "true");
+        updateBottomSpeakersButton();
+      } else if (popoverId === "sound-popover") {
+        const sndBtn = document.getElementById("toggle-sound-popover-btn");
+        sndBtn?.setAttribute("aria-expanded", "true");
+        if (sndBtn) {
+          sndBtn.className =
+            "inline-flex items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500";
+        }
+      }
+    }
+  }
+
   function openModal(id) {
+    closeAllPopovers();
     const m = document.getElementById(id);
     if (m) {
       m.classList.remove("hidden");
@@ -3325,29 +3425,53 @@
       });
     });
 
-    // Mobil Cockpit / Multi-rom-skuff åpne og lukke
-    const cockpitDrawer = document.getElementById("player-cockpit-drawer");
-    const openMobileCockpit = () => {
-      if (cockpitDrawer) cockpitDrawer.classList.remove("hidden");
-    };
-    const closeMobileCockpit = () => {
-      if (cockpitDrawer) cockpitDrawer.classList.add("hidden");
-    };
-    document.getElementById("open-mobile-cockpit")?.addEventListener("click", openMobileCockpit);
-    document.getElementById("open-mobile-rooms-btn")?.addEventListener("click", openMobileCockpit);
-    document.getElementById("close-mobile-cockpit")?.addEventListener("click", closeMobileCockpit);
+    // Høyttaler- og Lyd/Timer-popups fra det faste bunnpanelet
+    document.getElementById("toggle-speakers-popover-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("speakers-popover");
+    });
+    document.getElementById("toggle-sound-popover-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("sound-popover");
+    });
+    document.querySelectorAll("[data-close-popover]").forEach((btn) => {
+      btn.addEventListener("click", () => closeAllPopovers());
+    });
+    document.addEventListener("click", (ev) => {
+      const t = ev.target instanceof Element ? ev.target : null;
+      if (!t) return;
+      if (
+        t.closest("#speakers-popover") ||
+        t.closest("#sound-popover") ||
+        t.closest("#toggle-speakers-popover-btn") ||
+        t.closest("#toggle-sound-popover-btn")
+      ) {
+        return;
+      }
+      const spOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
+      const sndOpen = !document.getElementById("sound-popover")?.classList.contains("hidden");
+      if (spOpen || sndOpen) {
+        closeAllPopovers();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        closeAllPopovers();
+      }
+    });
 
     // Spoling (-15s / +30s)
     document.getElementById("btn-seek-back")?.addEventListener("click", () => seekMedia(-15));
     document.getElementById("btn-seek-fwd")?.addEventListener("click", () => seekMedia(30));
 
-    // Stopp og mute
+    // Stopp og mute (både bunnpanel og mobil-mute i Høyttalere-popup)
     document.getElementById("btn-stop-playback")?.addEventListener("click", stopPlayback);
-    document.getElementById("mobile-stop-btn")?.addEventListener("click", stopPlayback);
-    document.getElementById("btn-mute-toggle")?.addEventListener("click", async () => {
+    const toggleMuteHandler = async () => {
       await pushVolume(currentVolume, !currentMuted);
       await refreshPlayerStatus(true);
-    });
+    };
+    document.getElementById("btn-mute-toggle")?.addEventListener("click", toggleMuteHandler);
+    document.getElementById("mobile-mute-btn")?.addEventListener("click", toggleMuteHandler);
 
     // Lagre ny rom-scene
     document.getElementById("btn-save-room-preset")?.addEventListener("click", async () => {
@@ -3382,20 +3506,25 @@
       });
     });
 
-    // Volumslider og +/- knapper
-    const volSlider = document.getElementById("volume-slider");
-    volSlider?.addEventListener("input", () => {
-      const val = Number(volSlider.value);
+    // Volumslider (både desktop bunnpanel og mobil Høyttalere-popup) og +/- knapper
+    const handleVolumeInput = (rawVal) => {
+      const val = Number(rawVal);
+      const volSliderEl = document.getElementById("volume-slider");
+      const mobSliderEl = document.getElementById("mobile-volume-slider");
       const volVal = document.getElementById("volume-value");
-      const mobVol = document.getElementById("mobile-vol-label");
+      const mobVolVal = document.getElementById("mobile-volume-value");
+      if (volSliderEl && Number(volSliderEl.value) !== val) volSliderEl.value = String(val);
+      if (mobSliderEl && Number(mobSliderEl.value) !== val) mobSliderEl.value = String(val);
       if (volVal) volVal.textContent = `${val} %`;
-      if (mobVol) mobVol.textContent = `${val}%`;
+      if (mobVolVal) mobVolVal.textContent = `${val} %`;
       if (volumeDebounce) clearTimeout(volumeDebounce);
       volumeDebounce = setTimeout(async () => {
         await pushVolume(val);
         volumeDebounce = null;
       }, 140);
-    });
+    };
+    document.getElementById("volume-slider")?.addEventListener("input", (ev) => handleVolumeInput(ev.target.value));
+    document.getElementById("mobile-volume-slider")?.addEventListener("input", (ev) => handleVolumeInput(ev.target.value));
 
     document.querySelectorAll("[data-vol-step]").forEach((btn) => {
       btn.addEventListener("click", () => {
