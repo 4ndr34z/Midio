@@ -250,6 +250,7 @@ python3 -m venv /opt/midio-hostd-venv
 systemctl disable --now gmediarender.service 2>/dev/null || true
 
 if command -v uxplay >/dev/null 2>&1; then
+  chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" 2>/dev/null || true
   cat >/etc/systemd/system/midio-uxplay.service <<EOF
 [Unit]
 Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
@@ -259,9 +260,7 @@ After=network-online.target avahi-daemon.service midio-hostd.service
 User=${PI_USER}
 Group=video
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
-Environment=UXPLAYRC=/run/midio/uxplayrc
-ExecStartPre=/bin/sh -c 'test -f /run/midio/uxplayrc || printf "n ${DISPLAY_NAME} TV\nnh\np 7000\nas pipewiresink\nvs kmssink\nnohold\nreset 3\n" >/run/midio/uxplayrc'
-ExecStart=$(command -v uxplay)
+ExecStart=/usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/run_uxplay.py
 Restart=on-failure
 RestartSec=4
 

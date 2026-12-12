@@ -56,17 +56,19 @@ PY
       getent group "${grp}" >/dev/null 2>&1 && sudo usermod -aG "${grp}" "${PI_U}" || true
     done
 
-    if command -v uxplay >/dev/null 2>&1 && [[ ! -f /etc/systemd/system/midio-uxplay.service ]]; then
+    if command -v uxplay >/dev/null 2>&1; then
+      sudo chmod +x /opt/midio/hostd/hooks/run_uxplay.py 2>/dev/null || true
+      sudo rm -f /run/midio/uxplayrc 2>/dev/null || true
       sudo tee /etc/systemd/system/midio-uxplay.service >/dev/null <<EOF
 [Unit]
 Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
-After=network-online.target avahi-daemon.service
+After=network-online.target avahi-daemon.service midio-hostd.service
 
 [Service]
 User=${PI_U}
 Group=video
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_ID}
-ExecStart=$(command -v uxplay) -n "${DISP_NAME} TV" -nh -as pipewiresink
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/run_uxplay.py
 Restart=on-failure
 RestartSec=4
 

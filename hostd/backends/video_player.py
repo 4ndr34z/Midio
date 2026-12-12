@@ -82,7 +82,7 @@ def _is_low_memory_board() -> bool:
 
 
 def _has_established_tcp_on_port(local_port: int) -> bool:
-    """Lynrask (0.08 ms, null subprosesser) sjekk av aktive TCP-tilkoblinger (f.eks. AirPlay port 7000)."""
+    """Lynrask (0.08 ms, null subprosesser) sjekk av eksterne AirPlay TCP-tilkoblinger på port 7000."""
     hex_port = f"{int(local_port):04X}"
     for proc_file in ("/proc/net/tcp", "/proc/net/tcp6"):
         p = Path(proc_file)
@@ -93,8 +93,17 @@ def _has_established_tcp_on_port(local_port: int) -> bool:
                 cols = line.split()
                 if len(cols) >= 4 and cols[3] == "01":  # 01 = TCP_ESTABLISHED
                     loc = cols[1]
-                    if ":" in loc and loc.split(":", 1)[1].upper() == hex_port:
-                        return True
+                    rem = cols[2]
+                    if ":" not in loc or ":" not in rem:
+                        continue
+                    loc_ip_hex, loc_p_hex = loc.split(":", 1)
+                    rem_ip_hex, _rem_p_hex = rem.split(":", 1)
+                    if loc_p_hex.upper() != hex_port:
+                        continue
+                    # Ignorer lokale helsesjekker/OwnTone-prober fra samme boks eller loopback (0100007F)
+                    if loc_ip_hex == rem_ip_hex or rem_ip_hex.upper().endswith("0100007F"):
+                        continue
+                    return True
         except OSError:
             continue
     return False
@@ -126,6 +135,7 @@ class VideoController:
         self.ipc_sock = self.run_dir / "mpv-video.sock"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
         self.hud_svg_path = self.run_dir / "conference_hud.svg"
+        self.uxplay_cfg_path = self.run_dir / "uxplay_config.json"
         self.uxplay_rc_path = self.run_dir / "uxplayrc"
         self.config_path = self.state_dir / "conference_config.json"
 
@@ -224,28 +234,26 @@ class VideoController:
             logger.warning("Kunne ikke lagre conference_config.json: %s", exc)
 
     def _write_uxplayrc(self) -> None:
-        """Skriver gjeldende romnavn, fast port 7000, KMS/PipeWire-utgang og valgfri 4-sifret PIN til /run/midio/uxplayrc."""
+        """Skriver JSON-konfigurasjon for hostd/hooks/run_uxplay.py (håndterer mellomrom i navn og PIN trygt)."""
         try:
             self.run_dir.mkdir(parents=True, exist_ok=True)
+            if self.uxplay_rc_path.exists():
+                try:
+                    self.uxplay_rc_path.unlink()
+                except OSError:
+                    pass
             clean_name = self._room_name.replace("\n", " ").replace("\r", " ").strip() or f"{self.device_name} TV"
-            lines = [
-                f"n {clean_name}",
-                "nh",
-                f"p {AIRPLAY_VIDEO_PORT}",
-                "as pipewiresink",
-                "nohold",
-                "reset 3",
-            ]
-            # På headless Raspberry Pi OS Lite (uten X11/Wayland) brukes GStreamer kmssink direkte mot HDMI DRM
-            if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-                lines.append("vs kmssink")
-            if self._mode == "conference" and len(self._pin_code) == 4:
-                lines.append(f"pin {self._pin_code}")
-            tmp = self.uxplay_rc_path.with_suffix(".tmp")
-            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            tmp.replace(self.uxplay_rc_path)
+            payload = {
+                "room_name": clean_name,
+                "port": AIRPLAY_VIDEO_PORT,
+                "require_pin": self._mode == "conference",
+                "pin_code": self._pin_code if (self._mode == "conference" and len(self._pin_code) == 4) else "",
+            }
+            tmp = self.uxplay_cfg_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.uxplay_cfg_path)
         except OSError as exc:
-            logger.debug("Kunne ikke skrive uxplayrc: %s", exc)
+            logger.debug("Kunne ikke skrive uxplay_config.json: %s", exc)
 
     def _restart_uxplay_if_active(self) -> None:
         if self.is_simulator or not shutil.which("uxplay"):
@@ -910,15 +918,19 @@ class VideoController:
             return True
 
         unit = "midio-uxplay.service" if rec == "uxplay" else "midio-dlna.service"
-        action = "start" if enabled else "stop"
+        # Bruk 'restart' ved påslåing av uxplay slik at også en tidligere feilet systemd-enhet tilbakestilles rent
+        action = ("restart" if rec == "uxplay" else "start") if enabled else "stop"
         try:
             res = subprocess.run(
                 ["sudo", "-n", "/usr/bin/systemctl", action, unit],
                 capture_output=True,
-                timeout=4.0,
+                timeout=5.0,
                 check=False,
             )
             ok = res.returncode == 0
+            if ok and enabled:
+                time.sleep(0.55)
+                ok = self._service_active(unit)
             if ok and rec == "uxplay":
                 if enabled and self._ble_enabled:
                     self.ble_beacon.start()

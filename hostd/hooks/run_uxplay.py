@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Trygg argv-oppstarter for UxPlay (unngår mellomromsfeil i uxplayrc, gir egen virtuell MAC og velger KMS/fakesink)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+from pathlib import Path
+
+CONFIG_PATH = Path("/run/midio/uxplay_config.json")
+STALE_RC_PATH = Path("/run/midio/uxplayrc")
+PIN_RE = re.compile(r"^[0-9]{4}$")
+
+
+def _derive_distinct_airplay_mac() -> str:
+    """Genererer stabil, lokalt administrert MAC (da:xx:xx:xx:xx:xx) så UxPlay aldri kolliderer med shairport-sync."""
+    seed_str = ""
+    machine_id = Path("/etc/machine-id")
+    if machine_id.is_file():
+        try:
+            seed_str = machine_id.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    if not seed_str:
+        seed_str = socket.gethostname()
+    digest = hashlib.sha256(f"midio-uxplay-tv:{seed_str}".encode("utf-8")).digest()
+    return f"da:{digest[0]:02x}:{digest[1]:02x}:{digest[2]:02x}:{digest[3]:02x}:{digest[4]:02x}"
+
+
+def _is_hdmi_connected() -> bool:
+    drm_root = Path("/sys/class/drm")
+    if not drm_root.is_dir():
+        return False
+    for status_file in drm_root.glob("card*-HDMI-*/status"):
+        try:
+            if status_file.read_text(encoding="utf-8").strip() == "connected":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def main() -> int:
+    # Fjern eventuell eldre uxplayrc slik at UxPlay aldri leser uquotet tekstkonfigurasjon
+    if STALE_RC_PATH.exists():
+        try:
+            STALE_RC_PATH.unlink()
+        except OSError:
+            pass
+
+    uxplay_bin = shutil.which("uxplay") or "/usr/bin/uxplay"
+    if not Path(uxplay_bin).is_file():
+        sys.stderr.write("Fant ikke /usr/bin/uxplay\n")
+        return 1
+
+    host_default = (socket.gethostname().split(".")[0].strip() or "Midio").capitalize()
+    room_name = f"{host_default} TV"
+    port = 7000
+    require_pin = False
+    pin_code = ""
+
+    if CONFIG_PATH.is_file():
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                rname = str(cfg.get("room_name") or "").strip()[:48]
+                if rname:
+                    room_name = rname
+                p_val = int(cfg.get("port") or 7000)
+                if 1024 <= p_val <= 65535:
+                    port = p_val
+                require_pin = bool(cfg.get("require_pin", False))
+                cand_pin = str(cfg.get("pin_code") or "").strip()
+                if PIN_RE.match(cand_pin):
+                    pin_code = cand_pin
+        except (OSError, ValueError):
+            pass
+
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        vsink = "autovideosink"
+    elif _is_hdmi_connected():
+        vsink = "kmssink"
+    else:
+        # Headless uten tilkoblet HDMI-kabel: bruk fakesink så AirPlay-økten ikke feiler på manglende DRM CRTC
+        vsink = "fakesink"
+
+    argv = [
+        uxplay_bin,
+        "-n",
+        room_name,
+        "-nh",
+        "-m",
+        _derive_distinct_airplay_mac(),
+        "-p",
+        str(port),
+        "-as",
+        "pipewiresink",
+        "-vs",
+        vsink,
+        "-nohold",
+        "-reset",
+        "3",
+    ]
+    if require_pin and pin_code:
+        argv.extend(["-pin", pin_code])
+
+    os.execv(uxplay_bin, argv)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
