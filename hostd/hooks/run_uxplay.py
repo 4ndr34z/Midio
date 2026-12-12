@@ -95,14 +95,21 @@ def main() -> int:
     out_w, out_h = (1280, 720) if low_mem else (1920, 1080)
     req_size = "1280x720@30" if low_mem else "1920x1080@60"
 
+    vconv = ""
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         vsink = "autovideosink"
     elif _is_hdmi_connected():
         if Path("/sys/module/vc4").is_dir():
-            # Skaler og pillarbox (f.eks. iPhone portrett) til 1080p/720p så vc4 LBM aldri går tom (ENOSPC) på 4K-TV
+            # Legg videoscale add-borders=true i -vc (oppstrøms for UxPlay sin egen innebygde videoscale!)
+            # med pixel-aspect-ratio=1/1 og can-scale=false på kmssink, så både iPhone-portrett og 16:9 landskap
+            # beholder 100 % riktige proporsjoner uten å strekkes.
+            vconv = (
+                f"videoconvert ! videoscale add-borders=true "
+                f"! video/x-raw,width={out_w},height={out_h},pixel-aspect-ratio=1/1"
+            )
             vsink = (
-                f"videoscale add-borders=true ! video/x-raw,width={out_w},height={out_h} "
-                f"! kmssink driver-name=vc4 force-modesetting=true"
+                f"capsfilter caps=video/x-raw,width={out_w},height={out_h},pixel-aspect-ratio=1/1 "
+                f"! kmssink driver-name=vc4 force-modesetting=true can-scale=false"
             )
         else:
             vsink = "kmssink"
@@ -123,12 +130,16 @@ def main() -> int:
         str(port),
         "-as",
         "pipewiresink",
+    ]
+    if vconv:
+        argv.extend(["-vc", vconv])
+    argv.extend([
         "-vs",
         vsink,
         "-nohold",
         "-reset",
         "3",
-    ]
+    ])
     if require_pin and pin_code:
         argv.extend(["-pin", pin_code])
 
