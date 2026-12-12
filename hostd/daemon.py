@@ -168,6 +168,24 @@ class MidioStateEngine:
         )
         self._live_meta_thread.start()
 
+        threading.Thread(
+            target=self._init_sync_bus_worker,
+            name="midio-init-sync-bus",
+            daemon=True,
+        ).start()
+
+    def _init_sync_bus_worker(self) -> None:
+        """Aktiverer OwnTone Master-synk (FIFO) så snart OwnTone er oppe etter oppstart."""
+        for _ in range(25):
+            if self._stop_event.is_set():
+                return
+            if self.airplay_sender.is_available() and self.airplay_sender.has_local_sync_output():
+                self._active_engine_targets()
+                with self._lock:
+                    self._bump_rev_locked()
+                return
+            time.sleep(1.0)
+
     def _load_cached_schedules(self) -> None:
         if not self.cache_file.exists():
             return
@@ -1817,6 +1835,8 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             return {"ok": ok, "dsp": self.backend.get_dsp_status()}
         if cmd == "set_audio_sync":
+            if not self.backend.is_simulator:
+                self._active_engine_targets()
             cfg = self.backend.set_audio_sync_config(
                 airplay_delay_ms=req.get("airplay_delay_ms"),
                 airplay_trim_ms=req.get("airplay_trim_ms"),
@@ -1824,14 +1844,14 @@ class MidioStateEngine:
                 hdmi_latency_ms=req.get("hdmi_latency_ms"),
                 reset=bool(req.get("reset", False)),
             )
-            # Oppdater OwnTone sin PulseAudio offset_ms umiddelbart dersom Master-synk er aktiv!
+            # Sikre at OwnTone sin lokale synk-FIFO bruker forventet lead-offset dersom Master-synk er aktiv
             if cfg.get("mode") == "owntone_master" and self.airplay_sender.is_available():
                 with self._lock:
                     is_muted = bool(self.muted)
                 self.airplay_sender.set_local_sync_output(
                     selected=True,
                     volume=(0 if is_muted else 100),
-                    offset_ms=int(cfg.get("owntone_offset_ms", 0)),
+                    offset_ms=int(cfg.get("owntone_offset_ms", -900)),
                 )
             with self._lock:
                 self._bump_rev_locked()

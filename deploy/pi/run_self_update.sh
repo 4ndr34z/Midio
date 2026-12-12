@@ -175,6 +175,8 @@ if [[ -f /etc/shairport-sync.conf ]]; then
 fi
 [[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge
 chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true
+[[ -p /var/lib/midio/owntone-cache/midio_sync_out ]] || mkfifo -m 0666 /var/lib/midio/owntone-cache/midio_sync_out
+chmod 0666 /var/lib/midio/owntone-cache/midio_sync_out 2>/dev/null || true
 chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
 chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 

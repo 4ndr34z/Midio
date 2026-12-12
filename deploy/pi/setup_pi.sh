@@ -185,6 +185,8 @@ if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f
 fi
 [[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge
 chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge || true
+[[ -p /var/lib/midio/owntone-cache/midio_sync_out ]] || mkfifo -m 0666 /var/lib/midio/owntone-cache/midio_sync_out
+chmod 0666 /var/lib/midio/owntone-cache/midio_sync_out || true
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
 
 # Initialiser redigerbar /var/lib/midio/owntone.conf (oppdateres automatisk av midio-hostd med RAOP for andre Midio-bokser)

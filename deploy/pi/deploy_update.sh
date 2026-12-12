@@ -161,19 +161,24 @@ PWE
       sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
     fi
     sudo sh -c '[[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge; chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true'
+    sudo sh -c '[[ -p /var/lib/midio/owntone-cache/midio_sync_out ]] || mkfifo -m 0666 /var/lib/midio/owntone-cache/midio_sync_out; chmod 0666 /var/lib/midio/owntone-cache/midio_sync_out 2>/dev/null || true'
     sudo chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
     sudo chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
     sudo chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
     DISP_NAME="$(sudo grep "^MIDIO_DEVICE_NAME=" /opt/midio/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d "\r\n\"" || true)"
     DISP_NAME="${DISP_NAME:-Midio}"
-    sudo sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /opt/midio/deploy/pi/owntone.conf 2>/dev/null || true
+    if [[ ! -f /var/lib/midio/owntone.conf ]]; then
+      sudo cp -f /opt/midio/deploy/pi/owntone.conf /var/lib/midio/owntone.conf
+      sudo sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /var/lib/midio/owntone.conf 2>/dev/null || true
+    fi
+    sudo chown "${PI_U}:${PI_U}" /var/lib/midio/owntone.conf 2>/dev/null || true
     sudo docker rm -f midio-owntone 2>/dev/null || true
     sudo docker run -d \
       --name midio-owntone \
       --restart unless-stopped \
       --network host \
       --security-opt no-new-privileges:true \
-      -v /opt/midio/deploy/pi/owntone.conf:/etc/owntone.conf:ro \
+      -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
       -v /var/lib/midio/owntone-cache:/var/cache/owntone \
       -v /var/lib/midio/owntone-media:/srv/media:ro \
       -v /run/dbus:/run/dbus:ro \

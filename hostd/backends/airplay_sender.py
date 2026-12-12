@@ -23,6 +23,8 @@ SPEAKER_ID_RE = re.compile(r"^[0-9a-zA-Z_.:-]{1,80}$")
 PIN_CODE_RE = re.compile(r"^[0-9]{4}$")
 SAFE_OWNTONE_DEV_RE = re.compile(r'^[^"\r\n{}\x00\\]{1,80}$')
 BRIDGE_FIFO_NAME = "midio_live_bridge"
+SYNC_OUT_FIFO_CONTAINER_PATH = "/var/cache/owntone/midio_sync_out"
+SYNC_OUT_FIFO_HOST_DEFAULT = "/var/lib/midio/owntone-cache/midio_sync_out"
 
 
 def decode_avahi_escaped(escaped: str) -> str:
@@ -114,9 +116,11 @@ def render_owntone_conf(exclude_names: set[str], raop_peers: set[str]) -> str:
         "\tpipe_bits_per_sample = 16\n"
         "}\n\n"
         "audio {\n"
+        '\ttype = "disabled"\n'
+        "}\n\n"
+        "fifo {\n"
         '\tnickname = "Midio Synk"\n'
-        '\ttype = "pulseaudio"\n'
-        '\tserver = "127.0.0.1"\n'
+        f'\tpath = "{SYNC_OUT_FIFO_CONTAINER_PATH}"\n'
         "}\n"
     ]
     for ex_name in sorted(exclude_names):
@@ -153,15 +157,33 @@ class OwnToneMultiroomController:
         self._sim_playing_url = ""
         media_dir = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
         self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
+        self.sync_out_fifo_path = Path(os.environ.get("MIDIO_OWNTONE_SYNC_FIFO", SYNC_OUT_FIFO_HOST_DEFAULT))
         self._bridge_pipe_uri_cache = ""
 
         if not self._is_sim:
+            self.ensure_sync_out_fifo()
             threading.Thread(
                 target=self.sync_owntone_config,
                 kwargs={"allow_restart": True},
                 name="midio-owntone-peer-sync",
                 daemon=True,
             ).start()
+
+    def ensure_sync_out_fifo(self) -> Path:
+        """Sikrer at OwnTone sin klokkesynkroniserte PCM-utgangs-FIFO finnes med riktige rettigheter."""
+        p = self.sync_out_fifo_path
+        if self._is_sim:
+            return p
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.exists() and not stat.S_ISFIFO(p.stat().st_mode):
+                p.unlink()
+            if not p.exists():
+                os.mkfifo(p, 0o666)
+            os.chmod(p, 0o666)
+        except OSError as exc:
+            logger.debug("Kunne ikke forberede OwnTone synk-FIFO %s: %s", p, exc)
+        return p
 
     def sync_owntone_config(self, extra_raop_names: set[str] | None = None, allow_restart: bool = True) -> bool:
         """Oppdager ShairportSync-mottakere (andre Midio-bokser) og setter airplay2_disable = true automatisk."""
@@ -188,6 +210,7 @@ class OwnToneMultiroomController:
                 return False
 
             try:
+                self.ensure_sync_out_fifo()
                 self._owntone_conf_path.parent.mkdir(parents=True, exist_ok=True)
                 # Skriv in-place (bevarer fil-inode for aktiv Docker single-file bind-mount!)
                 with open(self._owntone_conf_path, "w", encoding="utf-8") as fh:
@@ -253,22 +276,31 @@ class OwnToneMultiroomController:
         return [it for it in outputs if isinstance(it, dict)] if isinstance(outputs, list) else []
 
     def get_local_sync_output(self) -> dict[str, Any] | None:
-        """Finner OwnTone sin innebygde PulseAudio-utgang (rutes til midio_owntone_out) for <2 ms multirom-synk."""
+        """Finner OwnTone sin klokkesynkroniserte lokale FIFO-utgang ('Midio Synk') for <2 ms multirom-synk."""
         if self._is_sim:
             return None
         outputs = self._raw_outputs()
+        # 1. Foretrekk OwnTone sin innebygde FIFO-utgang (støttes alltid i owntone/owntone:latest og bruker exakt obuf->pts + offset_ms!)
+        fifo_outs = [
+            it for it in outputs
+            if str(it.get("type") or "").strip().lower() == "fifo"
+        ]
+        if fifo_outs:
+            for it in fifo_outs:
+                if "midio synk" in str(it.get("name") or "").strip().lower():
+                    return it
+            return fifo_outs[0]
+        # 2. Fallback: PulseAudio/PipeWire-utgang dersom lokal OwnTone-bygg har libpulse
         pulse_outs = [
             it for it in outputs
             if str(it.get("type") or "").strip().lower() in {"pulseaudio", "pulse", "pipewire"}
         ]
         if not pulse_outs:
             return None
-        # Foretrekk eksplisitt vår dedikerte midio_owntone_out / Midio Synk Utgang (unngå alltid midio_input_bus!)
         for it in pulse_outs:
             low = str(it.get("name") or "").strip().lower()
             if "midio synk utgang" in low or "midio_owntone_out" in low:
                 return it
-        # Filtrer alltid bort midio_input_bus (ellers oppstår lydsløyfe ved FIFO-bro!)
         safe_outs = [
             it for it in pulse_outs
             if "midio_input_bus" not in str(it.get("name") or "").lower()
@@ -285,9 +317,10 @@ class OwnToneMultiroomController:
         volume: int = 100,
         offset_ms: int | None = None,
     ) -> bool:
-        """Aktiverer/deaktiverer OwnTone sin lokale PulseAudio-synkutgang og setter millisekund-offset live."""
+        """Aktiverer/deaktiverer OwnTone sin klokkesynkroniserte lokale synkutgang og sikrer riktig offset_ms før oppstart."""
         if self._is_sim:
             return False
+        self.ensure_sync_out_fifo()
         out = self.get_local_sync_output()
         if out is None:
             return False
@@ -295,23 +328,36 @@ class OwnToneMultiroomController:
         if not out_id:
             return False
 
-        # Sikre at ingen andre (uønskede) PulseAudio-utganger i OwnTone står på samtidig (forhindrer lydsløyfe!)
+        # Sikre at ingen andre (uønskede) lokale utganger i OwnTone står på samtidig (forhindrer lydsløyfe!)
         for other in self._raw_outputs():
             otype = str(other.get("type") or "").strip().lower()
             oid = str(other.get("id") or "").strip()
-            if otype in {"pulseaudio", "pulse", "pipewire"} and oid and oid != out_id and other.get("selected"):
+            if otype in {"fifo", "pulseaudio", "pulse", "pipewire"} and oid and oid != out_id and other.get("selected"):
                 self._api(f"/api/outputs/{urllib.parse.quote(oid)}", method="PUT", payload={"selected": False})
 
-        payload: dict[str, Any] = {
-            "selected": bool(selected),
-            "volume": max(0, min(100, int(volume))),
-        }
-        if offset_ms is not None:
-            payload["offset_ms"] = max(-1000, min(1000, int(offset_ms)))
+        want_sel = bool(selected)
+        want_vol = max(0, min(100, int(volume)))
+        want_off = max(-1500, min(1500, int(offset_ms))) if offset_ms is not None else None
+        cur_sel = bool(out.get("selected", False))
+        cur_off = int(out.get("offset_ms", 0))
+
+        # VIKTIG: OwnTone sin fifo_session_make() leser device->offset_ms ved oppstart (selected=true),
+        # og PUT /api/outputs/<id> behandler 'selected' FØR 'offset_ms'. Derfor må offset_ms alltid
+        # settes i eget PUT-kall FØR selected=true!
+        if want_off is not None and want_off != cur_off:
+            if cur_sel and want_sel:
+                self._api(f"/api/outputs/{urllib.parse.quote(out_id)}", method="PUT", payload={"selected": False}, timeout=3.0)
+                cur_sel = False
+            self._api(f"/api/outputs/{urllib.parse.quote(out_id)}", method="PUT", payload={"offset_ms": want_off}, timeout=3.0)
+
+        # Unngå unødvendige kall hvis allerede i ønsket tilstand
+        if cur_sel == want_sel and int(out.get("volume", 100)) == want_vol:
+            return True
+
         code, _ = self._api(
             f"/api/outputs/{urllib.parse.quote(out_id)}",
             method="PUT",
-            payload=payload,
+            payload={"selected": want_sel, "volume": want_vol},
             timeout=3.0,
         )
         return 200 <= code < 300

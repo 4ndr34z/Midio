@@ -3277,7 +3277,103 @@
   }
 
   let audioSyncBound = false;
+  const audioSyncDragging = { trim: false, bt: false, hdmi: false };
+  let audioSyncDebounceTimer = null;
+
+  function bindAudioSyncControls() {
+    if (audioSyncBound) return;
+    const trimRange = document.getElementById("sync-trim-range");
+    const btRange = document.getElementById("sync-bt-range");
+    const hdmiRange = document.getElementById("sync-hdmi-range");
+    const trimVal = document.getElementById("sync-trim-val");
+    const btVal = document.getElementById("sync-bt-val");
+    const hdmiVal = document.getElementById("sync-hdmi-val");
+    const resetBtn = document.getElementById("audio-sync-reset-btn");
+    if (!trimRange || !btRange || !hdmiRange) return;
+
+    audioSyncBound = true;
+    const sendSync = async (payload, silent = false) => {
+      if (audioSyncDebounceTimer) {
+        clearTimeout(audioSyncDebounceTimer);
+        audioSyncDebounceTimer = null;
+      }
+      try {
+        const res = await apiRequest("/api/player/audio-sync", "POST", payload);
+        if (res.audio_sync) renderAudioSync(res.audio_sync);
+        if (!silent) showToast(tx("Lydsynk oppdatert", "Audio sync updated"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    const scheduleSync = (payload) => {
+      if (audioSyncDebounceTimer) clearTimeout(audioSyncDebounceTimer);
+      audioSyncDebounceTimer = setTimeout(() => {
+        audioSyncDebounceTimer = null;
+        sendSync(payload, true);
+      }, 260);
+    };
+
+    const wireSlider = (el, key, onDisplay, payloadFn) => {
+      const startDrag = () => {
+        audioSyncDragging[key] = true;
+      };
+      const endDrag = () => {
+        audioSyncDragging[key] = false;
+      };
+      el.addEventListener("pointerdown", startDrag, { passive: true });
+      el.addEventListener("touchstart", startDrag, { passive: true });
+      el.addEventListener("pointerup", endDrag, { passive: true });
+      el.addEventListener("pointercancel", endDrag, { passive: true });
+      el.addEventListener("touchend", endDrag, { passive: true });
+      el.addEventListener("touchcancel", endDrag, { passive: true });
+      el.addEventListener("input", () => {
+        onDisplay(Number(el.value));
+        scheduleSync(payloadFn(Number(el.value)));
+      });
+      el.addEventListener("change", () => {
+        endDrag();
+        onDisplay(Number(el.value));
+        sendSync(payloadFn(Number(el.value)), false);
+      });
+    };
+
+    wireSlider(
+      trimRange,
+      "trim",
+      (v) => {
+        if (trimVal) trimVal.textContent = `${v > 0 ? "+" : ""}${v} ms`;
+      },
+      (v) => ({ airplay_trim_ms: v })
+    );
+    wireSlider(
+      btRange,
+      "bt",
+      (v) => {
+        if (btVal) btVal.textContent = `${v} ms`;
+      },
+      (v) => ({ bt_latency_ms: v })
+    );
+    wireSlider(
+      hdmiRange,
+      "hdmi",
+      (v) => {
+        if (hdmiVal) hdmiVal.textContent = `${v} ms`;
+      },
+      (v) => ({ hdmi_latency_ms: v })
+    );
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        audioSyncDragging.trim = false;
+        audioSyncDragging.bt = false;
+        audioSyncDragging.hdmi = false;
+        sendSync({ reset: true }, false);
+      });
+    }
+  }
+
   function renderAudioSync(sync) {
+    bindAudioSyncControls();
     if (!sync) return;
     const trimRange = document.getElementById("sync-trim-range");
     const btRange = document.getElementById("sync-bt-range");
@@ -3286,29 +3382,31 @@
     const btVal = document.getElementById("sync-bt-val");
     const hdmiVal = document.getElementById("sync-hdmi-val");
     const summary = document.getElementById("audio-sync-active-summary");
-    const resetBtn = document.getElementById("audio-sync-reset-btn");
 
     const curTrim = Number(sync.airplay_trim_ms || 0);
-    if (trimRange && document.activeElement !== trimRange) {
+    if (trimRange && !audioSyncDragging.trim && document.activeElement !== trimRange) {
       trimRange.value = String(curTrim);
     }
-    if (btRange && document.activeElement !== btRange && sync.bt_latency_ms != null) {
+    if (btRange && !audioSyncDragging.bt && document.activeElement !== btRange && sync.bt_latency_ms != null) {
       btRange.value = String(sync.bt_latency_ms);
     }
-    if (hdmiRange && document.activeElement !== hdmiRange && sync.hdmi_latency_ms != null) {
+    if (hdmiRange && !audioSyncDragging.hdmi && document.activeElement !== hdmiRange && sync.hdmi_latency_ms != null) {
       hdmiRange.value = String(sync.hdmi_latency_ms);
     }
-    if (trimVal) trimVal.textContent = `${curTrim > 0 ? "+" : ""}${curTrim} ms`;
-    if (btVal && sync.bt_latency_ms != null) btVal.textContent = `${sync.bt_latency_ms} ms`;
-    if (hdmiVal && sync.hdmi_latency_ms != null) hdmiVal.textContent = `${sync.hdmi_latency_ms} ms`;
+    if (trimVal && !audioSyncDragging.trim) trimVal.textContent = `${curTrim > 0 ? "+" : ""}${curTrim} ms`;
+    if (btVal && !audioSyncDragging.bt && sync.bt_latency_ms != null) btVal.textContent = `${sync.bt_latency_ms} ms`;
+    if (hdmiVal && !audioSyncDragging.hdmi && sync.hdmi_latency_ms != null) hdmiVal.textContent = `${sync.hdmi_latency_ms} ms`;
     if (summary) {
       const hd = Number(sync.active_hdmi_delay_ms || 0);
       const bd = Number(sync.active_bt_delay_ms || 0);
-      const off = Number(sync.owntone_offset_ms || 0);
       if (sync.mode === "owntone_master") {
+        const parts = [];
+        if (hd > 0) parts.push(`HDMI +${hd} ms`);
+        if (bd > 0) parts.push(`BT +${bd} ms`);
+        const detail = parts.length ? parts.join(", ") : `trim ${curTrim > 0 ? "+" : ""}${curTrim} ms`;
         summary.textContent = tx(
-          `OwnTone Master-synk aktiv (offset ${off > 0 ? "+" : ""}${off} ms, HDMI +${hd} ms)`,
-          `OwnTone Master Sync active (offset ${off > 0 ? "+" : ""}${off} ms, HDMI +${hd} ms)`
+          `OwnTone Master-synk aktiv (${detail})`,
+          `OwnTone Master Sync active (${detail})`
         );
       } else if (hd > 0 || bd > 0) {
         summary.textContent = tx(
@@ -3320,35 +3418,6 @@
           "Ingen ekstra forsinkelse aktiv (kun én lydsti i bruk).",
           "No extra delay active (single audio path in use)."
         );
-      }
-    }
-
-    if (!audioSyncBound && trimRange && btRange && hdmiRange) {
-      audioSyncBound = true;
-      const sendSync = async (payload) => {
-        try {
-          const res = await apiRequest("/api/player/audio-sync", "POST", payload);
-          if (res.audio_sync) renderAudioSync(res.audio_sync);
-          showToast(tx("Lydsynk oppdatert", "Audio sync updated"));
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      };
-      trimRange.addEventListener("input", () => {
-        const v = Number(trimRange.value);
-        if (trimVal) trimVal.textContent = `${v > 0 ? "+" : ""}${v} ms`;
-      });
-      btRange.addEventListener("input", () => {
-        if (btVal) btVal.textContent = `${btRange.value} ms`;
-      });
-      hdmiRange.addEventListener("input", () => {
-        if (hdmiVal) hdmiVal.textContent = `${hdmiRange.value} ms`;
-      });
-      trimRange.addEventListener("change", () => sendSync({ airplay_trim_ms: Number(trimRange.value) }));
-      btRange.addEventListener("change", () => sendSync({ bt_latency_ms: Number(btRange.value) }));
-      hdmiRange.addEventListener("change", () => sendSync({ hdmi_latency_ms: Number(hdmiRange.value) }));
-      if (resetBtn) {
-        resetBtn.addEventListener("click", () => sendSync({ reset: true }));
       }
     }
   }
@@ -4249,6 +4318,7 @@
 
   // --- Event Listeners ---
   document.addEventListener("DOMContentLoaded", () => {
+    bindAudioSyncControls();
     // Hoved-navigasjon (Radio / Podkast / Bibliotek)
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
       tab.addEventListener("click", () => {

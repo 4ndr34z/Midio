@@ -15,6 +15,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -25,11 +26,14 @@ logger = logging.getLogger("midio.backend.pi")
 
 # Standard lydsynk-konstanter (ms) for samkjøring av HDMI TV, Bluetooth A2DP og OwnTone AirPlay 2
 DEFAULT_AUDIO_SYNC: dict[str, int] = {
-    "airplay_delay_ms": 2330,  # Fallback-forsinkelse dersom OwnTone PulseAudio master-synk ikke er tilgjengelig
-    "airplay_trim_ms": 0,      # Direkte finjustering (-500..+500 ms) på OwnTone PulseAudio offset_ms mot AirPlay 2
+    "airplay_delay_ms": 2330,  # Fallback-forsinkelse dersom OwnTone FIFO master-synk ikke er tilgjengelig
+    "airplay_trim_ms": 0,      # Direkte finjustering (-500..+500 ms) mellom AirPlay 2 og lokal TV/BT
     "bt_latency_ms": 180,      # Typisk Bluetooth A2DP SBC/AAC kodek + radio-latens
     "hdmi_latency_ms": 40,     # Typisk TV HDMI bilde/lyd-prosessering
 }
+
+OWNTONE_FIFO_LEAD_MS = 900      # OwnTone FIFO-utgang slipper PCM 900 ms før AirPlay 2 spiller (offset_ms = -900)
+OWNTONE_FIFO_PIPELINE_MS = 80   # Fast lokal PipeWire-kjede (pw-cat 30 ms + pw-loopback 30 ms + ALSA ~20 ms)
 
 _F_SETPIPE_SZ = 1031
 _INTERNAL_VIRTUAL_SINKS = {"midio_input_bus", "midio_owntone_out"}
@@ -74,29 +78,18 @@ def compute_sync_delays_ms(
     bt_ms = max(0, min(800, int(cfg.get("bt_latency_ms", 180))))
     hdmi_ms = max(0, min(800, int(cfg.get("hdmi_latency_ms", 40))))
 
-    # Primærmodus: OwnTone synkroniserer selv sin lokale PulseAudio-utgang (midio_owntone_out) mot AirPlay 2 (<2 ms)!
-    # Her trenger vi kun kompensere for egen maskinvarelatens (HDMI-TV / Bluetooth A2DP) + evt. brukerens trim.
+    # Primærmodus: OwnTone sin innebygde FIFO-utgang (offset_ms = -900) er sample-synkronisert med AirPlay 2
+    # sin egen master-klokke (obuf->pts). Ved å slippe PCM 900 ms før AirPlay 2 kan pw-loopback finjustere
+    # både HDMI TV og Bluetooth (+/- 500 ms) helt umiddelbart uten å avbryte OwnTone eller AirPlay 2!
     if has_airplay and owntone_master_sync:
-        if has_bt and has_wired_or_hdmi:
-            local_target = max(bt_ms, hdmi_ms)
-            return {
-                "hdmi_delay_ms": max(0, local_target - hdmi_ms),
-                "bt_delay_ms": max(0, local_target - bt_ms),
-                "owntone_offset_ms": max(-1000, min(1000, -local_target + trim_ms)),
-                "target_ms": local_target,
-            }
-        if has_bt:
-            return {
-                "hdmi_delay_ms": 0,
-                "bt_delay_ms": 0,
-                "owntone_offset_ms": max(-1000, min(1000, -bt_ms + trim_ms)),
-                "target_ms": bt_ms,
-            }
+        eff_lead = max(0, OWNTONE_FIFO_LEAD_MS - OWNTONE_FIFO_PIPELINE_MS)
+        hdmi_delay = max(0, min(2000, eff_lead - hdmi_ms + trim_ms)) if has_wired_or_hdmi else 0
+        bt_delay = max(0, min(2000, eff_lead - bt_ms + trim_ms)) if has_bt else 0
         return {
-            "hdmi_delay_ms": 0,
-            "bt_delay_ms": 0,
-            "owntone_offset_ms": max(-1000, min(1000, -hdmi_ms + trim_ms)),
-            "target_ms": hdmi_ms,
+            "hdmi_delay_ms": hdmi_delay,
+            "bt_delay_ms": bt_delay,
+            "owntone_offset_ms": -OWNTONE_FIFO_LEAD_MS,
+            "target_ms": max(0, eff_lead + trim_ms),
         }
 
     # Sekundærmodus: uten OwnTone Master-synk (kun lokal HDMI+BT, eller fallback hvis PulseAudio TCP er utilgjengelig)
@@ -428,6 +421,15 @@ class LinuxPiBackend:
         self._bridge_fd: int = -1
         self._bridge_stop = threading.Event()
         self._bridge_thread: threading.Thread | None = None
+
+        # Klokkesynkronisert leser fra OwnTone FIFO-utgang (/var/lib/midio/owntone-cache/midio_sync_out -> midio_owntone_out)
+        self._sync_fifo_path = Path(
+            os.environ.get("MIDIO_OWNTONE_SYNC_FIFO", "/var/lib/midio/owntone-cache/midio_sync_out")
+        )
+        self._sync_reader_lock = threading.Lock()
+        self._sync_reader_stop = threading.Event()
+        self._sync_reader_thread: threading.Thread | None = None
+        self._sync_play_proc: subprocess.Popen[bytes] | None = None
 
         # Utgående Bluetooth-høyttalere (A2DP Sink) med rom-kobling og PipeWire-ruting
         self._bt_lock = threading.RLock()
@@ -1205,11 +1207,188 @@ class LinuxPiBackend:
             self._run_quiet(["wpctl", "set-mute", str(out_bus["id"]), "0"])
         return out_bus
 
+    def _ensure_owntone_sync_reader(self) -> bool:
+        """Starter lettvekts, 4-byte-justert PCM-leser fra OwnTone sin FIFO-utgang inn til midio_owntone_out."""
+        if not shutil.which("pw-cat"):
+            return False
+        with self._sync_reader_lock:
+            if self._sync_reader_thread is not None and self._sync_reader_thread.is_alive():
+                return True
+
+            fifo_path = self._sync_fifo_path
+            try:
+                fifo_path.parent.mkdir(parents=True, exist_ok=True)
+                if fifo_path.exists() and not stat.S_ISFIFO(fifo_path.stat().st_mode):
+                    fifo_path.unlink()
+                if not fifo_path.exists():
+                    os.mkfifo(fifo_path, 0o666)
+                os.chmod(fifo_path, 0o666)
+            except OSError as exc:
+                logger.warning("Kunne ikke klargjøre OwnTone synk-FIFO %s: %s", fifo_path, exc)
+                return False
+
+            stop_ev = threading.Event()
+            self._sync_reader_stop = stop_ev
+
+            def _kill_play_proc() -> None:
+                proc = self._sync_play_proc
+                self._sync_play_proc = None
+                if proc is not None:
+                    try:
+                        if proc.stdin:
+                            proc.stdin.close()
+                    except OSError:
+                        pass
+                    if proc.poll() is None:
+                        try:
+                            proc.terminate()
+                            proc.wait(timeout=0.5)
+                        except (OSError, subprocess.SubprocessError):
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+
+            def _spawn_play_proc() -> subprocess.Popen[bytes] | None:
+                _kill_play_proc()
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            "pw-cat",
+                            "--playback",
+                            "--raw",
+                            "--rate=44100",
+                            "--channels=2",
+                            "--format=s16",
+                            "--latency=30ms",
+                            "--target",
+                            "midio_owntone_out",
+                            "-",
+                        ],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    self._sync_play_proc = proc
+                    return proc
+                except OSError as exc:
+                    logger.warning("Kunne ikke starte pw-cat for OwnTone Master-synk: %s", exc)
+                    return None
+
+            def _reader_loop() -> None:
+                fd = -1
+                rem = b""
+                try:
+                    while not stop_ev.is_set():
+                        if fd < 0:
+                            try:
+                                fd = os.open(str(fifo_path), os.O_RDONLY | os.O_NONBLOCK)
+                            except OSError:
+                                stop_ev.wait(0.1)
+                                continue
+
+                        try:
+                            readable, _, _ = select.select([fd], [], [], 0.2)
+                        except (OSError, ValueError):
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                            fd = -1
+                            stop_ev.wait(0.05)
+                            continue
+
+                        if not readable:
+                            continue
+
+                        try:
+                            raw = os.read(fd, 8192)
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                            fd = -1
+                            _kill_play_proc()
+                            rem = b""
+                            stop_ev.wait(0.05)
+                            continue
+
+                        if not raw:
+                            # OwnTone har lukket FIFO (stopp/pause/skifte av strøm) -> tøm og lukk pw-cat rent!
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                            fd = -1
+                            _kill_play_proc()
+                            rem = b""
+                            stop_ev.wait(0.025)
+                            continue
+
+                        combined = rem + raw
+                        aligned_n = (len(combined) // 4) * 4
+                        rem = combined[aligned_n:]
+                        if aligned_n <= 0:
+                            continue
+                        chunk = combined[:aligned_n]
+
+                        proc = self._sync_play_proc
+                        if proc is None or proc.poll() is not None or proc.stdin is None:
+                            proc = _spawn_play_proc()
+                        if proc is not None and proc.stdin is not None:
+                            try:
+                                proc.stdin.write(chunk)
+                                proc.stdin.flush()
+                            except (BrokenPipeError, OSError):
+                                _kill_play_proc()
+                finally:
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    _kill_play_proc()
+
+            t = threading.Thread(target=_reader_loop, name="midio-owntone-sync-rx", daemon=True)
+            self._sync_reader_thread = t
+            t.start()
+            return True
+
+    def _stop_owntone_sync_reader(self) -> None:
+        with self._sync_reader_lock:
+            self._sync_reader_stop.set()
+            proc = self._sync_play_proc
+            self._sync_play_proc = None
+            if proc is not None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except OSError:
+                    pass
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=0.5)
+                    except (OSError, subprocess.SubprocessError):
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+            t = self._sync_reader_thread
+            self._sync_reader_thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=0.8)
+
     def set_owntone_sync_bus_active(self, active: bool) -> None:
         want = bool(active)
         if want != self._use_owntone_sync_bus:
             self._use_owntone_sync_bus = want
             self._sync_pipewire_output_routing()
+        elif want:
+            self._ensure_owntone_sync_reader()
 
     def _ensure_input_bus_sink(self, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         """Sikrer at virtuell 100 % unity-gain PipeWire-buss (midio_input_bus) er aktiv som standard sink."""
@@ -1290,6 +1469,10 @@ class LinuxPiBackend:
                 loop_entries.append((wired_target, "hdmi"))
 
             use_master_src = bool(self._use_owntone_sync_bus and owntone_out is not None)
+            if use_master_src:
+                self._ensure_owntone_sync_reader()
+            else:
+                self._stop_owntone_sync_reader()
             capture_bus_name = owntone_out["name"] if use_master_src else bus["name"]
 
             has_bt_active = bool(active_bt_sinks)
@@ -1314,7 +1497,7 @@ class LinuxPiBackend:
                     cmd = [
                         "pw-loopback",
                         "--latency",
-                        "60",
+                        "30",
                         "--capture-props",
                         "stream.capture.sink=true",
                         "-C",
@@ -2304,6 +2487,7 @@ class LinuxPiBackend:
             self._bt_timer.cancel()
         self._stop_bt_agent()
         self.stop_inbound_pipe_feeder()
+        self._stop_owntone_sync_reader()
         with self._bt_lock:
             self._stop_bt_loopbacks_locked()
         self.mpv.shutdown()
