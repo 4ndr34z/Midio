@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}{{ t.cast_page_title }}{% endblock %}
+
+{% block content %}
+<div
+  id="cast-app-root"
+  data-require-pin="{{ '1' if conference.get('require_pin') else '0' }}"
+  data-room-name="{{ conference.get('room_name', 'Midio TV') }}"
+  data-prefill-pin="{{ prefill_pin }}"
+  class="mx-auto flex min-h-screen max-w-2xl flex-col justify-between px-4 py-6 sm:px-6 sm:py-10"
+>
+  <!-- Topplinje med tilbake-lenke og NO | EN språkbytte -->
+  <header class="flex items-center justify-between gap-3">
+    <a
+      href="/"
+      class="inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-3.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10 hover:text-white"
+    >
+      <span aria-hidden="true">&larr;</span>
+      <span data-i18n="cast_back_link">{{ t.cast_back_link }}</span>
+    </a>
+
+    <div
+      role="group"
+      aria-label="{{ t.lang_group_aria }}"
+      data-i18n-aria="lang_group_aria"
+      class="inline-flex items-center rounded-2xl border border-white/10 bg-black/40 p-1"
+    >
+      <button
+        type="button"
+        data-set-lang="nb"
+        class="rounded-xl px-2.5 py-1 text-xs font-extrabold transition {{ 'bg-amber-500 text-zinc-950 shadow' if lang == 'nb' else 'text-zinc-400 hover:text-white' }}"
+      >NO</button>
+      <button
+        type="button"
+        data-set-lang="en"
+        class="rounded-xl px-2.5 py-1 text-xs font-extrabold transition {{ 'bg-amber-500 text-zinc-950 shadow' if lang == 'en' else 'text-zinc-400 hover:text-white' }}"
+      >EN</button>
+    </div>
+  </header>
+
+  <!-- Hovedkort for møteromspresentasjon -->
+  <main class="my-8">
+    <section class="glass-panel rounded-[2rem] p-6 shadow-2xl sm:p-8">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <img
+            src="{{ url_for('static', filename='icons/icon-192.png', v='4.0') }}"
+            alt="Midio"
+            class="h-12 w-12 rounded-2xl border border-white/15 shadow-lg"
+          />
+          <div>
+            <p class="text-xs font-extrabold uppercase tracking-[0.18em] text-amber-400">
+              {{ conference.get('room_name', 'Midio TV') }}
+            </p>
+            <h1 class="text-xl font-black tracking-tight text-white sm:text-2xl" data-i18n="cast_heading">
+              {{ t.cast_heading }}
+            </h1>
+          </div>
+        </div>
+
+        <span
+          id="cast-mode-badge"
+          class="rounded-full border px-3 py-1 text-xs font-extrabold {{ 'border-amber-400/50 bg-amber-500/15 text-amber-200' if conference.get('require_pin') else 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200' }}"
+          data-i18n="{{ 'cast_pin_req_badge' if conference.get('require_pin') else 'cast_pin_open_badge' }}"
+        >
+          {{ t.cast_pin_req_badge if conference.get('require_pin') else t.cast_pin_open_badge }}
+        </span>
+      </div>
+
+      <p class="mt-3 text-sm leading-relaxed text-zinc-300" data-i18n="cast_sub">
+        {{ t.cast_sub }}
+      </p>
+
+      <!-- HTTPS-veiviser dersom brukeren åpnet http:// -->
+      <div
+        id="cast-https-box"
+        class="mt-5 hidden rounded-2xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs text-amber-100"
+      >
+        <p class="font-semibold" data-i18n="tv_https_notice">{{ t.tv_https_notice }}</p>
+        <button
+          type="button"
+          id="cast-switch-https-btn"
+          data-i18n="tv_https_open_btn"
+          class="mt-2.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-zinc-950 shadow hover:bg-amber-400"
+        >{{ t.tv_https_open_btn }}</button>
+      </div>
+
+      <!-- Skjema med 4-sifret Rom-PIN (vises i møteromsmodus) og PC-navn -->
+      <form id="cast-start-form" class="mt-6 space-y-4">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+        <div id="cast-pin-group" class="{{ '' if conference.get('require_pin') else 'hidden' }}">
+          <label for="cast-pin-input" class="block text-xs font-extrabold uppercase tracking-wider text-amber-300" data-i18n="cast_pin_label">
+            {{ t.cast_pin_label }}
+          </label>
+          <input
+            id="cast-pin-input"
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]{4}"
+            maxlength="4"
+            autocomplete="one-time-code"
+            value="{{ prefill_pin }}"
+            placeholder="••••"
+            class="mt-1.5 w-full rounded-2xl border border-amber-400/40 bg-zinc-950/90 px-4 py-3.5 text-center font-mono text-3xl font-black tracking-[0.5em] text-white placeholder-zinc-600 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400"
+          />
+        </div>
+
+        <div>
+          <label for="cast-presenter-name" class="block text-xs font-bold uppercase tracking-wider text-zinc-400" data-i18n="cast_name_label">
+            {{ t.cast_name_label }}
+          </label>
+          <input
+            id="cast-presenter-name"
+            type="text"
+            maxlength="60"
+            data-i18n-placeholder="cast_name_ph"
+            placeholder="{{ t.cast_name_ph }}"
+            class="mt-1.5 w-full rounded-2xl border border-white/10 bg-zinc-950/80 px-4 py-3 text-sm text-zinc-100 placeholder-zinc-500 focus:border-emerald-400 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+          />
+        </div>
+
+        <div id="cast-idle-actions" class="pt-2">
+          <button
+            type="submit"
+            id="cast-submit-btn"
+            class="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-emerald-500 px-6 py-4 text-base font-black text-zinc-950 shadow-xl transition hover:from-emerald-300 hover:to-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+          >
+            <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4" />
+            </svg>
+            <span data-i18n="cast_start_btn">{{ t.cast_start_btn }}</span>
+          </button>
+        </div>
+      </form>
+
+      <!-- Kontroller under pågående presentasjon (Frys bilde & Stopp) -->
+      <div id="cast-live-controls" class="mt-6 hidden space-y-4">
+        <div class="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <span id="cast-live-dot" class="h-3 w-3 rounded-full bg-emerald-400 animate-pulse"></span>
+              <p id="cast-live-status-text" class="text-sm font-extrabold text-emerald-200"></p>
+            </div>
+            <span id="cast-codec-badge" class="rounded-lg border border-white/10 bg-black/40 px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-300">H.264</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            id="cast-freeze-btn"
+            data-i18n="cast_freeze_btn"
+            class="rounded-2xl border border-amber-400/45 bg-amber-500/15 px-5 py-3.5 text-sm font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+          >{{ t.cast_freeze_btn }}</button>
+
+          <button
+            type="button"
+            id="cast-stop-btn"
+            data-i18n="cast_stop_btn"
+            class="rounded-2xl border border-rose-400/50 bg-rose-500/20 px-5 py-3.5 text-sm font-extrabold text-rose-100 transition hover:bg-rose-500/30"
+          >{{ t.cast_stop_btn }}</button>
+        </div>
+      </div>
+
+      <!-- Oversikt over innebygde OS-alternativer -->
+      <div class="glass-inset mt-7 space-y-2 rounded-2xl p-4 text-xs text-zinc-400">
+        <p data-i18n="cast_tips_mac">{{ t.cast_tips_mac }}</p>
+        <p data-i18n="cast_tips_win">{{ t.cast_tips_win }}</p>
+        <p class="text-zinc-300 font-semibold" data-i18n="cast_tips_any">{{ t.cast_tips_any }}</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="text-center text-xs text-zinc-500">
+    Midio &bull; 100 % Self-Hosted Zero-Install Presentation &amp; Hi-Fi Multi-Room
+  </footer>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/cast.js', v='5.2') }}" defer></script>
+{% endblock %}

@@ -253,13 +253,15 @@ if command -v uxplay >/dev/null 2>&1; then
   cat >/etc/systemd/system/midio-uxplay.service <<EOF
 [Unit]
 Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
-After=network-online.target avahi-daemon.service
+After=network-online.target avahi-daemon.service midio-hostd.service
 
 [Service]
 User=${PI_USER}
 Group=video
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
-ExecStart=$(command -v uxplay) -n "${DISPLAY_NAME} TV" -nh -as pipewiresink
+Environment=UXPLAYRC=/run/midio/uxplayrc
+ExecStartPre=/bin/sh -c 'test -f /run/midio/uxplayrc || printf "n ${DISPLAY_NAME} TV\nnh\np 7000\nas pipewiresink\nvs kmssink\nnohold\nreset 3\n" >/run/midio/uxplayrc'
+ExecStart=$(command -v uxplay)
 Restart=on-failure
 RestartSec=4
 
@@ -300,11 +302,30 @@ User=root
 ExecStart=${MIDIO_ROOT}/deploy/pi/run_self_update.sh
 EOF
 
-# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på, starte OTA-oppgradering og kjøre MGMT BR/EDR Bluetooth-søk
-cat >/etc/sudoers.d/midio-tv <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+# Smal sudoers-regel (med POSIX-ankret regex) og avgrenset D-Bus-policy for TV-mottakere, BLE-fyr, WFD/MICE og OTA
+cat >/etc/sudoers.d/midio-tv.tmp <<EOF
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt ^pair -c 3 -t 0 ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\$, /usr/bin/btmgmt ^add-adv -d 0dff4c00[0-9a-f]{20} -g 1\$, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
 EOF
-chmod 440 /etc/sudoers.d/midio-tv
+chmod 440 /etc/sudoers.d/midio-tv.tmp
+if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then
+  mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv
+else
+  rm -f /etc/sudoers.d/midio-tv.tmp
+fi
+
+if [[ -d /etc/dbus-1/system.d ]]; then
+  cat >/etc/dbus-1/system.d/midio-wfd.conf <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="${PI_USER}">
+    <allow send_destination="fi.w1.wpa_supplicant1" send_path="/fi/w1/wpa_supplicant1" send_interface="org.freedesktop.DBus.Properties" send_member="Set"/>
+    <allow send_destination="org.freedesktop.NetworkManager" send_interface="org.freedesktop.NetworkManager.Device.WifiP2P" send_member="StartFind"/>
+  </policy>
+</busconfig>
+EOF
+  systemctl reload dbus 2>/dev/null || true
+fi
 
 # Konfigurer Headless Bluetooth A2DP Lydmottaker (WirePlumber uten fysisk skjerm-innlogging + BlueZ Høyttalerklasse)
 mkdir -p /etc/wireplumber/wireplumber.conf.d

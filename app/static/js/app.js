@@ -46,6 +46,10 @@
   let screencastActive = false;
   let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
   let pendingCountrySwitch = "";
+  let pendingConferencePayload = null;
+  let latestConferencePin = "";
+  let latestConferenceRequirePin = false;
+  let lastQrSignature = "";
   let openAdminToCountryTab = false;
   let fsSeekDragging = false;
   let fsKioskActive = false;
@@ -188,6 +192,7 @@
           library: "Local Library",
           video: "HDMI Video",
           screencast: "Screen Share",
+          miracast: "Miracast / MICE",
           airplay: "AirPlay 2",
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
@@ -200,6 +205,7 @@
           library: "Lokalt Bibliotek",
           video: "HDMI Video",
           screencast: "Skjermdeling",
+          miracast: "Miracast / MICE",
           airplay: "AirPlay 2",
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
@@ -2210,6 +2216,26 @@
         : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
     }
 
+    const bleBtn = document.getElementById("tv-toggle-ble");
+    if (bleBtn && tv.ble_beacon && !bleBtn.disabled) {
+      const on = Boolean(tv.ble_beacon.enabled);
+      bleBtn.dataset.active = on ? "1" : "0";
+      bleBtn.textContent = on ? tx("På", "On") : tx("Av", "Off");
+      bleBtn.className = on
+        ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
+        : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+    }
+
+    const miceBtn = document.getElementById("tv-toggle-mice");
+    if (miceBtn && tv.mice && !miceBtn.disabled) {
+      const on = Boolean(tv.mice.enabled);
+      miceBtn.dataset.active = on ? "1" : "0";
+      miceBtn.textContent = on ? tx("På", "On") : tx("Av", "Off");
+      miceBtn.className = on
+        ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
+        : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+    }
+
     if (dlnaBtn && tv.dlna && !dlnaBtn.disabled) {
       const on = Boolean(tv.dlna.active);
       dlnaBtn.dataset.active = on ? "1" : "0";
@@ -2217,6 +2243,70 @@
       dlnaBtn.className = on
         ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
         : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+    }
+
+    if (tv.conference) {
+      const conf = tv.conference;
+      const isConf = conf.mode === "conference";
+      latestConferenceRequirePin = Boolean(conf.require_pin);
+      if (conf.pin_code) {
+        latestConferencePin = String(conf.pin_code);
+      } else if (!isConf) {
+        latestConferencePin = "";
+      }
+
+      const homeBtn = document.getElementById("tv-mode-home-btn");
+      const confBtn = document.getElementById("tv-mode-conf-btn");
+      if (homeBtn) {
+        homeBtn.className = !isConf
+          ? "rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
+          : "rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
+      }
+      if (confBtn) {
+        confBtn.className = isConf
+          ? "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
+          : "rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
+      }
+
+      const hudCb = document.getElementById("tv-hud-toggle-cb");
+      if (hudCb) {
+        hudCb.checked = Boolean(conf.show_standby_hud);
+      }
+
+      const rInput = document.getElementById("tv-room-name-input");
+      if (rInput && document.activeElement !== rInput && conf.room_name) {
+        rInput.value = conf.room_name;
+      }
+
+      const pinValEl = document.getElementById("tv-conf-pin-value");
+      const rotBtn = document.getElementById("tv-rotate-pin-btn");
+      if (pinValEl) {
+        if (!isConf) {
+          pinValEl.textContent = tx("ÅPEN", "OPEN");
+          pinValEl.className = "mt-1 font-mono text-xl font-black tracking-widest text-emerald-300";
+        } else if (conf.pin_code || latestConferencePin) {
+          pinValEl.textContent = conf.pin_code || latestConferencePin;
+          pinValEl.className = "mt-1 font-mono text-2xl font-black tracking-[0.22em] text-amber-300";
+        } else {
+          pinValEl.textContent = tx("Se TV", "On TV");
+          pinValEl.className = "mt-1 font-mono text-lg font-black tracking-wider text-amber-200";
+        }
+      }
+      if (rotBtn) {
+        rotBtn.classList.toggle("hidden", !(isConf && isAdmin));
+      }
+
+      const inlinePin = document.getElementById("tv-inline-pin-input");
+      if (inlinePin) {
+        inlinePin.classList.toggle("hidden", !(isConf && !isAdmin));
+      }
+
+      const qrImg = document.getElementById("tv-conf-qr-img");
+      const qrSig = `${conf.mode}|${conf.pin_code || latestConferencePin}|${isAdmin ? "1" : "0"}`;
+      if (qrImg && qrSig !== lastQrSignature) {
+        lastQrSignature = qrSig;
+        qrImg.src = `/artwork/conference-qr.svg?t=${Date.now()}`;
+      }
     }
 
     if (httpsHelper) {
@@ -2260,14 +2350,17 @@
         );
         playBtn.type = "button";
         playBtn.addEventListener("click", async () => {
+          const pinVal = (document.getElementById("tv-inline-pin-input")?.value || "").trim();
           try {
             const res = await apiRequest("/api/player/tv/play-local", "POST", {
               path: vid.path,
               title: vid.title,
+              pin: pinVal,
             });
             if (res.status) renderStatus(res.status);
             showToast(tx(`Spiller filmen «${vid.title}» på HDMI-TV!`, `Playing "${vid.title}" on HDMI TV!`));
           } catch (err) {
+            if (err.status === 403) document.getElementById("tv-inline-pin-input")?.focus();
             showToast(err.message, true);
           }
         });
@@ -2281,6 +2374,42 @@
     }
   }
 
+  async function applyConferenceConfig(payload) {
+    if (!isAdmin) {
+      pendingConferencePayload = payload;
+      openModal("login-modal");
+      document.getElementById("admin-pin-input")?.focus();
+      return;
+    }
+    try {
+      const res = await apiRequest("/api/player/tv/conference", "POST", payload);
+      if (res.tv) renderTvStatus(res.tv);
+      if (res.status) renderStatus(res.status);
+      if (payload.mode === "conference") {
+        showToast(
+          tx(
+            "Møteromsmodus aktivert! 4-sifret Rom-PIN og velkomstskjerm er nå klar.",
+            "Meeting Room Mode enabled! 4-digit Room PIN and welcome screen are active."
+          )
+        );
+      } else if (payload.mode === "home") {
+        showToast(tx("Byttet til Hjemmemodus (uten PIN).", "Switched to Home Mode (no PIN)."));
+      } else if (payload.rotate_pin_now) {
+        showToast(tx("Genererte ny 4-sifret Rom-PIN!", "Generated new 4-digit Room PIN!"));
+      } else {
+        showToast(tx("Møteromsinnstillinger oppdatert.", "Meeting room settings updated."));
+      }
+    } catch (err) {
+      if (err.status === 401) {
+        isAdmin = false;
+        pendingConferencePayload = payload;
+        openModal("login-modal");
+        return;
+      }
+      showToast(err.message, true);
+    }
+  }
+
   async function startBrowserScreencast() {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
       document.getElementById("tv-https-helper")?.classList.remove("hidden");
@@ -2288,19 +2417,31 @@
       return;
     }
 
+    const inlinePinEl = document.getElementById("tv-inline-pin-input");
+    const pinVal = (inlinePinEl?.value || "").trim();
+    if (latestConferenceRequirePin && !isAdmin && !/^[0-9]{4}$/.test(pinVal)) {
+      inlinePinEl?.classList.remove("hidden");
+      inlinePinEl?.focus();
+      showToast(tx("Skriv inn den 4-sifrede Rom-koden fra TV-skjermen.", "Enter the 4-digit Room PIN shown on the TV screen."), true);
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          width: { ideal: 1280, max: 1920 },
-          height: { ideal: 720, max: 1080 },
-          frameRate: { ideal: 25, max: 30 },
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 30, max: 30 },
         },
         audio: true,
       });
 
+      // Prioriter H.264 først for direkte GPU-maskinvaredekoding (v4l2m2m) på Raspberry Pi!
       const mimeCandidates = [
-        "video/webm;codecs=vp8,opus",
         "video/webm;codecs=h264,opus",
+        "video/webm;codecs=avc1,opus",
+        "video/mp4;codecs=avc1",
+        "video/webm;codecs=vp8,opus",
         "video/webm",
         "video/mp4",
       ];
@@ -2314,9 +2455,16 @@
         }
       }
 
-      const startRes = await apiRequest("/api/player/tv/screencast/start", "POST", {
-        label: tx("Trådløs Skjermdeling (Nettleser)", "Wireless Screen Sharing (Browser)"),
-      });
+      let startRes = null;
+      try {
+        startRes = await apiRequest("/api/player/tv/screencast/start", "POST", {
+          label: tx("Trådløs Skjermdeling (Nettleser)", "Wireless Screen Sharing (Browser)"),
+          pin: pinVal,
+        });
+      } catch (startErr) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw startErr;
+      }
       if (startRes.status) renderStatus(startRes.status);
 
       screencastStream = stream;
@@ -4439,6 +4587,12 @@
           btnText.textContent = tx("Innstillinger", "Settings");
         }
         closeModal("login-modal");
+        if (pendingConferencePayload) {
+          const confPayload = pendingConferencePayload;
+          pendingConferencePayload = null;
+          await applyConferenceConfig(confPayload);
+          return;
+        }
         if (pendingCountrySwitch) {
           const targetCode = pendingCountrySwitch;
           pendingCountrySwitch = "";
@@ -4915,11 +5069,13 @@
       const input = document.getElementById("tv-video-url");
       const url = (input?.value || "").trim();
       if (!url) return;
+      const pinVal = (document.getElementById("tv-inline-pin-input")?.value || "").trim();
       try {
-        const res = await apiRequest("/api/player/tv/play-url", "POST", { url });
+        const res = await apiRequest("/api/player/tv/play-url", "POST", { url, pin: pinVal });
         if (res.status) renderStatus(res.status);
         showToast(tx("Sender video til HDMI-TV...", "Sending video to HDMI TV..."));
       } catch (err) {
+        if (err.status === 403) document.getElementById("tv-inline-pin-input")?.focus();
         showToast(err.message, true);
       }
     });
@@ -4974,6 +5130,74 @@
       } catch (err) {
         btn.disabled = false;
         btn.textContent = wantOn ? tx("Av", "Off") : tx("På", "On");
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-mode-home-btn")?.addEventListener("click", () => {
+      applyConferenceConfig({ mode: "home" });
+    });
+    document.getElementById("tv-mode-conf-btn")?.addEventListener("click", () => {
+      applyConferenceConfig({ mode: "conference" });
+    });
+    document.getElementById("tv-hud-toggle-cb")?.addEventListener("change", (ev) => {
+      applyConferenceConfig({ show_standby_hud: Boolean(ev.target.checked) });
+    });
+    document.getElementById("tv-rotate-pin-btn")?.addEventListener("click", () => {
+      applyConferenceConfig({ rotate_pin_now: true });
+    });
+    document.getElementById("tv-room-name-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const val = (document.getElementById("tv-room-name-input")?.value || "").trim();
+      if (val.length >= 2) {
+        applyConferenceConfig({ room_name: val });
+      }
+    });
+
+    document.getElementById("tv-toggle-ble")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      const wantOn = btn.dataset.active !== "1";
+      btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "ble", enabled: wantOn });
+        btn.disabled = false;
+        if (res.tv) renderTvStatus(res.tv);
+        showToast(
+          wantOn
+            ? tx("Bluetooth LE nærhetsfyr aktivt for Mac & iPhone!", "Bluetooth LE proximity beacon active for Mac & iPhone!")
+            : tx("Bluetooth LE nærhetsfyr deaktivert.", "Bluetooth LE proximity beacon disabled.")
+        );
+      } catch (err) {
+        btn.disabled = false;
+        if (err.status === 401) {
+          applyConferenceConfig({ ble_proximity: wantOn });
+          return;
+        }
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-toggle-mice")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      const wantOn = btn.dataset.active !== "1";
+      btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/player/tv/receivers", "POST", { receiver: "mice", enabled: wantOn });
+        btn.disabled = false;
+        if (res.tv) renderTvStatus(res.tv);
+        showToast(
+          wantOn
+            ? tx("Miracast / MS-MICE aktivt for Windows (Win+K) og Linux!", "Miracast / MS-MICE active for Windows (Win+K) and Linux!")
+            : tx("Miracast / MS-MICE deaktivert.", "Miracast / MS-MICE disabled.")
+        );
+      } catch (err) {
+        btn.disabled = false;
+        if (err.status === 401) {
+          applyConferenceConfig({ mice_enabled: wantOn });
+          return;
+        }
         showToast(err.message, true);
       }
     });

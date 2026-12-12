@@ -26,4 +26,4 @@ class Config:
     SESSION_COOKIE_SAMESITE = "Strict"
     SESSION_COOKIE_SECURE = os.environ.get("MIDIO_COOKIE_SECURE", "0") == "1"
     PERMANENT_SESSION_LIFETIME = 60 * 60 * 12  # 12 timer for admin-sesjon
-    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MB maks payload
+    MAX_CONTENT_LENGTH = 3 * 1024 * 1024  # 3 MB maks payload (samsvarer med Nginx 3m og 1080p screencast-chunks)

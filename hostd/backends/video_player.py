@@ -1,10 +1,17 @@
-"""HDMI TV- og Videomotor for Midio: YouTube/HLS/NRK (yt-dlp + mpv DRM/KMS), Lokale filmer, Nettleser-skjermdeling, AirPlay TV (UxPlay) og DLNA."""
+"""HDMI TV-, Video- og Møteromsmotor for Midio:
+- Møteromsmodus vs. Hjemmemodus med roterende 4-sifret Rom-PIN og OLED-sikret HDMI-velkomstskjerm (Standby HUD)
+- Apple AirPlay TV (UxPlay DRM/KMS + fast port 7000 + PIN-synkronisering) + Bluetooth LE Nærhetsfyr (0x004C)
+- Windows 10/11 (Win+K) & Linux GNOME Trådløs Skjerm via MS-MICE (TCP 7250 + _display._tcp + Wi-Fi P2P IE + WFD RTSP M1-M7)
+- Universell 1-klikks Nettleser-skjermdeling (/cast med H.264 maskinvaredekoding), YouTube/HLS (yt-dlp) og lokale filmer.
+"""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -12,11 +19,16 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from hostd.backends.ble_proximity import AirPlayBleProximityBeacon, detect_primary_lan_ipv4
+from hostd.backends.hdmi_hud import render_qr_svg, write_conference_hud_atomic
+from hostd.backends.mice_miracast import MiceMiracastReceiver
 
 logger = logging.getLogger("midio.video")
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
+AIRPLAY_VIDEO_PORT = 7000
 
 
 def detect_hdmi_displays() -> dict[str, Any]:
@@ -69,27 +81,326 @@ def _is_low_memory_board() -> bool:
     return False
 
 
-class VideoController:
-    """Styrer fullskjerms HDMI-video (mpv DRM/KMS), nettleser-skjermdeling, UxPlay (AirPlay Video) og DLNA."""
+def _has_established_tcp_on_port(local_port: int) -> bool:
+    """Lynrask (0.08 ms, null subprosesser) sjekk av aktive TCP-tilkoblinger (f.eks. AirPlay port 7000)."""
+    hex_port = f"{int(local_port):04X}"
+    for proc_file in ("/proc/net/tcp", "/proc/net/tcp6"):
+        p = Path(proc_file)
+        if not p.is_file():
+            continue
+        try:
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 4 and cols[3] == "01":  # 01 = TCP_ESTABLISHED
+                    loc = cols[1]
+                    if ":" in loc and loc.split(":", 1)[1].upper() == hex_port:
+                        return True
+        except OSError:
+            continue
+    return False
 
-    def __init__(self, run_dir: Path, media_dir: Path, is_simulator: bool = False) -> None:
+
+class VideoController:
+    """Styrer HDMI-video, Møteroms-velkomstskjerm (HUD), /cast, UxPlay + BLE-nærhet, MS-MICE/Miracast og DLNA."""
+
+    def __init__(
+        self,
+        run_dir: Path,
+        media_dir: Path,
+        is_simulator: bool = False,
+        state_dir: Path | None = None,
+        device_name: str = "Midio",
+        on_miracast_start: Callable[[str], None] | None = None,
+        on_miracast_stop: Callable[[], None] | None = None,
+        get_now_playing_summary: Callable[[], str] | None = None,
+    ) -> None:
         self.run_dir = run_dir
+        self.state_dir = state_dir or run_dir
         self.media_dir = media_dir
         self.is_simulator = is_simulator
+        self.device_name = (device_name or "Midio").strip() or "Midio"
+        self.on_miracast_start = on_miracast_start
+        self.on_miracast_stop = on_miracast_stop
+        self.get_now_playing_summary = get_now_playing_summary
+
         self.ipc_sock = self.run_dir / "mpv-video.sock"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
+        self.hud_svg_path = self.run_dir / "conference_hud.svg"
+        self.uxplay_rc_path = self.run_dir / "uxplayrc"
+        self.config_path = self.state_dir / "conference_config.json"
 
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._pipe_keepalive_fd: int | None = None
         self._paused = False
+        self._active_media_kind = "idle"  # idle | hud | video | screencast | miracast
         self._sim_playing = False
         self._sim_uxplay = True
         self._sim_dlna = True
         self._low_mem = _is_low_memory_board()
+        self._stop_event = threading.Event()
+
+        # Møteroms- og nærhetskonfigurasjon
+        self._mode = "home"  # "home" (ingen PIN) | "conference" (4-sifret roterende PIN + HUD)
+        self._show_standby_hud = False
+        self._ble_enabled = True
+        self._mice_enabled = True
+        self._room_name = f"{self.device_name} TV"
+        self._pin_code = self._generate_pin()
+        self._active_cast_token = ""
+        self._last_hud_signature = ""
+        self._uxplay_client_connected = False
+        self._uxplay_connected_since = 0.0
+
+        self._load_config()
+
         if not self.is_simulator:
             with self._lock:
                 self._terminate_mpv_locked()
+
+        self.ble_beacon = AirPlayBleProximityBeacon(
+            airplay_port=AIRPLAY_VIDEO_PORT,
+            is_simulator=self.is_simulator,
+        )
+        self.mice_receiver = MiceMiracastReceiver(
+            run_dir=self.run_dir,
+            device_name=self.device_name,
+            low_mem=self._low_mem,
+            is_simulator=self.is_simulator,
+            on_stream_start=self._handle_miracast_stream_start,
+            on_stream_stop=self._handle_miracast_stream_stop,
+        )
+
+        self._write_uxplayrc()
+        self._reconcile_proximity_services()
+
+        self._hud_thread = threading.Thread(
+            target=self._hud_and_drm_watchdog_loop,
+            name="midio-hdmi-hud-drm",
+            daemon=True,
+        )
+        self._hud_thread.start()
+
+    @staticmethod
+    def _generate_pin() -> str:
+        return f"{secrets.randbelow(9000) + 1000:04d}"
+
+    def _load_config(self) -> None:
+        if not self.config_path.is_file():
+            # Aktiver BLE og MICE som standard når HDMI er tilkoblet eller i simulator
+            hdmi = detect_hdmi_displays()
+            has_tv = bool(hdmi.get("connected") or self.is_simulator)
+            self._ble_enabled = has_tv
+            self._mice_enabled = has_tv
+            return
+        try:
+            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                mode = str(raw.get("mode") or "home").strip().lower()
+                self._mode = "conference" if mode == "conference" else "home"
+                self._show_standby_hud = bool(raw.get("show_standby_hud", self._mode == "conference"))
+                self._ble_enabled = bool(raw.get("ble_proximity", True))
+                self._mice_enabled = bool(raw.get("mice_enabled", True))
+                rname = str(raw.get("room_name") or "").strip()[:48]
+                if rname:
+                    self._room_name = rname
+        except (OSError, ValueError):
+            pass
+
+    def _save_config_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "mode": self._mode,
+                "show_standby_hud": self._show_standby_hud,
+                "ble_proximity": self._ble_enabled,
+                "mice_enabled": self._mice_enabled,
+                "room_name": self._room_name,
+            }
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.config_path)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre conference_config.json: %s", exc)
+
+    def _write_uxplayrc(self) -> None:
+        """Skriver gjeldende romnavn, fast port 7000, KMS/PipeWire-utgang og valgfri 4-sifret PIN til /run/midio/uxplayrc."""
+        try:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            clean_name = self._room_name.replace("\n", " ").replace("\r", " ").strip() or f"{self.device_name} TV"
+            lines = [
+                f"n {clean_name}",
+                "nh",
+                f"p {AIRPLAY_VIDEO_PORT}",
+                "as pipewiresink",
+                "nohold",
+                "reset 3",
+            ]
+            # På headless Raspberry Pi OS Lite (uten X11/Wayland) brukes GStreamer kmssink direkte mot HDMI DRM
+            if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                lines.append("vs kmssink")
+            if self._mode == "conference" and len(self._pin_code) == 4:
+                lines.append(f"pin {self._pin_code}")
+            tmp = self.uxplay_rc_path.with_suffix(".tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp.replace(self.uxplay_rc_path)
+        except OSError as exc:
+            logger.debug("Kunne ikke skrive uxplayrc: %s", exc)
+
+    def _restart_uxplay_if_active(self) -> None:
+        if self.is_simulator or not shutil.which("uxplay"):
+            return
+        if self._service_active("midio-uxplay.service"):
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
+                    capture_output=True,
+                    timeout=4.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def _reconcile_proximity_services(self) -> None:
+        with self._lock:
+            want_ble = self._ble_enabled
+            want_mice = self._mice_enabled
+            rname = self._room_name
+
+        self.mice_receiver.device_name = rname[:-3].strip() if rname.endswith(" TV") else rname
+        if want_ble:
+            self.ble_beacon.start()
+        else:
+            self.ble_beacon.stop()
+
+        if want_mice:
+            self.mice_receiver.start()
+        else:
+            self.mice_receiver.stop()
+
+    def rotate_pin(self, restart_uxplay: bool = True) -> str:
+        with self._lock:
+            new_pin = self._generate_pin()
+            while new_pin == self._pin_code:
+                new_pin = self._generate_pin()
+            self._pin_code = new_pin
+            self._last_hud_signature = ""
+            self._write_uxplayrc()
+            need_ux_restart = restart_uxplay and (self._mode == "conference")
+        if need_ux_restart:
+            threading.Thread(target=self._restart_uxplay_if_active, daemon=True).start()
+        return new_pin
+
+    def verify_room_pin(self, candidate: str) -> bool:
+        with self._lock:
+            if self._mode != "conference":
+                return True
+            expected = self._pin_code
+        cleaned = "".join(ch for ch in (candidate or "").strip() if ch.isdigit())
+        if len(cleaned) != 4 or len(expected) != 4:
+            return False
+        return secrets.compare_digest(cleaned, expected)
+
+    def verify_cast_token(self, candidate: str) -> bool:
+        tok = (candidate or "").strip()
+        if not tok:
+            return False
+        with self._lock:
+            active_tok = self._active_cast_token
+            is_cast = self._active_media_kind == "screencast"
+        if not is_cast or not active_tok:
+            return False
+        return secrets.compare_digest(tok, active_tok)
+
+    def configure_conference(
+        self,
+        mode: str | None = None,
+        show_standby_hud: bool | None = None,
+        ble_proximity: bool | None = None,
+        mice_enabled: bool | None = None,
+        room_name: str | None = None,
+        rotate_pin_now: bool = False,
+    ) -> dict[str, Any]:
+        uxplay_needs_reload = False
+        auto_enable_uxplay = False
+
+        with self._lock:
+            prev_mode = self._mode
+            prev_name = self._room_name
+
+            if mode is not None:
+                clean_m = str(mode).strip().lower()
+                self._mode = "conference" if clean_m == "conference" else "home"
+                if self._mode != prev_mode:
+                    uxplay_needs_reload = True
+                    if self._mode == "conference":
+                        # Møteromsmodus slår automatisk på ny PIN, velkomstskjerm og nærhetsmottakere
+                        self._pin_code = self._generate_pin()
+                        if show_standby_hud is None:
+                            self._show_standby_hud = True
+                        if ble_proximity is None:
+                            self._ble_enabled = True
+                        if mice_enabled is None:
+                            self._mice_enabled = True
+                        auto_enable_uxplay = True
+                    elif show_standby_hud is None:
+                        self._show_standby_hud = False
+
+            if show_standby_hud is not None:
+                self._show_standby_hud = bool(show_standby_hud)
+            if ble_proximity is not None:
+                self._ble_enabled = bool(ble_proximity)
+            if mice_enabled is not None:
+                self._mice_enabled = bool(mice_enabled)
+            if room_name is not None:
+                cleaned_r = str(room_name).strip()[:48]
+                if cleaned_r and cleaned_r != prev_name:
+                    self._room_name = cleaned_r
+                    uxplay_needs_reload = True
+            if rotate_pin_now:
+                self._pin_code = self._generate_pin()
+                if self._mode == "conference":
+                    uxplay_needs_reload = True
+
+            self._last_hud_signature = ""
+            self._save_config_locked()
+            self._write_uxplayrc()
+            want_hud = self._show_standby_hud
+            cur_kind = self._active_media_kind
+
+        self._reconcile_proximity_services()
+
+        if auto_enable_uxplay:
+            if self.is_simulator:
+                self._sim_uxplay = True
+            elif shutil.which("uxplay") and not self._service_active("midio-uxplay.service"):
+                self.set_receiver_service("uxplay", True)
+                uxplay_needs_reload = False
+
+        if uxplay_needs_reload:
+            threading.Thread(target=self._restart_uxplay_if_active, daemon=True).start()
+
+        if not want_hud and cur_kind == "hud":
+            with self._lock:
+                self._terminate_mpv_locked()
+                self._active_media_kind = "idle"
+        elif want_hud and cur_kind in {"idle", "hud"}:
+            self._refresh_standby_hud_if_idle(force=True)
+
+        return self.status(include_pin=True)
+
+    def get_cast_qr_svg(self, base_url: str = "", include_pin: bool = False) -> str:
+        with self._lock:
+            require_pin = self._mode == "conference"
+            pin = self._pin_code
+        target_url = (base_url or self._default_cast_url()).rstrip("/")
+        if include_pin and require_pin and len(pin) == 4:
+            target_url = f"{target_url}?pin={pin}"
+        return render_qr_svg(target_url, size_px=240)
+
+    def _default_cast_url(self) -> str:
+        host = socket.gethostname().split(".")[0].strip() or "midio"
+        return f"https://{host}.local/cast"
 
     def _find_ytdlp(self) -> str:
         for candidate in ("/opt/midio-hostd-venv/bin/yt-dlp", shutil.which("yt-dlp") or ""):
@@ -97,15 +408,32 @@ class VideoController:
                 return candidate
         return ""
 
-    def _ensure_mpv_video(self, low_latency: bool = False) -> bool:
+    def _ensure_mpv_video(self, low_latency: bool = False, static_image: bool = False, raw_mpegts: bool = False) -> bool:
         if self.is_simulator:
             return True
         if not shutil.which("mpv"):
             return False
 
         with self._lock:
-            if not low_latency and self._proc is not None and self._proc.poll() is None and self.ipc_sock.exists():
+            if (
+                not low_latency
+                and not static_image
+                and not raw_mpegts
+                and self._proc is not None
+                and self._proc.poll() is None
+                and self.ipc_sock.exists()
+                and self._active_media_kind == "video"
+            ):
                 return True
+            if (
+                static_image
+                and self._proc is not None
+                and self._proc.poll() is None
+                and self.ipc_sock.exists()
+                and self._active_media_kind == "hud"
+            ):
+                return True
+
             self._terminate_mpv_locked()
 
             self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -115,7 +443,6 @@ class VideoController:
                 except OSError:
                     pass
 
-            # RPi 3 bruker maks 720p H.264 for jevn maskinvaredekoding på 1 GB RAM; RPi 4/5 bruker 1080p60
             max_h = 720 if self._low_mem else 1080
             ytdl_fmt = (
                 f"bestvideo[height<={max_h}][vcodec^=avc]+bestaudio/"
@@ -127,20 +454,34 @@ class VideoController:
                 "--no-config",
                 "--no-terminal",
                 "--idle=yes",
-                "--keep-open=no",
                 "--fs",
                 "--hwdec=auto-safe",
                 "--vo=gpu,drm",
                 f"--input-ipc-server={self.ipc_sock}",
             ]
-            if low_latency:
+            if static_image:
                 cmd.extend([
+                    "--no-audio",
+                    "--keep-open=yes",
+                    "--image-display-duration=inf",
+                ])
+            elif low_latency:
+                cmd.extend([
+                    "--keep-open=no",
                     "--profile=low-latency",
                     "--cache=no",
                     "--untimed",
                 ])
+                if raw_mpegts:
+                    cmd.extend([
+                        "--demuxer=lavf",
+                        "--demuxer-lavf-format=mpegts",
+                        "--demuxer-lavf-probesize=65536",
+                        "--demuxer-lavf-analyzeduration=0.2",
+                    ])
             else:
                 cmd.extend([
+                    "--keep-open=no",
                     "--cache=yes",
                     "--demuxer-max-bytes=12MiB" if self._low_mem else "--demuxer-max-bytes=32MiB",
                     f"--ytdl-format={ytdl_fmt}",
@@ -156,7 +497,6 @@ class VideoController:
                 stderr=subprocess.DEVNULL,
             )
 
-            # Hold låsen til IPC-socket faktisk er opprettet (forhindrer dobbel mpv-instans)
             for _ in range(45):
                 if self._proc.poll() is not None:
                     break
@@ -232,24 +572,34 @@ class VideoController:
         """Starter avspilling av offentlig video-URL eller lokal filmfil på HDMI."""
         if not target or target.startswith("-"):
             return False
+        self.mice_receiver.abort_active_session()
         self._paused = False
         if self.is_simulator:
-            self._sim_playing = True
+            with self._lock:
+                self._active_cast_token = ""
+                self._sim_playing = True
+                self._active_media_kind = "video"
             return True
 
-        if not self._ensure_mpv_video(low_latency=False):
-            return False
+        with self._lock:
+            self._active_cast_token = ""
+            if not self._ensure_mpv_video(low_latency=False):
+                return False
+            self._active_media_kind = "video"
         res = self._ipc_cmd(["loadfile", target, "replace"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
         self._ipc_cmd(["set_property", "pause", False])
         return res.get("error") == "success"
 
-    def start_screencast_receiver(self, volume: int = 75, muted: bool = False) -> tuple[bool, str]:
-        """Oppretter sanntids FIFO-rør for trådløs PC/Mac/Linux-skjermdeling fra nettleseren."""
+    def start_screencast_receiver(self, volume: int = 75, muted: bool = False) -> tuple[bool, str, str]:
+        """Oppretter sanntids FIFO-rør og unikt økt-token for trådløs skjermdeling fra nettleseren (/cast)."""
+        self.mice_receiver.abort_active_session()
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        new_token = secrets.token_urlsafe(24)
         with self._lock:
             self._terminate_mpv_locked()
+            self._active_cast_token = ""
             if self.screencast_pipe.exists():
                 try:
                     self.screencast_pipe.unlink()
@@ -257,20 +607,168 @@ class VideoController:
                     pass
             os.mkfifo(self.screencast_pipe, 0o666)
             os.chmod(self.screencast_pipe, 0o666)
-            # Hold FIFO åpen med O_RDWR så den ikke får EOF mellom nettleserens 250ms HTTP-chunks!
             self._pipe_keepalive_fd = os.open(str(self.screencast_pipe), os.O_RDWR | os.O_NONBLOCK)
+            self._paused = False
+            if self.is_simulator:
+                self._sim_playing = True
+                self._active_media_kind = "screencast"
+                self._active_cast_token = new_token
+                return True, str(self.screencast_pipe), new_token
 
-        self._paused = False
-        if self.is_simulator:
-            self._sim_playing = True
-            return True, str(self.screencast_pipe)
+            if not self._ensure_mpv_video(low_latency=True):
+                return False, "", ""
+            self._active_media_kind = "screencast"
+            self._active_cast_token = new_token
 
-        if not self._ensure_mpv_video(low_latency=True):
-            return False, ""
         self._ipc_cmd(["loadfile", str(self.screencast_pipe), "replace"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
-        return True, str(self.screencast_pipe)
+        return True, str(self.screencast_pipe), new_token
+
+    def _handle_miracast_stream_start(self, client_name: str, ts_pipe: Path) -> None:
+        """Kalles når en Windows (Win+K) eller Linux (GNOME) maskin starter MS-MICE/Miracast-strøm."""
+        logger.info("Starter HDMI-dekoding av Miracast-strøm fra «%s»", client_name)
+        with self._lock:
+            self._active_cast_token = ""
+            self._paused = False
+            if self.is_simulator:
+                self._sim_playing = True
+                self._active_media_kind = "miracast"
+            else:
+                if self._ensure_mpv_video(low_latency=True, raw_mpegts=True):
+                    self._active_media_kind = "miracast"
+                    self._ipc_cmd(["loadfile", str(ts_pipe), "replace"])
+                    self._ipc_cmd(["set_property", "pause", False])
+
+        if self.on_miracast_start is not None:
+            try:
+                self.on_miracast_start(client_name)
+            except Exception as exc:
+                logger.debug("on_miracast_start callback-feil: %s", exc)
+
+    def _handle_miracast_stream_stop(self) -> None:
+        was_miracast = False
+        need_pin_rotate = False
+        with self._lock:
+            if self._active_media_kind == "miracast":
+                was_miracast = True
+                self._terminate_mpv_locked()
+                self._active_media_kind = "idle"
+                self._sim_playing = False
+                need_pin_rotate = self._mode == "conference"
+
+        if need_pin_rotate:
+            self.rotate_pin(restart_uxplay=True)
+        if was_miracast and self.on_miracast_stop is not None:
+            try:
+                self.on_miracast_stop()
+            except Exception:
+                pass
+        self._refresh_standby_hud_if_idle(force=True)
+
+    def _refresh_standby_hud_if_idle(self, force: bool = False) -> None:
+        with self._lock:
+            if not self._show_standby_hud:
+                return
+            if self._active_media_kind not in {"idle", "hud"}:
+                return
+            if self._uxplay_client_connected:
+                return
+            room_name = self._room_name
+            pin_code = self._pin_code
+            require_pin = self._mode == "conference"
+            ble_on = self.ble_beacon.status().get("active", False)
+            mice_on = self.mice_receiver.status().get("enabled", False)
+
+        hdmi = detect_hdmi_displays()
+        if not self.is_simulator and not hdmi.get("connected"):
+            return
+
+        ux_on = self._sim_uxplay if self.is_simulator else (shutil.which("uxplay") is not None and self._service_active("midio-uxplay.service"))
+        lan_ip = detect_primary_lan_ipv4()
+        host_short = socket.gethostname().split(".")[0].strip() or "midio"
+        host_local = f"{host_short}.local"
+        cast_url = f"https://{host_local}/cast"
+        now_playing = ""
+        if self.get_now_playing_summary is not None:
+            try:
+                now_playing = self.get_now_playing_summary() or ""
+            except Exception:
+                now_playing = ""
+
+        minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        sig = f"{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}"
+
+        with self._lock:
+            if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
+                if self.is_simulator or (self._proc is not None and self._proc.poll() is None):
+                    return
+
+            ok_svg = write_conference_hud_atomic(
+                self.hud_svg_path,
+                room_name=room_name,
+                cast_url=cast_url,
+                pin_code=pin_code,
+                require_pin=require_pin,
+                lan_ip="" if lan_ip.startswith("127.") else lan_ip,
+                hostname_local=host_local,
+                ble_active=bool(ble_on),
+                mice_active=bool(mice_on),
+                uxplay_active=bool(ux_on),
+                now_playing_text=now_playing,
+                low_res=self._low_mem,
+            )
+            if not ok_svg:
+                return
+
+            self._last_hud_signature = sig
+            if self.is_simulator:
+                self._active_media_kind = "hud"
+                return
+
+            if self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
+                return
+
+            if not self._ensure_mpv_video(static_image=True):
+                return
+            self._active_media_kind = "hud"
+
+        self._ipc_cmd(["set_property", "image-display-duration", "inf"])
+        self._ipc_cmd(["loadfile", str(self.hud_svg_path), "replace"])
+        self._ipc_cmd(["set_property", "pause", False])
+
+    def _hud_and_drm_watchdog_loop(self) -> None:
+        """Frigir DRM/KMS på <250ms ved innkommende AirPlay (UxPlay :7000) og holder HDMI-velkomstklokken oppdatert."""
+        ticks = 0
+        while not self._stop_event.is_set():
+            time.sleep(0.25)
+            ticks += 1
+
+            # 1. Rask DRM-overlevering til UxPlay når Mac/iPhone kobler til port 7000
+            if not self.is_simulator:
+                ap_connected = _has_established_tcp_on_port(AIRPLAY_VIDEO_PORT)
+                if ap_connected and not self._uxplay_client_connected:
+                    self._uxplay_client_connected = True
+                    self._uxplay_connected_since = time.monotonic()
+                    with self._lock:
+                        if self._active_media_kind == "hud":
+                            logger.info("Innkommende AirPlay TV på :7000 – frigir HDMI DRM for UxPlay")
+                            self._terminate_mpv_locked()
+                            self._active_media_kind = "idle"
+                elif not ap_connected and self._uxplay_client_connected:
+                    session_dur = time.monotonic() - self._uxplay_connected_since
+                    self._uxplay_client_connected = False
+                    # Roter PIN etter fullført AirPlay-presentasjon i møteromsmodus
+                    if session_dur >= 3.0 and self._mode == "conference":
+                        self.rotate_pin(restart_uxplay=True)
+                    self._refresh_standby_hud_if_idle(force=True)
+
+            # 2. Oppdater klokke og status på HDMI-velkomstskjermen hvert 10. sekund
+            if ticks % 40 == 0:
+                try:
+                    self._refresh_standby_hud_if_idle(force=False)
+                except Exception as exc:
+                    logger.debug("HUD-oppdatering feilet: %s", exc)
 
     def toggle_pause(self) -> bool:
         self._paused = not self._paused
@@ -297,19 +795,42 @@ class VideoController:
     def set_volume(self, volume: int, muted: bool = False) -> None:
         if self.is_simulator:
             return
+        with self._lock:
+            if self._active_media_kind == "hud":
+                return
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
 
     def stop(self) -> None:
         self._paused = False
         self._sim_playing = False
+        self.mice_receiver.abort_active_session()
+        rotate_after_cast = False
         with self._lock:
+            self._active_cast_token = ""
+            prev_kind = self._active_media_kind
+            if prev_kind in {"screencast", "miracast"} and self._mode == "conference":
+                rotate_after_cast = True
             self._terminate_mpv_locked()
+            self._active_media_kind = "idle"
             if self.screencast_pipe.exists():
                 try:
                     self.screencast_pipe.unlink()
                 except OSError:
                     pass
+
+        if rotate_after_cast:
+            self.rotate_pin(restart_uxplay=True)
+        # Vis møteroms-velkomstskjerm igjen dersom den er aktivert
+        self._refresh_standby_hud_if_idle(force=True)
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        self.ble_beacon.stop()
+        self.mice_receiver.stop()
+        with self._lock:
+            self._terminate_mpv_locked()
+            self._active_media_kind = "idle"
 
     def list_local_videos(self) -> list[dict[str, Any]]:
         """Finner lokale videofiler (.mp4, .mkv, .mov, .webm) i /var/lib/midio/owntone-media."""
@@ -352,7 +873,7 @@ class VideoController:
                         return items
         return items
 
-    # --- AirPlay TV (UxPlay) & DLNA/UPnP (gmediarender) mottakertjenester ---
+    # --- AirPlay TV (UxPlay), DLNA, MS-MICE/Miracast & BLE Nærhetsfyr ---
     def _service_active(self, unit_name: str) -> bool:
         try:
             res = subprocess.run(
@@ -367,16 +888,28 @@ class VideoController:
             return False
 
     def set_receiver_service(self, receiver: str, enabled: bool) -> bool:
-        if receiver not in {"uxplay", "dlna"}:
+        rec = (receiver or "").strip().lower()
+        if rec == "mice":
+            self.configure_conference(mice_enabled=bool(enabled))
+            return True
+        if rec == "ble":
+            self.configure_conference(ble_proximity=bool(enabled))
+            return True
+        if rec not in {"uxplay", "dlna"}:
             return False
+
+        if rec == "uxplay":
+            self._write_uxplayrc()
+
         if self.is_simulator:
-            if receiver == "uxplay":
+            if rec == "uxplay":
                 self._sim_uxplay = enabled
             else:
                 self._sim_dlna = enabled
+            self._refresh_standby_hud_if_idle(force=True)
             return True
 
-        unit = "midio-uxplay.service" if receiver == "uxplay" else "midio-dlna.service"
+        unit = "midio-uxplay.service" if rec == "uxplay" else "midio-dlna.service"
         action = "start" if enabled else "stop"
         try:
             res = subprocess.run(
@@ -385,11 +918,16 @@ class VideoController:
                 timeout=4.0,
                 check=False,
             )
-            return res.returncode == 0
+            ok = res.returncode == 0
+            if ok and rec == "uxplay":
+                if enabled and self._ble_enabled:
+                    self.ble_beacon.start()
+                self._refresh_standby_hud_if_idle(force=True)
+            return ok
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def status(self) -> dict[str, Any]:
+    def status(self, include_pin: bool = False) -> dict[str, Any]:
         hdmi = detect_hdmi_displays()
         if self.is_simulator:
             ux_installed, ux_active = True, self._sim_uxplay
@@ -402,17 +940,41 @@ class VideoController:
             dlna_active = dlna_installed and self._service_active("midio-dlna.service")
             ytdlp_installed = bool(self._find_ytdlp())
 
+        ble_st = self.ble_beacon.status()
+        mice_st = self.mice_receiver.status()
+        with self._lock:
+            mode = self._mode
+            show_hud = self._show_standby_hud
+            room_name = self._room_name
+            pin_val = self._pin_code if include_pin else ""
+            media_kind = self._active_media_kind
+            ux_connected = self._uxplay_client_connected
+
         return {
             "hdmi": hdmi,
             "max_resolution": "720p H.264 (RPi 3)" if self._low_mem else "1080p60 (RPi 4/5)",
             "paused": self._paused,
+            "active_display_state": "airplay_tv" if ux_connected else media_kind,
             "ytdlp_installed": ytdlp_installed,
             "uxplay": {
                 "installed": ux_installed,
                 "active": ux_active,
+                "streaming": ux_connected,
+                "port": AIRPLAY_VIDEO_PORT,
             },
             "dlna": {
                 "installed": dlna_installed,
                 "active": dlna_active,
+            },
+            "mice": mice_st,
+            "ble_beacon": ble_st,
+            "conference": {
+                "mode": mode,
+                "require_pin": mode == "conference",
+                "show_standby_hud": show_hud,
+                "hud_displaying": media_kind == "hud",
+                "room_name": room_name,
+                "cast_path": "/cast",
+                "pin_code": pin_val,
             },
         }

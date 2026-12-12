@@ -13,9 +13,15 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
-from flask import Blueprint, Response, current_app, jsonify, request, send_file, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, send_file, session, stream_with_context
 
-from app.auth import lan_session_required
+from app.auth import (
+    admin_required,
+    is_admin_authenticated,
+    is_room_pin_rate_limited,
+    lan_session_required,
+    log_audit_event,
+)
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
 from app.services.country_packs import get_active_radio_country
@@ -277,6 +283,17 @@ def player_toggle_favorite():
 @player_api_bp.post("/stop")
 @lan_session_required
 def player_stop():
+    if not is_admin_authenticated():
+        tok = str(session.get("cast_token") or "")
+        chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
+        if chk.get("ok"):
+            src = str(chk.get("source") or "")
+            if src == "screencast" and not chk.get("owns_cast"):
+                return jsonify({"ok": False, "error": "Kun aktiv presentatør eller Admin kan avslutte pågående skjermdeling."}), 403
+            if chk.get("require_pin") and (src in {"video", "miracast"} or chk.get("uxplay_streaming")):
+                return jsonify({"ok": False, "error": "Krever Admin for å avbryte aktiv møteromsvisning."}), 403
+
+    session.pop("cast_token", None)
     resp = hostd_rpc({"cmd": "stop"})
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke stoppe avspilling.")}), 502
@@ -961,8 +978,8 @@ _ALLOWED_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
 
 @player_api_bp.get("/tv/videos")
 def player_tv_list_videos():
-    """Henter lokale filmer fra /var/lib/midio/owntone-media samt HDMI-, AirPlay TV- og DLNA-status."""
-    resp = hostd_rpc({"cmd": "tv_list_videos"})
+    """Henter lokale filmer fra /var/lib/midio/owntone-media samt HDMI-, AirPlay TV-, MICE- og møteromsstatus."""
+    resp = hostd_rpc({"cmd": "tv_list_videos", "include_pin": is_admin_authenticated()})
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "TV/Video-motor er ikke tilgjengelig."}), 502
     return jsonify({
@@ -972,12 +989,62 @@ def player_tv_list_videos():
     })
 
 
+@player_api_bp.get("/tv/conference")
+def player_tv_get_conference():
+    """Henter møteromsstatus (inkluderer gjeldende 4-sifret PIN kun for autentisert Admin)."""
+    resp = hostd_rpc({"cmd": "tv_conference_get", "include_pin": is_admin_authenticated()})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke lese møteromsstatus."}), 502
+    return jsonify({"ok": True, "tv": resp.get("tv", {})})
+
+
+@player_api_bp.post("/tv/conference")
+@admin_required
+def player_tv_set_conference():
+    """Bytter mellom Hjemmemodus og Møteromsmodus (med PIN, velkomstskjerm og nærhetsfyr). Krever Admin."""
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, Any] = {"cmd": "tv_conference_config"}
+
+    if "mode" in body and body["mode"] is not None:
+        mode = str(body["mode"]).strip().lower()
+        if mode not in {"home", "conference"}:
+            return jsonify({"ok": False, "error": "Ugyldig modus (bruk 'home' eller 'conference')."}), 400
+        payload["mode"] = mode
+
+    if "show_standby_hud" in body and body["show_standby_hud"] is not None:
+        payload["show_standby_hud"] = bool(body["show_standby_hud"])
+    if "ble_proximity" in body and body["ble_proximity"] is not None:
+        payload["ble_proximity"] = bool(body["ble_proximity"])
+    if "mice_enabled" in body and body["mice_enabled"] is not None:
+        payload["mice_enabled"] = bool(body["mice_enabled"])
+    if "room_name" in body and body["room_name"] is not None:
+        rname = str(body["room_name"]).strip()
+        if len(rname) < 2 or len(rname) > 48:
+            return jsonify({"ok": False, "error": "Romnavn må være mellom 2 og 48 tegn."}), 400
+        payload["room_name"] = rname
+    if body.get("rotate_pin_now"):
+        payload["rotate_pin_now"] = True
+
+    resp = hostd_rpc(payload)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke oppdatere møteromsmodus."}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
 @player_api_bp.post("/tv/play-url")
 @lan_session_required
 def player_tv_play_url():
     """Sender nettvideo (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) til HDMI-TV via yt-dlp + mpv."""
+    actor_ip = (request.remote_addr or "unknown").strip()
+    is_adm = is_admin_authenticated()
+    if not is_adm and is_room_pin_rate_limited(actor_ip):
+        return jsonify({"ok": False, "error": "For mange feil PIN-forsøk. Vent 5 minutter."}), 429
+
     body = request.get_json(silent=True) or {}
     raw_url = str(body.get("url") or "").strip()
+    pin = str(body.get("pin") or "").strip()[:8]
     try:
         validated_url = validate_public_stream_url(raw_url)
     except ValidationError as exc:
@@ -992,8 +1059,14 @@ def player_tv_play_url():
         "target": validated_url,
         "title": title,
         "subtitle": f"HDMI Fullskjerm • {host_label}",
+        "pin": pin,
+        "admin_bypass": is_adm,
     })
     if not resp.get("ok"):
+        if resp.get("error_code") == "invalid_room_pin":
+            if pin:
+                log_audit_event("room_pin_failed", actor_ip)
+            return jsonify({"ok": False, "error_code": "invalid_room_pin", "error": "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus."}), 403
         return jsonify({"ok": False, "error": "Kunne ikke starte video på HDMI-utgangen."}), 502
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
@@ -1002,8 +1075,14 @@ def player_tv_play_url():
 @lan_session_required
 def player_tv_play_local():
     """Spiller av en lokal film (.mp4/.mkv/.mov/.webm) fra /var/lib/midio/owntone-media på HDMI-TV."""
+    actor_ip = (request.remote_addr or "unknown").strip()
+    is_adm = is_admin_authenticated()
+    if not is_adm and is_room_pin_rate_limited(actor_ip):
+        return jsonify({"ok": False, "error": "For mange feil PIN-forsøk. Vent 5 minutter."}), 429
+
     body = request.get_json(silent=True) or {}
     raw_path = str(body.get("path") or "").strip()
+    pin = str(body.get("pin") or "").strip()[:8]
     if not raw_path or ".." in raw_path:
         return jsonify({"ok": False, "error": "Ugyldig videofilsti."}), 400
 
@@ -1022,8 +1101,14 @@ def player_tv_play_local():
         "target": str(resolved),
         "title": title,
         "subtitle": f"Lokal film ({resolved.suffix.lstrip('.').upper()}) • HDMI",
+        "pin": pin,
+        "admin_bypass": is_adm,
     })
     if not resp.get("ok"):
+        if resp.get("error_code") == "invalid_room_pin":
+            if pin:
+                log_audit_event("room_pin_failed", actor_ip)
+            return jsonify({"ok": False, "error_code": "invalid_room_pin", "error": "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus."}), 403
         return jsonify({"ok": False, "error": "Kunne ikke starte lokal film på HDMI."}), 502
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
@@ -1037,6 +1122,16 @@ def player_tv_control():
     if action not in {"toggle_pause", "subtitles", "audio_track"}:
         return jsonify({"ok": False, "error": "Ugyldig TV-kontrollkommando."}), 400
 
+    if not is_admin_authenticated():
+        tok = str(session.get("cast_token") or "")
+        chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
+        if chk.get("ok"):
+            src = str(chk.get("source") or "")
+            if src == "screencast" and not chk.get("owns_cast"):
+                return jsonify({"ok": False, "error": "Kun aktiv presentatør eller Admin kan styre pågående skjermdeling."}), 403
+            if chk.get("require_pin") and not chk.get("owns_cast"):
+                return jsonify({"ok": False, "error": "Krever Admin eller aktiv presentasjonsøkt i Møteromsmodus."}), 403
+
     resp = hostd_rpc({"cmd": "tv_control", "action": action})
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "Kunne ikke utføre TV-kommando."}), 502
@@ -1048,14 +1143,26 @@ def player_tv_control():
 @player_api_bp.post("/tv/receivers")
 @lan_session_required
 def player_tv_toggle_receiver():
-    """Skrur AirPlay TV-skjermdeling (UxPlay) eller Android/Windows DLNA-mottaker av eller på."""
+    """Skrur AirPlay TV (UxPlay), BLE-nærhetsfyr, Miracast/MS-MICE eller DLNA-mottaker av eller på."""
     body = request.get_json(silent=True) or {}
     receiver = str(body.get("receiver") or "").strip().lower()
-    if receiver not in {"uxplay", "dlna"}:
+    if receiver not in {"uxplay", "dlna", "mice", "ble"}:
         return jsonify({"ok": False, "error": "Ugyldig TV-mottaker."}), 400
 
+    # I låst møteromsmodus må en uinnlogget gjest ikke kunne slå av mottakerne for andre møtedeltakere
+    is_adm = is_admin_authenticated()
+    if not is_adm:
+        conf_check = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False})
+        if conf_check.get("tv", {}).get("conference", {}).get("require_pin"):
+            return jsonify({"ok": False, "error": "Krever Admin-innlogging når Møteromsmodus er aktiv."}), 401
+
     enabled = bool(body.get("enabled", True))
-    resp = hostd_rpc({"cmd": "tv_receiver_set", "receiver": receiver, "enabled": enabled})
+    resp = hostd_rpc({
+        "cmd": "tv_receiver_set",
+        "receiver": receiver,
+        "enabled": enabled,
+        "include_pin": is_adm,
+    })
     if not resp.get("ok"):
         return jsonify({
             "ok": False,
@@ -1069,19 +1176,51 @@ def player_tv_toggle_receiver():
 @player_api_bp.post("/tv/screencast/start")
 @lan_session_required
 def player_tv_screencast_start():
-    """Starter lav-latens mottaker på HDMI for trådløs PC/Mac/Linux skjermdeling fra nettleseren."""
+    """Starter lav-latens mottaker på HDMI for trådløs PC/Mac/Linux skjermdeling fra nettleseren (med PIN-sjekk)."""
+    actor_ip = (request.remote_addr or "unknown").strip()
+    is_adm = is_admin_authenticated()
+    if not is_adm and is_room_pin_rate_limited(actor_ip):
+        return jsonify({
+            "ok": False,
+            "error": "For mange feil PIN-forsøk. Vent 5 minutter før du prøver på nytt.",
+        }), 429
+
     body = request.get_json(silent=True) or {}
     label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
-    resp = hostd_rpc({"cmd": "tv_screencast_start", "label": label})
+    pin = str(body.get("pin") or "").strip()[:8]
+
+    resp = hostd_rpc({
+        "cmd": "tv_screencast_start",
+        "label": label,
+        "pin": pin,
+        "admin_bypass": is_adm,
+    })
     if not resp.get("ok"):
+        if resp.get("error_code") == "invalid_room_pin":
+            log_audit_event("room_pin_failed", actor_ip)
+            return jsonify({
+                "ok": False,
+                "error_code": "invalid_room_pin",
+                "error": "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+            }), 403
         return jsonify({"ok": False, "error": "Kunne ikke klargjøre HDMI-skjermdeling."}), 502
+
+    session["cast_token"] = str(resp.get("cast_token") or "")
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
 @player_api_bp.post("/tv/screencast/chunk")
 @lan_session_required
 def player_tv_screencast_chunk():
-    """Mottar 250ms binære WebM/fMP4-skjermdelingspakker og mater dem rett inn i HDMI-mpv FIFO."""
+    """Mottar 200–250ms binære WebM/fMP4-skjermdelingspakker og mater dem rett inn i HDMI-mpv FIFO."""
+    if not is_admin_authenticated():
+        tok = str(session.get("cast_token") or "")
+        if not tok:
+            return jsonify({"ok": False, "error": "Ikke autorisert for aktiv skjermdelingsøkt."}), 403
+        chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
+        if not chk.get("owns_cast"):
+            return jsonify({"ok": False, "error": "Skjermdelingsøkten er avsluttet eller overtatt."}), 403
+
     chunk = request.get_data(cache=False)
     if not chunk:
         return jsonify({"ok": True, "bytes": 0})
@@ -1122,5 +1261,11 @@ def player_tv_screencast_chunk():
 @player_api_bp.post("/tv/screencast/stop")
 @lan_session_required
 def player_tv_screencast_stop():
+    if not is_admin_authenticated():
+        tok = str(session.get("cast_token") or "")
+        chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
+        if not chk.get("owns_cast"):
+            return jsonify({"ok": False, "error": "Ikke autorisert til å stoppe pågående presentasjon."}), 403
+    session.pop("cast_token", None)
     resp = hostd_rpc({"cmd": "stop"})
     return jsonify({"ok": bool(resp.get("ok")), "status": _enrich_status(resp.get("status", {}))})

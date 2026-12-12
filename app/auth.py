@@ -100,6 +100,24 @@ def is_ip_rate_limited(actor_ip: str) -> bool:
             return bool(row and int(row["cnt"]) >= MAX_FAILED_ATTEMPTS)
 
 
+def is_room_pin_rate_limited(actor_ip: str) -> bool:
+    """Beskytter 4-sifret møteroms-PIN mot gjetting over LAN (maks 6 feil på 5 minutter per IP)."""
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM audit_events
+                WHERE event_type = 'room_pin_failed'
+                  AND actor_ip = %s
+                  AND created_at >= NOW() - (5 * INTERVAL '1 minute')
+                """,
+                (actor_ip[:64],),
+            )
+            row = cur.fetchone()
+            return bool(row and int(row["cnt"]) >= 6)
+
+
 def verify_admin_pin(pin_input: str, actor_ip: str) -> tuple[bool, str]:
     if is_ip_rate_limited(actor_ip):
         return False, "For mange mislykkede forsøk. Vent 10 minutter før du prøver igjen."

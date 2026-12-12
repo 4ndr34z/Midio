@@ -103,10 +103,11 @@ User=root
 ExecStart=/opt/midio/deploy/pi/run_self_update.sh
 EOF
 
-    sudo tee /etc/sudoers.d/midio-tv >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth
+    sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt ^pair -c 3 -t 0 ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\$, /usr/bin/btmgmt ^add-adv -d 0dff4c00[0-9a-f]{20} -g 1\$, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
 EOF
-    sudo chmod 440 /etc/sudoers.d/midio-tv
+    sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
+    sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
 
     sudo mkdir -p /etc/wireplumber/wireplumber.conf.d
     sudo tee /etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf >/dev/null <<'WPEOF'

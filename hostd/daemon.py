@@ -117,6 +117,11 @@ class MidioStateEngine:
             run_dir=self.run_dir,
             media_dir=Path("/var/lib/midio/owntone-media"),
             is_simulator=self.backend.is_simulator,
+            state_dir=self.state_dir,
+            device_name=self.device_name,
+            on_miracast_start=self._on_miracast_start,
+            on_miracast_stop=self._on_miracast_stop,
+            get_now_playing_summary=self._get_now_playing_summary,
         )
 
         self.homekit = HomeKitBridgeManager(
@@ -233,18 +238,24 @@ class MidioStateEngine:
     def _interrupt_previous_locked(self, next_source: str) -> None:
         self._fade_generation += 1
         prev = self.source
+        inbound_sources = {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
         if prev in {"radio", "podcast", "library", "alarm"} and next_source not in {"radio", "podcast", "library", "alarm"}:
             self.backend.stop_radio()
-            if self.using_airplay_sender and next_source not in {"airplay", "spotify", "bluetooth"}:
+            if self.using_airplay_sender and next_source not in inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
-        elif prev in {"video", "screencast"} and next_source != prev:
+        elif prev in {"video", "screencast", "miracast"} and next_source != prev:
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
             self.video.stop()
+            if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
+                self.airplay_sender.stop()
+                self.using_airplay_sender = False
         elif prev in {"airplay", "spotify", "bluetooth"} and prev != next_source:
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
             self.backend.interrupt_external_source(prev)
-            if next_source not in {"radio", "podcast", "library", "alarm", "airplay", "spotify", "bluetooth"}:
+            if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         self.alarm_fallback_active = False
@@ -291,7 +302,7 @@ class MidioStateEngine:
         with self._lock:
             active_src = self.source
             is_playing = self.playing
-            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth"}
+            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
             is_live_internal = (
                 is_playing
                 and active_src in {"radio", "podcast", "library", "alarm"}
@@ -307,13 +318,13 @@ class MidioStateEngine:
                 if not was_bridge:
                     return
 
-        # 1. Innkommende strømming fra iPhone/Mac (AirPlay 2 inn), Spotify Connect eller Bluetooth inn:
+        # 1. Innkommende strømming (AirPlay 2, Spotify, Bluetooth, /cast Skjermdeling, Miracast/MICE eller HDMI-video):
         #    PipeWire (midio_input_bus) ruter allerede til Bluetooth-høyttalere/lokal DAC; her videresendes
         #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
         if is_inbound_ext:
             with self._playback_io_lock:
                 with self._lock:
-                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth"}
+                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
                     vol, muted = self.volume, self.muted
                 if not still_ext:
                     self.backend.stop_inbound_pipe_feeder()
@@ -558,7 +569,60 @@ class MidioStateEngine:
             ok = ok_ap or ok_loc
         return {"ok": ok, "position_sec": self.media_position_sec, "status": self.get_status()}
 
-    def play_tv_video(self, target: str, title: str, subtitle: str = "Fullskjerms HDMI-video") -> dict[str, Any]:
+    def _get_now_playing_summary(self) -> str:
+        with self._lock:
+            if not self.playing or self.source in {"idle", "video", "screencast", "miracast"}:
+                return ""
+            artist = (self.track_artist or "").strip()
+            title = (self.track_title or "").strip()
+            if artist and title:
+                return f"{artist} – {title}"[:88]
+            return (title or artist)[:88]
+
+    def _on_miracast_start(self, client_name: str) -> None:
+        if self.backend.cec_auto_wake:
+            self.backend.cec_power(True)
+        with self._lock:
+            self._interrupt_previous_locked("miracast")
+            self.source = "miracast"
+            self.playing = True
+            self.active_stream_url = ""
+            self.current_station = None
+            self.track_artist = "Miracast / MS-MICE"
+            self.track_title = f"Skjermdeling fra {client_name}"[:160] if client_name else "Trådløs Skjermdeling"
+            self.track_album = "Direktestrøm (H.264 + Lyd) til HDMI-TV"
+            self.artwork_file = ""
+            self._invalidate_aux_cache()
+            self._bump_rev_locked()
+        threading.Thread(target=self._reconcile_live_output_engines, name="miracast-audio-bridge", daemon=True).start()
+
+    def _on_miracast_stop(self) -> None:
+        need_reconcile = False
+        with self._lock:
+            if self.source == "miracast":
+                self.source = "idle"
+                self.playing = False
+                self.track_artist = ""
+                self.track_title = ""
+                self.track_album = ""
+                self.artwork_file = ""
+                self._invalidate_aux_cache()
+                self._bump_rev_locked()
+                need_reconcile = True
+        if need_reconcile:
+            threading.Thread(target=self._reconcile_live_output_engines, name="miracast-stop-bridge", daemon=True).start()
+
+    def play_tv_video(
+        self,
+        target: str,
+        title: str,
+        subtitle: str = "Fullskjerms HDMI-video",
+        pin: str = "",
+        admin_bypass: bool = False,
+    ) -> dict[str, Any]:
+        if not admin_bypass and not self.video.verify_room_pin(pin):
+            return {"ok": False, "error_code": "invalid_room_pin", "error": "Krever gyldig 4-sifret Rom-PIN eller Admin i Møteromsmodus."}
+
         if self.backend.cec_auto_wake:
             self.backend.cec_power(True)
         with self._lock:
@@ -578,9 +642,19 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         ok = self.video.play_video(target, volume=vol, muted=muted)
+        if ok:
+            threading.Thread(target=self._reconcile_live_output_engines, name="video-audio-bridge", daemon=True).start()
         return {"ok": ok, "status": self.get_status()}
 
-    def start_tv_screencast(self, label: str = "PC / Nettleser Skjermdeling") -> dict[str, Any]:
+    def start_tv_screencast(
+        self,
+        label: str = "PC / Nettleser Skjermdeling",
+        pin: str = "",
+        admin_bypass: bool = False,
+    ) -> dict[str, Any]:
+        if not admin_bypass and not self.video.verify_room_pin(pin):
+            return {"ok": False, "error_code": "invalid_room_pin", "error": "Feil eller manglende 4-sifret Rom-PIN fra TV-skjermen."}
+
         if self.backend.cec_auto_wake:
             self.backend.cec_power(True)
         with self._lock:
@@ -595,10 +669,13 @@ class MidioStateEngine:
             self.track_album = "Direktestrøm til HDMI-TV"
             self.artwork_file = ""
             vol, muted = self.volume, self.muted
+            self._invalidate_aux_cache()
             self._bump_rev_locked()
 
-        ok, pipe_path = self.video.start_screencast_receiver(volume=vol, muted=muted)
-        return {"ok": ok, "pipe_path": pipe_path, "status": self.get_status()}
+        ok, pipe_path, cast_token = self.video.start_screencast_receiver(volume=vol, muted=muted)
+        if ok:
+            threading.Thread(target=self._reconcile_live_output_engines, name="cast-audio-bridge", daemon=True).start()
+        return {"ok": ok, "pipe_path": pipe_path, "cast_token": cast_token, "status": self.get_status()}
 
     def control_tv_playback(self, action: str) -> dict[str, Any]:
         if action == "toggle_pause":
@@ -995,7 +1072,7 @@ class MidioStateEngine:
 
     def _tick_inbound_bridge_watchdog(self) -> None:
         with self._lock:
-            is_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth"}
+            is_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
             bridge_on = self.inbound_airplay_bridge_active
         if is_ext and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
             self._reconcile_live_output_engines()
@@ -1292,17 +1369,67 @@ class MidioStateEngine:
         if cmd == "library_rescan":
             return {"ok": self.airplay_sender.rescan_local_library()}
         if cmd == "tv_list_videos":
-            return {"ok": True, "videos": self.video.list_local_videos(), "tv": self.video.status()}
+            return {
+                "ok": True,
+                "videos": self.video.list_local_videos(),
+                "tv": self.video.status(include_pin=bool(req.get("include_pin", False))),
+            }
+        if cmd == "tv_conference_get":
+            return {
+                "ok": True,
+                "tv": self.video.status(include_pin=bool(req.get("include_pin", False))),
+            }
+        if cmd == "tv_conference_config":
+            tv_st = self.video.configure_conference(
+                mode=req.get("mode"),
+                show_standby_hud=req.get("show_standby_hud"),
+                ble_proximity=req.get("ble_proximity"),
+                mice_enabled=req.get("mice_enabled"),
+                room_name=req.get("room_name"),
+                rotate_pin_now=bool(req.get("rotate_pin_now", False)),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "tv": tv_st, "status": self.get_status()}
+        if cmd == "tv_verify_pin":
+            valid = self.video.verify_room_pin(str(req.get("pin", "")))
+            return {"ok": True, "valid": valid}
+        if cmd == "tv_check_access":
+            tv_st = self.video.status(include_pin=False)
+            with self._lock:
+                cur_src = self.source
+                is_play = self.playing
+            return {
+                "ok": True,
+                "require_pin": bool(tv_st.get("conference", {}).get("require_pin")),
+                "uxplay_streaming": bool(tv_st.get("uxplay", {}).get("streaming")),
+                "source": cur_src,
+                "playing": is_play,
+                "owns_cast": self.video.verify_cast_token(str(req.get("cast_token", ""))),
+            }
+        if cmd == "tv_cast_qr":
+            svg = self.video.get_cast_qr_svg(
+                base_url=str(req.get("base_url", "")),
+                include_pin=bool(req.get("include_pin", False)),
+            )
+            return {"ok": True, "svg": svg}
         if cmd == "tv_play_video":
             return self.play_tv_video(
                 target=str(req.get("target", "")),
                 title=str(req.get("title", "HDMI-video")),
                 subtitle=str(req.get("subtitle", "Fullskjerms HDMI-video")),
+                pin=str(req.get("pin", "")),
+                admin_bypass=bool(req.get("admin_bypass", False)),
             )
         if cmd == "tv_control":
             return self.control_tv_playback(str(req.get("action", "")))
         if cmd == "tv_screencast_start":
-            return self.start_tv_screencast(str(req.get("label", "PC / Nettleser Skjermdeling")))
+            return self.start_tv_screencast(
+                label=str(req.get("label", "PC / Nettleser Skjermdeling")),
+                pin=str(req.get("pin", "")),
+                admin_bypass=bool(req.get("admin_bypass", False)),
+            )
         if cmd == "tv_receiver_set":
             ok = self.video.set_receiver_service(
                 receiver=str(req.get("receiver", "")),
@@ -1311,7 +1438,11 @@ class MidioStateEngine:
             self._invalidate_aux_cache()
             with self._lock:
                 self._bump_rev_locked()
-            return {"ok": ok, "tv": self.video.status(), "status": self.get_status()}
+            return {
+                "ok": ok,
+                "tv": self.video.status(include_pin=bool(req.get("include_pin", False))),
+                "status": self.get_status(),
+            }
         if cmd == "hw_test":
             report = run_hardware_diagnostics(
                 is_simulator=bool(self.backend.is_simulator),
@@ -1410,7 +1541,7 @@ class MidioStateEngine:
         with self._state_cond:
             self._state_cond.notify_all()
         self.hw_controls.shutdown()
-        self.video.stop()
+        self.video.shutdown()
         self.homekit.stop()
         self.backend.shutdown()
 

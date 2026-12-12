@@ -6,7 +6,7 @@ import io
 import re
 from pathlib import Path
 
-from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_file
+from flask import Blueprint, Response, abort, current_app, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from app.auth import get_csrf_token, is_admin_authenticated, is_default_pin_active
@@ -22,8 +22,57 @@ from app.services.live_metadata import LIVE_ART_DIR, detect_image_mime
 from app.validators import ValidationError, resolve_contained_path
 
 _LIVE_ART_ID_RE = re.compile(r"^[a-f0-9]{24}$")
+_SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,120}$")
 
 web_bp = Blueprint("web", __name__)
+
+
+@web_bp.get("/cast")
+def conference_cast_page():
+    """Dedikert 1-klikks presentasjonsside for Linux, Windows og Mac (med 4-sifret Rom-PIN i møteromsmodus)."""
+    is_admin = is_admin_authenticated()
+    host_resp = hostd_rpc({"cmd": "tv_conference_get", "include_pin": is_admin})
+    tv_status = host_resp.get("tv", {}) if host_resp.get("ok") else {}
+    conf = tv_status.get("conference", {}) if isinstance(tv_status, dict) else {}
+
+    raw_pin = str(request.args.get("pin") or "").strip()
+    prefill_pin = raw_pin if (len(raw_pin) == 4 and raw_pin.isdigit()) else ""
+
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
+    return render_template(
+        "cast.html",
+        lang=lang,
+        t=t,
+        tv=tv_status,
+        conference=conf,
+        prefill_pin=prefill_pin,
+        is_admin=is_admin,
+        is_dev=(current_app.config["ENV_MODE"] == "dev"),
+        csrf_token=get_csrf_token(),
+    )
+
+
+@web_bp.get("/artwork/conference-qr.svg")
+def serve_conference_qr_svg():
+    """Leverer 100 % lokal SVG QR-kode til /cast under 'self' CSP (inkluderer PIN kun for innlogget Admin)."""
+    raw_host = (request.host or "midio.local").split(":", 1)[0].strip()
+    safe_host = raw_host if _SAFE_HOST_RE.match(raw_host) else "midio.local"
+    https_port = ":8443" if current_app.config["ENV_MODE"] == "dev" else ""
+    base_url = f"https://{safe_host}{https_port}/cast"
+
+    resp_rpc = hostd_rpc({
+        "cmd": "tv_cast_qr",
+        "base_url": base_url,
+        "include_pin": is_admin_authenticated(),
+    })
+    svg_text = str(resp_rpc.get("svg") or "")
+    if not resp_rpc.get("ok") or not svg_text.startswith("<svg"):
+        abort(404)
+
+    resp = Response(svg_text, mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
 
 
 @web_bp.get("/")

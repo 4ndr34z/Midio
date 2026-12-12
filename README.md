@@ -31,8 +31,8 @@ Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromec
    Innebygde, kvalitetssjekkede kanalpakker for **Norge** (40+ NRK riks/distrikt med sanntids programinfo, P4, Radio Norge, lokalradio), **Storbritannia (UK)** (BBC, Classic FM, LBC), **USA** (NPR, KEXP, SomaFM, Jazz24), **Australia** (ABC, Triple J) og **Canada** (CBC) – pluss automatiske Topp-24-pakker for over **20 andre land** og åpent verdensomspennende radiosøk. Midio gjenkjenner land/tidssone i nettleseren og tilpasser både radioforslag og Apple Podcasts-katalogen.
 5. **Ekte HTTPS-sertifikat på lukket hjemmenett (Domeneshop.no, Cloudflare m.fl. uten åpne porter):**
    Innebygd Let's Encrypt DNS-01-klient henter og fornyer gyldige TLS-sertifikater automatisk via DNS-API (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** og **DuckDNS**) – helt uten å åpne én eneste port i brannmuren/ruteren hjemme.
-6. **Erstatter både lydstreamer og TV-dongle i én boks:**
-   Koblet til HDMI gir samme Raspberry Pi trådløs skjermdublering fra Apple (**AirPlay TV**), casting fra Android/Windows (**DLNA**), avspilling av **YouTube/HLS-nettvideo** og **trådløs PC/Mac-skjermdeling med lyd rett fra nettleseren**.
+6. **Erstatter både lydstreamer, TV-dongle og møteromsløsning i én boks (0 ekstra klient-software):**
+   Koblet til HDMI gir samme Raspberry Pi trådløs skjerm- og lyddeling fra **Mac/iPhone/iPad** (AirPlay TV med **Bluetooth LE nærhetsfyr** så enheten oppdages automatisk når du går inn i rommet), **Windows 10/11 (`Win + K`) & Linux GNOME** (**Miracast / MS-MICE** over lokalnettet), samt en dedikert **`/cast` møteromsside** med **OLED-sikret velkomstskjerm på TV-en, QR-kode og roterende 4-sifret Rom-PIN** som fungerer fra *alle* Linux-, Windows- og Mac-nettlesere.
 7. **Nytt liv til eldre maskinvare (Raspberry Pi 3 &rarr; Pi 5):**
    Automatisk maskinvaretest ved oppstart tilpasser minnebruk, lydbuffere, database og videooppløsning slik at selv en Raspberry Pi 3 fra 2016 med 1 GB RAM kjører stabilt døgnet rundt.
 
@@ -128,11 +128,16 @@ Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bi
 - **Språk (`NO | EN`):** Klikk **`NO`** eller **`EN`** øverst til høyre for å bytte hele brukergrensesnittet umiddelbart.
 - **Radioland & kanalsøk:** Hvis nettleseren din har et annet land enn boksen, foreslår Midio automatisk å bytte kanalpakke øverst på radiosiden. Du kan når som helst bytte land, søke i 30 000+ internasjonale kanaler eller legge inn egne strømme-URL-er under **Innstillinger &rarr; Kanaler & Import** – dine stjernemerkede favoritter og alarmer tas alltid vare på.
 
-### 6. TV, Nettvideo & Trådløs PC-skjermdeling
+### 6. TV, Møteromsmodus (Nærhet + PIN) & Trådløs Skjermdeling
 1. Koble Raspberry Pi til TV eller projektor med HDMI og trykk på **`TV`**-fanen øverst.
-2. **AirPlay TV / Android & Windows DLNA:** Aktiver mottakerne med ett klikk (på enheter med tilkoblet HDMI-skjerm starter de automatisk). Velg **`Midio TV`** på iPhone/Mac for trådløs skjermdublering.
-3. **YouTube / HLS / Lokale filmer:** Lim inn en videolenke i adressefeltet og trykk **`Spill på TV`**, eller start lokale `.mp4` / `.mkv`-filer fra `/var/lib/midio/owntone-media`.
-4. **Del PC-/Mac-skjerm fra nettleseren:** Åpne Midio over `https://` (trykk knappen *Åpne https-modus* hvis du er på `http://`) og klikk **`Del skjerm til TV`** for å sende hele skjermen, et vindu eller en fane med lyd til TV-en.
+2. **Bytt mellom Hjemmemodus og Møteromsmodus:**
+   - **Hjemmemodus (Uten PIN):** Åpen deling i stua for familiens enheter.
+   - **Møteromsmodus (Med PIN & Velkomstskjerm):** Viser en mørk, brenningsbeskyttet velkomstskjerm på HDMI-TV-en med romnavn, klokke, QR-kode og en **4-sifret Rom-PIN** som byttes automatisk etter hver presentasjon (slik at kun personer som fysisk ser TV-skjermen i rommet kan starte visning via AirPlay eller `/cast`).
+3. **Tre måter å dele bilde + lyd uten ekstra programvare:**
+   - **Mac, iPhone & iPad:** Velg **`Midio TV`** i *Skjermdublering* – oppdages automatisk ved fysisk nærhet via **Bluetooth LE-fyrtårnet (`0x004C`)**, selv på gjestenett uten mDNS!
+   - **Windows 10/11 & Linux GNOME:** Trykk **`Win + K`** på Windows (eller åpne *Trådløse skjermer* i Linux) og velg **`Midio TV`** (**Miracast / MS-MICE**).
+   - **Alle Linux (KDE/Sway/Hyprland/Wayland/X11), Windows & Mac:** Åpne **`https://midio.local/cast`** (eller skann QR-koden på TV-en), tast 4-sifret Rom-PIN og klikk **`Del skjerm og lyd nå`** (inkluderer *«Frys bilde på TV»*-knapp mens du jobber privat på laptopen!).
+4. **YouTube / HLS / DLNA / Lokale filmer:** Lim inn en videolenke i adressefeltet og trykk **`Spill på TV`**, bruk DLNA fra VLC/Android, eller start lokale `.mp4` / `.mkv`-filer fra `/var/lib/midio/owntone-media`. All presentasjons- og videolyd spilles automatisk ut på rommets valgte høyttalere (HDMI, DAC, AirPlay 2 og/eller Bluetooth).
 
 ### 7. Gyldig HTTPS-sertifikat med DNS-API (f.eks. Domeneshop.no eller Cloudflare)
 Vil du slippe nettleseradvarsel på lokal `https://` for PWA og skjermdeling – uten å åpne porter inn til hjemmenettet?

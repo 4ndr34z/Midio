@@ -174,10 +174,52 @@ docker restart midio-owntone 2>/dev/null || true
 
 HOSTD_USER="$(systemctl show -p User --value midio-hostd.service 2>/dev/null || true)"
 HOSTD_USER="${HOSTD_USER:-pi}"
-cat >/etc/sudoers.d/midio-tv <<EOF
-${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
+
+if command -v uxplay >/dev/null 2>&1; then
+  cat >/etc/systemd/system/midio-uxplay.service <<EOF
+[Unit]
+Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
+After=network-online.target avahi-daemon.service midio-hostd.service
+
+[Service]
+User=${HOSTD_USER}
+Group=video
+Environment=XDG_RUNTIME_DIR=/run/user/${HOSTD_UID}
+Environment=UXPLAYRC=/run/midio/uxplayrc
+ExecStartPre=/bin/sh -c 'test -f /run/midio/uxplayrc || printf "n ${DISP_NAME} TV\nnh\np 7000\nas pipewiresink\nvs kmssink\nnohold\nreset 3\n" >/run/midio/uxplayrc'
+ExecStart=$(command -v uxplay)
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
 EOF
-chmod 440 /etc/sudoers.d/midio-tv
+fi
+
+cat >/etc/sudoers.d/midio-tv.tmp <<EOF
+${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt ^pair -c 3 -t 0 ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\$, /usr/bin/btmgmt ^add-adv -d 0dff4c00[0-9a-f]{20} -g 1\$, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
+EOF
+chmod 440 /etc/sudoers.d/midio-tv.tmp
+if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then
+  mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv
+else
+  rm -f /etc/sudoers.d/midio-tv.tmp
+fi
+
+if [[ -d /etc/dbus-1/system.d ]]; then
+  cat >/etc/dbus-1/system.d/midio-wfd.conf <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="${HOSTD_USER}">
+    <allow send_destination="fi.w1.wpa_supplicant1" send_path="/fi/w1/wpa_supplicant1" send_interface="org.freedesktop.DBus.Properties" send_member="Set"/>
+    <allow send_destination="org.freedesktop.NetworkManager" send_interface="org.freedesktop.NetworkManager.Device.WifiP2P" send_member="StartFind"/>
+  </policy>
+</busconfig>
+EOF
+  systemctl reload dbus 2>/dev/null || true
+fi
 
 systemctl daemon-reload
 systemctl restart midio-hostd.service || rollback_on_failure "midio-hostd startet ikke etter kodeoppdatering"
