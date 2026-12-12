@@ -130,13 +130,15 @@ if ! shairport-sync -V 2>/dev/null | grep -q "AirPlay2"; then
 fi
 
 mkdir -p /run/midio /var/lib/midio
-[[ -p /run/midio/shairport-meta ]] || mkfifo /run/midio/shairport-meta
+chmod 0777 /run/midio
+[[ -p /run/midio/shairport-meta ]] || mkfifo -m 0666 /run/midio/shairport-meta
+chmod 0666 /run/midio/shairport-meta || true
 chmod +x "${MIDIO_ROOT}/hostd/hooks/shairport_event.py" "${MIDIO_ROOT}/hostd/hooks/librespot_event.py"
 
 cat >/etc/shairport-sync.conf <<EOF
 general = {
   name = "${DISPLAY_NAME}";
-  output_backend = "pipewire";
+  output_backend = "pulseaudio";
 };
 sessioncontrol = {
   run_this_before_entering_active_state = "${MIDIO_ROOT}/hostd/hooks/shairport_event.py start";

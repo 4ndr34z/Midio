@@ -345,6 +345,13 @@ class LinuxPiBackend:
         self._sync_pipewire_output_routing()
 
         self._meta_pipe = Path(os.environ.get("MIDIO_SHAIRPORT_PIPE", str(self.run_dir / "shairport-meta")))
+        try:
+            os.chmod(self.run_dir, 0o777)
+            if not self._meta_pipe.exists():
+                os.mkfifo(self._meta_pipe, 0o666)
+            os.chmod(self._meta_pipe, 0o666)
+        except OSError:
+            pass
         self._meta_thread = threading.Thread(
             target=self._read_shairport_metadata_loop,
             name="shairport-meta-reader",
