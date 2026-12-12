@@ -355,7 +355,7 @@ def player_update_speaker():
 @player_api_bp.post("/bluetooth/scan")
 @lan_session_required
 def player_scan_bluetooth_speakers():
-    resp = hostd_rpc({"cmd": "bt_speakers_scan", "duration_sec": 7}, timeout=20.0)
+    resp = hostd_rpc({"cmd": "bt_speakers_scan", "duration_sec": 7}, timeout=30.0)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke søke etter Bluetooth-høyttalere.")}), 502
     return jsonify(resp)

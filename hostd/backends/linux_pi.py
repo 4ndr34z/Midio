@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import logging
 import os
+import pty
 import re
 import shutil
 import signal
@@ -814,29 +816,97 @@ class LinuxPiBackend:
         """Henter klassisk BR/EDR-enhetsnavn via Remote Name Request (f.eks. 'AMADEUS GIGA') når EIR mangler."""
         if not shutil.which("hcitool"):
             return ""
-        out = self._run_capture(["hcitool", "name", mac], timeout=4.0).strip()
+        out = self._run_capture(["hcitool", "name", mac], timeout=4.5).strip()
         if out and not out.lower().startswith("can't") and not out.lower().startswith("device is not"):
             return out[:80]
         return ""
 
-    def scan_bluetooth_speakers(self, duration_sec: int = 7) -> list[dict[str, Any]]:
+    def _run_pty_bredr_discovery(self, duration_sec: int = 8) -> None:
+        """Kjører ekte interaktiv BR/EDR-oppdagelse i bluetoothctl via PTY (registrerer enheter i bluetoothd uten BLE-støy)."""
+        dur = max(4, min(14, int(duration_sec)))
+        master_fd, slave_fd = -1, -1
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            master_fd, slave_fd = pty.openpty()
+            proc = subprocess.Popen(
+                ["bluetoothctl"],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+            fcntl.fcntl(master_fd, fcntl.F_SETFL, os.O_NONBLOCK)
+
+            def _pty_send(cmd_line: str, wait_s: float) -> None:
+                try:
+                    os.write(master_fd, (cmd_line + "\n").encode("utf-8"))
+                except OSError:
+                    return
+                deadline = time.monotonic() + wait_s
+                while time.monotonic() < deadline:
+                    time.sleep(0.15)
+                    try:
+                        os.read(master_fd, 4096)
+                    except (BlockingIOError, OSError):
+                        pass
+
+            time.sleep(0.45)
+            _pty_send("scan.transport bredr", 0.5)
+            _pty_send("scan on", float(dur))
+            _pty_send("scan off", 0.45)
+            _pty_send("quit", 0.2)
+        except OSError as exc:
+            logger.debug("PTY bluetoothctl BR/EDR-skann feilet: %s", exc)
+        finally:
+            if slave_fd >= 0:
+                try:
+                    os.close(slave_fd)
+                except OSError:
+                    pass
+            if master_fd >= 0:
+                try:
+                    os.close(master_fd)
+                except OSError:
+                    pass
+            if proc is not None:
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.SubprocessError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+    def scan_bluetooth_speakers(self, duration_sec: int = 8) -> list[dict[str, Any]]:
         if not shutil.which("bluetoothctl"):
             return []
-        dur = max(5, min(15, int(duration_sec)))
+        dur = max(5, min(14, int(duration_sec)))
         if Path("/usr/sbin/rfkill").is_file():
             self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
         self._run_quiet(["bluetoothctl", "power", "on"])
 
-        # Klassiske Bluetooth-høyttalere (A2DP) bruker BR/EDR ('scan bredr') – unngår at 25+ BLE-beacons fortrenger søket på RPi 3!
-        scan_out = self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "bredr"], timeout=dur + 4.0)
-        if "Invalid" in scan_out or "Too many" in scan_out:
-            self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "on"], timeout=dur + 4.0)
+        # 1. Kjør ekte PTY-styrt BR/EDR-skann i bluetoothctl (registrerer enhetene i bluetoothd D-Bus uten BLE-flom!)
+        self._run_pty_bredr_discovery(duration_sec=dur)
+
+        # 2. Suppler med direkte HCI BR/EDR-inquiry (hcitool scan --length=4) som også løser klassiske navn (f.eks. AMADEUS GIGA)
+        hci_names: dict[str, str] = {}
+        if shutil.which("hcitool"):
+            hci_out = self._run_capture(["hcitool", "scan", "--length=4"], timeout=9.0)
+            for hline in hci_out.splitlines():
+                m_hci = re.match(r"^\s*(([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s+(.+?)\s*$", hline)
+                if m_hci:
+                    hmac = m_hci.group(1).upper()
+                    hname = m_hci.group(3).strip()
+                    if hname and hname.lower() != "n/a":
+                        hci_names[hmac] = hname[:80]
 
         with self._bt_lock:
             existing_macs = set(self._bt_speakers.keys())
 
         raw_devs = self._run_capture(["bluetoothctl", "devices"], timeout=3.5)
-        found: list[dict[str, Any]] = []
+        found_by_mac: dict[str, dict[str, Any]] = {}
         raw_mac_like = re.compile(r"^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$")
 
         for line in raw_devs.splitlines():
@@ -862,25 +932,24 @@ class LinuxPiBackend:
             has_audio_sink = "0000110b-" in low_info or "audio sink" in low_info
             has_audio_source = "0000110a-" in low_info or "audio source" in low_info
             has_audio_icon = any(ic in low_info for ic in ("icon: audio-", "icon: multimedia-"))
-            is_audio_candidate = bool(has_audio_sink or has_audio_icon or has_av_class)
+            is_audio_candidate = bool(has_audio_sink or has_audio_icon or has_av_class or mac in hci_names)
             paired = "paired: yes" in low_info
             connected = "connected: yes" in low_info
 
             # Hopp over rene telefoner/PC-er (kun Audio Source uten Audio Sink) og tilfeldige BLE-beacons
             if has_audio_source and not has_audio_sink:
                 continue
-            if is_random_ble and not is_audio_candidate:
+            if is_random_ble and not (has_audio_sink or has_audio_icon):
                 continue
             if raw_mac_like.match(name) and not is_audio_candidate:
                 continue
 
-            # Klassiske Bluetooth-høyttalere med LegacyPairing (f.eks. AMADEUS GIGA) sender ofte navnet kun på forespørsel
             if raw_mac_like.match(name) and not is_random_ble:
-                r_name = self._resolve_bt_classic_name(mac)
+                r_name = hci_names.get(mac) or self._resolve_bt_classic_name(mac)
                 if r_name:
                     name = r_name
 
-            found.append({
+            found_by_mac[mac] = {
                 "mac": mac,
                 "speaker_id": self.mac_to_speaker_id(mac),
                 "name": name,
@@ -888,8 +957,22 @@ class LinuxPiBackend:
                 "paired": paired,
                 "connected": connected,
                 "already_added": mac in existing_macs,
-            })
+            }
 
+        # Legg også til klassiske BR/EDR-enheter funnet direkte av hcitool scan hvis de ennå ikke lå i bluetoothctl devices
+        for hmac, hname in hci_names.items():
+            if hmac not in found_by_mac:
+                found_by_mac[hmac] = {
+                    "mac": hmac,
+                    "speaker_id": self.mac_to_speaker_id(hmac),
+                    "name": hname,
+                    "is_audio_sink": True,
+                    "paired": hmac in existing_macs,
+                    "connected": False,
+                    "already_added": hmac in existing_macs,
+                }
+
+        found = list(found_by_mac.values())
         found.sort(key=lambda d: (not d["is_audio_sink"], d["already_added"], d["name"].lower()))
         return found
 
@@ -950,9 +1033,9 @@ class LinuxPiBackend:
 
         try:
             info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
-            if not info:
-                # Kort BR/EDR-skann hvis BlueZ ikke har enheten i cachen ennå
-                self._run_capture(["bluetoothctl", "--timeout", "5", "scan", "bredr"], timeout=7.0)
+            if not info or "not available" in info.lower():
+                # Kjør ekte PTY BR/EDR-oppdagelse slik at bluetoothd oppretter D-Bus-noden før paring
+                self._run_pty_bredr_discovery(duration_sec=6)
                 info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
 
             if "Paired: yes" not in info:
