@@ -143,30 +143,38 @@ def pwa_manifest():
     lang = detect_language(request)
     t = UI_STRINGS[lang]
     manifest = {
+        "id": "/",
         "name": t["manifest_name"],
         "short_name": "Midio",
         "description": t["manifest_desc"],
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
-        "orientation": "any",
+        "display_override": ["standalone", "minimal-ui"],
+        "orientation": "portrait-primary",
         "background_color": "#06070b",
         "theme_color": "#06070b",
         "icons": [
             {
-                "src": "/static/icons/icon-192.png?v=3.4",
+                "src": "/static/icons/icon-192.png?v=5.6",
                 "sizes": "192x192",
                 "type": "image/png",
                 "purpose": "any",
             },
             {
-                "src": "/static/icons/icon-512.png?v=3.4",
+                "src": "/static/icons/icon-512.png?v=5.6",
                 "sizes": "512x512",
                 "type": "image/png",
-                "purpose": "any maskable",
+                "purpose": "any",
             },
             {
-                "src": "/static/icons/apple-touch-icon.png?v=3.4",
+                "src": "/static/icons/icon-512.png?v=5.6",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable",
+            },
+            {
+                "src": "/static/icons/apple-touch-icon.png?v=5.6",
                 "sizes": "180x180",
                 "type": "image/png",
                 "purpose": "any",
@@ -175,6 +183,36 @@ def pwa_manifest():
     }
     resp = jsonify(manifest)
     resp.mimetype = "application/manifest+json"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@web_bp.get("/sw.js")
+def pwa_service_worker():
+    """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
+    sw_body = """const CACHE_NAME = 'midio-pwa-v5.6';
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+  event.respondWith(fetch(req));
+});
+"""
+    resp = Response(sw_body, mimetype="application/javascript")
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    resp.headers["Service-Worker-Allowed"] = "/"
     return resp
 
 

@@ -15,6 +15,31 @@
       radial-gradient(ellipse 70% 50% at 88% 4%, rgba(16, 185, 129, 0.10), transparent 58%),
       radial-gradient(ellipse 75% 60% at 50% 105%, rgba(99, 102, 241, 0.10), transparent 62%);
     background-attachment: fixed;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Fast bakgrunn bak gjennomsiktig iOS statuslinje i fullskjerm PWA-modus */
+  @media all and (display-mode: standalone) {
+    body.midio-mesh-bg::before {
+      content: "";
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: env(safe-area-inset-top);
+      background: rgba(6, 7, 11, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      z-index: 60;
+      pointer-events: none;
+    }
+  }
+
+  #bottom-player-bar {
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }
 

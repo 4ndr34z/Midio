@@ -14,6 +14,7 @@ from hostd.backends.linux_pi import (
     LinuxPiBackend,
     MpvIpcController,
     compute_sync_delays_ms,
+    solve_calibrated_audio_sync,
 )
 
 
@@ -239,11 +240,35 @@ class SimulatorBackend:
         if airplay_delay_ms is not None:
             self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(airplay_delay_ms)))
         if airplay_trim_ms is not None:
-            self._audio_sync["airplay_trim_ms"] = max(-500, min(500, int(airplay_trim_ms)))
+            self._audio_sync["airplay_trim_ms"] = max(-800, min(800, int(airplay_trim_ms)))
         if bt_latency_ms is not None:
             self._audio_sync["bt_latency_ms"] = max(0, min(800, int(bt_latency_ms)))
         if hdmi_latency_ms is not None:
             self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(hdmi_latency_ms)))
+        return self.get_audio_sync_config()
+
+    def set_sync_calibration_override(self, override: dict[str, Any] | None) -> dict[str, Any]:
+        return self.get_audio_sync_config()
+
+    def apply_calibrated_delay(
+        self,
+        *,
+        target: str,
+        reference: str,
+        measured_delay_ms: int,
+    ) -> dict[str, Any]:
+        has_bt = self.has_selected_bluetooth_speakers()
+        has_hdmi = bool(self._hdmi_selected) or (not has_bt and not self._has_remote_airplay)
+        self._audio_sync = solve_calibrated_audio_sync(
+            self._audio_sync,
+            target=target,
+            reference=reference,
+            measured_delay_ms=measured_delay_ms,
+            has_airplay=bool(self._has_remote_airplay),
+            has_bt=has_bt,
+            has_hdmi=has_hdmi,
+            owntone_master_sync=bool(self._use_owntone_sync_bus),
+        )
         return self.get_audio_sync_config()
 
     def has_selected_hdmi_speaker(self) -> bool:

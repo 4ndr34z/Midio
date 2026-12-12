@@ -27,7 +27,7 @@ logger = logging.getLogger("midio.backend.pi")
 # Standard lydsynk-konstanter (ms) for samkjøring av HDMI TV, Bluetooth A2DP og OwnTone AirPlay 2
 DEFAULT_AUDIO_SYNC: dict[str, int] = {
     "airplay_delay_ms": 2330,  # Fallback-forsinkelse dersom OwnTone FIFO master-synk ikke er tilgjengelig
-    "airplay_trim_ms": 0,      # Direkte finjustering (-500..+500 ms) mellom AirPlay 2 og lokal TV/BT
+    "airplay_trim_ms": 0,      # Direkte finjustering (-800..+800 ms) mellom AirPlay 2 og lokal TV/BT
     "bt_latency_ms": 180,      # Typisk Bluetooth A2DP SBC/AAC kodek + radio-latens
     "hdmi_latency_ms": 40,     # Typisk TV HDMI bilde/lyd-prosessering
 }
@@ -74,7 +74,7 @@ def compute_sync_delays_ms(
     if sync_cfg:
         cfg.update(sync_cfg)
     ap_ms = max(500, min(4000, int(cfg.get("airplay_delay_ms", 2330))))
-    trim_ms = max(-500, min(500, int(cfg.get("airplay_trim_ms", 0))))
+    trim_ms = max(-800, min(800, int(cfg.get("airplay_trim_ms", 0))))
     bt_ms = max(0, min(800, int(cfg.get("bt_latency_ms", 180))))
     hdmi_ms = max(0, min(800, int(cfg.get("hdmi_latency_ms", 40))))
 
@@ -105,6 +105,106 @@ def compute_sync_delays_ms(
         "bt_delay_ms": max(0, target_ms - bt_ms) if has_bt else 0,
         "owntone_offset_ms": 0,
         "target_ms": target_ms,
+    }
+
+
+def solve_calibrated_audio_sync(
+    current_cfg: dict[str, int],
+    *,
+    target: str,
+    reference: str,
+    measured_delay_ms: int,
+    has_airplay: bool,
+    has_bt: bool,
+    has_hdmi: bool,
+    owntone_master_sync: bool,
+) -> dict[str, int]:
+    """Konverterer akustisk målt forsinkelse (ms) til oppdatert audio_sync-konfigurasjon."""
+    cfg = dict(DEFAULT_AUDIO_SYNC)
+    if current_cfg:
+        cfg.update(current_cfg)
+    ap_ms = max(500, min(4000, int(cfg.get("airplay_delay_ms", 2330))))
+    trim_ms = max(-800, min(800, int(cfg.get("airplay_trim_ms", 0))))
+    bt_ms = max(0, min(800, int(cfg.get("bt_latency_ms", 180))))
+    hdmi_ms = max(0, min(800, int(cfg.get("hdmi_latency_ms", 40))))
+
+    if reference == "airplay" and has_airplay:
+        d = max(0, min(2000, int(measured_delay_ms)))
+        if owntone_master_sync:
+            eff_lead = max(0, OWNTONE_FIFO_LEAD_MS - OWNTONE_FIFO_PIPELINE_MS)
+            if target == "hdmi":
+                if not has_bt:
+                    needed_trim = d - (eff_lead - hdmi_ms)
+                    if -800 <= needed_trim <= 800:
+                        trim_ms = needed_trim
+                    else:
+                        trim_ms = max(-800, min(800, needed_trim))
+                        hdmi_ms = max(0, min(800, eff_lead + trim_ms - d))
+                else:
+                    cur_bt_delay = max(0, min(2000, eff_lead - bt_ms + trim_ms))
+                    cand_hdmi = eff_lead + trim_ms - d
+                    if 0 <= cand_hdmi <= 800:
+                        hdmi_ms = cand_hdmi
+                    else:
+                        trim_new = max(-800, min(800, max(d, cur_bt_delay) - eff_lead + 40))
+                        trim_ms = trim_new
+                        hdmi_ms = max(0, min(800, eff_lead + trim_ms - d))
+                        bt_ms = max(0, min(800, eff_lead + trim_ms - cur_bt_delay))
+            elif target == "bt":
+                if not has_hdmi:
+                    cand_bt = eff_lead + trim_ms - d
+                    if 0 <= cand_bt <= 800:
+                        bt_ms = cand_bt
+                    else:
+                        trim_ms = max(-800, min(800, d - (eff_lead - bt_ms)))
+                        bt_ms = max(0, min(800, eff_lead + trim_ms - d))
+                else:
+                    cur_hdmi_delay = max(0, min(2000, eff_lead - hdmi_ms + trim_ms))
+                    cand_bt = eff_lead + trim_ms - d
+                    if 0 <= cand_bt <= 800:
+                        bt_ms = cand_bt
+                    else:
+                        trim_new = max(-800, min(800, max(d, cur_hdmi_delay) - eff_lead + 40))
+                        trim_ms = trim_new
+                        bt_ms = max(0, min(800, eff_lead + trim_ms - d))
+                        hdmi_ms = max(0, min(800, eff_lead + trim_ms - cur_hdmi_delay))
+        else:
+            cur_target = max(500, min(4000, ap_ms + trim_ms))
+            if target == "hdmi":
+                wanted_target = max(500, min(4000, d + hdmi_ms))
+                needed_trim = wanted_target - ap_ms
+                if -800 <= needed_trim <= 800:
+                    trim_ms = needed_trim
+                else:
+                    ap_ms = max(500, min(4000, wanted_target))
+                    trim_ms = 0
+            elif target == "bt":
+                cand_bt = cur_target - d
+                if 0 <= cand_bt <= 800:
+                    bt_ms = cand_bt
+                else:
+                    wanted_target = max(500, min(4000, d + bt_ms))
+                    needed_trim = wanted_target - ap_ms
+                    if -800 <= needed_trim <= 800:
+                        trim_ms = needed_trim
+                    else:
+                        ap_ms = max(500, min(4000, wanted_target))
+                        trim_ms = 0
+    elif reference == "bt" and target == "hdmi":
+        net_diff = max(-800, min(800, int(measured_delay_ms)))
+        if net_diff >= 0:
+            hdmi_ms = min(hdmi_ms, max(0, 800 - net_diff))
+            bt_ms = max(0, min(800, hdmi_ms + net_diff))
+        else:
+            diff = abs(net_diff)
+            bt_ms = min(bt_ms, max(0, 800 - diff))
+            hdmi_ms = max(0, min(800, bt_ms + diff))
+
+    return {
+        "airplay_delay_ms": ap_ms,
+        "airplay_trim_ms": trim_ms,
+        "bt_latency_ms": bt_ms,
+        "hdmi_latency_ms": hdmi_ms,
     }
 
 DSP_PROFILES: dict[str, dict[str, str]] = {
@@ -450,6 +550,7 @@ class LinuxPiBackend:
         # Synk-forsinkelse mellom HDMI TV, Bluetooth A2DP og AirPlay 2 (OwnTone)
         self._sync_state_file = self.state_dir / "audio_sync.json"
         self._audio_sync: dict[str, int] = dict(DEFAULT_AUDIO_SYNC)
+        self._calibration_override: dict[str, Any] | None = None
         self._load_audio_sync_state()
 
         self._ensure_bluetooth_ready()
@@ -880,7 +981,7 @@ class LinuxPiBackend:
                 raw = json.loads(self._sync_state_file.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(raw.get("airplay_delay_ms", DEFAULT_AUDIO_SYNC["airplay_delay_ms"]))))
-                    self._audio_sync["airplay_trim_ms"] = max(-500, min(500, int(raw.get("airplay_trim_ms", DEFAULT_AUDIO_SYNC["airplay_trim_ms"]))))
+                    self._audio_sync["airplay_trim_ms"] = max(-800, min(800, int(raw.get("airplay_trim_ms", DEFAULT_AUDIO_SYNC["airplay_trim_ms"]))))
                     self._audio_sync["bt_latency_ms"] = max(0, min(800, int(raw.get("bt_latency_ms", DEFAULT_AUDIO_SYNC["bt_latency_ms"]))))
                     self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(raw.get("hdmi_latency_ms", DEFAULT_AUDIO_SYNC["hdmi_latency_ms"]))))
             except (OSError, ValueError):
@@ -929,11 +1030,45 @@ class LinuxPiBackend:
             if airplay_delay_ms is not None:
                 self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(airplay_delay_ms)))
             if airplay_trim_ms is not None:
-                self._audio_sync["airplay_trim_ms"] = max(-500, min(500, int(airplay_trim_ms)))
+                self._audio_sync["airplay_trim_ms"] = max(-800, min(800, int(airplay_trim_ms)))
             if bt_latency_ms is not None:
                 self._audio_sync["bt_latency_ms"] = max(0, min(800, int(bt_latency_ms)))
             if hdmi_latency_ms is not None:
                 self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(hdmi_latency_ms)))
+            self._save_audio_sync_state_locked()
+        self._sync_pipewire_output_routing()
+        return self.get_audio_sync_config()
+
+    def set_sync_calibration_override(self, override: dict[str, Any] | None) -> dict[str, Any]:
+        """Setter eller fjerner midlertidig forsinkelses-overstyring under akustisk mikrofonsynk."""
+        with self._bt_lock:
+            self._calibration_override = dict(override) if isinstance(override, dict) else None
+        self._sync_pipewire_output_routing()
+        return self.get_audio_sync_config()
+
+    def apply_calibrated_delay(
+        self,
+        *,
+        target: str,
+        reference: str,
+        measured_delay_ms: int,
+    ) -> dict[str, Any]:
+        """Lagrer akustisk målt forsinkelse permanent og fjerner kalibrerings-overstyring."""
+        with self._bt_lock:
+            self._calibration_override = None
+            has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
+            has_hdmi = bool(self._hdmi_selected) or (not has_bt and not self._has_remote_airplay)
+            use_master = bool(self._use_owntone_sync_bus)
+            self._audio_sync = solve_calibrated_audio_sync(
+                self._audio_sync,
+                target=target,
+                reference=reference,
+                measured_delay_ms=measured_delay_ms,
+                has_airplay=bool(self._has_remote_airplay),
+                has_bt=has_bt,
+                has_hdmi=has_hdmi,
+                owntone_master_sync=use_master,
+            )
             self._save_audio_sync_state_locked()
         self._sync_pipewire_output_routing()
         return self.get_audio_sync_config()
@@ -1479,6 +1614,7 @@ class LinuxPiBackend:
             has_hdmi_active = any(kind == "hdmi" for _, kind in loop_entries)
             with self._bt_lock:
                 sync_cfg = dict(self._audio_sync)
+                cal_ov = dict(self._calibration_override) if isinstance(self._calibration_override, dict) else None
             delays = compute_sync_delays_ms(
                 has_airplay=bool(self._has_remote_airplay),
                 has_bt=has_bt_active,
@@ -1493,7 +1629,18 @@ class LinuxPiBackend:
                     if dst["name"] in seen_names:
                         continue
                     seen_names.add(dst["name"])
-                    delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
+                    if cal_ov is not None:
+                        ov_target = str(cal_ov.get("target") or "")
+                        if cal_ov.get("isolate_local") and ov_target in {"hdmi", "bt"} and kind != ov_target:
+                            continue
+                        if kind == "hdmi" and cal_ov.get("hdmi_delay_ms") is not None:
+                            delay_ms = max(0, min(2000, int(cal_ov["hdmi_delay_ms"])))
+                        elif kind == "bt" and cal_ov.get("bt_delay_ms") is not None:
+                            delay_ms = max(0, min(2000, int(cal_ov["bt_delay_ms"])))
+                        else:
+                            delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
+                    else:
+                        delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
                     cmd = [
                         "pw-loopback",
                         "--latency",

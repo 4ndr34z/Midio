@@ -3370,6 +3370,479 @@
         sendSync({ reset: true }, false);
       });
     }
+
+    document.querySelectorAll(".sync-trim-nudge").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const delta = Number(btn.getAttribute("data-sync-trim-delta") || 0);
+        const cur = Number(trimRange.value || 0);
+        const next = Math.max(-800, Math.min(800, cur + delta));
+        trimRange.value = String(next);
+        if (trimVal) trimVal.textContent = `${next > 0 ? "+" : ""}${next} ms`;
+        sendSync({ airplay_trim_ms: next }, true);
+      });
+    });
+
+    bindMicSyncControls();
+  }
+
+  let micSyncBound = false;
+  let micSyncRunning = false;
+  let micSyncAbortCtrl = null;
+  let micSyncSelectedTarget = "hdmi";
+
+  function getActiveSyncPathFlags() {
+    const speakers = Array.isArray(lastKnownStatus?.airplay_speakers) ? lastKnownStatus.airplay_speakers : [];
+    const hasAirplay = speakers.some((s) => s && s.selected && s.type === "AirPlay 2");
+    const hasHdmi = speakers.some((s) => s && s.selected && s.id === "local_hdmi");
+    const hasBt = speakers.some((s) => s && s.selected && s.type === "Bluetooth");
+    return { hasAirplay, hasHdmi, hasBt };
+  }
+
+  function updateMicSyncTargetButtons() {
+    document.querySelectorAll(".mic-sync-target-btn").forEach((btn) => {
+      const t = btn.getAttribute("data-mic-target");
+      const active = t === micSyncSelectedTarget;
+      btn.classList.toggle("border-emerald-400/50", active);
+      btn.classList.toggle("bg-emerald-500/20", active);
+      btn.classList.toggle("text-emerald-200", active);
+      btn.classList.toggle("font-extrabold", active);
+      btn.classList.toggle("border-white/10", !active);
+      btn.classList.toggle("bg-white/[0.04]", !active);
+      btn.classList.toggle("text-zinc-300", !active);
+      btn.classList.toggle("font-bold", !active);
+    });
+  }
+
+  function setMicSyncProgress(pct, text) {
+    const bar = document.getElementById("mic-sync-progress");
+    const pctEl = document.getElementById("mic-sync-pct");
+    const stepEl = document.getElementById("mic-sync-step-text");
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    if (bar) bar.value = clamped;
+    if (pctEl) pctEl.textContent = `${clamped}%`;
+    if (stepEl && text) stepEl.textContent = text;
+  }
+
+  function setMicSyncLevel(level) {
+    const bar = document.getElementById("mic-sync-level");
+    const lbl = document.getElementById("mic-sync-level-label");
+    const clamped = Math.max(0, Math.min(100, Math.round(level)));
+    if (bar) bar.value = clamped;
+    if (lbl) {
+      lbl.textContent =
+        clamped >= 18
+          ? tx("Godt signal", "Good signal")
+          : clamped >= 5
+            ? tx("Svakt signal", "Low signal")
+            : tx("Stille", "Quiet");
+    }
+  }
+
+  function showMicSyncResult(ok, title, detail) {
+    const box = document.getElementById("mic-sync-result-box");
+    const titleEl = document.getElementById("mic-sync-result-title");
+    const detailEl = document.getElementById("mic-sync-result-detail");
+    if (!box || !titleEl || !detailEl) return;
+    box.classList.remove("hidden", "border-emerald-400/40", "border-rose-400/40", "border-white/10");
+    box.classList.add(ok ? "border-emerald-400/40" : "border-rose-400/40");
+    titleEl.className = ok ? "font-extrabold text-emerald-300" : "font-extrabold text-rose-300";
+    titleEl.textContent = title;
+    detailEl.textContent = detail;
+  }
+
+  function openMicSyncModal() {
+    bindMicSyncControls();
+    const modal = document.getElementById("mic-sync-modal");
+    if (!modal) return;
+    const popover = document.getElementById("speakers-popover");
+    if (popover) popover.classList.add("hidden");
+
+    const httpsWarn = document.getElementById("mic-sync-https-warn");
+    const httpsLink = document.getElementById("mic-sync-https-link");
+    const targetBox = document.getElementById("mic-sync-target-box");
+    const pairDesc = document.getElementById("mic-sync-pair-desc");
+    const startBtn = document.getElementById("mic-sync-start-btn");
+    const progBox = document.getElementById("mic-sync-progress-box");
+    const resBox = document.getElementById("mic-sync-result-box");
+    const instrBox = document.getElementById("mic-sync-instructions");
+
+    if (progBox && !micSyncRunning) progBox.classList.add("hidden");
+    if (resBox && !micSyncRunning) resBox.classList.add("hidden");
+    if (instrBox) instrBox.classList.remove("hidden");
+
+    const hasMicApi = Boolean(
+      window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function"
+    );
+    if (httpsWarn) httpsWarn.classList.toggle("hidden", hasMicApi);
+    if (!hasMicApi && httpsLink) {
+      const port = window.location.port === "8080" ? ":8443" : "";
+      httpsLink.href = `https://${window.location.hostname}${port}${window.location.pathname}${window.location.search}`;
+    }
+
+    const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
+    const activeCount = Number(hasAirplay) + Number(hasHdmi) + Number(hasBt);
+    if (targetBox) {
+      targetBox.classList.toggle("hidden", !(hasAirplay && hasHdmi && hasBt));
+    }
+    if (hasAirplay && hasHdmi && !hasBt) micSyncSelectedTarget = "hdmi";
+    else if (hasAirplay && hasBt && !hasHdmi) micSyncSelectedTarget = "bt";
+    updateMicSyncTargetButtons();
+
+    if (pairDesc) {
+      if (activeCount < 2) {
+        pairDesc.textContent = tx(
+          "Velg minst to høyttalere (f.eks. TV HDMI + AirPlay 2) først.",
+          "Select at least two speakers (e.g. TV HDMI + AirPlay 2) first."
+        );
+      } else if (hasAirplay && hasHdmi && hasBt) {
+        pairDesc.textContent = tx(
+          "Velg TV (HDMI) eller Bluetooth for å kalibrere mot AirPlay 2.",
+          "Choose TV (HDMI) or Bluetooth to calibrate against AirPlay 2."
+        );
+      } else if (hasAirplay && hasHdmi) {
+        pairDesc.textContent = tx(
+          "Kalibrerer TV (HDMI) ↔ AirPlay 2 automatisk.",
+          "Automatically calibrating TV (HDMI) ↔ AirPlay 2."
+        );
+      } else if (hasAirplay && hasBt) {
+        pairDesc.textContent = tx(
+          "Kalibrerer Bluetooth ↔ AirPlay 2 automatisk.",
+          "Automatically calibrating Bluetooth ↔ AirPlay 2."
+        );
+      } else {
+        pairDesc.textContent = tx(
+          "Kalibrerer TV (HDMI) ↔ Bluetooth automatisk.",
+          "Automatically calibrating TV (HDMI) ↔ Bluetooth."
+        );
+      }
+    }
+
+    if (startBtn && !micSyncRunning) {
+      startBtn.disabled = !hasMicApi || activeCount < 2;
+    }
+
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+
+  async function abortAndCloseMicSyncModal() {
+    if (micSyncRunning && micSyncAbortCtrl) {
+      micSyncAbortCtrl.abort();
+      try {
+        await apiRequest("/api/player/audio-sync/calibrate/finish", "POST", { apply: false });
+      } catch (_) {}
+    }
+    const modal = document.getElementById("mic-sync-modal");
+    if (modal) {
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+  }
+
+  function sleepAbortable(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) {
+        reject(new Error("ABORTED"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error("ABORTED"));
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function runMicSyncCalibration() {
+    if (micSyncRunning) return;
+    if (!window.MidioMicSync) {
+      showToast(tx("Mikrofonsynk-modul er ikke lastet.", "Mic sync module failed to load."), true);
+      return;
+    }
+
+    const startBtn = document.getElementById("mic-sync-start-btn");
+    const cancelBtn = document.getElementById("mic-sync-cancel-btn");
+    const progBox = document.getElementById("mic-sync-progress-box");
+    const resBox = document.getElementById("mic-sync-result-box");
+    const instrBox = document.getElementById("mic-sync-instructions");
+
+    micSyncRunning = true;
+    micSyncAbortCtrl = new AbortController();
+    const signal = micSyncAbortCtrl.signal;
+
+    if (startBtn) startBtn.disabled = true;
+    if (cancelBtn) cancelBtn.textContent = tx("Avbryt", "Cancel");
+    if (progBox) progBox.classList.remove("hidden");
+    if (resBox) resBox.classList.add("hidden");
+    if (instrBox) instrBox.classList.add("hidden");
+    setMicSyncLevel(0);
+    setMicSyncProgress(5, tx("Ber om mikrofontilgang...", "Requesting microphone access..."));
+
+    let mediaStream = null;
+    let audioCtx = null;
+    let mediaSource = null;
+    let sessionStarted = false;
+
+    try {
+      // VIKTIG for iOS Safari: getUserMedia + AudioContext må startes direkte i klikk-hendelsen
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+        video: false,
+      });
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
+      mediaSource = audioCtx.createMediaStreamSource(mediaStream);
+
+      const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
+      const targetArg = hasAirplay && hasHdmi && hasBt ? micSyncSelectedTarget : "auto";
+
+      setMicSyncProgress(12, tx("Starter kalibreringstoner på høyttalerne...", "Starting calibration tones on speakers..."));
+      const startRes = await apiRequest("/api/player/audio-sync/calibrate/start", "POST", {
+        target: targetArg,
+      });
+      if (!startRes || !startRes.ok || !startRes.session) {
+        throw new Error(startRes?.error || tx("Kunne ikke starte mikrofonsynk.", "Could not start mic sync."));
+      }
+      sessionStarted = true;
+      const sess = startRes.session;
+      const chirpSpec = sess.chirp || {};
+      const bounds = sess.reference === "airplay" ? { min: 0, max: 2000 } : { min: -350, max: 1450 };
+      const offsets = window.MidioMicSync.pickCalibrationOffsets(sess.base_delay_ms, sess.reference);
+
+      const measurements = [];
+
+      // Steg 1: Sett første offset og vent til AirPlay 2/OwnTone er varm
+      await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[0] });
+      const warmupMs = sess.reference === "airplay" ? 3300 : 900;
+      setMicSyncProgress(
+        20,
+        tx("Venter på stabil lydstrøm fra høyttalerne...", "Waiting for stable audio stream from speakers...")
+      );
+      await sleepAbortable(warmupMs, signal);
+
+      // Måling 1
+      setMicSyncProgress(32, tx("Måling 1 av 2 – lytter etter begge høyttalerne...", "Measurement 1 of 2 – listening..."));
+      const rec1 = await window.MidioMicSync.recordMicrophoneChunk(
+        audioCtx,
+        mediaSource,
+        3900,
+        setMicSyncLevel,
+        signal
+      );
+      const m1 = window.MidioMicSync.analyzeRecordingGap(rec1.samples, rec1.sampleRate, chirpSpec);
+      m1.delayMs = offsets[0];
+      measurements.push(m1);
+
+      // Måling 2
+      setMicSyncProgress(56, tx("Måling 2 av 2 – finner eksakt fortegn og avvik...", "Measurement 2 of 2 – resolving sign..."));
+      await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[1] });
+      await sleepAbortable(650, signal);
+      const rec2 = await window.MidioMicSync.recordMicrophoneChunk(
+        audioCtx,
+        mediaSource,
+        3900,
+        setMicSyncLevel,
+        signal
+      );
+      const m2 = window.MidioMicSync.analyzeRecordingGap(rec2.samples, rec2.sampleRate, chirpSpec);
+      m2.delayMs = offsets[1];
+      measurements.push(m2);
+
+      let sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds);
+
+      // Ekstra kontrollmåling (punkt 3) hvis ett punkt traff nær 0 eller spredningen var > 16 ms
+      const needThird =
+        (m1.ok || m2.ok) &&
+        (!sol.ok || sol.residualMs > 16 || m1.singlePeak || m2.singlePeak) &&
+        sol.reason !== "only_one_speaker";
+      if (needThird) {
+        setMicSyncProgress(74, tx("Ekstra kontrollmåling for høyere presisjon...", "Extra check measurement for accuracy..."));
+        await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: offsets[2] });
+        await sleepAbortable(650, signal);
+        const rec3 = await window.MidioMicSync.recordMicrophoneChunk(
+          audioCtx,
+          mediaSource,
+          3900,
+          setMicSyncLevel,
+          signal
+        );
+        const m3 = window.MidioMicSync.analyzeRecordingGap(rec3.samples, rec3.sampleRate, chirpSpec);
+        m3.delayMs = offsets[2];
+        measurements.push(m3);
+        sol = window.MidioMicSync.solveOptimalDelay(measurements, bounds);
+      }
+
+      if (!sol.ok) {
+        const finFail = await apiRequest("/api/player/audio-sync/calibrate/finish", "POST", { apply: false });
+        sessionStarted = false;
+        if (finFail?.audio_sync) renderAudioSync(finFail.audio_sync);
+        if (finFail?.status) renderStatus(finFail.status);
+
+        const anySignal = measurements.some((m) => m.ok);
+        let msgTitle = tx("Klarte ikke å beregne sikker synk", "Could not compute reliable sync");
+        let msgDetail = tx(
+          "Hold rommet rolig og prøv igjen.",
+          "Keep the room quiet and try again."
+        );
+        if (!anySignal) {
+          msgTitle = tx("Hørte ikke testtonene tydelig nok", "Test tones were too quiet");
+          msgDetail = tx(
+            "Skru opp volumet litt på høyttalerne og flytt mobilen nærmere, så prøv på nytt.",
+            "Increase speaker volume slightly, move closer, and try again."
+          );
+        } else if (sol.reason === "only_one_speaker") {
+          msgTitle = tx("Hørte bare én av høyttalerne", "Only heard one speaker");
+          msgDetail = tx(
+            "Sørg for at begge høyttalerne spiller med omtrent likt volum og hold mobilen midt mellom dem.",
+            "Make sure both speakers play at similar volume and hold your phone between them."
+          );
+        } else if (sol.reason === "inconsistent") {
+          msgDetail = tx(
+            `Målingene sprikte for mye (${sol.residualMs} ms) pga. støy eller romklang. Prøv igjen fra midten mellom høyttalerne.`,
+            `Measurements differed too much (${sol.residualMs} ms) due to noise/echo. Try again closer to the midpoint.`
+          );
+        }
+        setMicSyncProgress(100, msgTitle);
+        showMicSyncResult(false, msgTitle, msgDetail);
+        return;
+      }
+
+      // Verifiseringssteg med den nyberegnede forsinkelsen
+      setMicSyncProgress(88, tx("Verifiserer synkronisering...", "Verifying synchronization..."));
+      await apiRequest("/api/player/audio-sync/calibrate/step", "POST", { delay_ms: sol.optimalDelayMs });
+      await sleepAbortable(600, signal);
+      const recVer = await window.MidioMicSync.recordMicrophoneChunk(
+        audioCtx,
+        mediaSource,
+        2600,
+        setMicSyncLevel,
+        signal
+      );
+      const mVer = window.MidioMicSync.analyzeRecordingGap(recVer.samples, recVer.sampleRate, chirpSpec, {
+        minSepMs: 12,
+      });
+
+      const finRes = await apiRequest("/api/player/audio-sync/calibrate/finish", "POST", {
+        apply: true,
+        measured_delay_ms: sol.optimalDelayMs,
+      });
+      sessionStarted = false;
+      if (finRes?.audio_sync) renderAudioSync(finRes.audio_sync);
+      if (finRes?.status) renderStatus(finRes.status);
+
+      const verifiedTxt =
+        mVer.ok && mVer.singlePeak
+          ? tx("Verifisert: begge høyttalerne smeltet sammen til én skarp lydtopp!", "Verified: both speakers merged into a single sharp peak!")
+          : mVer.ok
+            ? tx(`Verifisert restavvik: ~${Math.round(mVer.gapMs)} ms.`, `Verified residual gap: ~${Math.round(mVer.gapMs)} ms.`)
+            : tx("Lagret og aktivert umiddelbart.", "Saved and applied immediately.");
+      const targetName = sess.target === "bt" ? "Bluetooth" : "TV (HDMI)";
+      const refName = sess.reference === "airplay" ? "AirPlay 2" : "Bluetooth";
+
+      setMicSyncProgress(100, tx("Synkronisert og lagret!", "Synced and saved!"));
+      showMicSyncResult(
+        true,
+        tx(`${targetName} ↔ ${refName} er synkronisert!`, `${targetName} ↔ ${refName} synced!`),
+        tx(
+          `Ny kompensasjon: ${sol.optimalDelayMs} ms (målespredning ${sol.residualMs} ms). ${verifiedTxt}`,
+          `New compensation: ${sol.optimalDelayMs} ms (spread ${sol.residualMs} ms). ${verifiedTxt}`
+        )
+      );
+      showToast(tx("Lydsynk auto-kalibrert med mikrofon!", "Audio sync calibrated with microphone!"));
+    } catch (err) {
+      if (sessionStarted) {
+        try {
+          const finErr = await apiRequest("/api/player/audio-sync/calibrate/finish", "POST", { apply: false });
+          if (finErr?.audio_sync) renderAudioSync(finErr.audio_sync);
+          if (finErr?.status) renderStatus(finErr.status);
+        } catch (_) {}
+      }
+      if (err && err.message === "ABORTED") {
+        setMicSyncProgress(0, tx("Avbrutt", "Cancelled"));
+      } else {
+        const msg =
+          err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+            ? tx(
+                "Mikrofontilgang ble avslått. Tillat mikrofon for Midio i nettleseren/Safari og prøv igjen.",
+                "Microphone permission denied. Allow microphone access for Midio and try again."
+              )
+            : err?.message || tx("Ukjent feil under mikrofonsynk.", "Unknown error during mic sync.");
+        showMicSyncResult(false, tx("Kunne ikke fullføre mikrofonsynk", "Mic sync failed"), msg);
+      }
+    } finally {
+      micSyncRunning = false;
+      micSyncAbortCtrl = null;
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (_) {}
+        });
+      }
+      if (audioCtx) {
+        try {
+          await audioCtx.close();
+        } catch (_) {}
+      }
+      setMicSyncLevel(0);
+      if (startBtn) {
+        const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
+        const canRun = Boolean(
+          window.isSecureContext &&
+            navigator.mediaDevices &&
+            typeof navigator.mediaDevices.getUserMedia === "function" &&
+            Number(hasAirplay) + Number(hasHdmi) + Number(hasBt) >= 2
+        );
+        startBtn.disabled = !canRun;
+      }
+      if (cancelBtn) cancelBtn.textContent = tx("Lukk", "Close");
+    }
+  }
+
+  function bindMicSyncControls() {
+    if (micSyncBound) return;
+    const modal = document.getElementById("mic-sync-modal");
+    if (!modal) return;
+    micSyncBound = true;
+
+    const openSpeakersBtn = document.getElementById("open-mic-sync-from-speakers-btn");
+    const openAdminBtn = document.getElementById("open-mic-sync-from-admin-btn");
+    const closeBtn = document.getElementById("mic-sync-close-btn");
+    const cancelBtn = document.getElementById("mic-sync-cancel-btn");
+    const startBtn = document.getElementById("mic-sync-start-btn");
+
+    if (openSpeakersBtn) openSpeakersBtn.addEventListener("click", openMicSyncModal);
+    if (openAdminBtn) openAdminBtn.addEventListener("click", openMicSyncModal);
+    if (closeBtn) closeBtn.addEventListener("click", abortAndCloseMicSyncModal);
+    if (cancelBtn) cancelBtn.addEventListener("click", abortAndCloseMicSyncModal);
+    if (startBtn) startBtn.addEventListener("click", runMicSyncCalibration);
+
+    modal.addEventListener("click", (ev) => {
+      if (ev.target === modal && !micSyncRunning) {
+        abortAndCloseMicSyncModal();
+      }
+    });
+
+    document.querySelectorAll(".mic-sync-target-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (micSyncRunning) return;
+        micSyncSelectedTarget = btn.getAttribute("data-mic-target") === "bt" ? "bt" : "hdmi";
+        updateMicSyncTargetButtons();
+      });
+    });
   }
 
   function renderAudioSync(sync) {
@@ -5449,6 +5922,12 @@
     syncCountryUiLabels();
     syncTlsProviderFields();
     evaluateCountrySuggestionBanner();
+    bindMicSyncControls();
+
+    // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    }
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
     refreshPlayerStatus(true);

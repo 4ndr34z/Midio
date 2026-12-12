@@ -715,6 +715,18 @@
         <p class="text-[11px] text-zinc-400" data-i18n="bt_scan_hint">{{ t.bt_scan_hint }}</p>
         <div id="bt-scan-results-list" class="midio-scroll mt-2 max-h-44 space-y-1.5 overflow-y-auto pr-1"></div>
       </div>
+
+      <button
+        type="button"
+        id="open-mic-sync-from-speakers-btn"
+        class="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-xs font-extrabold text-emerald-200 transition hover:border-emerald-400/60 hover:bg-emerald-500/20"
+      >
+        <svg class="h-3.5 w-3.5 shrink-0 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
+        </svg>
+        <span id="open-mic-sync-speakers-label">Auto-synk lyd med mikrofon</span>
+      </button>
     </div>
   </div>
 
@@ -1369,7 +1381,20 @@
               <h4 class="text-xs font-extrabold uppercase tracking-wider text-emerald-300">Lydsynk (HDMI ↔ AirPlay 2 / Bluetooth)</h4>
               <p id="audio-sync-active-summary" class="mt-0.5 text-[11px] text-zinc-400">Automatisk millisekund-synk når TV (HDMI), AirPlay 2 og Bluetooth spiller sammen.</p>
             </div>
-            <button type="button" id="audio-sync-reset-btn" class="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">Nullstill</button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                id="open-mic-sync-from-admin-btn"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/25"
+              >
+                <svg class="h-3.5 w-3.5 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
+                </svg>
+                <span>Auto-synk med mikrofon</span>
+              </button>
+              <button type="button" id="audio-sync-reset-btn" class="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">Nullstill</button>
+            </div>
           </div>
           <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
@@ -1377,21 +1402,27 @@
                 <span class="font-semibold text-zinc-300">AirPlay ↔ TV trim</span>
                 <span id="sync-trim-val" class="font-mono font-bold text-amber-300">0 ms</span>
               </div>
-              <input id="sync-trim-range" type="range" min="-500" max="500" step="10" value="0" class="mt-1 w-full accent-amber-400" />
+              <input id="sync-trim-range" type="range" min="-800" max="800" step="1" value="0" class="mt-1 w-full accent-amber-400" />
+              <div class="mt-1.5 flex items-center justify-between gap-1">
+                <button type="button" data-sync-trim-delta="-5" class="sync-trim-nudge flex-1 rounded-md border border-white/10 bg-white/[0.04] py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/10">-5</button>
+                <button type="button" data-sync-trim-delta="-1" class="sync-trim-nudge flex-1 rounded-md border border-white/10 bg-white/[0.04] py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/10">-1</button>
+                <button type="button" data-sync-trim-delta="1" class="sync-trim-nudge flex-1 rounded-md border border-white/10 bg-white/[0.04] py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/10">+1</button>
+                <button type="button" data-sync-trim-delta="5" class="sync-trim-nudge flex-1 rounded-md border border-white/10 bg-white/[0.04] py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/10">+5</button>
+              </div>
             </div>
             <div>
               <div class="flex items-center justify-between text-[11px]">
                 <span class="font-semibold text-zinc-300">Bluetooth A2DP-latens</span>
                 <span id="sync-bt-val" class="font-mono font-bold text-sky-300">180 ms</span>
               </div>
-              <input id="sync-bt-range" type="range" min="0" max="500" step="10" value="180" class="mt-1 w-full accent-sky-400" />
+              <input id="sync-bt-range" type="range" min="0" max="800" step="1" value="180" class="mt-1 w-full accent-sky-400" />
             </div>
             <div>
               <div class="flex items-center justify-between text-[11px]">
                 <span class="font-semibold text-zinc-300">TV (HDMI)-latens</span>
                 <span id="sync-hdmi-val" class="font-mono font-bold text-emerald-300">40 ms</span>
               </div>
-              <input id="sync-hdmi-range" type="range" min="0" max="400" step="10" value="40" class="mt-1 w-full accent-emerald-400" />
+              <input id="sync-hdmi-range" type="range" min="0" max="800" step="1" value="40" class="mt-1 w-full accent-emerald-400" />
             </div>
           </div>
         </div>
@@ -1875,6 +1906,119 @@
       </section>
     </div>
 
+  </div>
+</div>
+
+<!-- AKUSTISK MIKROFONSYNK-MODAL (1-klikks auto-kalibrering av HDMI / Bluetooth / AirPlay 2) -->
+<div
+  id="mic-sync-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="mic-sync-modal-title"
+  class="fixed inset-0 z-[65] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-xl"
+>
+  <div class="glass-panel w-full max-w-md rounded-3xl p-5 shadow-2xl">
+    <div class="flex items-start justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/40 bg-emerald-500/15 text-emerald-300">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
+          </svg>
+        </div>
+        <div>
+          <h3 id="mic-sync-modal-title" class="text-base font-extrabold text-white">Automatisk mikrofonsynk</h3>
+          <p id="mic-sync-pair-desc" class="text-xs text-zinc-400">Måler nøyaktig millisekund-avvik mellom høyttalerne.</p>
+        </div>
+      </div>
+      <button
+        type="button"
+        id="mic-sync-close-btn"
+        aria-label="Lukk"
+        class="rounded-xl border border-white/10 bg-white/5 p-2 text-zinc-300 transition hover:bg-white/15 hover:text-white"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- HTTPS-advarsel dersom siden er åpnet over ukryptert http:// -->
+    <div id="mic-sync-https-warn" class="mt-4 hidden rounded-2xl border border-amber-400/40 bg-amber-500/12 p-3.5 text-xs text-amber-100">
+      <p class="font-bold text-amber-300">Krever sikker tilkobling (HTTPS)</p>
+      <p class="mt-1 text-[11px] leading-relaxed text-amber-100/90">
+        iPhone og moderne nettlesere tillater kun tilgang til mikrofon over HTTPS. Åpne den sikre Midio-adressen for å bruke mikrofonsynk (og for full app-modus på Hjem-skjermen).
+      </p>
+      <a
+        id="mic-sync-https-link"
+        href="#"
+        class="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-zinc-950 transition hover:bg-amber-300"
+      >
+        <span>Åpne via HTTPS</span>
+      </a>
+    </div>
+
+    <!-- Valg av mål-høyttaler når både TV (HDMI) og Bluetooth er aktive sammen med AirPlay 2 -->
+    <div id="mic-sync-target-box" class="mt-4 hidden rounded-2xl border border-white/10 bg-black/40 p-3">
+      <p class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Hvilken høyttaler vil du kalibrere mot AirPlay 2?</p>
+      <div class="mt-2 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-mic-target="hdmi"
+          class="mic-sync-target-btn rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200"
+        >TV (HDMI)</button>
+        <button
+          type="button"
+          data-mic-target="bt"
+          class="mic-sync-target-btn rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-300 hover:bg-white/10"
+        >Bluetooth</button>
+      </div>
+    </div>
+
+    <!-- Veiledning før start -->
+    <div id="mic-sync-instructions" class="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 text-xs text-zinc-300">
+      <ul class="space-y-1.5 text-[11px] leading-relaxed">
+        <li>• Hold mobilen omtrent midt mellom høyttalerne (1–2 meter unna).</li>
+        <li>• Sørg for at begge høyttalerne har normalt lyttevolum.</li>
+        <li>• Hold rommet rolig i ca. 10–12 sekunder mens testtonene spilles.</li>
+      </ul>
+    </div>
+
+    <!-- Fremdrift & live mikrofon-nivå under måling -->
+    <div id="mic-sync-progress-box" class="mt-4 hidden rounded-2xl border border-emerald-400/30 bg-emerald-950/25 p-3.5">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span id="mic-sync-step-text" class="font-bold text-emerald-200">Klargjør mikrofon...</span>
+        <span id="mic-sync-pct" class="font-mono text-[11px] font-bold text-emerald-300">0%</span>
+      </div>
+      <progress id="mic-sync-progress" class="midio-progress mt-2 h-2 w-full" max="100" value="0"></progress>
+      <div class="mt-3 flex items-center justify-between text-[11px] text-zinc-400">
+        <span>Mikrofonnivå</span>
+        <span id="mic-sync-level-label" class="font-mono text-zinc-300">Lytter...</span>
+      </div>
+      <progress id="mic-sync-level" class="midio-progress mt-1 h-1.5 w-full" max="100" value="0"></progress>
+    </div>
+
+    <!-- Resultat / feilmelding -->
+    <div id="mic-sync-result-box" class="mt-4 hidden rounded-2xl border border-white/10 bg-black/50 p-3.5 text-xs">
+      <p id="mic-sync-result-title" class="font-extrabold text-emerald-300"></p>
+      <p id="mic-sync-result-detail" class="mt-1 text-[11px] leading-relaxed text-zinc-300"></p>
+    </div>
+
+    <!-- Handlingsknapper -->
+    <div class="mt-5 flex items-center justify-end gap-2.5">
+      <button
+        type="button"
+        id="mic-sync-cancel-btn"
+        class="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-bold text-zinc-200 transition hover:bg-white/10"
+      >Lukk</button>
+      <button
+        type="button"
+        id="mic-sync-start-btn"
+        class="inline-flex items-center gap-2 rounded-xl bg-emerald-400 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow-lg transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <span>Start mikrofonsynk</span>
+      </button>
+    </div>
   </div>
 </div>
 {% endblock %}

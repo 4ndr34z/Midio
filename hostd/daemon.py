@@ -27,6 +27,7 @@ from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.simulator import SimulatorBackend
+from hostd.backends.sync_calibrator import CalibrationAudioServer, get_chirp_spec
 from hostd.backends.system_updater import SystemUpdateManager
 from hostd.backends.video_player import VideoController
 from hostd.icy_watcher import IcyStreamWatcher
@@ -118,6 +119,11 @@ class MidioStateEngine:
         self._live_meta_lock = threading.Lock()
         self._live_meta_event = threading.Event()
         self._live_display_meta: dict[str, str] = {}
+
+        self.sync_cal_server = CalibrationAudioServer()
+        self._sync_cal_lock = threading.Lock()
+        self._sync_cal_session: dict[str, Any] | None = None
+        self._sync_cal_timer: threading.Timer | None = None
 
         self.video = VideoController(
             run_dir=self.run_dir,
@@ -1228,6 +1234,7 @@ class MidioStateEngine:
             self.backend.stop_radio()
             self.airplay_sender.stop()
             self.video.stop()
+        self._cancel_sync_cal_resources()
         with self._lock:
             self.inbound_airplay_bridge_active = False
             self.using_airplay_sender = False
@@ -1635,6 +1642,270 @@ class MidioStateEngine:
                 "homekit": self.homekit.status(),
             }
 
+    def _cancel_sync_cal_resources(self) -> None:
+        with self._sync_cal_lock:
+            timer = self._sync_cal_timer
+            self._sync_cal_timer = None
+            had_session = self._sync_cal_session is not None
+            self._sync_cal_session = None
+        if timer is not None:
+            timer.cancel()
+        if had_session:
+            self.backend.set_sync_calibration_override(None)
+        self.sync_cal_server.stop()
+
+    def _build_cal_override(self, reference: str, target: str, isolate_local: bool, delay_ms: int) -> dict[str, Any]:
+        if reference == "airplay":
+            d = max(0, min(2000, int(delay_ms)))
+            ov: dict[str, Any] = {
+                "target": target,
+                "isolate_local": isolate_local,
+            }
+            if target == "hdmi":
+                ov["hdmi_delay_ms"] = d
+            else:
+                ov["bt_delay_ms"] = d
+            return ov
+        # Lokal HDMI + Bluetooth uten AirPlay: hold BT på 350 ms base slik at netto (hdmi - bt) kan være negativ eller positiv
+        bt_base = 350
+        net = max(-350, min(1450, int(delay_ms)))
+        return {
+            "target": "hdmi",
+            "isolate_local": False,
+            "bt_delay_ms": bt_base,
+            "hdmi_delay_ms": max(0, min(2000, bt_base + net)),
+        }
+
+    def start_audio_sync_calibration(
+        self,
+        *,
+        target: str = "auto",
+        delay_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Starter akustisk mikrofonsynk ved å spille kalibrerings-chirp gjennom aktiv multirom-lydkjede."""
+        self._cancel_sync_cal_resources()
+
+        has_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        has_hdmi = self.backend.has_selected_hdmi_speaker()
+        has_bt = self.backend.has_selected_bluetooth_speakers()
+        active_paths = int(has_airplay) + int(has_hdmi) + int(has_bt)
+        if active_paths < 2:
+            return {
+                "ok": False,
+                "error": "Velg minst to høyttalere (f.eks. TV (HDMI) + AirPlay 2 eller Bluetooth) før mikrofonsynk.",
+            }
+
+        req_target = str(target or "auto").strip().lower()
+        if has_airplay:
+            reference = "airplay"
+            if req_target == "bt" and has_bt:
+                cal_target = "bt"
+            elif req_target == "hdmi" and has_hdmi:
+                cal_target = "hdmi"
+            else:
+                cal_target = "hdmi" if has_hdmi else "bt"
+            isolate_local = bool(has_hdmi and has_bt)
+        else:
+            reference = "bt"
+            cal_target = "hdmi"
+            isolate_local = False
+
+        # Lagre forrige radio-tilstand så vi kan gjenoppta etterpå
+        with self._lock:
+            resume_station = (
+                dict(self.current_station)
+                if (self.playing and self.source == "radio" and isinstance(self.current_station, dict))
+                else None
+            )
+            cur_vol = max(35, min(85, int(self.volume or 55)))
+            self._interrupt_previous_locked("calibration")
+            self.muted = False
+            self.source = "calibration"
+            self.playing = True
+            self.track_title = "Akustisk lydsynk-kalibrering"
+            self.track_artist = "Midio Mikrofonsynk"
+            self.track_album = ""
+            self.artwork_file = ""
+            self._bump_rev_locked()
+
+        want_airplay, want_local = self._active_engine_targets()
+        sync_cfg = self.backend.get_audio_sync_config()
+        if reference == "airplay":
+            base_delay_ms = int(
+                sync_cfg.get("active_hdmi_delay_ms", 0)
+                if cal_target == "hdmi"
+                else sync_cfg.get("active_bt_delay_ms", 0)
+            )
+            start_delay_ms = max(0, min(2000, int(delay_ms))) if delay_ms is not None else base_delay_ms
+        else:
+            base_delay_ms = int(sync_cfg.get("active_hdmi_delay_ms", 0)) - int(sync_cfg.get("active_bt_delay_ms", 0))
+            start_delay_ms = max(-350, min(1450, int(delay_ms))) if delay_ms is not None else base_delay_ms
+
+        ov = self._build_cal_override(reference, cal_target, isolate_local, start_delay_ms)
+        self.backend.set_sync_calibration_override(ov)
+        wav_url = self.sync_cal_server.start()
+
+        with self._playback_io_lock:
+            ok, bridge_active = self._start_internal_playback_io_locked(
+                ap_target=wav_url,
+                loc_target=wav_url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=cur_vol,
+                muted=False,
+                start_sec=0,
+                active_src="calibration",
+            )
+            with self._lock:
+                self.using_airplay_sender = want_airplay
+                self.using_local_backend = want_local
+                self.inbound_airplay_bridge_active = bridge_active
+                self._bump_rev_locked()
+
+        if not ok:
+            self._cancel_sync_cal_resources()
+            with self._lock:
+                self.source = "idle"
+                self.playing = False
+                self._bump_rev_locked()
+            return {"ok": False, "error": "Kunne ikke starte kalibreringstonen på valgte høyttalere."}
+
+        def _timeout_cleanup() -> None:
+            logger.info("Avslutter uferdig mikrofonsynk-kalibrering automatisk etter 60 s.")
+            self.finish_audio_sync_calibration(apply=False)
+
+        timer = threading.Timer(60.0, _timeout_cleanup)
+        timer.daemon = True
+        timer.start()
+
+        session = {
+            "target": cal_target,
+            "reference": reference,
+            "isolate_local": isolate_local,
+            "mode": str(sync_cfg.get("mode") or "pipewire_local"),
+            "base_delay_ms": base_delay_ms,
+            "active_delay_ms": start_delay_ms,
+            "resume_station": resume_station,
+            "available_targets": [
+                t for t, active in (("hdmi", has_hdmi), ("bt", has_bt)) if active and t != reference
+            ],
+        }
+        with self._sync_cal_lock:
+            self._sync_cal_session = session
+            self._sync_cal_timer = timer
+
+        return {
+            "ok": True,
+            "session": {
+                "target": cal_target,
+                "reference": reference,
+                "mode": session["mode"],
+                "base_delay_ms": base_delay_ms,
+                "active_delay_ms": start_delay_ms,
+                "available_targets": session["available_targets"],
+                "chirp": get_chirp_spec(),
+            },
+            "audio_sync": self.backend.get_audio_sync_config(),
+        }
+
+    def step_audio_sync_calibration(self, *, delay_ms: Any) -> dict[str, Any]:
+        """Oppdaterer midlertidig lokal loopback-forsinkelse under pågående kalibrering uten å stoppe OwnTone."""
+        with self._sync_cal_lock:
+            session = dict(self._sync_cal_session) if isinstance(self._sync_cal_session, dict) else None
+        if session is None:
+            return {"ok": False, "error": "Ingen aktiv mikrofonsynk-kalibrering."}
+
+        try:
+            d_val = int(round(float(delay_ms)))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Ugyldig forsinkelsesverdi."}
+
+        reference = str(session["reference"])
+        target = str(session["target"])
+        isolate_local = bool(session["isolate_local"])
+        clamped = max(0, min(2000, d_val)) if reference == "airplay" else max(-350, min(1450, d_val))
+        ov = self._build_cal_override(reference, target, isolate_local, clamped)
+        cfg = self.backend.set_sync_calibration_override(ov)
+
+        with self._sync_cal_lock:
+            if isinstance(self._sync_cal_session, dict):
+                self._sync_cal_session["active_delay_ms"] = clamped
+
+        return {
+            "ok": True,
+            "active_delay_ms": clamped,
+            "audio_sync": cfg,
+        }
+
+    def finish_audio_sync_calibration(
+        self,
+        *,
+        apply: bool = False,
+        measured_delay_ms: Any = None,
+    ) -> dict[str, Any]:
+        """Avslutter mikrofonsynk, lagrer eventuell målt forsinkelse, og gjenopptar tidligere radio ved behov."""
+        with self._sync_cal_lock:
+            session = dict(self._sync_cal_session) if isinstance(self._sync_cal_session, dict) else None
+            timer = self._sync_cal_timer
+            self._sync_cal_session = None
+            self._sync_cal_timer = None
+        if timer is not None:
+            timer.cancel()
+
+        with self._playback_io_lock:
+            self.backend.stop_inbound_pipe_feeder()
+            self.backend.stop_radio()
+            self.airplay_sender.stop()
+        self.sync_cal_server.stop()
+
+        if apply and session is not None and measured_delay_ms is not None:
+            try:
+                m_val = int(round(float(measured_delay_ms)))
+            except (TypeError, ValueError):
+                m_val = None
+            if m_val is not None:
+                cfg = self.backend.apply_calibrated_delay(
+                    target=str(session["target"]),
+                    reference=str(session["reference"]),
+                    measured_delay_ms=m_val,
+                )
+            else:
+                cfg = self.backend.set_sync_calibration_override(None)
+        else:
+            cfg = self.backend.set_sync_calibration_override(None)
+
+        if cfg.get("mode") == "owntone_master" and self.airplay_sender.is_available():
+            with self._lock:
+                is_muted = bool(self.muted)
+            self.airplay_sender.set_local_sync_output(
+                selected=True,
+                volume=(0 if is_muted else 100),
+                offset_ms=int(cfg.get("owntone_offset_ms", -900)),
+            )
+
+        with self._lock:
+            if self.source == "calibration":
+                self.source = "idle"
+                self.playing = False
+                self.track_title = ""
+                self.track_artist = ""
+                self.track_album = ""
+            self._bump_rev_locked()
+
+        resume_station = session.get("resume_station") if isinstance(session, dict) else None
+        if isinstance(resume_station, dict) and resume_station.get("stream_url"):
+            try:
+                self.play_station(resume_station)
+            except Exception as exc:
+                logger.warning("Kunne ikke gjenoppta radio etter kalibrering: %s", exc)
+
+        return {
+            "ok": True,
+            "applied": bool(apply and session is not None and measured_delay_ms is not None),
+            "audio_sync": self.backend.get_audio_sync_config(),
+            "status": self.get_status(),
+        }
+
     def handle_rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         cmd = str(req.get("cmd", ""))
         if cmd == "status":
@@ -1856,6 +2127,20 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "audio_sync": cfg, "status": self.get_status()}
+        if cmd == "sync_cal_start":
+            return self.start_audio_sync_calibration(
+                target=str(req.get("target") or "auto"),
+                delay_ms=req.get("delay_ms"),
+            )
+        if cmd == "sync_cal_step":
+            return self.step_audio_sync_calibration(
+                delay_ms=req.get("delay_ms"),
+            )
+        if cmd == "sync_cal_finish":
+            return self.finish_audio_sync_calibration(
+                apply=bool(req.get("apply", False)),
+                measured_delay_ms=req.get("measured_delay_ms"),
+            )
         if cmd == "cec_control":
             if "auto_wake" in req and req["auto_wake"] is not None:
                 self.backend.cec_auto_wake = bool(req["auto_wake"])

@@ -389,7 +389,7 @@ def player_set_audio_sync():
 
     bounds = {
         "airplay_delay_ms": (500, 4000),
-        "airplay_trim_ms": (-500, 500),
+        "airplay_trim_ms": (-800, 800),
         "bt_latency_ms": (0, 800),
         "hdmi_latency_ms": (0, 800),
     }
@@ -406,6 +406,75 @@ def player_set_audio_sync():
     resp = hostd_rpc(payload, timeout=6.0)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere lydsynk.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/audio-sync/calibrate/start")
+@lan_session_required
+def player_audio_sync_cal_start():
+    """Starter akustisk mikrofonsynk (chirp-strøm gjennom aktiv multirom-lydkjede)."""
+    body = request.get_json(silent=True) or {}
+    target = str(body.get("target") or "auto").strip().lower()
+    if target not in {"auto", "hdmi", "bt"}:
+        return jsonify({"ok": False, "error": "Ugyldig kalibreringsmål."}), 400
+
+    payload: dict[str, object] = {"cmd": "sync_cal_start", "target": target}
+    if "delay_ms" in body and body["delay_ms"] is not None:
+        try:
+            d_val = int(round(float(body["delay_ms"])))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig startforsinkelse."}), 400
+        if not (-400 <= d_val <= 2000):
+            return jsonify({"ok": False, "error": "Startforsinkelse utenfor gyldig område."}), 400
+        payload["delay_ms"] = d_val
+
+    resp = hostd_rpc(payload, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte mikrofonsynk.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/audio-sync/calibrate/step")
+@lan_session_required
+def player_audio_sync_cal_step():
+    """Flytter midlertidig lokal loopback-forsinkelse under pågående mikrofonsynk."""
+    body = request.get_json(silent=True) or {}
+    if "delay_ms" not in body or body["delay_ms"] is None:
+        return jsonify({"ok": False, "error": "Mangler delay_ms."}), 400
+    try:
+        d_val = int(round(float(body["delay_ms"])))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig delay_ms."}), 400
+    if not (-400 <= d_val <= 2000):
+        return jsonify({"ok": False, "error": "delay_ms utenfor gyldig område (-400..2000)."}), 400
+
+    resp = hostd_rpc({"cmd": "sync_cal_step", "delay_ms": d_val}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere kalibreringssteg.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/audio-sync/calibrate/finish")
+@lan_session_required
+def player_audio_sync_cal_finish():
+    """Avslutter mikrofonsynk og lagrer eventuelt målt forsinkelse permanent."""
+    body = request.get_json(silent=True) or {}
+    apply_flag = bool(body.get("apply", False))
+    payload: dict[str, object] = {"cmd": "sync_cal_finish", "apply": apply_flag}
+    if apply_flag and body.get("measured_delay_ms") is not None:
+        try:
+            m_val = int(round(float(body["measured_delay_ms"])))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig measured_delay_ms."}), 400
+        if not (-800 <= m_val <= 2000):
+            return jsonify({"ok": False, "error": "Målt forsinkelse utenfor gyldig område."}), 400
+        payload["measured_delay_ms"] = m_val
+
+    resp = hostd_rpc(payload, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke avslutte mikrofonsynk.")}), 502
     if isinstance(resp.get("status"), dict):
         resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)
