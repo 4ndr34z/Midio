@@ -1059,7 +1059,7 @@ class VideoController:
                 except Exception as exc:
                     logger.debug("HDMI-hotplug-sjekk feilet: %s", exc)
 
-            # 1. Følg aktiv AirPlay Screen Mirroring-strøm på port 7001 (ignorerer passive /info-oppslag på port 7000)
+            # 1. Følg aktiv AirPlay Screen Mirroring-strøm på port 7050 (ignorerer passive /info-oppslag på port 7051)
             if not self.is_simulator:
                 ap_mirroring = _has_established_tcp_on_port(AIRPLAY_MIRROR_PORT)
                 if ap_mirroring and not self._uxplay_client_connected:
@@ -1069,9 +1069,12 @@ class VideoController:
                 elif not ap_mirroring and self._uxplay_client_connected:
                     session_dur = time.monotonic() - self._uxplay_connected_since
                     self._uxplay_client_connected = False
+                    logger.info("AirPlay-skjermdeling avsluttet – gjenoppretter møteromsvisning på HDMI")
                     # Roter PIN etter fullført AirPlay-presentasjon i møteromsmodus
-                    if session_dur >= 3.0 and self._mode == "conference":
-                        self.rotate_pin(restart_uxplay=True)
+                    if session_dur >= 1.5 and self._mode == "conference":
+                        self.rotate_pin(restart_uxplay=False)
+                    # Restart UxPlay slik at kmssink umiddelbart slipper DRM-planet og kjernen restaurerer fb0 i fullskjerm
+                    self._restart_uxplay_if_active()
                     self._refresh_standby_hud_if_idle(force=True)
 
             # 2. Oppdater klokke og status på HDMI-velkomstskjermen hvert 10. sekund

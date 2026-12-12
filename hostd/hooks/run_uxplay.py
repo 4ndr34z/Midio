@@ -141,9 +141,10 @@ def main() -> int:
     argv.extend([
         "-vs",
         vsink,
+        "-nofreeze",
         "-nohold",
         "-reset",
-        "3",
+        "1",
     ])
     if require_pin and pin_code:
         argv.extend(["-pin", pin_code])
