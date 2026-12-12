@@ -3738,18 +3738,33 @@
       btn.addEventListener("click", () => closeAllPopovers());
     });
     document.addEventListener("click", (ev) => {
-      const t = ev.target instanceof Element ? ev.target : null;
-      if (!t) return;
+      const spPop = document.getElementById("speakers-popover");
+      const sndPop = document.getElementById("sound-popover");
+      const spBtn = document.getElementById("toggle-speakers-popover-btn");
+      const sndBtn = document.getElementById("toggle-sound-popover-btn");
+
+      // Bruk composedPath() slik at knapper inne i popupen som oppdaterer sin egen DOM ved klikk aldri lukker popupen!
+      const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
       if (
-        t.closest("#speakers-popover") ||
-        t.closest("#sound-popover") ||
-        t.closest("#toggle-speakers-popover-btn") ||
-        t.closest("#toggle-sound-popover-btn")
+        (spPop && path.includes(spPop)) ||
+        (sndPop && path.includes(sndPop)) ||
+        (spBtn && path.includes(spBtn)) ||
+        (sndBtn && path.includes(sndBtn))
       ) {
         return;
       }
-      const spOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
-      const sndOpen = !document.getElementById("sound-popover")?.classList.contains("hidden");
+      const t = ev.target instanceof Element ? ev.target : null;
+      if (
+        t &&
+        (t.closest("#speakers-popover") ||
+          t.closest("#sound-popover") ||
+          t.closest("#toggle-speakers-popover-btn") ||
+          t.closest("#toggle-sound-popover-btn"))
+      ) {
+        return;
+      }
+      const spOpen = spPop && !spPop.classList.contains("hidden");
+      const sndOpen = sndPop && !sndPop.classList.contains("hidden");
       if (spOpen || sndOpen) {
         closeAllPopovers();
       }
@@ -3793,7 +3808,8 @@
     });
 
     // Søk etter utgående Bluetooth-høyttalere fra Høyttalere-popupen
-    document.getElementById("btn-scan-bt-speakers")?.addEventListener("click", () => {
+    document.getElementById("btn-scan-bt-speakers")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
       scanAndRenderBluetoothSpeakers();
     });
 

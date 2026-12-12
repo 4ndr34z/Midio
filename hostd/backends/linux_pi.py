@@ -810,15 +810,27 @@ class LinuxPiBackend:
         result.sort(key=lambda x: (not x["selected"], x["name"].lower()))
         return result
 
+    def _resolve_bt_classic_name(self, mac: str) -> str:
+        """Henter klassisk BR/EDR-enhetsnavn via Remote Name Request (f.eks. 'AMADEUS GIGA') når EIR mangler."""
+        if not shutil.which("hcitool"):
+            return ""
+        out = self._run_capture(["hcitool", "name", mac], timeout=4.0).strip()
+        if out and not out.lower().startswith("can't") and not out.lower().startswith("device is not"):
+            return out[:80]
+        return ""
+
     def scan_bluetooth_speakers(self, duration_sec: int = 7) -> list[dict[str, Any]]:
         if not shutil.which("bluetoothctl"):
             return []
-        dur = max(4, min(15, int(duration_sec)))
+        dur = max(5, min(15, int(duration_sec)))
         if Path("/usr/sbin/rfkill").is_file():
             self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
         self._run_quiet(["bluetoothctl", "power", "on"])
-        self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "on"], timeout=dur + 4.0)
-        self._run_quiet(["bluetoothctl", "scan", "off"])
+
+        # Klassiske Bluetooth-høyttalere (A2DP) bruker BR/EDR ('scan bredr') – unngår at 25+ BLE-beacons fortrenger søket på RPi 3!
+        scan_out = self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "bredr"], timeout=dur + 4.0)
+        if "Invalid" in scan_out or "Too many" in scan_out:
+            self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "on"], timeout=dur + 4.0)
 
         with self._bt_lock:
             existing_macs = set(self._bt_speakers.keys())
@@ -835,23 +847,44 @@ class LinuxPiBackend:
             name = parts[2].strip()
             info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
             low_info = info.lower()
+            is_random_ble = "(random)" in low_info.splitlines()[0] if low_info else False
+
+            # Sjekk Bluetooth Major Device Class 0x0400 (Audio/Video) i tillegg til UUID og Icon
+            has_av_class = False
+            m_cls = re.search(r"class:\s*0x([0-9a-f]{4,8})", low_info)
+            if m_cls:
+                try:
+                    cls_val = int(m_cls.group(1), 16)
+                    has_av_class = (cls_val & 0x1F00) == 0x0400 or bool(cls_val & 0x200000)
+                except ValueError:
+                    has_av_class = False
+
             has_audio_sink = "0000110b-" in low_info or "audio sink" in low_info
             has_audio_source = "0000110a-" in low_info or "audio source" in low_info
             has_audio_icon = any(ic in low_info for ic in ("icon: audio-", "icon: multimedia-"))
+            is_audio_candidate = bool(has_audio_sink or has_audio_icon or has_av_class)
             paired = "paired: yes" in low_info
             connected = "connected: yes" in low_info
 
-            # Hopp over rene telefoner/PC-er (kun Audio Source uten Audio Sink) og navnløse BLE-beacons
+            # Hopp over rene telefoner/PC-er (kun Audio Source uten Audio Sink) og tilfeldige BLE-beacons
             if has_audio_source and not has_audio_sink:
                 continue
-            if raw_mac_like.match(name) and not (has_audio_sink or has_audio_icon):
+            if is_random_ble and not is_audio_candidate:
                 continue
+            if raw_mac_like.match(name) and not is_audio_candidate:
+                continue
+
+            # Klassiske Bluetooth-høyttalere med LegacyPairing (f.eks. AMADEUS GIGA) sender ofte navnet kun på forespørsel
+            if raw_mac_like.match(name) and not is_random_ble:
+                r_name = self._resolve_bt_classic_name(mac)
+                if r_name:
+                    name = r_name
 
             found.append({
                 "mac": mac,
                 "speaker_id": self.mac_to_speaker_id(mac),
                 "name": name,
-                "is_audio_sink": bool(has_audio_sink or has_audio_icon),
+                "is_audio_sink": is_audio_candidate,
                 "paired": paired,
                 "connected": connected,
                 "already_added": mac in existing_macs,
@@ -901,10 +934,13 @@ class LinuxPiBackend:
         self._run_quiet(["bluetoothctl", "pairable", "on"])
 
         temp_agent: subprocess.Popen[bytes] | None = None
+        pin_file = self.run_dir / "bt_legacy_pins.conf"
         if self._bt_agent_proc is None and shutil.which("bt-agent"):
             try:
+                pin_file.write_text("* 0000\n", encoding="utf-8")
+                os.chmod(pin_file, 0o600)
                 temp_agent = subprocess.Popen(
-                    ["bt-agent", "--capability=NoInputNoOutput"],
+                    ["bt-agent", "--capability=NoInputNoOutput", "--pin", str(pin_file)],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -915,13 +951,15 @@ class LinuxPiBackend:
         try:
             info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
             if not info:
-                # Kort skann hvis BlueZ ikke har enheten i cachen ennå
-                self._run_capture(["bluetoothctl", "--timeout", "5", "scan", "on"], timeout=7.0)
-                self._run_quiet(["bluetoothctl", "scan", "off"])
+                # Kort BR/EDR-skann hvis BlueZ ikke har enheten i cachen ennå
+                self._run_capture(["bluetoothctl", "--timeout", "5", "scan", "bredr"], timeout=7.0)
                 info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
 
             if "Paired: yes" not in info:
-                self._run_capture(["bluetoothctl", "--timeout", "15", "pair", clean_mac], timeout=17.0)
+                self._run_capture(
+                    ["bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "15", "pair", clean_mac],
+                    timeout=17.0,
+                )
             self._run_quiet(["bluetoothctl", "trust", clean_mac])
 
             connected_ok = self._connect_bt_sink_with_pipewire_wait(clean_mac)
@@ -929,15 +967,17 @@ class LinuxPiBackend:
             if not connected_ok and "Paired: yes" not in info_after:
                 return False, "Kunne ikke pare Bluetooth-høyttaleren. Sett høyttaleren i paringsmodus og prøv igjen."
 
+            raw_mac_like = re.compile(r"^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$")
             resolved_name = (name or "").strip()
-            if not resolved_name:
-                m_alias = re.search(r"^\s*Alias:\s*(.+)$", info_after, re.MULTILINE)
+            if not resolved_name or raw_mac_like.match(resolved_name):
                 m_name = re.search(r"^\s*Name:\s*(.+)$", info_after, re.MULTILINE)
-                resolved_name = (
-                    (m_alias.group(1).strip() if m_alias else "")
-                    or (m_name.group(1).strip() if m_name else "")
-                    or clean_mac
-                )
+                m_alias = re.search(r"^\s*Alias:\s*(.+)$", info_after, re.MULTILINE)
+                cand = (m_name.group(1).strip() if m_name else "") or (m_alias.group(1).strip() if m_alias else "")
+                if cand and not raw_mac_like.match(cand):
+                    resolved_name = cand
+                else:
+                    classic_name = self._resolve_bt_classic_name(clean_mac)
+                    resolved_name = classic_name or cand or clean_mac
 
             with self._bt_lock:
                 prev = self._bt_speakers.get(clean_mac, {})
