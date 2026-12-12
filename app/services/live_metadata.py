@@ -9,6 +9,7 @@ nettleserens strenge 'self' CSP overholdes uten ett eneste eksternt klientkall.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.validators import ValidationError, safe_fetch_bytes
 
@@ -406,12 +408,35 @@ def _fetch_bauer_live_metadata(station_code: str) -> dict[str, str]:
             img = str(np.get("nowPlayingImage") or "").strip()
             show = str(oa.get("episodeTitle") or "").strip()
             show_desc = str(oa.get("episodeDescription") or "").strip()[:180]
+            show_img = str(oa.get("episodeImage") or "").strip()
+
+            # Enkelte Bauer-kanaler (bl.a. Radio Norge & Topp 40) oppdaterer kun stationPlayHistory[0]
+            if not (artist and track):
+                hist = data.get("stationPlayHistory")
+                if isinstance(hist, list) and hist and isinstance(hist[0], dict):
+                    h0 = hist[0]
+                    h_art = str(h0.get("nowPlayingArtist") or "").strip()
+                    h_trk = str(h0.get("nowPlayingTrack") or "").strip()
+                    h_time = str(h0.get("nowPlayingTime") or "").strip()
+                    h_dur = max(180, int(h0.get("nowPlayingDuration") or 210))
+                    if h_art and h_trk and h_time:
+                        try:
+                            oslo_tz = ZoneInfo("Europe/Oslo")
+                            started_dt = dt.datetime.strptime(h_time, "%Y-%m-%d %H:%M:%S").replace(tzinfo=oslo_tz)
+                            elapsed = (dt.datetime.now(oslo_tz) - started_dt).total_seconds()
+                            if -30.0 <= elapsed <= (h_dur + 85.0):
+                                artist = h_art
+                                track = h_trk
+                                img = str(h0.get("nowPlayingImage") or "").strip()
+                        except Exception:
+                            pass
+
             result = {
                 "song_artist": artist,
                 "song_title": track,
                 "program_title": show,
                 "program_description": show_desc,
-                "image_url": img,
+                "image_url": img or show_img,
             }
     except (ValidationError, ValueError, OSError):
         result = {}
