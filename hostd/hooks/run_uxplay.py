@@ -96,19 +96,21 @@ def main() -> int:
     req_size = "1280x720@30" if low_mem else "1920x1080@60"
 
     vconv = ""
+    use_avdec = False
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         vsink = "autovideosink"
     elif _is_hdmi_connected():
         if Path("/sys/module/vc4").is_dir():
-            # Legg videoscale add-borders=true i -vc (oppstrøms for UxPlay sin egen innebygde videoscale!)
-            # med pixel-aspect-ratio=1/1 og can-scale=false på kmssink, så både iPhone-portrett og 16:9 landskap
-            # beholder 100 % riktige proporsjoner uten å strekkes.
+            # På RPi Linux 6.12+/6.18 leverer v4l2h264dec kun DMA_DRM-buffere som videoscale ikke kan skalere.
+            # Bruk FFmpeg NEON (-avdec) + oppstrøms videoscale add-borders=true med 1:1 PAR og can-scale=false på kmssink,
+            # så både iPhone-portrett (886x1920) og 16:9 landskap vises stabilt og i 100 % riktige proporsjoner.
+            use_avdec = True
             vconv = (
                 f"videoconvert ! videoscale add-borders=true "
                 f"! video/x-raw,width={out_w},height={out_h},pixel-aspect-ratio=1/1"
             )
             vsink = (
-                f"capsfilter caps=video/x-raw,width={out_w},height={out_h},pixel-aspect-ratio=1/1 "
+                f"videoconvert ! capsfilter caps=video/x-raw,width={out_w},height={out_h} "
                 f"! kmssink driver-name=vc4 force-modesetting=true can-scale=false"
             )
         else:
@@ -122,6 +124,7 @@ def main() -> int:
         "-n",
         room_name,
         "-nh",
+        "-hls",
         "-m",
         _derive_distinct_airplay_mac(),
         "-s",
@@ -131,6 +134,8 @@ def main() -> int:
         "-as",
         "pipewiresink",
     ]
+    if use_avdec:
+        argv.append("-avdec")
     if vconv:
         argv.extend(["-vc", vconv])
     argv.extend([
