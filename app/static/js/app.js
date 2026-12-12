@@ -663,8 +663,12 @@
         }
 
         const liveArtUrl = String(track.live_artwork_url || "").trim();
-        mediaArtUrl = track.artwork_file ? "/artwork/current" : liveArtUrl;
-        applySafeArtwork(nowImg, nowPh, mediaArtUrl, "");
+        const artToken = String(track.artwork_file || "").trim();
+        fallbackLogoUrl = liveArtUrl;
+        mediaArtUrl = artToken
+          ? `/artwork/current?v=${encodeURIComponent(artToken)}&t=${encodeURIComponent(`${extArtist}-${extTitle}-${extAlbum}`)}`
+          : liveArtUrl;
+        applySafeArtwork(nowImg, nowPh, mediaArtUrl, fallbackLogoUrl);
       }
     } else {
       const idleArtist = tx("Ingen aktiv avspilling", "Nothing playing");

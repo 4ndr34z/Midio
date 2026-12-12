@@ -586,11 +586,21 @@ def enrich_live_playback_metadata(status: dict[str, Any]) -> None:
     if not isinstance(track, dict):
         return
 
-    # 1. Lokalt bibliotek / Bluetooth / Spotify uten innebygd coverfil -> hent albumcover via iTunes/Deezer
-    if source in {"library", "bluetooth", "spotify"} and not track.get("artwork_file"):
+    # Legg på fil-tidsstempel på airplay_cover.bin slik at klienten alltid oppdaterer coveret ved låtbytte
+    if track.get("artwork_file"):
+        art_bin = Path(os.environ.get("MIDIO_RUN_DIR", "/run/midio")) / "artwork" / "airplay_cover.bin"
+        try:
+            st_stat = art_bin.stat()
+            base_tok = str(track["artwork_file"]).split("&m=")[0]
+            track["artwork_file"] = f"{base_tok}&m={st_stat.st_mtime_ns}_{st_stat.st_size}"
+        except OSError:
+            pass
+
+    # 1. Lokalt bibliotek / Bluetooth / Spotify / AirPlay uten innebygd coverfil -> hent albumcover via iTunes/Deezer
+    if source in {"library", "bluetooth", "spotify", "airplay"} and not track.get("artwork_file"):
         ext_artist = str(track.get("artist") or "").strip()
         ext_title = str(track.get("title") or "").strip()
-        if ext_artist and ext_title and ext_artist.lower() not in {"lokalt bibliotek", "bluetooth", "spotify"}:
+        if ext_artist and ext_title and ext_artist.lower() not in {"lokalt bibliotek", "bluetooth", "bluetooth audio", "spotify", "spotify connect", "airplay 2"}:
             lk = lookup_song_artwork_and_album(ext_artist, ext_title)
             if lk.get("image_url"):
                 local_art = _cache_artwork_from_url(lk["image_url"], f"song::{ext_artist.lower()}::{ext_title.lower()}")

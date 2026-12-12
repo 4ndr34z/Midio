@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -1653,15 +1654,21 @@ class LinuxPiBackend:
                                 code = bytes.fromhex(code_hex).decode("ascii", errors="ignore")
                                 raw = base64.b64decode(b64_data) if b64_data else b""
                                 if code == "minm":
-                                    current["title"] = raw.decode("utf-8", errors="replace")
+                                    new_title = raw.decode("utf-8", errors="replace")
+                                    if new_title != current.get("title", ""):
+                                        current["album"] = ""
+                                    current["title"] = new_title
                                 elif code == "asar":
                                     current["artist"] = raw.decode("utf-8", errors="replace")
                                 elif code == "asal":
                                     current["album"] = raw.decode("utf-8", errors="replace")
                                 elif code == "PICT" and 16 < len(raw) < 4_000_000:
                                     art_file = self.artwork_dir / "airplay_cover.bin"
-                                    art_file.write_bytes(raw)
-                                    current["artwork"] = "airplay_cover.bin"
+                                    tmp_art = self.artwork_dir / ".airplay_cover.bin.tmp"
+                                    tmp_art.write_bytes(raw)
+                                    tmp_art.replace(art_file)
+                                    art_hash = hashlib.sha256(raw).hexdigest()[:16]
+                                    current["artwork"] = f"airplay_cover.bin?h={art_hash}"
                                 elif code in {"abeg", "pbeg"}:
                                     last_airplay_db = None
                                     self.on_external_metadata("airplay", {"_event": "start", **current})
@@ -1690,7 +1697,7 @@ class LinuxPiBackend:
                                                     )
                                     except (ValueError, IndexError):
                                         pass
-                                if code in {"minm", "asar", "PICT"}:
+                                if code in {"minm", "asar", "asal", "PICT"}:
                                     self.on_external_metadata("airplay", dict(current))
                             buf = ""
             except OSError:

@@ -193,7 +193,9 @@ def serve_current_artwork():
     if not mime:
         abort(404)
 
-    return send_file(io.BytesIO(raw), mimetype=mime, max_age=5)
+    resp = send_file(io.BytesIO(raw), mimetype=mime, max_age=0)
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
 
 
 @web_bp.get("/artwork/live/<art_id>")

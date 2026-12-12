@@ -772,7 +772,7 @@ class MidioStateEngine:
                     self.track_title = meta["title"]
                 if meta.get("artist"):
                     self.track_artist = meta["artist"]
-                if meta.get("album") is not None and (meta.get("album") or source == "bluetooth"):
+                if "album" in meta and meta.get("album") is not None:
                     self.track_album = meta.get("album", "")
                 if meta.get("artwork"):
                     self.artwork_file = meta["artwork"]
