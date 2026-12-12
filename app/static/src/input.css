@@ -33,13 +33,26 @@
       background: rgba(6, 7, 11, 0.88);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      z-index: 60;
+      z-index: 35;
       pointer-events: none;
     }
   }
 
   #bottom-player-bar {
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Sikre at fullskjerm-spiller, modaler og toasts aldri skjules bak iOS statuslinje / Dynamic Island */
+  #fullscreen-player-modal,
+  #admin-modal,
+  #login-modal,
+  #mic-sync-modal {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  #toast-banner {
+    top: calc(env(safe-area-inset-top) + 0.75rem);
   }
 }
 

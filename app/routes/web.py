@@ -156,25 +156,25 @@ def pwa_manifest():
         "theme_color": "#06070b",
         "icons": [
             {
-                "src": "/static/icons/icon-192.png?v=5.6",
+                "src": "/static/icons/icon-192.png",
                 "sizes": "192x192",
                 "type": "image/png",
                 "purpose": "any",
             },
             {
-                "src": "/static/icons/icon-512.png?v=5.6",
+                "src": "/static/icons/icon-512.png",
                 "sizes": "512x512",
                 "type": "image/png",
                 "purpose": "any",
             },
             {
-                "src": "/static/icons/icon-512.png?v=5.6",
+                "src": "/static/icons/icon-512.png",
                 "sizes": "512x512",
                 "type": "image/png",
                 "purpose": "maskable",
             },
             {
-                "src": "/static/icons/apple-touch-icon.png?v=5.6",
+                "src": "/apple-touch-icon.png",
                 "sizes": "180x180",
                 "type": "image/png",
                 "purpose": "any",
@@ -190,7 +190,7 @@ def pwa_manifest():
 @web_bp.get("/sw.js")
 def pwa_service_worker():
     """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
-    sw_body = """const CACHE_NAME = 'midio-pwa-v5.6';
+    sw_body = """const CACHE_NAME = 'midio-pwa-v5.7';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });

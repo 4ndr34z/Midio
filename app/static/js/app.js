@@ -4943,6 +4943,41 @@
     document.getElementById("close-fullscreen-player-btn")?.addEventListener("click", () => {
       closeFullscreenPlayer();
     });
+    // Sveip ned på fullskjerm-spilleren for å minimere (naturlig iOS/mobil-gest)
+    const fsModalSwipe = document.getElementById("fullscreen-player-modal");
+    if (fsModalSwipe) {
+      let fsTouchStartY = 0;
+      let fsTouchStartX = 0;
+      let fsTouchEligible = false;
+      fsModalSwipe.addEventListener(
+        "touchstart",
+        (ev) => {
+          if (ev.touches.length !== 1) return;
+          const targetTag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
+          if (targetTag === "input" || targetTag === "button") {
+            fsTouchEligible = false;
+            return;
+          }
+          fsTouchEligible = fsModalSwipe.scrollTop <= 2;
+          fsTouchStartY = ev.touches[0].clientY;
+          fsTouchStartX = ev.touches[0].clientX;
+        },
+        { passive: true }
+      );
+      fsModalSwipe.addEventListener(
+        "touchend",
+        (ev) => {
+          if (!fsTouchEligible || !ev.changedTouches.length) return;
+          fsTouchEligible = false;
+          const dy = ev.changedTouches[0].clientY - fsTouchStartY;
+          const dx = Math.abs(ev.changedTouches[0].clientX - fsTouchStartX);
+          if (dy > 85 && dy > dx * 1.4) {
+            closeFullscreenPlayer();
+          }
+        },
+        { passive: true }
+      );
+    }
     document.getElementById("fs-native-fullscreen-btn")?.addEventListener("click", () => {
       toggleKioskFullscreen();
     });
