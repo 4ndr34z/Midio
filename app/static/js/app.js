@@ -48,6 +48,8 @@
   let pendingCountrySwitch = "";
   let openAdminToCountryTab = false;
   let fsSeekDragging = false;
+  let fsKioskActive = false;
+  let fsWakeLock = null;
 
   const COUNTRY_LABELS = {
     NO: { nb: "Norge", en: "Norway", curated: true },
@@ -2097,9 +2099,8 @@
     const fsFavStar = document.getElementById("fs-fav-star");
     const fsFavLbl = document.getElementById("fs-fav-label");
     if (!fsFavBtn) return;
-    if (!currentPlayingSlug) {
-      fsFavBtn.classList.add("hidden");
-      fsFavBtn.classList.remove("inline-flex");
+    if (!currentPlayingSlug || fsKioskActive) {
+      fsFavBtn.className = "mt-3 hidden items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/10 px-3.5 py-1 text-xs font-extrabold text-amber-300";
       return;
     }
     fsFavBtn.classList.remove("hidden");
@@ -2879,6 +2880,111 @@
     }
   }
 
+  function getNativeFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function requestNativeFullscreen() {
+    const root = document.documentElement;
+    const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (typeof reqFn !== "function") return false;
+    try {
+      Promise.resolve(reqFn.call(root)).catch(() => {});
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function exitNativeFullscreen() {
+    if (!getNativeFullscreenElement()) return;
+    const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof exitFn !== "function") return;
+    try {
+      Promise.resolve(exitFn.call(document)).catch(() => {});
+    } catch (_err) {
+      // Ignorer
+    }
+  }
+
+  async function acquireScreenWakeLock() {
+    if (!("wakeLock" in navigator) || fsWakeLock) return;
+    try {
+      fsWakeLock = await navigator.wakeLock.request("screen");
+      fsWakeLock.addEventListener("release", () => {
+        fsWakeLock = null;
+      });
+    } catch (_err) {
+      fsWakeLock = null;
+    }
+  }
+
+  function releaseScreenWakeLock() {
+    if (!fsWakeLock) return;
+    try {
+      fsWakeLock.release().catch(() => {});
+    } catch (_err) {
+      // Ignorer
+    }
+    fsWakeLock = null;
+  }
+
+  function applyKioskShowcaseUi(active) {
+    fsKioskActive = Boolean(active);
+    const btn = document.getElementById("fs-native-fullscreen-btn");
+    const lbl = document.getElementById("fs-native-fullscreen-label");
+    const icEnter = document.getElementById("fs-icon-enter");
+    const icExit = document.getElementById("fs-icon-exit");
+    const artFrame = document.getElementById("fs-artwork-frame");
+    const backdrop = document.getElementById("fs-backdrop-img");
+    const bottomControls = document.getElementById("fs-bottom-controls");
+    const transportRow = document.getElementById("fs-transport-row");
+
+    if (btn) {
+      btn.setAttribute("aria-pressed", fsKioskActive ? "true" : "false");
+      const btnText = fsKioskActive ? tr("fs_exit_fullscreen_btn") : tr("fs_fullscreen_btn");
+      btn.setAttribute("title", btnText);
+      btn.setAttribute("data-i18n-title", fsKioskActive ? "fs_exit_fullscreen_btn" : "fs_fullscreen_btn");
+      btn.className = fsKioskActive
+        ? "inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/60 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 shadow-lg transition hover:bg-amber-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500"
+        : "inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-amber-500";
+      if (lbl) {
+        lbl.setAttribute("data-i18n", fsKioskActive ? "fs_exit_fullscreen_btn" : "fs_fullscreen_btn");
+        lbl.textContent = btnText;
+      }
+    }
+    icEnter?.classList.toggle("hidden", fsKioskActive);
+    icExit?.classList.toggle("hidden", !fsKioskActive);
+
+    if (artFrame) {
+      artFrame.className = fsKioskActive
+        ? "relative flex h-72 w-72 items-center justify-center overflow-hidden rounded-[2.25rem] border border-white/20 bg-zinc-900 shadow-[0_36px_110px_rgba(0,0,0,0.92)] transition-all duration-500 sm:h-96 sm:w-96 md:h-[26rem] md:w-[26rem]"
+        : "relative flex h-56 w-56 items-center justify-center overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-900 shadow-[0_28px_80px_rgba(0,0,0,0.85)] transition-all duration-500 sm:h-72 sm:w-72 md:h-80 md:w-80";
+    }
+    if (backdrop) {
+      backdrop.classList.toggle("opacity-20", !fsKioskActive);
+      backdrop.classList.toggle("opacity-35", fsKioskActive);
+    }
+    bottomControls?.classList.toggle("hidden", fsKioskActive);
+    transportRow?.classList.toggle("hidden", fsKioskActive);
+    syncFullscreenFavoriteBtn();
+    window.requestAnimationFrame(refreshAllMarquees);
+  }
+
+  function toggleKioskFullscreen() {
+    closeAllPopovers();
+    const nextState = !(fsKioskActive || Boolean(getNativeFullscreenElement()));
+    if (nextState) {
+      requestNativeFullscreen();
+      acquireScreenWakeLock();
+      applyKioskShowcaseUi(true);
+    } else {
+      exitNativeFullscreen();
+      releaseScreenWakeLock();
+      applyKioskShowcaseUi(false);
+    }
+  }
+
   function openFullscreenPlayer() {
     closeAllPopovers();
     const fsModal = document.getElementById("fullscreen-player-modal");
@@ -2898,8 +3004,10 @@
 
   function closeFullscreenPlayer() {
     closeAllPopovers();
-    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
-      document.exitFullscreen().catch(() => {});
+    exitNativeFullscreen();
+    releaseScreenWakeLock();
+    if (fsKioskActive) {
+      applyKioskShowcaseUi(false);
     }
     const fsModal = document.getElementById("fullscreen-player-modal");
     if (fsModal) {
@@ -4039,12 +4147,19 @@
       closeFullscreenPlayer();
     });
     document.getElementById("fs-native-fullscreen-btn")?.addEventListener("click", () => {
-      if (!document.fullscreenElement && typeof document.documentElement.requestFullscreen === "function") {
-        document.documentElement.requestFullscreen().catch(() => {});
-      } else if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
-        document.exitFullscreen().catch(() => {});
-      }
+      toggleKioskFullscreen();
     });
+    const onNativeFullscreenChange = () => {
+      const nativeEl = getNativeFullscreenElement();
+      if (!nativeEl && fsKioskActive) {
+        releaseScreenWakeLock();
+        applyKioskShowcaseUi(false);
+      } else {
+        window.requestAnimationFrame(refreshAllMarquees);
+      }
+    };
+    document.addEventListener("fullscreenchange", onNativeFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onNativeFullscreenChange);
     document.getElementById("fs-open-speakers-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       togglePopover("speakers-popover");
@@ -4134,7 +4249,11 @@
         const adminOpen = !document.getElementById("admin-modal")?.classList.contains("hidden");
         const loginOpen = !document.getElementById("login-modal")?.classList.contains("hidden");
         if (!adminOpen && !loginOpen && !document.getElementById("fullscreen-player-modal")?.classList.contains("hidden")) {
-          closeFullscreenPlayer();
+          if (fsKioskActive) {
+            toggleKioskFullscreen();
+          } else {
+            closeFullscreenPlayer();
+          }
         }
       }
     });

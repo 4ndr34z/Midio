@@ -941,18 +941,24 @@
       <button
         type="button"
         id="fs-native-fullscreen-btn"
+        aria-pressed="false"
+        data-i18n-title="fs_fullscreen_btn"
+        title="{{ t.fs_fullscreen_btn }}"
         class="inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
       >
-        <svg class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <svg id="fs-icon-enter" class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
         </svg>
-        <span class="hidden sm:inline" data-i18n="fs_fullscreen_btn">{{ t.fs_fullscreen_btn }}</span>
+        <svg id="fs-icon-exit" class="hidden h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 14h6v6m10-10h-6V4m0 6 7-7M3 21l7-7" />
+        </svg>
+        <span id="fs-native-fullscreen-label" class="hidden sm:inline" data-i18n="fs_fullscreen_btn">{{ t.fs_fullscreen_btn }}</span>
       </button>
     </div>
 
     <!-- Senter: Stort Hi-Fi Albumbilde + Tittel + Interaktiv Tidslinje + Transport -->
     <div class="my-auto flex flex-col items-center py-5 sm:py-7">
-      <div class="relative flex h-56 w-56 items-center justify-center overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-900 shadow-[0_28px_80px_rgba(0,0,0,0.85)] sm:h-72 sm:w-72 md:h-80 md:w-80">
+      <div id="fs-artwork-frame" class="relative flex h-56 w-56 items-center justify-center overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-900 shadow-[0_28px_80px_rgba(0,0,0,0.85)] transition-all duration-500 sm:h-72 sm:w-72 md:h-80 md:w-80">
         <img
           id="fs-now-img"
           src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
@@ -1029,7 +1035,7 @@
       </div>
 
       <!-- Transportkontroller: -60s | -15s | STOPP | +30s | +60s -->
-      <div class="mt-6 flex flex-wrap items-center justify-center gap-2.5 sm:gap-4">
+      <div id="fs-transport-row" class="mt-6 flex flex-wrap items-center justify-center gap-2.5 sm:gap-4">
         <div id="fs-seek-left" class="hidden items-center gap-2 sm:gap-2.5">
           <button
             type="button"
@@ -1072,7 +1078,7 @@
     </div>
 
     <!-- Bunn i fullskjerm: Mastervolum + Direkteknapper til Høyttalere & Lydprofil -->
-    <div class="mx-auto w-full max-w-xl space-y-3 pb-2">
+    <div id="fs-bottom-controls" class="mx-auto w-full max-w-xl space-y-3 pb-2">
       <div class="glass-inset flex items-center gap-2.5 rounded-2xl px-3.5 py-3 sm:gap-3 sm:px-4">
         <button
           type="button"
