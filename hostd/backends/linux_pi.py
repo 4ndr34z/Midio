@@ -879,6 +879,24 @@ class LinuxPiBackend:
                     except OSError:
                         pass
 
+    def _parse_btmgmt_find_output(self, mgmt_out: str) -> dict[str, str]:
+        """Parser kjernebasert 'btmgmt find -b' (BR/EDR-only MGMT discovery + confirm_name)."""
+        discovered: dict[str, str] = {}
+        cur_mac = ""
+        for raw_line in mgmt_out.splitlines():
+            m_dev = re.search(r"dev_found:\s+(([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s+type\s+BR/EDR", raw_line)
+            if m_dev:
+                cur_mac = m_dev.group(1).upper()
+                discovered.setdefault(cur_mac, "")
+                continue
+            if cur_mac:
+                m_name = re.match(r"^\s*name\s+(.+?)\s*$", raw_line)
+                if m_name:
+                    val = m_name.group(1).strip()
+                    if val:
+                        discovered[cur_mac] = val[:80]
+        return discovered
+
     def scan_bluetooth_speakers(self, duration_sec: int = 8) -> list[dict[str, Any]]:
         if not shutil.which("bluetoothctl"):
             return []
@@ -887,20 +905,26 @@ class LinuxPiBackend:
             self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
         self._run_quiet(["bluetoothctl", "power", "on"])
 
-        # 1. Kjør ekte PTY-styrt BR/EDR-skann i bluetoothctl (registrerer enhetene i bluetoothd D-Bus uten BLE-flom!)
-        self._run_pty_bredr_discovery(duration_sec=dur)
+        # Selvreparasjon hvis RPi 3 BCM43438 HCI-kontrolleren skulle henge i en avbrutt INQUIRY-tilstand
+        if shutil.which("hciconfig"):
+            hci_state = self._run_capture(["hciconfig", "hci0"], timeout=2.5)
+            if "INQUIRY" in hci_state and Path("/usr/bin/hciconfig").is_file():
+                self._run_quiet(["sudo", "-n", "/usr/bin/hciconfig", "hci0", "reset"], timeout=4.0)
+                time.sleep(0.5)
 
-        # 2. Suppler med direkte HCI BR/EDR-inquiry (hcitool scan --length=4) som også løser klassiske navn (f.eks. AMADEUS GIGA)
-        hci_names: dict[str, str] = {}
-        if shutil.which("hcitool"):
-            hci_out = self._run_capture(["hcitool", "scan", "--length=4"], timeout=9.0)
-            for hline in hci_out.splitlines():
-                m_hci = re.match(r"^\s*(([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s+(.+?)\s*$", hline)
-                if m_hci:
-                    hmac = m_hci.group(1).upper()
-                    hname = m_hci.group(3).strip()
-                    if hname and hname.lower() != "n/a":
-                        hci_names[hmac] = hname[:80]
+        # 1. Primærmetode: Offisiell Linux-kjerne MGMT BR/EDR-only discovery ('btmgmt find -b').
+        #    Unngår 100 % av BLE-støyen, låser aldri BCM43438 UART, og kjører confirm_name automatisk (f.eks. AMADEUS GIGA)!
+        mgmt_names: dict[str, str] = {}
+        used_btmgmt = False
+        if Path("/usr/bin/btmgmt").is_file():
+            mgmt_out = self._run_capture(["sudo", "-n", "/usr/bin/btmgmt", "find", "-b"], timeout=18.0)
+            if "Discovery started" in mgmt_out or "dev_found:" in mgmt_out:
+                used_btmgmt = True
+                mgmt_names = self._parse_btmgmt_find_output(mgmt_out)
+
+        # 2. Fallback dersom sudo btmgmt ikke er tilgjengelig: PTY-styrt bluetoothctl BR/EDR-skann
+        if not used_btmgmt:
+            self._run_pty_bredr_discovery(duration_sec=max(10, dur))
 
         with self._bt_lock:
             existing_macs = set(self._bt_speakers.keys())
@@ -914,7 +938,7 @@ class LinuxPiBackend:
             if len(parts) < 3 or parts[0] != "Device" or not MAC_RE.match(parts[1]):
                 continue
             mac = parts[1].upper()
-            name = parts[2].strip()
+            name = mgmt_names.get(mac) or parts[2].strip()
             info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
             low_info = info.lower()
             is_random_ble = "(random)" in low_info.splitlines()[0] if low_info else False
@@ -932,7 +956,7 @@ class LinuxPiBackend:
             has_audio_sink = "0000110b-" in low_info or "audio sink" in low_info
             has_audio_source = "0000110a-" in low_info or "audio source" in low_info
             has_audio_icon = any(ic in low_info for ic in ("icon: audio-", "icon: multimedia-"))
-            is_audio_candidate = bool(has_audio_sink or has_audio_icon or has_av_class or mac in hci_names)
+            is_audio_candidate = bool(has_audio_sink or has_audio_icon or has_av_class or mac in mgmt_names)
             paired = "paired: yes" in low_info
             connected = "connected: yes" in low_info
 
@@ -945,7 +969,7 @@ class LinuxPiBackend:
                 continue
 
             if raw_mac_like.match(name) and not is_random_ble:
-                r_name = hci_names.get(mac) or self._resolve_bt_classic_name(mac)
+                r_name = self._resolve_bt_classic_name(mac)
                 if r_name:
                     name = r_name
 
@@ -959,17 +983,18 @@ class LinuxPiBackend:
                 "already_added": mac in existing_macs,
             }
 
-        # Legg også til klassiske BR/EDR-enheter funnet direkte av hcitool scan hvis de ennå ikke lå i bluetoothctl devices
-        for hmac, hname in hci_names.items():
-            if hmac not in found_by_mac:
-                found_by_mac[hmac] = {
-                    "mac": hmac,
-                    "speaker_id": self.mac_to_speaker_id(hmac),
-                    "name": hname,
+        # Legg til alle BR/EDR-enheter funnet av 'btmgmt find -b' (f.eks. AMADEUS GIGA før første D-Bus-paring)
+        for mmac, mname in mgmt_names.items():
+            if mmac not in found_by_mac:
+                final_name = mname or self._resolve_bt_classic_name(mmac) or mmac
+                found_by_mac[mmac] = {
+                    "mac": mmac,
+                    "speaker_id": self.mac_to_speaker_id(mmac),
+                    "name": final_name,
                     "is_audio_sink": True,
-                    "paired": hmac in existing_macs,
+                    "paired": mmac in existing_macs,
                     "connected": False,
-                    "already_added": hmac in existing_macs,
+                    "already_added": mmac in existing_macs,
                 }
 
         found = list(found_by_mac.values())
@@ -1033,9 +1058,17 @@ class LinuxPiBackend:
 
         try:
             info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
+            if "Paired: yes" not in info and Path("/usr/bin/btmgmt").is_file():
+                # Direkte kjerne-MGMT BR/EDR-paring (-c 3 = NoInputNoOutput, -t 0 = BR/EDR) registrerer også noden i bluetoothd!
+                self._run_capture(
+                    ["sudo", "-n", "/usr/bin/btmgmt", "pair", "-c", "3", "-t", "0", clean_mac],
+                    timeout=18.0,
+                )
+                time.sleep(0.6)
+                info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
+
             if not info or "not available" in info.lower():
-                # Kjør ekte PTY BR/EDR-oppdagelse slik at bluetoothd oppretter D-Bus-noden før paring
-                self._run_pty_bredr_discovery(duration_sec=6)
+                self._run_pty_bredr_discovery(duration_sec=11)
                 info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
 
             if "Paired: yes" not in info:

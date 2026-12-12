@@ -295,9 +295,9 @@ User=root
 ExecStart=${MIDIO_ROOT}/deploy/pi/run_self_update.sh
 EOF
 
-# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på, starte OTA-oppgradering og oppheve Bluetooth rfkill
+# Smal sudoers-regel så midio-hostd kan skru TV-mottakerne av/på, starte OTA-oppgradering og kjøre MGMT BR/EDR Bluetooth-søk
 cat >/etc/sudoers.d/midio-tv <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv
 

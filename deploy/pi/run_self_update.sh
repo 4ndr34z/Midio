@@ -151,6 +151,13 @@ chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
 chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 docker restart midio-owntone 2>/dev/null || true
 
+HOSTD_USER="$(systemctl show -p User --value midio-hostd.service 2>/dev/null || true)"
+HOSTD_USER="${HOSTD_USER:-pi}"
+cat >/etc/sudoers.d/midio-tv <<EOF
+${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+EOF
+chmod 440 /etc/sudoers.d/midio-tv
+
 systemctl daemon-reload
 systemctl restart midio-hostd.service || rollback_on_failure "midio-hostd startet ikke etter kodeoppdatering"
 
