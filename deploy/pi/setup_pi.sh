@@ -140,6 +140,9 @@ general = {
   name = "${DISPLAY_NAME}";
   output_backend = "pulseaudio";
   ignore_volume_control = "yes";
+  drift_tolerance_in_seconds = 0.004;
+  resync_threshold_in_seconds = 0.075;
+  audio_backend_buffer_desired_length_in_seconds = 0.35;
 };
 sessioncontrol = {
   run_this_before_entering_active_state = "${MIDIO_ROOT}/hostd/hooks/shairport_event.py start";

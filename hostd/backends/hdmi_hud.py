@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import html
+import os
 import re
 import shutil
 import subprocess
@@ -452,6 +453,14 @@ def build_conference_hud_svg(
 """
 
 
+def _low_prio_preexec() -> None:
+    """Setter laveste CPU-prioritet på HUD-rendering så den aldri forstyrrer sanntids AirPlay-/PipeWire-lyd."""
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+
+
 def _make_ambient_bg_data_uri(image_path: str | Path | None) -> str:
     """Lager en ørliten (24x14, ~500 bytes) myk JPEG-bakgrunn så librsvg får Apple TV-glød uten treg feGaussianBlur."""
     if not image_path or not shutil.which("ffmpeg"):
@@ -467,6 +476,8 @@ def _make_ambient_bg_data_uri(image_path: str | Path | None) -> str:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-threads",
+                "1",
                 "-i",
                 str(p),
                 "-vf",
@@ -484,6 +495,7 @@ def _make_ambient_bg_data_uri(image_path: str | Path | None) -> str:
             capture_output=True,
             timeout=2.5,
             check=False,
+            preexec_fn=_low_prio_preexec,
         )
         if res.returncode == 0 and res.stdout.startswith(b"\xff\xd8\xff") and len(res.stdout) < 16384:
             return f"data:image/jpeg;base64,{base64.b64encode(res.stdout).decode('ascii')}"

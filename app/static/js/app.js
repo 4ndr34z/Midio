@@ -900,6 +900,11 @@
       renderDspState(status.dsp.profile);
     }
 
+    // Lydsynk (HDMI ↔ AirPlay 2 / Bluetooth)
+    if (status.audio_sync) {
+      renderAudioSync(status.audio_sync);
+    }
+
     // Rom-scener
     if (Array.isArray(status.room_presets)) {
       renderRoomPresetsBar(status.room_presets, Boolean(status.multiroom_active));
@@ -3269,6 +3274,74 @@
       });
       wrap.appendChild(btn);
     });
+  }
+
+  let audioSyncBound = false;
+  function renderAudioSync(sync) {
+    if (!sync) return;
+    const apRange = document.getElementById("sync-airplay-range");
+    const btRange = document.getElementById("sync-bt-range");
+    const hdmiRange = document.getElementById("sync-hdmi-range");
+    const apVal = document.getElementById("sync-airplay-val");
+    const btVal = document.getElementById("sync-bt-val");
+    const hdmiVal = document.getElementById("sync-hdmi-val");
+    const summary = document.getElementById("audio-sync-active-summary");
+    const resetBtn = document.getElementById("audio-sync-reset-btn");
+
+    if (apRange && document.activeElement !== apRange && sync.airplay_delay_ms != null) {
+      apRange.value = String(sync.airplay_delay_ms);
+    }
+    if (btRange && document.activeElement !== btRange && sync.bt_latency_ms != null) {
+      btRange.value = String(sync.bt_latency_ms);
+    }
+    if (hdmiRange && document.activeElement !== hdmiRange && sync.hdmi_latency_ms != null) {
+      hdmiRange.value = String(sync.hdmi_latency_ms);
+    }
+    if (apVal && sync.airplay_delay_ms != null) apVal.textContent = `${sync.airplay_delay_ms} ms`;
+    if (btVal && sync.bt_latency_ms != null) btVal.textContent = `${sync.bt_latency_ms} ms`;
+    if (hdmiVal && sync.hdmi_latency_ms != null) hdmiVal.textContent = `${sync.hdmi_latency_ms} ms`;
+    if (summary) {
+      const hd = Number(sync.active_hdmi_delay_ms || 0);
+      const bd = Number(sync.active_bt_delay_ms || 0);
+      summary.textContent =
+        hd > 0 || bd > 0
+          ? tx(
+              `Aktiv synk-kompensasjon nå: HDMI +${hd} ms, Bluetooth +${bd} ms`,
+              `Active sync delay now: HDMI +${hd} ms, Bluetooth +${bd} ms`
+            )
+          : tx(
+              "Ingen ekstra forsinkelse aktiv (kun én lydsti i bruk).",
+              "No extra delay active (single audio path in use)."
+            );
+    }
+
+    if (!audioSyncBound && apRange && btRange && hdmiRange) {
+      audioSyncBound = true;
+      const sendSync = async (payload) => {
+        try {
+          const res = await apiRequest("/api/player/audio-sync", "POST", payload);
+          if (res.audio_sync) renderAudioSync(res.audio_sync);
+          showToast(tx("Lydsynk oppdatert", "Audio sync updated"));
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      };
+      apRange.addEventListener("input", () => {
+        if (apVal) apVal.textContent = `${apRange.value} ms`;
+      });
+      btRange.addEventListener("input", () => {
+        if (btVal) btVal.textContent = `${btRange.value} ms`;
+      });
+      hdmiRange.addEventListener("input", () => {
+        if (hdmiVal) hdmiVal.textContent = `${hdmiRange.value} ms`;
+      });
+      apRange.addEventListener("change", () => sendSync({ airplay_delay_ms: Number(apRange.value) }));
+      btRange.addEventListener("change", () => sendSync({ bt_latency_ms: Number(btRange.value) }));
+      hdmiRange.addEventListener("change", () => sendSync({ hdmi_latency_ms: Number(hdmiRange.value) }));
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => sendSync({ reset: true }));
+      }
+    }
   }
 
   function renderAdminBluetooth(bt) {

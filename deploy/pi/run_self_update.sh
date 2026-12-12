@@ -164,6 +164,10 @@ if [[ -f /etc/shairport-sync.conf ]]; then
     sed -i '/output_backend = /a \  ignore_volume_control = "yes";' /etc/shairport-sync.conf
     SHAIRPORT_CHANGED=1
   fi
+  if ! grep -q 'audio_backend_buffer_desired_length_in_seconds' /etc/shairport-sync.conf; then
+    sed -i '/ignore_volume_control = /a \  drift_tolerance_in_seconds = 0.004;\n  resync_threshold_in_seconds = 0.075;\n  audio_backend_buffer_desired_length_in_seconds = 0.35;' /etc/shairport-sync.conf
+    SHAIRPORT_CHANGED=1
+  fi
   if [[ "${SHAIRPORT_CHANGED}" -eq 1 ]]; then
     systemctl reset-failed shairport-sync 2>/dev/null || true
     systemctl restart shairport-sync 2>/dev/null || true

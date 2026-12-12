@@ -6,7 +6,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from hostd.backends.linux_pi import DSP_PROFILES, MAC_RE, SINK_ID_RE, LinuxPiBackend, MpvIpcController
+from hostd.backends.linux_pi import (
+    DEFAULT_AUDIO_SYNC,
+    DSP_PROFILES,
+    MAC_RE,
+    SINK_ID_RE,
+    LinuxPiBackend,
+    MpvIpcController,
+    compute_sync_delays_ms,
+)
 
 
 class SimulatorBackend:
@@ -40,6 +48,8 @@ class SimulatorBackend:
         self._selected_sink = "hifiberry_dacplus_i2s"
         self._hdmi_selected = False
         self._hdmi_volume = 65
+        self._audio_sync: dict[str, int] = dict(DEFAULT_AUDIO_SYNC)
+        self._has_remote_airplay = False
         self._sinks = [
             {"id": "hifiberry_dacplus_i2s", "label": "HiFiBerry DAC+ Pro (I2S HAT)", "type": "i2s_dac"},
             {"id": "usb_audio_dac", "label": "USB Hi-Res Audio DAC", "type": "usb_dac"},
@@ -193,6 +203,38 @@ class SimulatorBackend:
     def set_simulated_bt_connected(self, connected: bool) -> None:
         if self._bt_devices:
             self._bt_devices[0]["connected"] = connected
+
+    def get_audio_sync_config(self) -> dict[str, Any]:
+        has_bt = self.has_selected_bluetooth_speakers()
+        has_hdmi = bool(self._hdmi_selected) or (not has_bt and not self._has_remote_airplay)
+        delays = compute_sync_delays_ms(
+            has_airplay=bool(self._has_remote_airplay),
+            has_bt=has_bt,
+            has_wired_or_hdmi=has_hdmi,
+            sync_cfg=self._audio_sync,
+        )
+        return {
+            **self._audio_sync,
+            "active_hdmi_delay_ms": delays["hdmi_delay_ms"],
+            "active_bt_delay_ms": delays["bt_delay_ms"],
+        }
+
+    def set_audio_sync_config(
+        self,
+        airplay_delay_ms: int | None = None,
+        bt_latency_ms: int | None = None,
+        hdmi_latency_ms: int | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        if reset:
+            self._audio_sync = dict(DEFAULT_AUDIO_SYNC)
+        if airplay_delay_ms is not None:
+            self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(airplay_delay_ms)))
+        if bt_latency_ms is not None:
+            self._audio_sync["bt_latency_ms"] = max(0, min(800, int(bt_latency_ms)))
+        if hdmi_latency_ms is not None:
+            self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(hdmi_latency_ms)))
+        return self.get_audio_sync_config()
 
     def has_selected_hdmi_speaker(self) -> bool:
         return bool(self._hdmi_selected)

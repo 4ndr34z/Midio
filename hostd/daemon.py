@@ -338,8 +338,50 @@ class MidioStateEngine:
         )
         return want_airplay, want_local
 
+    def _start_internal_playback_io_locked(
+        self,
+        ap_target: str,
+        loc_target: str,
+        want_airplay: bool,
+        want_local: bool,
+        vol: int,
+        muted: bool,
+        start_sec: int = 0,
+        active_src: str = "radio",
+    ) -> tuple[bool, bool]:
+        """Starter intern avspilling. Når både AirPlay 2 og HDMI/BT er aktive brukes én felles PCM-klokke (midio_input_bus)."""
+        # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth): én lokal mpv -> midio_input_bus -> pw-loopback (--delay) + OwnTone PCM FIFO
+        if want_airplay and want_local and loc_target:
+            ok_loc = self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=start_sec)
+            pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+            ok_bridge = False
+            if ok_loc and pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
+                if not ok_bridge:
+                    self.backend.stop_inbound_pipe_feeder()
+            return (ok_loc and ok_bridge), ok_bridge
+
+        # Kun AirPlay 2 ELLER kun lokal HDMI/Bluetooth
+        self.backend.stop_inbound_pipe_feeder()
+        ok_ap = True
+        ok_loc = True
+        if want_airplay and ap_target:
+            ok_ap = self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
+            if ok_ap and start_sec > 5 and active_src in {"podcast", "library"}:
+                self.airplay_sender.seek_relative(start_sec)
+        else:
+            self.airplay_sender.stop()
+
+        if want_local and loc_target:
+            ok_loc = self.backend.play_stream(loc_target, volume=vol, muted=muted, loop=False, start_sec=start_sec)
+        else:
+            self.backend.stop_radio()
+
+        ok = ok_ap if want_airplay else ok_loc
+        return ok, False
+
     def _reconcile_live_output_engines(self) -> None:
-        """Starter/stopper AirPlay 2 (OwnTone), multirom PCM-bro og lokal PipeWire/Bluetooth sømløst midt i avspilling."""
+        """Starter/stopper AirPlay 2 (OwnTone), synkron multirom PCM-bro og lokal PipeWire/HDMI/BT sømløst midt i avspilling."""
         want_airplay, want_local = self._active_engine_targets()
         with self._lock:
             active_src = self.source
@@ -361,7 +403,7 @@ class MidioStateEngine:
                     return
 
         # 1. Innkommende strømming (AirPlay 2, Spotify, Bluetooth, /cast Skjermdeling, Miracast/MICE eller HDMI-video):
-        #    PipeWire (midio_input_bus) ruter allerede til Bluetooth-høyttalere/lokal DAC; her videresendes
+        #    PipeWire (midio_input_bus) ruter allerede synkront til HDMI/Bluetooth; her videresendes
         #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
         if is_inbound_ext:
             with self._playback_io_lock:
@@ -405,28 +447,51 @@ class MidioStateEngine:
             return
 
         # 2. Intern avspilling (Radio, Podkast, Lokalt FLAC-bibliotek, Alarm)
-        if was_bridge:
-            self.backend.stop_inbound_pipe_feeder()
-
         with self._lock:
-            self.inbound_airplay_bridge_active = False
             url = self.active_stream_url
             if active_src == "alarm" and not url and self.current_station:
                 url = str(self.current_station.get("stream_url") or "")
             lib_uri = self.current_library_uri
             lib_path = self.current_library_path
-            was_airplay = self.using_airplay_sender and not was_bridge
+            was_airplay = self.using_airplay_sender
             was_local = self.using_local_backend
             vol, muted = self.volume, self.muted
             pos = self.media_position_sec if active_src in {"podcast", "library"} else 0
-            self.using_airplay_sender = want_airplay
-            self.using_local_backend = want_local
 
         ap_target = lib_uri if active_src == "library" else url
         loc_target = (lib_path or url) if active_src == "library" else url
+        want_unified_bridge = bool(want_airplay and want_local and loc_target)
 
         with self._playback_io_lock:
-            if want_airplay and not was_airplay and ap_target:
+            if want_unified_bridge:
+                feeder_alive = self.backend.is_inbound_pipe_feeder_active()
+                if not was_local:
+                    self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=pos)
+                else:
+                    self.backend.mpv.set_volume(100, False)
+                if not was_bridge or not feeder_alive:
+                    pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                    ok_bridge = False
+                    if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                        ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
+                        if not ok_bridge:
+                            self.backend.stop_inbound_pipe_feeder()
+                else:
+                    ok_bridge = True
+                with self._lock:
+                    self.inbound_airplay_bridge_active = ok_bridge
+                    self.using_airplay_sender = ok_bridge
+                    self.using_local_backend = True
+                    self._bump_rev_locked()
+                return
+
+            # Ikke lenger samkjørt bro-modus (enten kun AirPlay 2 ELLER kun lokal HDMI/BT)
+            if was_bridge:
+                self.backend.stop_inbound_pipe_feeder()
+                if not want_airplay:
+                    self.airplay_sender.stop()
+
+            if want_airplay and (not was_airplay or was_bridge) and ap_target:
                 self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
                 if pos > 5 and active_src in {"podcast", "library"}:
                     self.airplay_sender.seek_relative(pos)
@@ -435,8 +500,16 @@ class MidioStateEngine:
 
             if want_local and not was_local and loc_target:
                 self.backend.play_stream(loc_target, volume=vol, muted=muted, loop=False, start_sec=pos)
+            elif want_local and was_local and was_bridge:
+                self.backend.set_master_volume(vol, muted)
             elif not want_local and was_local:
                 self.backend.stop_radio()
+
+            with self._lock:
+                self.inbound_airplay_bridge_active = False
+                self.using_airplay_sender = want_airplay
+                self.using_local_backend = want_local
+                self._bump_rev_locked()
 
     def play_station(self, station: dict[str, Any]) -> dict[str, Any]:
         url = str(station.get("stream_url", "")).strip()
@@ -478,18 +551,18 @@ class MidioStateEngine:
             with self._lock:
                 if self._fade_generation != play_gen:
                     return {"ok": True, "status": self.get_status()}
-            ok_ap = True
-            ok_loc = True
-            if want_airplay:
-                ok_ap = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-            else:
-                self.airplay_sender.stop()
-            if want_local:
-                ok_loc = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
-            else:
-                self.backend.stop_radio()
-            ok = ok_ap and ok_loc if (want_airplay and want_local) else (ok_ap if want_airplay else ok_loc)
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=url,
+                loc_target=url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=0,
+                active_src="radio",
+            )
         with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
             self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
 
@@ -537,19 +610,18 @@ class MidioStateEngine:
             with self._lock:
                 if self._fade_generation != play_gen:
                     return {"ok": True, "status": self.get_status()}
-            ok_ap = True
-            ok_loc = True
-            if want_airplay:
-                ok_ap = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-                if ok_ap and start_sec > 5:
-                    self.airplay_sender.seek_relative(start_sec)
-            else:
-                self.airplay_sender.stop()
-            if want_local:
-                ok_loc = self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=start_sec)
-            else:
-                self.backend.stop_radio()
-            ok = ok_ap or ok_loc
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=url,
+                loc_target=url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=start_sec,
+                active_src="podcast",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
         return {"ok": ok, "status": self.get_status()}
 
     def play_library_track(self, track: dict[str, Any]) -> dict[str, Any]:
@@ -582,24 +654,26 @@ class MidioStateEngine:
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
-        ok_ap = True
-        ok_loc = True
-        if want_airplay and uri:
-            ok_ap = self.airplay_sender.play_stream(uri, volume=(0 if muted else vol))
-        else:
-            self.airplay_sender.stop()
-        if want_local and local_path:
-            ok_loc = self.backend.play_stream(local_path, volume=vol, muted=muted, loop=False)
-        else:
-            self.backend.stop_radio()
-        ok = ok_ap or ok_loc
+        with self._playback_io_lock:
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=uri,
+                loc_target=local_path,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=0,
+                active_src="library",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
         return {"ok": ok, "status": self.get_status()}
 
     def seek_media(self, delta_sec: int) -> dict[str, Any]:
         clamped = max(-21600, min(21600, int(delta_sec)))
         with self._lock:
             cur_src = self.source
-            use_multi = self.using_airplay_sender
+            use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
             use_loc = self.using_local_backend
             self.media_position_sec = max(0, self.media_position_sec + clamped)
             self._bump_rev_locked()
@@ -1224,10 +1298,19 @@ class MidioStateEngine:
             self.backend.play_fallback_alarm(start_vol)
         else:
             st_url = str(station["stream_url"])
-            if want_airplay:
-                self.airplay_sender.play_stream(st_url, volume=start_vol)
-            if want_local:
-                self.backend.play_stream(st_url, volume=start_vol, muted=False, loop=False)
+            with self._playback_io_lock:
+                _, bridge_on = self._start_internal_playback_io_locked(
+                    ap_target=st_url,
+                    loc_target=st_url,
+                    want_airplay=want_airplay,
+                    want_local=want_local,
+                    vol=start_vol,
+                    muted=False,
+                    start_sec=0,
+                    active_src="alarm",
+                )
+            with self._lock:
+                self.inbound_airplay_bridge_active = bridge_on
 
         threading.Thread(
             target=self._run_alarm_fade_and_watchdog,
@@ -1310,9 +1393,9 @@ class MidioStateEngine:
 
     def _tick_inbound_bridge_watchdog(self) -> None:
         with self._lock:
-            is_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
             bridge_on = self.inbound_airplay_bridge_active
-        if is_ext and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
+            is_active = self.playing and self.source != "idle"
+        if is_active and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
             self._reconcile_live_output_engines()
 
     def _tick_nightly_auto_update(self) -> None:
@@ -1354,7 +1437,7 @@ class MidioStateEngine:
         with self._lock:
             if self.source not in {"podcast", "library"} or not self.playing:
                 return
-            use_multi = self.using_airplay_sender
+            use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
         pos, dur = (
             self.airplay_sender.get_player_progress()
             if use_multi
@@ -1507,6 +1590,7 @@ class MidioStateEngine:
                 "multiroom_active": self.using_airplay_sender or has_extra,
                 "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
+                "audio_sync": self.backend.get_audio_sync_config(),
                 "cec": self.backend.get_cec_status(),
                 "tv": aux["tv"],
                 "hardware_knob": self.hw_controls.status(),
@@ -1714,6 +1798,16 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok, "dsp": self.backend.get_dsp_status()}
+        if cmd == "set_audio_sync":
+            cfg = self.backend.set_audio_sync_config(
+                airplay_delay_ms=req.get("airplay_delay_ms"),
+                bt_latency_ms=req.get("bt_latency_ms"),
+                hdmi_latency_ms=req.get("hdmi_latency_ms"),
+                reset=bool(req.get("reset", False)),
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "audio_sync": cfg, "status": self.get_status()}
         if cmd == "cec_control":
             if "auto_wake" in req and req["auto_wake"] is not None:
                 self.backend.cec_auto_wake = bool(req["auto_wake"])
@@ -1779,6 +1873,8 @@ class MidioStateEngine:
         self._live_meta_event.set()
         with self._state_cond:
             self._state_cond.notify_all()
+        if hasattr(self, "_live_meta_thread") and self._live_meta_thread.is_alive():
+            self._live_meta_thread.join(timeout=1.5)
         self.hw_controls.shutdown()
         self.video.shutdown()
         self.homekit.stop()

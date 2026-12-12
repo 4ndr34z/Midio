@@ -102,6 +102,8 @@ def render_owntone_conf(exclude_names: set[str], raop_peers: set[str]) -> str:
         '\ttrusted_networks = { "localhost", "127.0.0.1", "::1" }\n'
         "\tipv6 = yes\n"
         "\tspeaker_autoselect = no\n"
+        "\thigh_resolution_clock = yes\n"
+        "\tstart_buffer_ms = 2250\n"
         "}\n\n"
         "library {\n"
         '\tname = "Midio AirPlay 2"\n'

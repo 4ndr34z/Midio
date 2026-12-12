@@ -378,6 +378,38 @@ def player_update_speaker():
     return jsonify(resp)
 
 
+@player_api_bp.post("/audio-sync")
+@lan_session_required
+def player_set_audio_sync():
+    """Finjusterer millisekund-forsinkelse mellom HDMI TV, Bluetooth og AirPlay 2."""
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, object] = {"cmd": "set_audio_sync"}
+    if body.get("reset"):
+        payload["reset"] = True
+
+    bounds = {
+        "airplay_delay_ms": (500, 4000),
+        "bt_latency_ms": (0, 800),
+        "hdmi_latency_ms": (0, 800),
+    }
+    for key, (lo, hi) in bounds.items():
+        if key in body and body[key] is not None:
+            try:
+                val = int(body[key])
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": f"Ugyldig verdi for {key}."}), 400
+            if not (lo <= val <= hi):
+                return jsonify({"ok": False, "error": f"{key} må være mellom {lo} og {hi} ms."}), 400
+            payload[key] = val
+
+    resp = hostd_rpc(payload, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere lydsynk.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
 @player_api_bp.post("/bluetooth/scan")
 @lan_session_required
 def player_scan_bluetooth_speakers():

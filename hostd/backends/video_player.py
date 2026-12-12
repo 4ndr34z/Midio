@@ -648,6 +648,12 @@ class VideoController:
                 if was_ux_active:
                     self._resume_uxplay_after_drm()
 
+        def _nice_low() -> None:
+            try:
+                os.nice(19)
+            except OSError:
+                pass
+
         try:
             res = subprocess.run(
                 [
@@ -657,6 +663,8 @@ class VideoController:
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-threads",
+                    "1",
                     "-f",
                     "svg_pipe",
                     "-i",
@@ -675,6 +683,7 @@ class VideoController:
                 text=True,
                 timeout=12.0,
                 check=False,
+                preexec_fn=_nice_low,
             )
             if res.returncode != 0:
                 logger.warning("HUD-rendering til /dev/fb0 feilet (rc=%d): %s", res.returncode, (res.stderr or "").strip()[:240])

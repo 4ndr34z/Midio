@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import collections
 import fcntl
 import hashlib
 import json
@@ -10,6 +11,7 @@ import logging
 import os
 import pty
 import re
+import select
 import shutil
 import signal
 import socket
@@ -20,6 +22,44 @@ from pathlib import Path
 from typing import Any, Callable
 
 logger = logging.getLogger("midio.backend.pi")
+
+# Standard lydsynk-konstanter (ms) for samkjøring av HDMI TV, Bluetooth A2DP og OwnTone AirPlay 2
+DEFAULT_AUDIO_SYNC: dict[str, int] = {
+    "airplay_delay_ms": 2330,  # OwnTone start_buffer_ms (2250 ms) + pw-record bro (~80 ms)
+    "bt_latency_ms": 180,      # Typisk Bluetooth A2DP SBC/AAC kodek + radio-latens
+    "hdmi_latency_ms": 40,     # Typisk TV HDMI bilde/lyd-prosessering
+}
+
+_F_SETPIPE_SZ = 1031
+
+
+def compute_sync_delays_ms(
+    has_airplay: bool,
+    has_bt: bool,
+    has_wired_or_hdmi: bool,
+    sync_cfg: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """Beregner nøyaktig PipeWire loopback-forsinkelse (ms) for HDMI/lokal og Bluetooth så alle rom spiller i takt."""
+    cfg = dict(DEFAULT_AUDIO_SYNC)
+    if sync_cfg:
+        cfg.update(sync_cfg)
+    ap_ms = max(500, min(4000, int(cfg.get("airplay_delay_ms", 2330))))
+    bt_ms = max(0, min(800, int(cfg.get("bt_latency_ms", 180))))
+    hdmi_ms = max(0, min(800, int(cfg.get("hdmi_latency_ms", 40))))
+
+    # Finn tregeste aktive utgang og forsink raskere utganger nøyaktig til samme tidspunkt
+    if has_airplay:
+        target_ms = ap_ms
+    elif has_bt and has_wired_or_hdmi:
+        target_ms = max(bt_ms, hdmi_ms)
+    else:
+        return {"hdmi_delay_ms": 0, "bt_delay_ms": 0, "target_ms": 0}
+
+    return {
+        "hdmi_delay_ms": max(0, target_ms - hdmi_ms) if has_wired_or_hdmi else 0,
+        "bt_delay_ms": max(0, target_ms - bt_ms) if has_bt else 0,
+        "target_ms": target_ms,
+    }
 
 DSP_PROFILES: dict[str, dict[str, str]] = {
     "flat": {
@@ -166,9 +206,11 @@ class MpvIpcController:
                 "--idle=yes",
                 "--keep-open=no",
                 "--cache=yes",
-                "--cache-secs=4",
+                "--cache-secs=12",
+                "--demuxer-readahead-secs=10",
+                "--audio-buffer=0.25",
                 f"--audio-device={self._audio_device}",
-                "--demuxer-max-bytes=8MiB" if low_mem else "--demuxer-max-bytes=16MiB",
+                "--demuxer-max-bytes=12MiB" if low_mem else "--demuxer-max-bytes=24MiB",
                 f"--input-ipc-server={self.ipc_sock}",
             ]
             self._proc = subprocess.Popen(
@@ -349,6 +391,11 @@ class LinuxPiBackend:
         self._hdmi_volume = 65
         self._load_hdmi_audio_state()
 
+        # Synk-forsinkelse mellom HDMI TV, Bluetooth A2DP og AirPlay 2 (OwnTone)
+        self._sync_state_file = self.state_dir / "audio_sync.json"
+        self._audio_sync: dict[str, int] = dict(DEFAULT_AUDIO_SYNC)
+        self._load_audio_sync_state()
+
         self._ensure_bluetooth_ready()
         self._sync_pipewire_output_routing()
         if self._boot_selected_bt_macs:
@@ -466,7 +513,11 @@ class LinuxPiBackend:
         vol = max(0, min(100, int(volume)))
         self._master_volume = vol
         self._master_muted = bool(muted)
-        self.mpv.set_volume(vol, muted)
+        # Når PCM-broen mater OwnTone fra midio_input_bus må mpv holde 100 % unity-gain (volum styres per utgang)
+        if self.is_inbound_pipe_feeder_active():
+            self.mpv.set_volume(100, False)
+        else:
+            self.mpv.set_volume(vol, muted)
 
         if shutil.which("wpctl"):
             sinks = self._get_pipewire_audio_sinks()
@@ -763,6 +814,65 @@ class LinuxPiBackend:
                         sinks.append({"id": node_id, "name": node_name, "desc": desc})
         return sinks
 
+    def _load_audio_sync_state(self) -> None:
+        with self._bt_lock:
+            self._audio_sync = dict(DEFAULT_AUDIO_SYNC)
+            if not self._sync_state_file.is_file():
+                return
+            try:
+                raw = json.loads(self._sync_state_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(raw.get("airplay_delay_ms", DEFAULT_AUDIO_SYNC["airplay_delay_ms"]))))
+                    self._audio_sync["bt_latency_ms"] = max(0, min(800, int(raw.get("bt_latency_ms", DEFAULT_AUDIO_SYNC["bt_latency_ms"]))))
+                    self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(raw.get("hdmi_latency_ms", DEFAULT_AUDIO_SYNC["hdmi_latency_ms"]))))
+            except (OSError, ValueError):
+                pass
+
+    def _save_audio_sync_state_locked(self) -> None:
+        try:
+            tmp = self._sync_state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._audio_sync, indent=2), encoding="utf-8")
+            tmp.replace(self._sync_state_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre audio_sync.json: %s", exc)
+
+    def get_audio_sync_config(self) -> dict[str, Any]:
+        with self._bt_lock:
+            cfg = dict(self._audio_sync)
+            has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
+            has_hdmi = bool(self._hdmi_selected) or (not has_bt and not self._has_remote_airplay)
+        delays = compute_sync_delays_ms(
+            has_airplay=bool(self._has_remote_airplay),
+            has_bt=has_bt,
+            has_wired_or_hdmi=has_hdmi,
+            sync_cfg=cfg,
+        )
+        return {
+            **cfg,
+            "active_hdmi_delay_ms": delays["hdmi_delay_ms"],
+            "active_bt_delay_ms": delays["bt_delay_ms"],
+        }
+
+    def set_audio_sync_config(
+        self,
+        airplay_delay_ms: int | None = None,
+        bt_latency_ms: int | None = None,
+        hdmi_latency_ms: int | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        with self._bt_lock:
+            if reset:
+                self._audio_sync = dict(DEFAULT_AUDIO_SYNC)
+            if airplay_delay_ms is not None:
+                self._audio_sync["airplay_delay_ms"] = max(500, min(4000, int(airplay_delay_ms)))
+            if bt_latency_ms is not None:
+                self._audio_sync["bt_latency_ms"] = max(0, min(800, int(bt_latency_ms)))
+            if hdmi_latency_ms is not None:
+                self._audio_sync["hdmi_latency_ms"] = max(0, min(800, int(hdmi_latency_ms)))
+            self._save_audio_sync_state_locked()
+        self._sync_pipewire_output_routing()
+        return self.get_audio_sync_config()
+
     def _load_hdmi_audio_state(self) -> None:
         with self._bt_lock:
             self._hdmi_selected = False
@@ -1044,32 +1154,49 @@ class LinuxPiBackend:
                     self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "1" if self._master_muted else "0"])
 
         # Foretrukket PipeWire-buss-arkitektur: alt (shairport-sync, librespot, Bluetooth inn og mpv) spiller
-        # til midio_input_bus, som rutes via pw-loopback til valgte Bluetooth-høyttalere, TV (HDMI) og/eller lokal DAC.
+        # til midio_input_bus, som rutes via pw-loopback med millisekund-synkronisert --delay til HDMI TV, Bluetooth og lokal DAC.
         if bus is not None and shutil.which("pw-loopback"):
             self.mpv.set_audio_device("auto")
-            loop_targets: list[dict[str, Any]] = list(active_bt_sinks)
+            loop_entries: list[tuple[dict[str, Any], str]] = [(s, "bt") for s in active_bt_sinks]
             if hdmi_sink is not None:
-                loop_targets.append(hdmi_sink)
-            if not loop_targets and not self._has_remote_airplay and wired_target is not None:
-                loop_targets.append(wired_target)
+                loop_entries.append((hdmi_sink, "hdmi"))
+            if not loop_entries and not self._has_remote_airplay and wired_target is not None:
+                loop_entries.append((wired_target, "hdmi"))
+
+            has_bt_active = bool(active_bt_sinks)
+            has_hdmi_active = any(kind == "hdmi" for _, kind in loop_entries)
+            with self._bt_lock:
+                sync_cfg = dict(self._audio_sync)
+            delays = compute_sync_delays_ms(
+                has_airplay=bool(self._has_remote_airplay),
+                has_bt=has_bt_active,
+                has_wired_or_hdmi=has_hdmi_active,
+                sync_cfg=sync_cfg,
+            )
 
             seen_names: set[str] = set()
             with self._bt_lock:
-                for dst in loop_targets:
+                for dst, kind in loop_entries:
                     if dst["name"] in seen_names:
                         continue
                     seen_names.add(dst["name"])
+                    delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
+                    cmd = [
+                        "pw-loopback",
+                        "--latency",
+                        "60",
+                        "--capture-props",
+                        "stream.capture.sink=true",
+                        "-C",
+                        bus["name"],
+                        "-P",
+                        dst["name"],
+                    ]
+                    if delay_ms > 5:
+                        cmd.extend(["--delay", f"{delay_ms / 1000.0:.3f}"])
                     try:
                         proc = subprocess.Popen(
-                            [
-                                "pw-loopback",
-                                "--capture-props",
-                                "stream.capture.sink=true",
-                                "-C",
-                                bus["name"],
-                                "-P",
-                                dst["name"],
-                            ],
+                            cmd,
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
@@ -1093,7 +1220,7 @@ class LinuxPiBackend:
             return self._bridge_proc is not None and self._bridge_proc.poll() is None
 
     def start_inbound_pipe_feeder(self, fifo_path: Path) -> bool:
-        """Starter sanntids PCM-mating (44.1kHz 16-bit stereo) fra midio_input_bus til OwnTone FIFO."""
+        """Starter herdet sanntids PCM-mating (44.1kHz 16-bit stereo, 512 KB FIFO + 4-byte-justert ringbuffer) til OwnTone."""
         if not shutil.which("pw-record"):
             return False
 
@@ -1114,6 +1241,15 @@ class LinuxPiBackend:
             except OSError as exc:
                 logger.warning("Kunne ikke åpne OwnTone FIFO %s: %s", fifo_path, exc)
                 return False
+
+            # Øk Linux FIFO-buffer fra 64 KB (~0.36s) til 512 KB (~2.9s) for å absorbere Wi-Fi/AirPlay-jitter
+            try:
+                fcntl.fcntl(fd, _F_SETPIPE_SZ, 524288)
+            except OSError:
+                try:
+                    fcntl.fcntl(fd, _F_SETPIPE_SZ, 262144)
+                except OSError:
+                    pass
 
             # Tøm eventuelle gamle bytes i FIFO-bufferen før ny avspilling
             while True:
@@ -1138,7 +1274,7 @@ class LinuxPiBackend:
                         "--channels=2",
                         "--format=s16",
                         "--raw",
-                        "--latency=40ms",
+                        "--latency=80ms",
                         "-",
                     ],
                     stdin=subprocess.DEVNULL,
@@ -1155,28 +1291,84 @@ class LinuxPiBackend:
             self._bridge_fd = fd
             self._bridge_stop = stop_ev
 
-            def _pump_loop() -> None:
+            # Sample-justert (4-byte stereo 16-bit) ringbuffer mellom pw-record og OwnTone FIFO for 0 dropouts og 0 L/R-swap
+            pcm_q: collections.deque[bytes] = collections.deque()
+            q_bytes = 0
+            q_cond = threading.Condition()
+            max_q_bytes = 264600  # ~1.5 sek med 44.1 kHz 16-bit stereo (176 400 B/s)
+
+            def _reader_loop() -> None:
+                nonlocal q_bytes
                 out_stream = proc.stdout
                 if out_stream is None:
                     return
+                rem = b""
                 while not stop_ev.is_set():
                     try:
-                        data = out_stream.read(4096)
+                        raw = out_stream.read(4096)
                     except OSError:
                         break
-                    if not data:
+                    if not raw:
                         break
+                    combined = rem + raw
+                    aligned_n = (len(combined) // 4) * 4
+                    rem = combined[aligned_n:]
+                    if aligned_n <= 0:
+                        continue
+                    chunk = combined[:aligned_n]
+                    with q_cond:
+                        pcm_q.append(chunk)
+                        q_bytes += aligned_n
+                        # Hold latensen bundet hvis OwnTone ikke har åpnet FIFO-en ennå (kast kun eldste hele 4-byte frames)
+                        while q_bytes > max_q_bytes and pcm_q:
+                            dropped = pcm_q.popleft()
+                            q_bytes -= len(dropped)
+                        q_cond.notify()
+                with q_cond:
+                    q_cond.notify_all()
+
+            def _writer_loop() -> None:
+                nonlocal q_bytes
+                pending = bytearray()
+                while not stop_ev.is_set():
+                    if not pending:
+                        with q_cond:
+                            while not pcm_q and not stop_ev.is_set() and proc.poll() is None:
+                                q_cond.wait(timeout=0.15)
+                            while pcm_q and len(pending) < 16384:
+                                nxt = pcm_q.popleft()
+                                q_bytes -= len(nxt)
+                                pending.extend(nxt)
+                        if not pending:
+                            if proc.poll() is not None:
+                                break
+                            continue
+
+                    # Skriv kun 4-byte-justerte blokker til FIFO så 16-bit stereo L/R aldri kommer ut av fase
                     try:
-                        os.write(fd, data)
+                        _, writable, _ = select.select([], [fd], [], 0.2)
+                    except (OSError, ValueError):
+                        break
+                    if not writable:
+                        continue
+
+                    aligned_send = (len(pending) // 4) * 4
+                    if aligned_send <= 0:
+                        continue
+                    try:
+                        written = os.write(fd, memoryview(pending)[:aligned_send])
+                        if written > 0:
+                            del pending[:written]
                     except BlockingIOError:
-                        # Ikke blokker PipeWire dersom OwnTone fortsatt vekker AirPlay-høyttalere
-                        pass
+                        continue
                     except OSError:
                         break
 
-            pump_thread = threading.Thread(target=_pump_loop, name="midio-airplay-bridge-pump", daemon=True)
-            self._bridge_thread = pump_thread
-            pump_thread.start()
+            reader_t = threading.Thread(target=_reader_loop, name="midio-airplay-bridge-rx", daemon=True)
+            writer_t = threading.Thread(target=_writer_loop, name="midio-airplay-bridge-tx", daemon=True)
+            self._bridge_thread = writer_t
+            reader_t.start()
+            writer_t.start()
             return True
 
     def _stop_inbound_pipe_feeder_locked(self) -> None:
