@@ -756,17 +756,17 @@
       </div>
 
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2">
+        <div class="flex min-w-0 items-center gap-2">
           <div id="hero-eq" class="eq-idle flex h-3.5 shrink-0 items-end gap-0.5" aria-hidden="true">
             <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400 sm:w-1"></span>
             <span class="eq-bar eq-bar-2 h-3.5 w-0.5 rounded-full bg-emerald-400 sm:w-1"></span>
             <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-300 sm:w-1"></span>
             <span class="eq-bar eq-bar-4 h-3 w-0.5 rounded-full bg-emerald-400 sm:w-1"></span>
           </div>
-          <p id="now-artist" class="truncate text-[11px] font-extrabold uppercase tracking-wider text-amber-400">{{ t.cockpit_idle_artist }}</p>
+          <p id="now-artist" class="midio-marquee min-w-0 flex-1 text-[11px] font-extrabold uppercase tracking-wider text-amber-400">{{ t.cockpit_idle_artist }}</p>
           <span id="stream-tech-badge" class="hidden shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 xl:inline-block">{{ t.header_ready }}</span>
         </div>
-        <h3 id="now-title" class="truncate text-sm font-black tracking-tight text-white transition group-hover:text-amber-200 sm:text-base">{{ t.cockpit_idle_title }}</h3>
+        <h3 id="now-title" class="midio-marquee text-sm font-black tracking-tight text-white transition group-hover:text-amber-200 sm:text-base">{{ t.cockpit_idle_title }}</h3>
         <p id="now-album" class="hidden truncate text-xs text-zinc-400 lg:block">{{ t.cockpit_idle_sub }}</p>
       </div>
     </button>
@@ -966,21 +966,28 @@
             class="h-full w-full object-cover opacity-95"
           />
         </div>
+        <img
+          id="fs-station-badge"
+          src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
+          alt=""
+          aria-hidden="true"
+          class="pointer-events-none absolute bottom-3 right-3 hidden h-11 w-11 rounded-2xl border border-white/25 bg-zinc-950/90 object-cover p-0.5 shadow-2xl sm:h-12 sm:w-12"
+        />
       </div>
 
       <!-- Metadata + Favorittstjerne for aktiv radiokanal -->
       <div class="mt-6 flex w-full max-w-xl flex-col items-center text-center">
-        <div class="flex items-center justify-center gap-2">
+        <div class="flex max-w-full min-w-0 items-center justify-center gap-2 px-1">
           <div id="fs-hero-eq" class="eq-idle flex h-4 shrink-0 items-end gap-0.5" aria-hidden="true">
             <span class="eq-bar eq-bar-1 h-3 w-1 rounded-full bg-amber-400"></span>
             <span class="eq-bar eq-bar-2 h-4 w-1 rounded-full bg-emerald-400"></span>
             <span class="eq-bar eq-bar-3 h-2.5 w-1 rounded-full bg-amber-300"></span>
             <span class="eq-bar eq-bar-4 h-3.5 w-1 rounded-full bg-emerald-400"></span>
           </div>
-          <p id="fs-now-artist" class="truncate text-xs font-extrabold uppercase tracking-[0.16em] text-amber-400 sm:text-sm">{{ t.cockpit_idle_artist }}</p>
+          <p id="fs-now-artist" class="midio-marquee min-w-0 text-xs font-extrabold uppercase tracking-[0.16em] text-amber-400 sm:text-sm">{{ t.cockpit_idle_artist }}</p>
         </div>
 
-        <h2 id="fs-now-title" class="mt-2 line-clamp-2 text-xl font-black leading-tight tracking-tight text-white sm:text-3xl">{{ t.cockpit_idle_title }}</h2>
+        <h2 id="fs-now-title" class="midio-marquee mt-2 w-full px-1 text-xl font-black leading-tight tracking-tight text-white sm:text-3xl">{{ t.cockpit_idle_title }}</h2>
         <p id="fs-now-album" class="mt-2 line-clamp-3 max-w-lg text-xs leading-relaxed text-zinc-300 sm:text-sm">{{ t.cockpit_idle_sub }}</p>
 
         <button

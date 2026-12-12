@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from flask import Blueprint, abort, current_app, jsonify, render_template, request, send_file
@@ -17,7 +18,10 @@ from app.services.country_packs import (
     get_active_radio_country,
     get_country_display_name,
 )
+from app.services.live_metadata import LIVE_ART_DIR, detect_image_mime
 from app.validators import ValidationError, resolve_contained_path
+
+_LIVE_ART_ID_RE = re.compile(r"^[a-f0-9]{24}$")
 
 web_bp = Blueprint("web", __name__)
 
@@ -185,14 +189,31 @@ def serve_current_artwork():
         abort(404)
 
     raw = art_path.read_bytes()
-    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        mime = "image/png"
-    elif raw.startswith(b"\xff\xd8\xff"):
-        mime = "image/jpeg"
-    else:
+    mime = detect_image_mime(raw)
+    if not mime:
         abort(404)
 
     return send_file(io.BytesIO(raw), mimetype=mime, max_age=5)
+
+
+@web_bp.get("/artwork/live/<art_id>")
+def serve_live_radio_artwork(art_id: str):
+    clean_id = (art_id or "").strip().lower()
+    if not _LIVE_ART_ID_RE.match(clean_id):
+        abort(404)
+    try:
+        art_path = resolve_contained_path(LIVE_ART_DIR, f"{clean_id}.bin")
+    except ValidationError:
+        abort(404)
+    if not art_path.is_file():
+        abort(404)
+
+    raw = art_path.read_bytes()
+    mime = detect_image_mime(raw)
+    if not mime:
+        abort(404)
+
+    return send_file(io.BytesIO(raw), mimetype=mime, max_age=3600)
 
 
 @web_bp.get("/healthz")

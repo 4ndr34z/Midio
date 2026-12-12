@@ -266,10 +266,16 @@ class MpvIpcController:
         meta = self.command(["get_property", "metadata"])
         data = meta.get("data")
         if isinstance(data, dict):
-            for key in ("icy-title", "ICY-TITLE", "title", "TITLE"):
+            for key in ("icy-title", "ICY-TITLE"):
                 val = str(data.get(key, "")).strip()
                 if val:
                     return val
+            artist = str(data.get("artist") or data.get("ARTIST") or "").strip()
+            title = str(data.get("title") or data.get("TITLE") or "").strip()
+            if artist and title:
+                return f"{artist} - {title}"
+            if title:
+                return title
         return ""
 
     def is_actively_playing(self) -> bool:

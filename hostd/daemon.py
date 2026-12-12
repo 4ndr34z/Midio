@@ -29,6 +29,7 @@ from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.simulator import SimulatorBackend
 from hostd.backends.system_updater import SystemUpdateManager
 from hostd.backends.video_player import VideoController
+from hostd.icy_watcher import IcyStreamWatcher
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,6 +78,8 @@ class MidioStateEngine:
         self.track_artist = ""
         self.track_album = ""
         self.artwork_file = ""
+        self.radio_icy_raw = ""
+        self.radio_icy_art_url = ""
         self.alarm_fallback_active = False
 
         self.sleep_until_ts = 0.0
@@ -133,6 +136,7 @@ class MidioStateEngine:
             is_simulator=self.backend.is_simulator,
         )
         self._last_auto_update_date = ""
+        self.icy_watcher = IcyStreamWatcher(on_metadata=self._on_icy_stream_metadata)
 
         self._scheduler_thread = threading.Thread(
             target=self._background_loop,
@@ -243,6 +247,8 @@ class MidioStateEngine:
         if next_source not in {"podcast", "library"}:
             self.media_position_sec = 0
             self.media_duration_sec = 0
+        self.radio_icy_raw = ""
+        self.radio_icy_art_url = ""
 
     def list_all_speakers(self) -> list[dict[str, Any]]:
         ap = self.airplay_sender.list_speakers()
@@ -326,6 +332,7 @@ class MidioStateEngine:
                 "slug": station.get("slug", ""),
                 "name": station.get("name", "Nettradio"),
                 "subtitle": station.get("subtitle", ""),
+                "stream_url": url,
                 "category": station.get("category", "nrk"),
                 "region": station.get("region", ""),
                 "nrk_channel_id": station.get("nrk_channel_id", ""),
@@ -675,10 +682,14 @@ class MidioStateEngine:
             self.track_artist = ""
             self.track_album = ""
             self.artwork_file = ""
+            self.radio_icy_raw = ""
+            self.radio_icy_art_url = ""
             self.alarm_fallback_active = False
             if self.sleep_fade_active:
                 self.volume = self.pre_fade_volume
                 self.sleep_fade_active = False
+
+        self.icy_watcher.set_target("")
 
         with self._playback_io_lock:
             self.backend.stop_radio()
@@ -959,15 +970,48 @@ class MidioStateEngine:
                     logger.info("Utløser planlagt alarm #%s (%s)", alarm_id, alarm.get("label"))
                     self.trigger_alarm(alarm)
 
+    def _on_icy_stream_metadata(self, stream_url: str, title: str, art_url: str) -> None:
+        clean_title = (title or "").strip()
+        clean_art = (art_url or "").strip()
+        if not clean_title:
+            return
+        with self._lock:
+            if not self.playing or self.source not in {"radio", "alarm"} or self.alarm_fallback_active:
+                return
+            if self.active_stream_url != stream_url:
+                return
+            changed = False
+            if clean_title != self.radio_icy_raw:
+                self.radio_icy_raw = clean_title
+                self.track_title = clean_title
+                changed = True
+            if clean_art and clean_art != self.radio_icy_art_url:
+                self.radio_icy_art_url = clean_art
+                changed = True
+            if changed:
+                self._bump_rev_locked()
+
     def _tick_icy_metadata(self) -> None:
         with self._lock:
-            if self.source != "radio" or not self.playing:
-                return
-        icy = self.backend.get_radio_icy_title()
-        if icy:
-            with self._lock:
-                if self.source == "radio" and icy != self.track_title:
-                    self.track_title = icy
+            is_radio = self.playing and self.source in {"radio", "alarm"} and not self.alarm_fallback_active
+            url = self.active_stream_url if is_radio else ""
+            use_loc = self.using_local_backend
+
+        if not is_radio or not url:
+            self.icy_watcher.set_target("")
+            return
+
+        if use_loc:
+            self.icy_watcher.set_target("")
+            icy = self.backend.get_radio_icy_title()
+            if icy:
+                with self._lock:
+                    if self.playing and self.source in {"radio", "alarm"} and icy != self.radio_icy_raw:
+                        self.radio_icy_raw = icy
+                        self.track_title = icy
+                        self._bump_rev_locked()
+        else:
+            self.icy_watcher.set_target(url)
 
     def wait_status(self, since_rev: int, timeout_sec: float = 15.0) -> dict[str, Any]:
         wait_max = max(0.5, min(25.0, float(timeout_sec)))
@@ -1015,6 +1059,8 @@ class MidioStateEngine:
                     "artist": self.track_artist,
                     "album": self.track_album,
                     "artwork_file": self.artwork_file,
+                    "icy_raw": self.radio_icy_raw,
+                    "icy_art_url": self.radio_icy_art_url,
                 },
                 "alarm_fallback_active": self.alarm_fallback_active,
                 "sleep_remaining_sec": self._sleep_remaining_sec(),

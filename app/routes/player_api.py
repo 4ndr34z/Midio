@@ -19,7 +19,7 @@ from app.auth import lan_session_required
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
 from app.services.country_packs import get_active_radio_country
-from app.services.nrk_metadata import get_nrk_live_program
+from app.services.live_metadata import enrich_live_playback_metadata
 from app.services.podcasts import (
     fetch_feed_episodes,
     resolve_nrk_episode_audio_url,
@@ -87,23 +87,27 @@ def _persist_podcast_progress_if_playing(status: dict[str, Any]) -> None:
 
 def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
     station = status.get("station")
-    if status.get("source") == "radio" and isinstance(station, dict):
-        nrk_id = str(station.get("nrk_channel_id") or "")
-        if nrk_id:
-            nrk_live = get_nrk_live_program(nrk_id)
-            if nrk_live.get("program_title"):
-                cur_title = str(status["track"].get("title") or "")
-                sub_title = str(station.get("subtitle") or "")
-                if not cur_title or cur_title in {sub_title, "Kobler til strøm..."}:
-                    status["track"]["title"] = nrk_live["program_title"]
-                if nrk_live.get("program_description"):
-                    status["track"]["album"] = nrk_live["program_description"]
-
     _persist_podcast_progress_if_playing(status)
 
     try:
         with get_db_conn() as conn:
             with conn.cursor() as cur:
+                if (
+                    status.get("source") in {"radio", "alarm"}
+                    and isinstance(station, dict)
+                    and station.get("slug")
+                    and not station.get("stream_url")
+                ):
+                    cur.execute(
+                        "SELECT stream_url, nrk_channel_id FROM stations WHERE slug = %s LIMIT 1",
+                        (str(station["slug"])[:80],),
+                    )
+                    st_row = cur.fetchone()
+                    if isinstance(st_row, dict):
+                        station["stream_url"] = st_row.get("stream_url") or ""
+                        if not station.get("nrk_channel_id") and st_row.get("nrk_channel_id"):
+                            station["nrk_channel_id"] = st_row["nrk_channel_id"]
+
                 cur.execute(
                     """
                     SELECT id, name, speakers_json
@@ -114,6 +118,11 @@ def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
                 status["room_presets"] = cur.fetchall()
     except Exception:
         status["room_presets"] = []
+
+    try:
+        enrich_live_playback_metadata(status)
+    except Exception:
+        pass
 
     if isinstance(status.get("homekit"), dict):
         status["homekit"] = {

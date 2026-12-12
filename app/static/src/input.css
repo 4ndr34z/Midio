@@ -210,3 +210,64 @@ progress.midio-progress::-moz-progress-bar {
   box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
   animation: midioSlideProgress 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+
+/* CSP-sikker sømløs Hi-Fi rulletekst (marquee) for lange artist- og låttitler */
+@keyframes midioMarquee {
+  0%, 14% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.midio-marquee {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.midio-marquee-track {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.midio-marquee-item,
+.midio-marquee-clone {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.midio-marquee.is-scrolling {
+  text-align: left;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 94%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 94%, transparent 100%);
+}
+
+.midio-marquee.is-scrolling .midio-marquee-item,
+.midio-marquee.is-scrolling .midio-marquee-clone {
+  padding-right: 3rem;
+}
+
+.midio-marquee.is-scrolling .midio-marquee-track {
+  animation: midioMarquee 14s linear infinite;
+}
+
+.midio-marquee.is-scrolling.marquee-fast .midio-marquee-track {
+  animation-duration: 10s;
+}
+
+.midio-marquee.is-scrolling.marquee-med .midio-marquee-track {
+  animation-duration: 15s;
+}
+
+.midio-marquee.is-scrolling.marquee-slow .midio-marquee-track {
+  animation-duration: 22s;
+}
+
+.midio-marquee.is-scrolling:hover .midio-marquee-track {
+  animation-play-state: paused;
+}

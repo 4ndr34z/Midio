@@ -422,6 +422,100 @@
     }
   }
 
+  // --- CSP-sikker sømløs Hi-Fi rulletekst (marquee) for lange artist- og låttitler ---
+  const MARQUEE_ELEMENT_IDS = ["now-artist", "now-title", "fs-now-artist", "fs-now-title"];
+
+  function refreshMarqueeElement(el) {
+    if (!el) return;
+    const track = el.querySelector(".midio-marquee-track");
+    const item = el.querySelector(".midio-marquee-item");
+    if (!track || !item) return;
+
+    const containerW = el.clientWidth;
+    if (containerW <= 0) {
+      return;
+    }
+
+    const wasScrolling = el.classList.contains("is-scrolling");
+    const bareItemW = wasScrolling ? Math.max(0, item.offsetWidth - 48) : item.offsetWidth;
+    const shouldScroll = bareItemW > containerW + 2;
+
+    if (shouldScroll) {
+      let clone = track.querySelector(".midio-marquee-clone");
+      if (!clone) {
+        clone = document.createElement("span");
+        clone.className = "midio-marquee-clone";
+        clone.setAttribute("aria-hidden", "true");
+        clone.textContent = el.dataset.marqueeText || item.textContent || "";
+        track.appendChild(clone);
+      }
+      const speedCls = bareItemW < 260 ? "marquee-fast" : bareItemW < 480 ? "marquee-med" : "marquee-slow";
+      if (!wasScrolling || !el.classList.contains(speedCls)) {
+        el.classList.remove("marquee-fast", "marquee-med", "marquee-slow");
+        el.classList.add("is-scrolling", speedCls);
+      }
+    } else if (wasScrolling) {
+      const clone = track.querySelector(".midio-marquee-clone");
+      if (clone) clone.remove();
+      el.classList.remove("is-scrolling", "marquee-fast", "marquee-med", "marquee-slow");
+    }
+  }
+
+  function setMarqueeText(el, rawText) {
+    if (!el) return;
+    const text = String(rawText || "");
+    if (el.dataset.marqueeText === text && el.querySelector(".midio-marquee-item")) {
+      refreshMarqueeElement(el);
+      return;
+    }
+    el.dataset.marqueeText = text;
+    el.classList.remove("is-scrolling", "marquee-fast", "marquee-med", "marquee-slow");
+    clearChildren(el);
+
+    const track = document.createElement("span");
+    track.className = "midio-marquee-track";
+    const item = document.createElement("span");
+    item.className = "midio-marquee-item";
+    item.textContent = text;
+    track.appendChild(item);
+    el.appendChild(track);
+
+    refreshMarqueeElement(el);
+  }
+
+  function refreshAllMarquees() {
+    MARQUEE_ELEMENT_IDS.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) refreshMarqueeElement(el);
+    });
+  }
+
+  function applySafeArtwork(imgEl, phEl, primaryUrl, fallbackUrl) {
+    if (!imgEl) return;
+    const targetUrl = primaryUrl || fallbackUrl || "";
+    if (!targetUrl) {
+      imgEl.removeAttribute("data-art-src");
+      imgEl.classList.add("hidden");
+      if (phEl) phEl.classList.remove("hidden");
+      return;
+    }
+    if (imgEl.getAttribute("data-art-src") !== targetUrl) {
+      imgEl.setAttribute("data-art-src", targetUrl);
+      imgEl.onerror = () => {
+        if (fallbackUrl && imgEl.getAttribute("data-art-src") !== fallbackUrl) {
+          imgEl.setAttribute("data-art-src", fallbackUrl);
+          imgEl.src = fallbackUrl;
+        } else {
+          imgEl.classList.add("hidden");
+          if (phEl) phEl.classList.remove("hidden");
+        }
+      };
+      imgEl.src = targetUrl;
+    }
+    imgEl.classList.remove("hidden");
+    if (phEl) phEl.classList.add("hidden");
+  }
+
   // --- Oppdater UI med fersk spillerstatus ---
   function renderStatus(status) {
     if (!status) return;
@@ -463,33 +557,65 @@
 
     let activeSlug = "";
     let mediaArtUrl = "";
+    let fallbackLogoUrl = "";
+    let stationBadgeUrl = "";
     let mediaArtist = "";
     let mediaTitle = "";
     let mediaAlbum = "";
+    let fsHeaderSourceText = getSourceLabel(source);
+    let fsArtistText = "";
+    let fsTitleText = "";
+    let fsAlbumText = "";
 
     if (playing) {
       if ((source === "radio" || source === "alarm") && station) {
         activeSlug = station.slug || "";
         const stName = station.name || tx("Nettradio", "Live Radio");
-        const progTitle = trB(track.title || station.subtitle || tx("Spiller direkte", "Playing live"));
-        const desc = trB(track.album || station.region || "");
-        mediaArtist = source === "alarm" ? `${tx("Vekkerklokke", "Alarm")} • ${stName}` : stName;
-        mediaTitle = progTitle;
-        mediaAlbum = desc;
+        const songArtist = String(track.song_artist || "").trim();
+        const songTitle = String(track.song_title || "").trim();
+        const songAlbum = String(track.song_album || "").trim();
+        const progName = String(track.program_title || "").trim();
+        const hasLiveSong = Boolean(songArtist && songTitle);
 
-        if (nowArtist) nowArtist.textContent = mediaArtist;
-        if (nowTitle) nowTitle.textContent = progTitle;
-        if (nowAlbum) nowAlbum.textContent = desc;
-        if (mobArtist) mobArtist.textContent = stName;
-        if (mobTitle) mobTitle.textContent = progTitle;
+        const progTitle = trB(progName || track.title || station.subtitle || tx("Spiller direkte", "Playing live"));
+        const rawDesc = trB(track.album || station.region || "");
+
+        const barArtist =
+          source === "alarm"
+            ? (hasLiveSong ? `${tx("Vekkerklokke", "Alarm")} • ${songArtist} • ${stName}` : `${tx("Vekkerklokke", "Alarm")} • ${stName}`)
+            : (hasLiveSong ? `${songArtist} • ${stName}` : stName);
+        const barTitle = hasLiveSong ? songTitle : progTitle;
+        const barAlbum = hasLiveSong
+          ? [songAlbum, progName].filter(Boolean).join(" • ")
+          : rawDesc;
+
+        fsHeaderSourceText = `${getSourceLabel(source)} • ${stName}`;
+        fsArtistText = hasLiveSong
+          ? songArtist
+          : (source === "alarm" ? `${tx("Vekkerklokke", "Alarm")} • ${stName}` : stName);
+        fsTitleText = barTitle;
+        fsAlbumText = hasLiveSong
+          ? [songAlbum, progName, stName].filter(Boolean).join(" • ")
+          : [rawDesc, progName && progName !== barTitle ? progName : ""].filter(Boolean).join(" • ");
+
+        mediaArtist = hasLiveSong ? songArtist : stName;
+        mediaTitle = barTitle;
+        mediaAlbum = hasLiveSong ? [songAlbum, stName].filter(Boolean).join(" • ") : stName;
+
+        setMarqueeText(nowArtist, barArtist);
+        setMarqueeText(nowTitle, barTitle);
+        if (nowAlbum) nowAlbum.textContent = barAlbum;
+        if (mobArtist) mobArtist.textContent = barArtist;
+        if (mobTitle) mobTitle.textContent = barTitle;
         if (techBadge) techBadge.textContent = `${station.codec || "AAC"} • ${station.bitrate || 192} kbps`;
 
-        if (nowImg && station.logo_filename) {
-          mediaArtUrl = `/logos/${encodeURIComponent(station.logo_filename)}`;
-          nowImg.src = mediaArtUrl;
-          nowImg.classList.remove("hidden");
-          if (nowPh) nowPh.classList.add("hidden");
+        fallbackLogoUrl = station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "";
+        const liveArtUrl = String(track.live_artwork_url || "").trim();
+        mediaArtUrl = liveArtUrl || fallbackLogoUrl;
+        if (liveArtUrl && fallbackLogoUrl) {
+          stationBadgeUrl = fallbackLogoUrl;
         }
+        applySafeArtwork(nowImg, nowPh, mediaArtUrl, fallbackLogoUrl);
       } else if (source === "podcast" && station) {
         const podSeries = trB(station.name || track.artist || tx("Podkast", "Podcast"));
         const epTitle = trB(track.title || "Episode");
@@ -497,20 +623,20 @@
         mediaArtist = podSeries;
         mediaTitle = epTitle;
         mediaAlbum = epDesc;
+        fsArtistText = podSeries;
+        fsTitleText = epTitle;
+        fsAlbumText = epDesc;
 
-        if (nowArtist) nowArtist.textContent = podSeries;
-        if (nowTitle) nowTitle.textContent = epTitle;
+        setMarqueeText(nowArtist, podSeries);
+        setMarqueeText(nowTitle, epTitle);
         if (nowAlbum) nowAlbum.textContent = epDesc;
         if (mobArtist) mobArtist.textContent = podSeries;
         if (mobTitle) mobTitle.textContent = epTitle;
         if (techBadge) techBadge.textContent = tx("PODKAST", "PODCAST");
 
-        if (nowImg && station.logo_filename) {
-          mediaArtUrl = `/logos/${encodeURIComponent(station.logo_filename)}`;
-          nowImg.src = mediaArtUrl;
-          nowImg.classList.remove("hidden");
-          if (nowPh) nowPh.classList.add("hidden");
-        }
+        fallbackLogoUrl = station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "";
+        mediaArtUrl = fallbackLogoUrl;
+        applySafeArtwork(nowImg, nowPh, mediaArtUrl, "");
       } else {
         const extArtist = trB(track.artist) || getSourceLabel(source) || tx("Trådløs lyd", "Wireless Audio");
         const extTitle = trB(track.title) || tx("Aktiv strømming", "Active stream");
@@ -518,9 +644,12 @@
         mediaArtist = extArtist;
         mediaTitle = extTitle;
         mediaAlbum = extAlbum;
+        fsArtistText = extArtist;
+        fsTitleText = extTitle;
+        fsAlbumText = extAlbum;
 
-        if (nowArtist) nowArtist.textContent = extArtist;
-        if (nowTitle) nowTitle.textContent = extTitle;
+        setMarqueeText(nowArtist, extArtist);
+        setMarqueeText(nowTitle, extTitle);
         if (nowAlbum) nowAlbum.textContent = extAlbum;
         if (mobArtist) mobArtist.textContent = extArtist;
         if (mobTitle) mobTitle.textContent = extTitle;
@@ -531,27 +660,25 @@
               : getSourceLabel(source) || tx("Trådløs", "Wireless");
         }
 
-        if (nowImg && track.artwork_file) {
-          mediaArtUrl = "/artwork/current";
-          nowImg.src = mediaArtUrl;
-          nowImg.classList.remove("hidden");
-          if (nowPh) nowPh.classList.add("hidden");
-        } else if (nowImg && nowPh) {
-          nowImg.classList.add("hidden");
-          nowPh.classList.remove("hidden");
-        }
+        const liveArtUrl = String(track.live_artwork_url || "").trim();
+        mediaArtUrl = track.artwork_file ? "/artwork/current" : liveArtUrl;
+        applySafeArtwork(nowImg, nowPh, mediaArtUrl, "");
       }
     } else {
-      if (nowArtist) nowArtist.textContent = tx("Ingen aktiv avspilling", "Nothing playing");
-      if (nowTitle) nowTitle.textContent = tx("Velg radio, podkast eller lokalt bibliotek", "Choose radio, podcast, or local library");
-      if (nowAlbum) nowAlbum.textContent = tx("Sist startet kilde tar automatisk over", "Last started source takes over automatically");
+      const idleArtist = tx("Ingen aktiv avspilling", "Nothing playing");
+      const idleTitle = tx("Velg radio, podkast eller lokalt bibliotek", "Choose radio, podcast, or local library");
+      const idleSub = tx("Sist startet kilde tar automatisk over", "Last started source takes over automatically");
+      fsArtistText = idleArtist;
+      fsTitleText = idleTitle;
+      fsAlbumText = idleSub;
+
+      setMarqueeText(nowArtist, idleArtist);
+      setMarqueeText(nowTitle, idleTitle);
+      if (nowAlbum) nowAlbum.textContent = idleSub;
       if (mobArtist) mobArtist.textContent = tx("Midio Klar", "Midio Ready");
       if (mobTitle) mobTitle.textContent = tx("Trykk for spiller & multi-rom", "Tap for player & multi-room");
       if (techBadge) techBadge.textContent = tx("Klar", "Ready");
-      if (nowImg && nowPh) {
-        nowImg.classList.add("hidden");
-        nowPh.classList.remove("hidden");
-      }
+      applySafeArtwork(nowImg, nowPh, "", "");
     }
 
     updateMediaSession(playing, mediaArtist, mediaTitle, mediaAlbum, mediaArtUrl, isSeekable);
@@ -567,8 +694,9 @@
     const fsImg = document.getElementById("fs-now-img");
     const fsPh = document.getElementById("fs-now-placeholder");
     const fsBackdrop = document.getElementById("fs-backdrop-img");
+    const fsStationBadge = document.getElementById("fs-station-badge");
 
-    if (fsSourceLbl) fsSourceLbl.textContent = getSourceLabel(source);
+    if (fsSourceLbl) fsSourceLbl.textContent = fsHeaderSourceText;
     if (fsSourceDot) {
       fsSourceDot.className = playing
         ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
@@ -580,21 +708,28 @@
         ? "eq-playing flex h-4 shrink-0 items-end gap-0.5"
         : "eq-idle flex h-4 shrink-0 items-end gap-0.5";
     }
-    if (fsArtist && nowArtist) fsArtist.textContent = nowArtist.textContent;
-    if (fsTitle && nowTitle) fsTitle.textContent = nowTitle.textContent;
-    if (fsAlbum && nowAlbum) fsAlbum.textContent = nowAlbum.textContent;
+    setMarqueeText(fsArtist, fsArtistText);
+    setMarqueeText(fsTitle, fsTitleText);
+    if (fsAlbum) fsAlbum.textContent = fsAlbumText;
 
-    if (mediaArtUrl) {
-      if (fsImg) {
-        fsImg.src = mediaArtUrl;
-        fsImg.classList.remove("hidden");
+    applySafeArtwork(fsImg, fsPh, mediaArtUrl, fallbackLogoUrl);
+    if (fsBackdrop) {
+      const backdropTarget = mediaArtUrl || "/static/icons/icon-512.png?v=4.0";
+      if (fsBackdrop.getAttribute("data-art-src") !== backdropTarget) {
+        fsBackdrop.setAttribute("data-art-src", backdropTarget);
+        fsBackdrop.src = backdropTarget;
       }
-      fsPh?.classList.add("hidden");
-      if (fsBackdrop) fsBackdrop.src = mediaArtUrl;
-    } else {
-      fsImg?.classList.add("hidden");
-      fsPh?.classList.remove("hidden");
-      if (fsBackdrop) fsBackdrop.src = "/static/icons/icon-512.png?v=4.0";
+    }
+    if (fsStationBadge) {
+      if (stationBadgeUrl) {
+        if (fsStationBadge.getAttribute("data-art-src") !== stationBadgeUrl) {
+          fsStationBadge.setAttribute("data-art-src", stationBadgeUrl);
+          fsStationBadge.src = stationBadgeUrl;
+        }
+        fsStationBadge.classList.remove("hidden");
+      } else {
+        fsStationBadge.classList.add("hidden");
+      }
     }
 
     // Spoling og fremdriftslinje for podkast / lokale filer (både bunnpanel og fullskjerm-slider)
@@ -2751,8 +2886,15 @@
       fsModal.classList.remove("hidden");
       fsModal.classList.add("flex");
       document.body.classList.add("overflow-hidden");
+      window.requestAnimationFrame(refreshAllMarquees);
     }
   }
+
+  let marqueeResizeTimer = null;
+  window.addEventListener("resize", () => {
+    if (marqueeResizeTimer) clearTimeout(marqueeResizeTimer);
+    marqueeResizeTimer = setTimeout(refreshAllMarquees, 120);
+  });
 
   function closeFullscreenPlayer() {
     closeAllPopovers();

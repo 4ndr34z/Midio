@@ -41,7 +41,7 @@ Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromec
 ## Full funksjonsoversikt
 
 ### Radio, Podkast, Bibliotek & Trådløse Kilder
-- **Direkteradio med sanntidsmetadata:** Ferdige landspakker, kategorifilter, lynraskt søk, ett-klikks import fra Radio-Browser (30 000+ kanaler globalt), egendefinerte strømme-URL-er og **Husets favoritter** (`★`) festet øverst.
+- **Direkteradio med sanntids låtmetadata & automatisk albumcover:** Viser sanntids **artist, låttittel, program og høyoppløselig albumcover** (med glidende rulletekst på lange titler) fra både NRK, kommersielle kanaler (Radio Norge, Radio Rock, Vinyl, NRJ, BBC, KEXP m.fl.) og universelle ICY-strømmer – inkludert ferdige landspakker, kategorifilter, lynraskt søk, ett-klikks import fra Radio-Browser (30 000+ kanaler globalt), egendefinerte strømme-URL-er og **Husets favoritter** (`★`) festet øverst.
 - **Apple Podcasts & RSS-podkaster:** Søk direkte i hele Apple Podcasts-katalogen eller lim inn en delingslenke fra iPhone. Støtter `-15s` / `+30s` spoling, fremdriftslinje og *«Fortsett der du slapp»* på tvers av rom.
 - **Lokalt Hi-Fi Musikkbibliotek:** Spill tapsfri musikk (`FLAC`, `ALAC`, `WAV`, `MP3`) fra lokal mappe, USB-lagring eller nettverksdisk (NAS).
 - **AirPlay 2, Spotify Connect & Bluetooth A2DP (inn):** Spill rett fra favorittappene dine på iOS, Android, Mac og Windows. *«Sist startet kilde vinner»* – ingen manuell bytting av inngang.
