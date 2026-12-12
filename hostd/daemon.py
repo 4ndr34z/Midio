@@ -464,7 +464,7 @@ class MidioStateEngine:
         return {"ok": ok, "status": self.get_status()}
 
     def seek_media(self, delta_sec: int) -> dict[str, Any]:
-        clamped = max(-600, min(600, int(delta_sec)))
+        clamped = max(-21600, min(21600, int(delta_sec)))
         with self._lock:
             cur_src = self.source
             use_multi = self.using_airplay_sender

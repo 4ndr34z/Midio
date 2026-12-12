@@ -47,7 +47,7 @@ Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromec
 - **AirPlay 2, Spotify Connect & Bluetooth A2DP (inn):** Spill rett fra favorittappene dine på iOS, Android, Mac og Windows. *«Sist startet kilde vinner»* – ingen manuell bytting av inngang.
 
 ### Fast Spillerpanel, Multi-rom & Lydkontroll
-- **Alltid tilgjengelig bunnpanel:** Uansett hvor langt ned du blar i kanaler eller episoder, ligger nåværende spor, stopp/spoling, mastervolum, **Høyttalere** og **Lyd & Timer** fast nederst på skjermen – med støtte for låseskjerm-knapper på mobil og PC (Media Session API).
+- **Alltid tilgjengelig bunnpanel & fullskjerms «Nå spilles»-visning:** Uansett hvor langt ned du blar i kanaler eller episoder, ligger nåværende spor, stopp/spoling, mastervolum, **Høyttalere** og **Lyd & Timer** fast nederst på skjermen – med støtte for låseskjerm-knapper på mobil og PC (Media Session API). Klikk på sporet i bunnpanelet for å åpne **fullskjermsvisningen** med stort albumbilde, ambient bakgrunnsglød, interaktiv tidslinje for fri spoling (`-1m` / `-15s` / `+30s` / `+1m` eller dra i tidslinjen) og direkte tilgang til høyttalervalg og EQ.
 - **Samlet «Høyttalere»-meny:** Ett klikk åpner oversikten over alle **AirPlay 2-rom**, **Bluetooth-høyttalere** (med innebygd søk, paring og *Knytt til rom*), lagrede **Rom-scener** og **Denne telefonen / PC-en** – med tydelig fremdriftsindikator mens høyttalere vekkes og synkroniseres.
 - **DSP / EQ-lydprofiler:** Bytt sømløst mellom *Direkte (Pure Hi-Fi)*, *Varm*, *Tale* (løfter stemmer i nyheter og podkast), *Nattmodus* (jevner ut dynamikk sent på kvelden) og *Fylde*.
 

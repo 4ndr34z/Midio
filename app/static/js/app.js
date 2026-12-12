@@ -47,6 +47,7 @@
   let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
   let pendingCountrySwitch = "";
   let openAdminToCountryTab = false;
+  let fsSeekDragging = false;
 
   const COUNTRY_LABELS = {
     NO: { nb: "Norge", en: "Norway", curated: true },
@@ -269,7 +270,7 @@
       row.appendChild(el("span", "", localized));
       banner.appendChild(row);
       banner.className =
-        "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-amber-400/60 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-amber-100 shadow-2xl backdrop-blur-xl";
+        "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-amber-400/60 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-amber-100 shadow-2xl backdrop-blur-xl";
       if (toastTimer) {
         clearTimeout(toastTimer);
         toastTimer = null;
@@ -279,8 +280,8 @@
 
     banner.textContent = localized;
     banner.className = isError
-      ? "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
-      : "pointer-events-none fixed right-4 top-4 z-50 max-w-sm rounded-2xl border border-emerald-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+      ? "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
+      : "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-emerald-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       banner.classList.add("hidden");
@@ -555,20 +556,103 @@
 
     updateMediaSession(playing, mediaArtist, mediaTitle, mediaAlbum, mediaArtUrl, isSeekable);
 
-    // Spoling og fremdriftslinje for podkast / lokale filer
+    // Synkroniser Fullskjerm-spiller («Spilles nå»-visning med stort albumbilde & interaktiv tidslinje)
+    const fsSourceDot = document.getElementById("fs-source-dot");
+    const fsSourceLbl = document.getElementById("fs-source-label");
+    const fsTechBadge = document.getElementById("fs-tech-badge");
+    const fsHeroEq = document.getElementById("fs-hero-eq");
+    const fsArtist = document.getElementById("fs-now-artist");
+    const fsTitle = document.getElementById("fs-now-title");
+    const fsAlbum = document.getElementById("fs-now-album");
+    const fsImg = document.getElementById("fs-now-img");
+    const fsPh = document.getElementById("fs-now-placeholder");
+    const fsBackdrop = document.getElementById("fs-backdrop-img");
+
+    if (fsSourceLbl) fsSourceLbl.textContent = getSourceLabel(source);
+    if (fsSourceDot) {
+      fsSourceDot.className = playing
+        ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+        : "h-2 w-2 rounded-full bg-zinc-500";
+    }
+    if (fsTechBadge && techBadge) fsTechBadge.textContent = techBadge.textContent;
+    if (fsHeroEq) {
+      fsHeroEq.className = playing
+        ? "eq-playing flex h-4 shrink-0 items-end gap-0.5"
+        : "eq-idle flex h-4 shrink-0 items-end gap-0.5";
+    }
+    if (fsArtist && nowArtist) fsArtist.textContent = nowArtist.textContent;
+    if (fsTitle && nowTitle) fsTitle.textContent = nowTitle.textContent;
+    if (fsAlbum && nowAlbum) fsAlbum.textContent = nowAlbum.textContent;
+
+    if (mediaArtUrl) {
+      if (fsImg) {
+        fsImg.src = mediaArtUrl;
+        fsImg.classList.remove("hidden");
+      }
+      fsPh?.classList.add("hidden");
+      if (fsBackdrop) fsBackdrop.src = mediaArtUrl;
+    } else {
+      fsImg?.classList.add("hidden");
+      fsPh?.classList.remove("hidden");
+      if (fsBackdrop) fsBackdrop.src = "/static/icons/icon-512.png?v=4.0";
+    }
+
+    // Spoling og fremdriftslinje for podkast / lokale filer (både bunnpanel og fullskjerm-slider)
     const seekBox = document.getElementById("seek-controls");
     const progBox = document.getElementById("media-progress-box");
     const progBar = document.getElementById("now-progress-bar");
     const posText = document.getElementById("now-pos-text");
     const durText = document.getElementById("now-dur-text");
+    const fsSeekBox = document.getElementById("fs-seek-box");
+    const fsLiveBox = document.getElementById("fs-live-box");
+    const fsLiveDot = document.getElementById("fs-live-dot");
+    const fsLiveTxt = document.getElementById("fs-live-text");
+    const fsSeekSlider = document.getElementById("fs-seek-slider");
+    const fsPosText = document.getElementById("fs-pos-text");
+    const fsRemText = document.getElementById("fs-rem-text");
+    const fsDurText = document.getElementById("fs-dur-text");
+    const fsSeekLeft = document.getElementById("fs-seek-left");
+    const fsSeekRight = document.getElementById("fs-seek-right");
+
+    const pos = Math.max(0, Number(status.media_position_sec) || 0);
+    const dur = Math.max(0, Number(status.media_duration_sec) || 0);
 
     if (seekBox) {
       seekBox.classList.toggle("hidden", !isSeekable);
       seekBox.classList.toggle("flex", isSeekable);
     }
+    if (fsSeekLeft && fsSeekRight) {
+      fsSeekLeft.classList.toggle("hidden", !isSeekable);
+      fsSeekLeft.classList.toggle("flex", isSeekable);
+      fsSeekRight.classList.toggle("hidden", !isSeekable);
+      fsSeekRight.classList.toggle("flex", isSeekable);
+    }
+    if (fsSeekBox && fsLiveBox) {
+      fsSeekBox.classList.toggle("hidden", !isSeekable);
+      fsLiveBox.classList.toggle("hidden", isSeekable);
+      fsLiveBox.classList.toggle("flex", !isSeekable);
+      if (!isSeekable) {
+        if (fsLiveDot) {
+          fsLiveDot.className = playing ? "h-2 w-2 animate-pulse rounded-full bg-emerald-400" : "h-2 w-2 rounded-full bg-zinc-500";
+        }
+        if (fsLiveTxt) {
+          fsLiveTxt.textContent = playing ? tx("DIREKTESENDING", "LIVE STREAM") : tx("KLAR", "READY");
+        }
+      } else if (fsSeekSlider && fsPosText && fsDurText) {
+        const sliderMax = dur > 0 ? dur : Math.max(100, pos + 60);
+        fsSeekSlider.max = String(sliderMax);
+        if (!fsSeekDragging) {
+          fsSeekSlider.value = String(Math.min(sliderMax, pos));
+          fsPosText.textContent = formatCountdown(pos);
+          if (fsRemText) {
+            fsRemText.textContent = dur > pos ? `-${formatCountdown(dur - pos)}` : "";
+          }
+        }
+        fsDurText.textContent = dur > 0 ? formatCountdown(dur) : "--:--";
+      }
+    }
+
     if (progBox && progBar && posText && durText) {
-      const pos = Math.max(0, Number(status.media_position_sec) || 0);
-      const dur = Math.max(0, Number(status.media_duration_sec) || 0);
       if (isSeekable && (dur > 0 || pos > 0)) {
         progBox.classList.remove("hidden");
         progBar.max = dur > 0 ? dur : Math.max(100, pos + 60);
@@ -582,6 +666,7 @@
 
     // Marker aktiv kanal i kortene
     currentPlayingSlug = activeSlug;
+    syncFullscreenFavoriteBtn();
     document.querySelectorAll("[data-playing-dot]").forEach((dot) => {
       const slug = dot.getAttribute("data-playing-dot");
       if (slug && slug === activeSlug) {
@@ -601,21 +686,26 @@
       }
     });
 
-    // Volum og mute (synkroniser både desktop bunnpanel og mobil volumkontroll i Høyttalere-popup)
+    // Volum og mute (synkroniser desktop bunnpanel, mobil popup og fullskjerm-spiller)
     if (typeof status.volume === "number" && !volumeDebounce) {
       currentVolume = status.volume;
       const slider = document.getElementById("volume-slider");
       const mobSlider = document.getElementById("mobile-volume-slider");
+      const fsVolSlider = document.getElementById("fs-volume-slider");
       const volVal = document.getElementById("volume-value");
       const mobVolVal = document.getElementById("mobile-volume-value");
+      const fsVolVal = document.getElementById("fs-volume-value");
       if (slider) slider.value = String(currentVolume);
       if (mobSlider) mobSlider.value = String(currentVolume);
+      if (fsVolSlider) fsVolSlider.value = String(currentVolume);
       if (volVal) volVal.textContent = `${currentVolume} %`;
       if (mobVolVal) mobVolVal.textContent = `${currentVolume} %`;
+      if (fsVolVal) fsVolVal.textContent = `${currentVolume} %`;
     }
     currentMuted = Boolean(status.muted);
     const muteBtn = document.getElementById("btn-mute-toggle");
     const mobMuteBtn = document.getElementById("mobile-mute-btn");
+    const fsMuteBtn = document.getElementById("fs-btn-mute");
     const muteLabel = document.getElementById("mute-label");
     const muteIconSound = document.getElementById("mute-icon-sound");
     const muteIconMuted = document.getElementById("mute-icon-muted");
@@ -626,6 +716,12 @@
       mobMuteBtn.className = currentMuted
         ? "rounded-lg border border-rose-400/55 bg-rose-500/20 px-2.5 py-1 text-[11px] font-extrabold text-rose-200 transition"
         : "rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 transition hover:border-amber-400/50";
+    }
+    if (fsMuteBtn) {
+      fsMuteBtn.textContent = muteText;
+      fsMuteBtn.className = currentMuted
+        ? "rounded-xl border border-rose-400/55 bg-rose-500/20 px-3 py-1.5 text-xs font-extrabold text-rose-200 transition"
+        : "rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50";
     }
     if (muteIconSound && muteIconMuted) {
       muteIconSound.classList.toggle("hidden", currentMuted);
@@ -785,6 +881,14 @@
 
     const popOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
     const extraActive = remoteSelected.length > 0 || browserAudioMode !== "off";
+    const fsSpBtn = document.getElementById("fs-open-speakers-btn");
+    const fsSpLbl = document.getElementById("fs-speakers-label");
+    if (fsSpLbl) fsSpLbl.textContent = lbl.textContent;
+    if (fsSpBtn) {
+      fsSpBtn.className = extraActive
+        ? "inline-flex items-center gap-2 rounded-2xl border border-emerald-400/60 bg-emerald-500/20 px-4 py-2.5 text-xs font-extrabold text-emerald-200 shadow-md transition hover:border-emerald-300 hover:bg-emerald-500/30"
+        : "inline-flex items-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25";
+    }
     if (popOpen) {
       btn.className =
         "inline-flex items-center gap-2 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
@@ -1853,18 +1957,43 @@
     }
   }
 
+  function syncFullscreenFavoriteBtn() {
+    const fsFavBtn = document.getElementById("fs-fav-btn");
+    const fsFavStar = document.getElementById("fs-fav-star");
+    const fsFavLbl = document.getElementById("fs-fav-label");
+    if (!fsFavBtn) return;
+    if (!currentPlayingSlug) {
+      fsFavBtn.classList.add("hidden");
+      fsFavBtn.classList.remove("inline-flex");
+      return;
+    }
+    fsFavBtn.classList.remove("hidden");
+    fsFavBtn.classList.add("inline-flex");
+    const rowStar = document.querySelector(`.station-row [data-action="toggle-favorite"][data-slug="${CSS.escape(currentPlayingSlug)}"]`);
+    const isFav = rowStar ? rowStar.getAttribute("data-fav-state") === "1" : false;
+    if (fsFavStar) fsFavStar.textContent = isFav ? "★" : "☆";
+    if (fsFavLbl) fsFavLbl.textContent = isFav ? tx("I Husets favoritter", "In House Favorites") : tx("Legg til i favoritter", "Add to favorites");
+    fsFavBtn.className = isFav
+      ? "mt-3 inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/20 px-3.5 py-1 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+      : "mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1 text-xs font-bold text-zinc-300 transition hover:border-amber-400/45 hover:text-amber-200";
+  }
+
   async function pushVolume(vol, muted = null) {
     const clamped = Math.max(0, Math.min(100, vol));
     currentVolume = clamped;
     const slider = document.getElementById("volume-slider");
     const mobSlider = document.getElementById("mobile-volume-slider");
+    const fsSlider = document.getElementById("fs-volume-slider");
     const volVal = document.getElementById("volume-value");
     const mobVolVal = document.getElementById("mobile-volume-value");
+    const fsVolVal = document.getElementById("fs-volume-value");
     const audioEl = document.getElementById("browser-local-audio");
     if (slider) slider.value = String(clamped);
     if (mobSlider) mobSlider.value = String(clamped);
+    if (fsSlider) fsSlider.value = String(clamped);
     if (volVal) volVal.textContent = `${clamped} %`;
     if (mobVolVal) mobVolVal.textContent = `${clamped} %`;
+    if (fsVolVal) fsVolVal.textContent = `${clamped} %`;
     if (audioEl) audioEl.volume = clamped / 100;
 
     const payload = { volume: clamped };
@@ -2612,6 +2741,29 @@
             "inline-flex items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500";
         }
       }
+    }
+  }
+
+  function openFullscreenPlayer() {
+    closeAllPopovers();
+    const fsModal = document.getElementById("fullscreen-player-modal");
+    if (fsModal) {
+      fsModal.classList.remove("hidden");
+      fsModal.classList.add("flex");
+      document.body.classList.add("overflow-hidden");
+    }
+  }
+
+  function closeFullscreenPlayer() {
+    closeAllPopovers();
+    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+      document.exitFullscreen().catch(() => {});
+    }
+    const fsModal = document.getElementById("fullscreen-player-modal");
+    if (fsModal) {
+      fsModal.classList.add("hidden");
+      fsModal.classList.remove("flex");
+      document.body.classList.remove("overflow-hidden");
     }
   }
 
@@ -3737,11 +3889,67 @@
     document.querySelectorAll("[data-close-popover]").forEach((btn) => {
       btn.addEventListener("click", () => closeAllPopovers());
     });
+    // Fullskjerm-spiller åpne / minimere / ekte skjerm-fullskjerm
+    document.getElementById("open-fullscreen-player-btn")?.addEventListener("click", () => {
+      openFullscreenPlayer();
+    });
+    document.getElementById("close-fullscreen-player-btn")?.addEventListener("click", () => {
+      closeFullscreenPlayer();
+    });
+    document.getElementById("fs-native-fullscreen-btn")?.addEventListener("click", () => {
+      if (!document.fullscreenElement && typeof document.documentElement.requestFullscreen === "function") {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+        document.exitFullscreen().catch(() => {});
+      }
+    });
+    document.getElementById("fs-open-speakers-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("speakers-popover");
+    });
+    document.getElementById("fs-open-sound-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("sound-popover");
+    });
+    document.getElementById("fs-fav-btn")?.addEventListener("click", async () => {
+      if (!currentPlayingSlug) return;
+      await toggleStationFavorite(currentPlayingSlug);
+      syncFullscreenFavoriteBtn();
+    });
+
+    // Interaktiv tidslinje-spoling i fullskjerm
+    const fsSeekEl = document.getElementById("fs-seek-slider");
+    if (fsSeekEl) {
+      fsSeekEl.addEventListener("pointerdown", () => {
+        fsSeekDragging = true;
+      });
+      fsSeekEl.addEventListener("input", () => {
+        fsSeekDragging = true;
+        const previewSec = Math.max(0, Number(fsSeekEl.value) || 0);
+        const durSec = Math.max(0, Number(fsSeekEl.max) || 0);
+        const fsPosEl = document.getElementById("fs-pos-text");
+        const fsRemEl = document.getElementById("fs-rem-text");
+        if (fsPosEl) fsPosEl.textContent = formatCountdown(previewSec);
+        if (fsRemEl) fsRemEl.textContent = durSec > previewSec ? `-${formatCountdown(durSec - previewSec)}` : "";
+      });
+      fsSeekEl.addEventListener("change", async () => {
+        const targetSec = Math.max(0, Number(fsSeekEl.value) || 0);
+        const curSec = Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0);
+        fsSeekDragging = false;
+        const delta = Math.round(targetSec - curSec);
+        if (Math.abs(delta) >= 1) {
+          await seekMedia(delta);
+        }
+      });
+    }
+
     document.addEventListener("click", (ev) => {
       const spPop = document.getElementById("speakers-popover");
       const sndPop = document.getElementById("sound-popover");
       const spBtn = document.getElementById("toggle-speakers-popover-btn");
       const sndBtn = document.getElementById("toggle-sound-popover-btn");
+      const fsSpBtn = document.getElementById("fs-open-speakers-btn");
+      const fsSndBtn = document.getElementById("fs-open-sound-btn");
 
       // Bruk composedPath() slik at knapper inne i popupen som oppdaterer sin egen DOM ved klikk aldri lukker popupen!
       const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
@@ -3749,7 +3957,9 @@
         (spPop && path.includes(spPop)) ||
         (sndPop && path.includes(sndPop)) ||
         (spBtn && path.includes(spBtn)) ||
-        (sndBtn && path.includes(sndBtn))
+        (sndBtn && path.includes(sndBtn)) ||
+        (fsSpBtn && path.includes(fsSpBtn)) ||
+        (fsSndBtn && path.includes(fsSndBtn))
       ) {
         return;
       }
@@ -3759,7 +3969,9 @@
         (t.closest("#speakers-popover") ||
           t.closest("#sound-popover") ||
           t.closest("#toggle-speakers-popover-btn") ||
-          t.closest("#toggle-sound-popover-btn"))
+          t.closest("#toggle-sound-popover-btn") ||
+          t.closest("#fs-open-speakers-btn") ||
+          t.closest("#fs-open-sound-btn"))
       ) {
         return;
       }
@@ -3771,22 +3983,38 @@
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        closeAllPopovers();
+        const spOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
+        const sndOpen = !document.getElementById("sound-popover")?.classList.contains("hidden");
+        if (spOpen || sndOpen) {
+          closeAllPopovers();
+          return;
+        }
+        const adminOpen = !document.getElementById("admin-modal")?.classList.contains("hidden");
+        const loginOpen = !document.getElementById("login-modal")?.classList.contains("hidden");
+        if (!adminOpen && !loginOpen && !document.getElementById("fullscreen-player-modal")?.classList.contains("hidden")) {
+          closeFullscreenPlayer();
+        }
       }
     });
 
-    // Spoling (-15s / +30s)
+    // Spoling (-60s / -15s / +30s / +60s) både i bunnpanel og fullskjerm
     document.getElementById("btn-seek-back")?.addEventListener("click", () => seekMedia(-15));
     document.getElementById("btn-seek-fwd")?.addEventListener("click", () => seekMedia(30));
+    document.getElementById("fs-btn-back60")?.addEventListener("click", () => seekMedia(-60));
+    document.getElementById("fs-btn-back15")?.addEventListener("click", () => seekMedia(-15));
+    document.getElementById("fs-btn-fwd30")?.addEventListener("click", () => seekMedia(30));
+    document.getElementById("fs-btn-fwd60")?.addEventListener("click", () => seekMedia(60));
 
-    // Stopp og mute (både bunnpanel og mobil-mute i Høyttalere-popup)
+    // Stopp og mute (bunnpanel, mobil-mute i Høyttalere-popup og fullskjerm-spiller)
     document.getElementById("btn-stop-playback")?.addEventListener("click", stopPlayback);
+    document.getElementById("fs-btn-stop")?.addEventListener("click", stopPlayback);
     const toggleMuteHandler = async () => {
       await pushVolume(currentVolume, !currentMuted);
       await refreshPlayerStatus(true);
     };
     document.getElementById("btn-mute-toggle")?.addEventListener("click", toggleMuteHandler);
     document.getElementById("mobile-mute-btn")?.addEventListener("click", toggleMuteHandler);
+    document.getElementById("fs-btn-mute")?.addEventListener("click", toggleMuteHandler);
 
     // Lagre ny rom-scene
     document.getElementById("btn-save-room-preset")?.addEventListener("click", async () => {
@@ -3827,17 +4055,21 @@
       });
     });
 
-    // Volumslider (både desktop bunnpanel og mobil Høyttalere-popup) og +/- knapper
+    // Volumslider (desktop bunnpanel, mobil Høyttalere-popup og fullskjerm-spiller) og +/- knapper
     const handleVolumeInput = (rawVal) => {
       const val = Number(rawVal);
       const volSliderEl = document.getElementById("volume-slider");
       const mobSliderEl = document.getElementById("mobile-volume-slider");
+      const fsSliderEl = document.getElementById("fs-volume-slider");
       const volVal = document.getElementById("volume-value");
       const mobVolVal = document.getElementById("mobile-volume-value");
+      const fsVolVal = document.getElementById("fs-volume-value");
       if (volSliderEl && Number(volSliderEl.value) !== val) volSliderEl.value = String(val);
       if (mobSliderEl && Number(mobSliderEl.value) !== val) mobSliderEl.value = String(val);
+      if (fsSliderEl && Number(fsSliderEl.value) !== val) fsSliderEl.value = String(val);
       if (volVal) volVal.textContent = `${val} %`;
       if (mobVolVal) mobVolVal.textContent = `${val} %`;
+      if (fsVolVal) fsVolVal.textContent = `${val} %`;
       if (volumeDebounce) clearTimeout(volumeDebounce);
       volumeDebounce = setTimeout(async () => {
         await pushVolume(val);
@@ -3846,6 +4078,7 @@
     };
     document.getElementById("volume-slider")?.addEventListener("input", (ev) => handleVolumeInput(ev.target.value));
     document.getElementById("mobile-volume-slider")?.addEventListener("input", (ev) => handleVolumeInput(ev.target.value));
+    document.getElementById("fs-volume-slider")?.addEventListener("input", (ev) => handleVolumeInput(ev.target.value));
 
     document.querySelectorAll("[data-vol-step]").forEach((btn) => {
       btn.addEventListener("click", () => {
