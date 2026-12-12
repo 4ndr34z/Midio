@@ -199,7 +199,7 @@ fi
 HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
 
 if command -v uxplay >/dev/null 2>&1; then
-  chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" 2>/dev/null || true
+  chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" 2>/dev/null || true
   rm -f /run/midio/uxplayrc 2>/dev/null || true
   cat >/etc/systemd/system/midio-uxplay.service <<EOF
 [Unit]
@@ -217,10 +217,11 @@ RestartSec=4
 [Install]
 WantedBy=multi-user.target
 EOF
+  systemctl enable midio-uxplay.service 2>/dev/null || true
 fi
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt ^pair -c 3 -t 0 ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\$, /usr/bin/btmgmt ^add-adv -d 0dff4c00[0-9a-f]{20} -g 1\$, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
+${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt ^pair -c 3 -t 0 ([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\$, /usr/bin/btmgmt ^add-adv -d 0dff4c00[0-9a-f]{20} -g 1\$, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then

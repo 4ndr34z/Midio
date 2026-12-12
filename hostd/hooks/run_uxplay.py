@@ -84,7 +84,10 @@ def main() -> int:
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         vsink = "autovideosink"
     elif _is_hdmi_connected():
-        vsink = "kmssink"
+        if Path("/sys/module/vc4").is_dir():
+            vsink = "kmssink driver-name=vc4 force-modesetting=true"
+        else:
+            vsink = "kmssink"
     else:
         # Headless uten tilkoblet HDMI-kabel: bruk fakesink så AirPlay-økten ikke feiler på manglende DRM CRTC
         vsink = "fakesink"

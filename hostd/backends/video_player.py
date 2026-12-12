@@ -29,16 +29,74 @@ logger = logging.getLogger("midio.video")
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
 AIRPLAY_VIDEO_PORT = 7000
+_PROBE_HDMI_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdmi.py"
+_last_hdmi_probe_ts = 0.0
+_hdmi_probe_lock = threading.Lock()
 
 
-def detect_hdmi_displays() -> dict[str, Any]:
+def probe_hdmi_hotplug(force: bool = False) -> None:
+    """Vekker DDC/EDID på Raspberry Pi vc4 når micro-HDMI-overgang eller 4K-TV ikke holder HPD høy."""
+    global _last_hdmi_probe_ts
+    drm_root = Path("/sys/class/drm")
+    if not drm_root.is_dir() or not _PROBE_HDMI_HOOK.is_file():
+        return
+    now = time.monotonic()
+    with _hdmi_probe_lock:
+        if not force and (now - _last_hdmi_probe_ts) < 12.0:
+            return
+        _last_hdmi_probe_ts = now
+    try:
+        subprocess.run(
+            ["sudo", "-n", "/usr/bin/python3", str(_PROBE_HDMI_HOOK)],
+            capture_output=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _choose_safe_drm_mode(modes: list[str], low_mem: bool = False) -> tuple[str, str]:
+    """Velger stabil 1080p60 (eller 720p60 på RPi 3) slik at 4K@60Hz / 1080p@120Hz ikke avvises av vc4-kjernen."""
+    if not modes:
+        return "", ""
+    target_res = "1280x720" if low_mem else "1920x1080"
+    fallback_res = "1920x1080" if low_mem else "1280x720"
+    clean_modes = [m.strip() for m in modes if m.strip()]
+    if target_res in clean_modes:
+        return target_res, f"{target_res}@60"
+    if fallback_res in clean_modes:
+        return fallback_res, f"{fallback_res}@60"
+    for cand in clean_modes:
+        if "i" in cand:
+            continue
+        parts = cand.split("x", 1)
+        if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) <= 1920:
+            return cand, f"{cand}@60"
+    return clean_modes[0], clean_modes[0]
+
+
+def detect_hdmi_displays(allow_probe: bool = False) -> dict[str, Any]:
     """Leser tilkoblede HDMI-skjermer direkte fra Linux DRM sysfs (/sys/class/drm)."""
     drm_root = Path("/sys/class/drm")
     connectors: list[dict[str, str]] = []
     connected_any = False
     preferred_mode = ""
+    drm_device = ""
+    drm_connector = ""
+    safe_drm_mode = ""
+    low_mem = _is_low_memory_board()
 
-    if drm_root.is_dir():
+    def _scan() -> None:
+        nonlocal connectors, connected_any, preferred_mode, drm_device, drm_connector, safe_drm_mode
+        connectors = []
+        connected_any = False
+        preferred_mode = ""
+        drm_device = ""
+        drm_connector = ""
+        safe_drm_mode = ""
+        if not drm_root.is_dir():
+            return
         for entry in sorted(drm_root.glob("card*-HDMI-*")):
             status_file = entry / "status"
             modes_file = entry / "modes"
@@ -46,27 +104,45 @@ def detect_hdmi_displays() -> dict[str, Any]:
                 st = status_file.read_text(encoding="utf-8").strip() if status_file.is_file() else "unknown"
             except OSError:
                 st = "unknown"
-            top_mode = ""
+            lines: list[str] = []
             if modes_file.is_file():
                 try:
                     lines = [m.strip() for m in modes_file.read_text(encoding="utf-8").splitlines() if m.strip()]
-                    if lines:
-                        top_mode = lines[0]
                 except OSError:
                     pass
+            top_mode = lines[0] if lines else ""
+            disp_res, mpv_mode = _choose_safe_drm_mode(lines, low_mem=low_mem)
             if st == "connected":
                 connected_any = True
-                if top_mode and not preferred_mode:
-                    preferred_mode = top_mode
+                if not drm_connector and "-" in entry.name:
+                    card_part, conn_part = entry.name.split("-", 1)
+                    dev_candidate = f"/dev/dri/{card_part}"
+                    if Path(dev_candidate).exists():
+                        drm_device = dev_candidate
+                        drm_connector = conn_part
+                        safe_drm_mode = mpv_mode
+                if not preferred_mode:
+                    if disp_res and top_mode and disp_res != top_mode:
+                        preferred_mode = f"{disp_res} @ 60Hz ({top_mode} TV)"
+                    else:
+                        preferred_mode = disp_res or top_mode
             connectors.append({
                 "port": entry.name,
                 "status": st,
-                "mode": top_mode,
+                "mode": disp_res or top_mode,
             })
+
+    _scan()
+    if allow_probe and connectors and not connected_any:
+        probe_hdmi_hotplug(force=False)
+        _scan()
 
     return {
         "connected": connected_any,
         "resolution": preferred_mode or ("1920x1080 (Simulert)" if not connectors else ""),
+        "drm_device": drm_device,
+        "drm_connector": drm_connector,
+        "safe_drm_mode": safe_drm_mode,
         "connectors": connectors,
     }
 
@@ -152,7 +228,8 @@ class VideoController:
 
         # Møteroms- og nærhetskonfigurasjon
         self._mode = "home"  # "home" (ingen PIN) | "conference" (4-sifret roterende PIN + HUD)
-        self._show_standby_hud = False
+        self._show_standby_hud = True
+        self._hud_user_set = False
         self._ble_enabled = True
         self._mice_enabled = True
         self._room_name = f"{self.device_name} TV"
@@ -161,6 +238,10 @@ class VideoController:
         self._last_hud_signature = ""
         self._uxplay_client_connected = False
         self._uxplay_connected_since = 0.0
+        self._hdmi_was_connected = False
+
+        if not self.is_simulator:
+            probe_hdmi_hotplug(force=True)
 
         self._load_config()
 
@@ -197,9 +278,10 @@ class VideoController:
 
     def _load_config(self) -> None:
         if not self.config_path.is_file():
-            # Aktiver BLE og MICE som standard når HDMI er tilkoblet eller i simulator
+            # Aktiver velkomstskjerm, BLE og MICE som standard når HDMI er tilkoblet eller i simulator
             hdmi = detect_hdmi_displays()
             has_tv = bool(hdmi.get("connected") or self.is_simulator)
+            self._show_standby_hud = True
             self._ble_enabled = has_tv
             self._mice_enabled = has_tv
             return
@@ -208,7 +290,12 @@ class VideoController:
             if isinstance(raw, dict):
                 mode = str(raw.get("mode") or "home").strip().lower()
                 self._mode = "conference" if mode == "conference" else "home"
-                self._show_standby_hud = bool(raw.get("show_standby_hud", self._mode == "conference"))
+                self._hud_user_set = bool(raw.get("hud_user_set", False))
+                if self._hud_user_set:
+                    self._show_standby_hud = bool(raw.get("show_standby_hud", True))
+                else:
+                    # Vis alltid velkomstskjerm når TV er tilkoblet med mindre bruker eksplisitt har skrudd den av
+                    self._show_standby_hud = True
                 self._ble_enabled = bool(raw.get("ble_proximity", True))
                 self._mice_enabled = bool(raw.get("mice_enabled", True))
                 rname = str(raw.get("room_name") or "").strip()[:48]
@@ -223,6 +310,7 @@ class VideoController:
             payload = {
                 "mode": self._mode,
                 "show_standby_hud": self._show_standby_hud,
+                "hud_user_set": self._hud_user_set,
                 "ble_proximity": self._ble_enabled,
                 "mice_enabled": self._mice_enabled,
                 "room_name": self._room_name,
@@ -351,11 +439,12 @@ class VideoController:
                         if mice_enabled is None:
                             self._mice_enabled = True
                         auto_enable_uxplay = True
-                    elif show_standby_hud is None:
-                        self._show_standby_hud = False
+                    elif show_standby_hud is None and not self._hud_user_set:
+                        self._show_standby_hud = True
 
             if show_standby_hud is not None:
                 self._show_standby_hud = bool(show_standby_hud)
+                self._hud_user_set = True
             if ble_proximity is not None:
                 self._ble_enabled = bool(ble_proximity)
             if mice_enabled is not None:
@@ -467,6 +556,19 @@ class VideoController:
                 "--vo=gpu,drm",
                 f"--input-ipc-server={self.ipc_sock}",
             ]
+            if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                hdmi_info = detect_hdmi_displays(allow_probe=True)
+                drm_dev = str(hdmi_info.get("drm_device") or "").strip()
+                drm_conn = str(hdmi_info.get("drm_connector") or "").strip()
+                drm_mode = str(hdmi_info.get("safe_drm_mode") or "").strip()
+                if drm_dev and drm_conn:
+                    cmd.extend([
+                        "--gpu-context=drm",
+                        f"--drm-device={drm_dev}",
+                        f"--drm-connector={drm_conn}",
+                    ])
+                    if drm_mode:
+                        cmd.append(f"--drm-mode={drm_mode}")
             if static_image:
                 cmd.extend([
                     "--no-audio",
@@ -746,11 +848,35 @@ class VideoController:
         self._ipc_cmd(["set_property", "pause", False])
 
     def _hud_and_drm_watchdog_loop(self) -> None:
-        """Frigir DRM/KMS på <250ms ved innkommende AirPlay (UxPlay :7000) og holder HDMI-velkomstklokken oppdatert."""
+        """Frigir DRM/KMS på <250ms ved innkommende AirPlay (UxPlay :7000), oppdager HDMI hotplug og tegner velkomstskjerm."""
         ticks = 0
         while not self._stop_event.is_set():
             time.sleep(0.25)
             ticks += 1
+
+            # 0. Oppdag nylig tilkoblet HDMI-TV ved oppstart (tick 3) og hvert 15. sekund ved manglende HPD
+            if ticks == 3 or (ticks % 60 == 0 and not self._hdmi_was_connected):
+                try:
+                    hdmi = detect_hdmi_displays(allow_probe=not self.is_simulator)
+                    now_conn = bool(hdmi.get("connected") or self.is_simulator)
+                    if now_conn and not self._hdmi_was_connected:
+                        self._hdmi_was_connected = True
+                        if not self.is_simulator and shutil.which("uxplay"):
+                            self._write_uxplayrc()
+                            try:
+                                subprocess.run(
+                                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
+                                    capture_output=True,
+                                    timeout=4.0,
+                                    check=False,
+                                )
+                            except (OSError, subprocess.SubprocessError):
+                                pass
+                        self._refresh_standby_hud_if_idle(force=True)
+                    elif not now_conn:
+                        self._hdmi_was_connected = False
+                except Exception as exc:
+                    logger.debug("HDMI-hotplug-sjekk feilet: %s", exc)
 
             # 1. Rask DRM-overlevering til UxPlay når Mac/iPhone kobler til port 7000
             if not self.is_simulator:
