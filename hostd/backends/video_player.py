@@ -13,6 +13,7 @@ import logging
 import os
 import queue
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -34,6 +35,7 @@ AIRPLAY_VIDEO_PORT = 7050
 AIRPLAY_MIRROR_PORT = 7050
 AIRPLAY_RTSP_PORT = 7051
 _PROBE_HDMI_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdmi.py"
+_WEBRTC_RECEIVER_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "webrtc_receiver.py"
 _last_hdmi_probe_ts = 0.0
 _hdmi_probe_lock = threading.Lock()
 
@@ -399,6 +401,7 @@ class VideoController:
         device_name: str = "Midio",
         on_miracast_start: Callable[[str], None] | None = None,
         on_miracast_stop: Callable[[], None] | None = None,
+        on_webrtc_stop: Callable[[], None] | None = None,
         get_now_playing_summary: Callable[[], str] | None = None,
         get_now_playing_display: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
@@ -409,11 +412,13 @@ class VideoController:
         self.device_name = (device_name or "Midio").strip() or "Midio"
         self.on_miracast_start = on_miracast_start
         self.on_miracast_stop = on_miracast_stop
+        self.on_webrtc_stop = on_webrtc_stop
         self.get_now_playing_summary = get_now_playing_summary
         self.get_now_playing_display = get_now_playing_display
 
         self.ipc_sock = self.run_dir / "mpv-video.sock"
         self.mpv_log_path = self.run_dir / "mpv-video.log"
+        self.webrtc_log_path = self.run_dir / "webrtc-cast.log"
         self.screencast_pipe = self.run_dir / "screencast.pipe"
         self.screencast_sock = self.run_dir / "screencast.sock"
         self.hud_svg_path = self.run_dir / "conference_hud.svg"
@@ -423,11 +428,12 @@ class VideoController:
 
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._webrtc_proc: subprocess.Popen[bytes] | None = None
         self._pipe_keepalive_fd: int | None = None
         self._screencast_bridge: _ScreencastBridge | None = None
         self._paused = False
         self._live_speed = 1.0
-        self._active_media_kind = "idle"  # idle | hud | video | screencast | miracast
+        self._active_media_kind = "idle"  # idle | hud | video | screencast | webrtc | miracast
         self._sim_playing = False
         self._sim_uxplay = True
         self._sim_dlna = True
@@ -1075,8 +1081,46 @@ class VideoController:
                 )
             return False
 
+    def _send_webrtc_cmd_locked(self, payload: dict[str, Any]) -> bool:
+        proc = self._webrtc_proc
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            return True
+        except OSError:
+            return False
+
     def _terminate_mpv_locked(self) -> None:
         self._live_speed = 1.0
+        if self._webrtc_proc is not None:
+            wproc = self._webrtc_proc
+            self._webrtc_proc = None
+            if wproc.poll() is None:
+                try:
+                    if wproc.stdin is not None:
+                        wproc.stdin.write(b'{"cmd":"stop"}\n')
+                        wproc.stdin.flush()
+                        wproc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    wproc.wait(timeout=1.5)
+                except (OSError, subprocess.SubprocessError):
+                    try:
+                        wproc.terminate()
+                        wproc.wait(timeout=1.0)
+                    except (OSError, subprocess.SubprocessError):
+                        try:
+                            wproc.kill()
+                        except OSError:
+                            pass
+            if wproc.stdout is not None:
+                try:
+                    wproc.stdout.close()
+                except OSError:
+                    pass
         if self._screencast_bridge is not None:
             try:
                 self._screencast_bridge.stop()
@@ -1218,6 +1262,110 @@ class VideoController:
                 self._active_cast_token = ""
             return False, "", ""
         return True, str(self.screencast_sock), new_token
+
+    def start_webrtc_receiver(self, offer_sdp: str, volume: int = 75, muted: bool = False) -> dict[str, Any]:
+        """Starter sanntids LAN WebRTC-mottaker (GStreamer webrtcbin -> HDMI/PipeWire) for /cast."""
+        if not offer_sdp or "m=video" not in offer_sdp:
+            return {"ok": False, "unavailable": False, "error": "Ugyldig WebRTC-tilbud (SDP)."}
+
+        if self.is_simulator:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": "WebRTC krever Raspberry Pi GStreamer (faller tilbake til HTTP-strøm).",
+            }
+
+        sys_py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else (shutil.which("python3") or "python3")
+        if not _WEBRTC_RECEIVER_HOOK.is_file():
+            return {"ok": False, "unavailable": True, "error": "webrtc_receiver.py mangler på verten."}
+
+        self.mice_receiver.abort_active_session()
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            self._pause_uxplay_for_exclusive_drm()
+
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        new_token = secrets.token_urlsafe(24)
+
+        with self._lock:
+            self._terminate_mpv_locked()
+            self._active_cast_token = ""
+            self._paused = False
+
+            log_fh = None
+            try:
+                log_fh = open(self.webrtc_log_path, "wb")
+            except OSError:
+                log_fh = None
+
+            try:
+                proc = subprocess.Popen(
+                    [sys_py, str(_WEBRTC_RECEIVER_HOOK)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=log_fh if log_fh is not None else subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                if log_fh is not None:
+                    log_fh.close()
+                self._resume_uxplay_after_drm()
+                return {"ok": False, "unavailable": True, "error": f"Kunne ikke starte WebRTC-mottaker: {exc}"}
+            finally:
+                if log_fh is not None:
+                    try:
+                        log_fh.close()
+                    except OSError:
+                        pass
+
+            self._webrtc_proc = proc
+
+        # Send offer og les answer-JSON uten å holde _lock under ICE-gathering (~20–300 ms på LAN)
+        resp_obj: dict[str, Any] = {}
+        try:
+            assert proc.stdin is not None and proc.stdout is not None
+            init_payload = json.dumps(
+                {
+                    "cmd": "offer",
+                    "sdp": offer_sdp,
+                    "volume": max(0, min(100, int(volume))),
+                    "muted": bool(muted),
+                },
+                ensure_ascii=False,
+            )
+            proc.stdin.write((init_payload + "\n").encode("utf-8"))
+            proc.stdin.flush()
+
+            ready, _, _ = select.select([proc.stdout], [], [], 8.0)
+            if ready:
+                raw_line = proc.stdout.readline()
+                if raw_line:
+                    resp_obj = json.loads(raw_line.decode("utf-8", errors="replace").strip())
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            resp_obj = {"ok": False, "unavailable": False, "error": f"WebRTC-signalering feilet: {exc}"}
+
+        if resp_obj.get("ok") and isinstance(resp_obj.get("sdp"), str) and resp_obj["sdp"].strip():
+            with self._lock:
+                if self._webrtc_proc is proc and proc.poll() is None:
+                    self._active_media_kind = "webrtc"
+                    self._active_cast_token = new_token
+                    logger.info("WebRTC /cast-mottaker aktivert (lav-latens GStreamer webrtcbin)")
+                    return {
+                        "ok": True,
+                        "type": "answer",
+                        "sdp": resp_obj["sdp"],
+                        "cast_token": new_token,
+                    }
+
+        err_msg = str(resp_obj.get("error") or "WebRTC-mottaker svarte ikke i tide.")
+        unavailable = bool(resp_obj.get("unavailable", False))
+        logger.info("WebRTC /cast utilgjengelig/feilet (%s) – klient faller tilbake til HTTP", err_msg)
+        with self._lock:
+            if self._webrtc_proc is proc:
+                self._terminate_mpv_locked()
+                if self._active_media_kind == "webrtc":
+                    self._active_media_kind = "idle"
+                self._active_cast_token = ""
+        self._resume_uxplay_after_drm()
+        return {"ok": False, "unavailable": unavailable, "error": err_msg}
 
     def _handle_miracast_stream_start(self, client_name: str, media_source: str | Path) -> bool:
         """Kalles når en Windows (Win+K) eller Linux (GNOME) maskin starter MS-MICE/Miracast-strøm."""
@@ -1488,6 +1636,29 @@ class VideoController:
                     logger.warning("mpv avsluttet uventet under Miracast – avbryter økt og gjenoppretter HDMI: %s", err_tail or "ingen logg")
                     self.mice_receiver.abort_active_session()
 
+            # 1b-webrtc. Oppdag dersom WebRTC-klienten koblet fra / lukket fanen
+            if not self.is_simulator and ticks % 4 == 0:
+                webrtc_ended = False
+                need_pin_rotate = False
+                with self._lock:
+                    if self._active_media_kind == "webrtc" and (self._webrtc_proc is None or self._webrtc_proc.poll() is not None):
+                        webrtc_ended = True
+                        self._active_cast_token = ""
+                        self._terminate_mpv_locked()
+                        self._active_media_kind = "idle"
+                        need_pin_rotate = self._mode == "conference"
+                if webrtc_ended:
+                    logger.info("WebRTC /cast-økt avsluttet – gjenoppretter HDMI-visning")
+                    if need_pin_rotate:
+                        self.rotate_pin(restart_uxplay=False)
+                    self._resume_uxplay_after_drm()
+                    if self.on_webrtc_stop is not None:
+                        try:
+                            self.on_webrtc_stop()
+                        except Exception:
+                            pass
+                    self._refresh_standby_hud_if_idle(force=True)
+
             # 1c. Aktiv live catch-up (hvert 0.5 s) for Miracast og /cast: spoler mykt inn oppstarts- og nettverkskø
             if not self.is_simulator and ticks % 2 == 0:
                 with self._lock:
@@ -1532,6 +1703,10 @@ class VideoController:
     def toggle_pause(self) -> bool:
         self._paused = not self._paused
         if not self.is_simulator:
+            with self._lock:
+                if self._active_media_kind == "webrtc":
+                    self._send_webrtc_cmd_locked({"cmd": "pause", "paused": self._paused})
+                    return self._paused
             self._ipc_cmd(["set_property", "pause", self._paused])
         return self._paused
 
@@ -1554,10 +1729,14 @@ class VideoController:
     def set_volume(self, volume: int, muted: bool = False) -> None:
         if self.is_simulator:
             return
+        vol_i = max(0, min(100, int(volume)))
         with self._lock:
             if self._active_media_kind == "hud":
                 return
-        self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
+            if self._active_media_kind == "webrtc":
+                self._send_webrtc_cmd_locked({"cmd": "volume", "volume": vol_i, "muted": bool(muted)})
+                return
+        self._ipc_cmd(["set_property", "volume", vol_i])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
 
     def stop(self) -> None:
@@ -1568,7 +1747,7 @@ class VideoController:
         with self._lock:
             self._active_cast_token = ""
             prev_kind = self._active_media_kind
-            if prev_kind in {"screencast", "miracast"} and self._mode == "conference":
+            if prev_kind in {"screencast", "miracast", "webrtc"} and self._mode == "conference":
                 rotate_after_cast = True
             self._terminate_mpv_locked()
             self._active_media_kind = "idle"

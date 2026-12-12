@@ -144,6 +144,15 @@ echo "[$(date -Is)] Kjører maskinvareprofilering og vertsoppdatering..."
 
 bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" || true
 
+# Sikre GStreamer WebRTC-pakker for lav-latens /cast (tar ~5 s første gang dersom manglende)
+if ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+  echo "[$(date -Is)] Installerer GStreamer WebRTC-pakker for lav-latens /cast..."
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
+    gstreamer1.0-nice python3-gi gir1.2-gstreamer-1.0 \
+    gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 >/dev/null 2>&1 || true
+fi
+
 DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
 DISP_NAME="${DISP_NAME:-Midio}"
 mkdir -p /run/midio /var/lib/midio/owntone-media /var/lib/midio/owntone-cache

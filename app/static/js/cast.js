@@ -7,6 +7,7 @@
   let requirePin = root?.dataset.requirePin === "1";
   let activeStream = null;
   let activeRecorder = null;
+  let activePeer = null;
   let castingActive = false;
   let frozen = false;
   let wakeLock = null;
@@ -70,6 +71,141 @@
       // Ignorer
     }
     wakeLock = null;
+  }
+
+  function waitForIceGathering(pc, timeoutMs = 1200) {
+    if (pc.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pc.removeEventListener("icegatheringstatechange", onState);
+        resolve();
+      };
+      const onState = () => {
+        if (pc.iceGatheringState === "complete") finish();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      pc.addEventListener("icegatheringstatechange", onState);
+    });
+  }
+
+  function waitForIceConnected(pc, timeoutMs = 4500) {
+    const okStates = new Set(["connected", "completed"]);
+    if (okStates.has(pc.iceConnectionState)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        pc.removeEventListener("iceconnectionstatechange", onState);
+        resolve(ok);
+      };
+      const onState = () => {
+        if (okStates.has(pc.iceConnectionState)) finish(true);
+        else if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") finish(false);
+      };
+      const timer = setTimeout(() => finish(okStates.has(pc.iceConnectionState)), timeoutMs);
+      pc.addEventListener("iceconnectionstatechange", onState);
+    });
+  }
+
+  async function tryStartWebRtcCast(stream, label, pinVal) {
+    if (typeof RTCPeerConnection !== "function") {
+      return { ok: false, fallback: true };
+    }
+    let pc = null;
+    try {
+      // Tom iceServers = 100 % lokalt LAN (ingen eksterne STUN/TURN-servere)
+      pc = new RTCPeerConnection({ iceServers: [] });
+      stream.getVideoTracks().forEach((tr) => {
+        try {
+          if ("contentHint" in tr) tr.contentHint = "detail";
+        } catch (_e) {}
+      });
+      stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+      // Prioriter H.264 og VP8 (unngå tung VP9/AV1 på Raspberry Pi)
+      try {
+        const caps = typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities
+          ? RTCRtpSender.getCapabilities("video")
+          : null;
+        if (caps && Array.isArray(caps.codecs)) {
+          const pref = [
+            ...caps.codecs.filter((c) => /h264/i.test(c.mimeType)),
+            ...caps.codecs.filter((c) => /vp8/i.test(c.mimeType)),
+            ...caps.codecs.filter((c) => /rtx/i.test(c.mimeType)),
+          ];
+          if (pref.length) {
+            pc.getTransceivers().forEach((t) => {
+              if (t.sender?.track?.kind === "video" && typeof t.setCodecPreferences === "function") {
+                t.setCodecPreferences(pref);
+              }
+            });
+          }
+        }
+      } catch (_e) {}
+
+      // Sett fornuftig maks bitrate for skarpt og jevnt 1080p-bilde
+      try {
+        for (const sender of pc.getSenders()) {
+          if (sender.track && sender.track.kind === "video" && typeof sender.getParameters === "function") {
+            const params = sender.getParameters();
+            if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+            params.encodings[0].maxBitrate = 4_000_000;
+            await sender.setParameters(params);
+          }
+        }
+      } catch (_e) {}
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGathering(pc, 1200);
+
+      let ans = null;
+      try {
+        ans = await apiJson("/api/player/tv/webrtc/offer", "POST", {
+          sdp: pc.localDescription?.sdp || offer.sdp,
+          type: "offer",
+          label,
+          pin: pinVal,
+        });
+      } catch (err) {
+        pc.close();
+        if (err.code === "invalid_room_pin" || err.status === 429 || err.status === 401) {
+          throw err;
+        }
+        return { ok: false, fallback: true };
+      }
+
+      if (!ans || !ans.ok || !ans.sdp) {
+        pc.close();
+        return { ok: false, fallback: true };
+      }
+
+      await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
+      const connected = await waitForIceConnected(pc, 4500);
+      if (!connected) {
+        pc.close();
+        apiJson("/api/player/tv/screencast/stop", "POST", {}).catch(() => {});
+        return { ok: false, fallback: true };
+      }
+
+      return { ok: true, pc, status: ans.status };
+    } catch (err) {
+      if (pc) {
+        try {
+          pc.close();
+        } catch (_e) {}
+      }
+      if (err && (err.code === "invalid_room_pin" || err.status === 429 || err.status === 401)) {
+        throw err;
+      }
+      return { ok: false, fallback: true };
+    }
   }
 
   function pickHardwareFriendlyMime(hasAudio) {
@@ -189,6 +325,52 @@
       }
     }
 
+    // 1. Prøv sanntids LAN WebRTC først (~100–250 ms forsinkelse, null container-buffering)
+    let rtcRes = { ok: false, fallback: true };
+    try {
+      rtcRes = await tryStartWebRtcCast(stream, label, pinVal);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      if (err.code === "invalid_room_pin") {
+        requirePin = true;
+        document.getElementById("cast-pin-group")?.classList.remove("hidden");
+        document.getElementById("cast-pin-input")?.focus();
+      }
+      showToast(err.message, true);
+      return;
+    }
+
+    if (rtcRes.ok && rtcRes.pc) {
+      activeStream = stream;
+      activePeer = rtcRes.pc;
+      activeRecorder = null;
+      castingActive = true;
+      frozen = false;
+      const codecBadge = document.getElementById("cast-codec-badge");
+      if (codecBadge) codecBadge.textContent = "WebRTC Live";
+      await requestWakeLock();
+      syncUiState();
+
+      rtcRes.pc.addEventListener("iceconnectionstatechange", () => {
+        if (!castingActive || activePeer !== rtcRes.pc) return;
+        const st = rtcRes.pc.iceConnectionState;
+        if (st === "failed" || st === "closed") {
+          showToast(tx("WebRTC-tilkoblingen til TV-en ble brutt.", "WebRTC connection to TV was lost."), true);
+          stopPresentation(true);
+        }
+      });
+
+      stream.getVideoTracks().forEach((tr) => {
+        tr.addEventListener("ended", () => {
+          if (castingActive) stopPresentation(true);
+        });
+      });
+
+      showToast(tx("Sanntids WebRTC-presentasjon startet på TV!", "Real-time WebRTC presentation started on TV!"));
+      return;
+    }
+
+    // 2. Automatisk reserve: MediaRecorder -> UNIX-socket/HTTP hvis WebRTC ikke er tilgjengelig
     try {
       await apiJson("/api/player/tv/screencast/start", "POST", {
         label,
@@ -309,6 +491,14 @@
     frozen = false;
     releaseWakeLock();
 
+    if (activePeer) {
+      try {
+        activePeer.close();
+      } catch (_e) {
+        // Stille
+      }
+      activePeer = null;
+    }
     if (activeRecorder) {
       try {
         if (activeRecorder.state !== "inactive") activeRecorder.stop();

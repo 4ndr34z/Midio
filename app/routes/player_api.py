@@ -1276,6 +1276,60 @@ def player_tv_toggle_receiver():
     return jsonify(resp)
 
 
+@player_api_bp.post("/tv/webrtc/offer")
+@lan_session_required
+def player_tv_webrtc_offer():
+    """Forhandler lav-latens LAN WebRTC-skjermdeling (SDP offer -> answer) mot hostd GStreamer webrtcbin."""
+    actor_ip = (request.remote_addr or "unknown").strip()
+    is_adm = is_admin_authenticated()
+    if not is_adm and is_room_pin_rate_limited(actor_ip):
+        return jsonify({
+            "ok": False,
+            "error": "For mange feil PIN-forsøk. Vent 5 minutter før du prøver på nytt.",
+        }), 429
+
+    body = request.get_json(silent=True) or {}
+    sdp = str(body.get("sdp") or "").strip()
+    label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
+    pin = str(body.get("pin") or "").strip()[:8]
+
+    if not sdp or len(sdp) > 65_536 or "m=video" not in sdp:
+        return jsonify({"ok": False, "error": "Ugyldig WebRTC SDP-tilbud."}), 400
+
+    resp = hostd_rpc(
+        {
+            "cmd": "tv_webrtc_offer",
+            "sdp": sdp,
+            "label": label,
+            "pin": pin,
+            "admin_bypass": is_adm,
+        },
+        timeout=18.0,
+    )
+    if not resp.get("ok"):
+        if resp.get("error_code") == "invalid_room_pin":
+            log_audit_event("room_pin_failed", actor_ip)
+            return jsonify({
+                "ok": False,
+                "error_code": "invalid_room_pin",
+                "error": "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+            }), 403
+        status_code = 503 if resp.get("unavailable") else 502
+        return jsonify({
+            "ok": False,
+            "unavailable": bool(resp.get("unavailable", False)),
+            "error": str(resp.get("error") or "WebRTC-mottaker utilgjengelig."),
+        }), status_code
+
+    session["cast_token"] = str(resp.get("cast_token") or "")
+    return jsonify({
+        "ok": True,
+        "type": "answer",
+        "sdp": str(resp.get("sdp") or ""),
+        "status": _enrich_status(resp.get("status", {})),
+    })
+
+
 @player_api_bp.post("/tv/screencast/start")
 @lan_session_required
 def player_tv_screencast_start():

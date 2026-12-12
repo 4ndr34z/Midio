@@ -43,6 +43,7 @@
   let sseHealthy = false;
   let screencastStream = null;
   let screencastRecorder = null;
+  let screencastPeer = null;
   let screencastActive = false;
   let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
   let pendingCountrySwitch = "";
@@ -2461,7 +2462,137 @@
         audio: true,
       });
 
-      // Prioriter strømmebar WebM (H.264 først, deretter VP8) og utelat opus dersom lydspor mangler
+      // 1. Prøv sanntids LAN WebRTC først (~100–250 ms), med automatisk fallback til HTTP/MediaRecorder
+      if (typeof RTCPeerConnection === "function") {
+        let pc = null;
+        try {
+          pc = new RTCPeerConnection({ iceServers: [] });
+          stream.getVideoTracks().forEach((tr) => {
+            try {
+              if ("contentHint" in tr) tr.contentHint = "detail";
+            } catch (_e) {}
+          });
+          stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+          try {
+            const caps = typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities
+              ? RTCRtpSender.getCapabilities("video")
+              : null;
+            if (caps && Array.isArray(caps.codecs)) {
+              const pref = [
+                ...caps.codecs.filter((c) => /h264/i.test(c.mimeType)),
+                ...caps.codecs.filter((c) => /vp8/i.test(c.mimeType)),
+                ...caps.codecs.filter((c) => /rtx/i.test(c.mimeType)),
+              ];
+              if (pref.length) {
+                pc.getTransceivers().forEach((t) => {
+                  if (t.sender?.track?.kind === "video" && typeof t.setCodecPreferences === "function") {
+                    t.setCodecPreferences(pref);
+                  }
+                });
+              }
+            }
+          } catch (_e) {}
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          if (pc.iceGatheringState !== "complete") {
+            await new Promise((resolve) => {
+              const t = setTimeout(resolve, 1200);
+              const onG = () => {
+                if (pc.iceGatheringState === "complete") {
+                  clearTimeout(t);
+                  pc.removeEventListener("icegatheringstatechange", onG);
+                  resolve();
+                }
+              };
+              pc.addEventListener("icegatheringstatechange", onG);
+            });
+          }
+
+          let ans = null;
+          try {
+            ans = await apiRequest("/api/player/tv/webrtc/offer", "POST", {
+              sdp: pc.localDescription?.sdp || offer.sdp,
+              type: "offer",
+              label: tx("Trådløs Skjermdeling (WebRTC)", "Wireless Screen Sharing (WebRTC)"),
+              pin: pinVal,
+            });
+          } catch (rtcApiErr) {
+            pc.close();
+            pc = null;
+            if (rtcApiErr && (rtcApiErr.status === 403 || rtcApiErr.status === 429 || rtcApiErr.status === 401)) {
+              stream.getTracks().forEach((t) => t.stop());
+              throw rtcApiErr;
+            }
+          }
+
+          if (pc && ans && ans.ok && ans.sdp) {
+            await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
+            const okIce = await new Promise((resolve) => {
+              const okS = new Set(["connected", "completed"]);
+              if (okS.has(pc.iceConnectionState)) return resolve(true);
+              const t = setTimeout(() => resolve(okS.has(pc.iceConnectionState)), 4500);
+              const onC = () => {
+                if (okS.has(pc.iceConnectionState)) {
+                  clearTimeout(t);
+                  pc.removeEventListener("iceconnectionstatechange", onC);
+                  resolve(true);
+                } else if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
+                  clearTimeout(t);
+                  pc.removeEventListener("iceconnectionstatechange", onC);
+                  resolve(false);
+                }
+              };
+              pc.addEventListener("iceconnectionstatechange", onC);
+            });
+
+            if (okIce) {
+              if (ans.status) renderStatus(ans.status);
+              screencastStream = stream;
+              screencastPeer = pc;
+              screencastRecorder = null;
+              screencastActive = true;
+              const startBtn = document.getElementById("tv-start-screencast-btn");
+              const stopBtn = document.getElementById("tv-stop-screencast-btn");
+              const statusTxt = document.getElementById("tv-screencast-status");
+              startBtn?.classList.add("hidden");
+              stopBtn?.classList.remove("hidden");
+              if (statusTxt) {
+                statusTxt.textContent = tx(
+                  "WebRTC skjermdeling aktiv – sanntids bilde og lyd til HDMI-TV...",
+                  "WebRTC screen sharing active – real-time video and audio to HDMI TV..."
+                );
+                statusTxt.classList.remove("hidden");
+              }
+              pc.addEventListener("iceconnectionstatechange", () => {
+                if (screencastActive && screencastPeer === pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed")) {
+                  stopBrowserScreencast(true);
+                }
+              });
+              stream.getVideoTracks().forEach((tr) => {
+                tr.addEventListener("ended", () => {
+                  if (screencastActive) stopBrowserScreencast(true);
+                });
+              });
+              showToast(tx("Sanntids WebRTC-skjermdeling startet!", "Real-time WebRTC screen sharing started!"));
+              return;
+            }
+            pc.close();
+            apiRequest("/api/player/tv/screencast/stop", "POST", {}).catch(() => {});
+          }
+        } catch (rtcErr) {
+          if (pc) {
+            try {
+              pc.close();
+            } catch (_e) {}
+          }
+          if (rtcErr && (rtcErr.status === 403 || rtcErr.status === 429 || rtcErr.status === 401)) {
+            throw rtcErr;
+          }
+        }
+      }
+
+      // 2. Fallback: strømmebar WebM (H.264 først, deretter VP8) og utelat opus dersom lydspor mangler
       const hasCastAudio = stream.getAudioTracks().length > 0;
       const mimeCandidates = hasCastAudio
         ? [
@@ -2564,6 +2695,14 @@
 
   async function stopBrowserScreencast(notifyServer = true) {
     screencastActive = false;
+    if (screencastPeer) {
+      try {
+        screencastPeer.close();
+      } catch (_e) {
+        // Stille
+      }
+      screencastPeer = null;
+    }
     if (screencastRecorder) {
       try {
         if (screencastRecorder.state !== "inactive") screencastRecorder.stop();

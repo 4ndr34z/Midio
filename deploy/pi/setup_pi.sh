@@ -64,7 +64,8 @@ apt-get install "${APT_OPTS[@]}" \
   mpv v4l-utils gpiod python3-venv python3-dev \
   uxplay gmediarender \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-  gstreamer1.0-libav gstreamer1.0-alsa \
+  gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-nice \
+  python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 \
   build-essential git autoconf automake libtool pkg-config \
   libpopt-dev libconfig-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
   libavahi-client-dev libssl-dev libsoxr-dev libplist-dev libplist-utils \

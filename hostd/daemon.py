@@ -133,6 +133,7 @@ class MidioStateEngine:
             device_name=self.device_name,
             on_miracast_start=self._on_miracast_start,
             on_miracast_stop=self._on_miracast_stop,
+            on_webrtc_stop=self._on_webrtc_stop,
             get_now_playing_summary=self._get_now_playing_summary,
             get_now_playing_display=self._get_now_playing_display,
         )
@@ -280,7 +281,7 @@ class MidioStateEngine:
     def _interrupt_previous_locked(self, next_source: str) -> None:
         self._fade_generation += 1
         prev = self.source
-        inbound_sources = {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
+        inbound_sources = {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
         if prev in {"radio", "podcast", "library", "alarm"} and next_source not in {"radio", "podcast", "library", "alarm"}:
             self.backend.stop_radio()
             if self.using_airplay_sender and next_source not in inbound_sources:
@@ -289,7 +290,7 @@ class MidioStateEngine:
         elif prev in {"video", "screencast", "miracast"} and next_source != prev:
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
-            if next_source != "miracast":
+            if next_source not in {"miracast", "webrtc"}:
                 self.video.stop()
             if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
                 self.airplay_sender.stop()
@@ -983,6 +984,68 @@ class MidioStateEngine:
         if ok:
             threading.Thread(target=self._reconcile_live_output_engines, name="video-audio-bridge", daemon=True).start()
         return {"ok": ok, "status": self.get_status()}
+
+    def _on_webrtc_stop(self) -> None:
+        need_reconcile = False
+        with self._lock:
+            if self.source == "screencast":
+                self.source = "idle"
+                self.playing = False
+                self.track_artist = ""
+                self.track_title = ""
+                self.track_album = ""
+                self.artwork_file = ""
+                self._invalidate_aux_cache()
+                self._bump_rev_locked()
+                need_reconcile = True
+        if need_reconcile:
+            threading.Thread(target=self._reconcile_live_output_engines, name="webrtc-stop-bridge", daemon=True).start()
+
+    def start_tv_webrtc(
+        self,
+        offer_sdp: str,
+        label: str = "PC / Nettleser Skjermdeling",
+        pin: str = "",
+        admin_bypass: bool = False,
+    ) -> dict[str, Any]:
+        if not admin_bypass and not self.video.verify_room_pin(pin):
+            return {"ok": False, "error_code": "invalid_room_pin", "error": "Feil eller manglende 4-sifret Rom-PIN fra TV-skjermen."}
+
+        if self.backend.cec_auto_wake:
+            self.backend.cec_power(True)
+        with self._lock:
+            vol, muted = self.volume, self.muted
+
+        res = self.video.start_webrtc_receiver(offer_sdp=offer_sdp, volume=vol, muted=muted)
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "unavailable": bool(res.get("unavailable", False)),
+                "error": str(res.get("error") or "WebRTC-mottaker utilgjengelig."),
+            }
+
+        with self._lock:
+            self._interrupt_previous_locked("webrtc")
+            self.source = "screencast"
+            self.playing = True
+            self.active_stream_url = ""
+            self.using_airplay_sender = False
+            self.current_station = None
+            self.track_artist = "WebRTC Skjermdeling"
+            self.track_title = label[:160]
+            self.track_album = "Sanntids WebRTC (UDP) til HDMI-TV"
+            self.artwork_file = ""
+            self._invalidate_aux_cache()
+            self._bump_rev_locked()
+
+        threading.Thread(target=self._reconcile_live_output_engines, name="webrtc-audio-bridge", daemon=True).start()
+        return {
+            "ok": True,
+            "type": "answer",
+            "sdp": res["sdp"],
+            "cast_token": res.get("cast_token", ""),
+            "status": self.get_status(),
+        }
 
     def start_tv_screencast(
         self,
@@ -2066,6 +2129,13 @@ class MidioStateEngine:
             return self.control_tv_playback(str(req.get("action", "")))
         if cmd == "tv_screencast_start":
             return self.start_tv_screencast(
+                label=str(req.get("label", "PC / Nettleser Skjermdeling")),
+                pin=str(req.get("pin", "")),
+                admin_bypass=bool(req.get("admin_bypass", False)),
+            )
+        if cmd == "tv_webrtc_offer":
+            return self.start_tv_webrtc(
+                offer_sdp=str(req.get("sdp", "")),
                 label=str(req.get("label", "PC / Nettleser Skjermdeling")),
                 pin=str(req.get("pin", "")),
                 admin_bypass=bool(req.get("admin_bypass", False)),
