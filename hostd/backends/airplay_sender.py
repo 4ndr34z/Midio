@@ -6,7 +6,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
+import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,7 +21,108 @@ logger = logging.getLogger("midio.airplay_sender")
 
 SPEAKER_ID_RE = re.compile(r"^[0-9a-zA-Z_.:-]{1,80}$")
 PIN_CODE_RE = re.compile(r"^[0-9]{4}$")
+SAFE_OWNTONE_DEV_RE = re.compile(r'^[^"\r\n{}\x00\\]{1,80}$')
 BRIDGE_FIFO_NAME = "midio_live_bridge"
+
+
+def decode_avahi_escaped(escaped: str) -> str:
+    """Dekoder Avahi sin desimale \\DDD-escaping (f.eks. 'Midio\\032TV' -> 'Midio TV', 'Kj\\195\\184kken' -> 'Kjøkken')."""
+    out = bytearray()
+    i = 0
+    n = len(escaped)
+    while i < n:
+        if escaped[i] == "\\" and i + 3 < n and escaped[i + 1 : i + 4].isdigit():
+            val = int(escaped[i + 1 : i + 4], 10)
+            if 0 <= val <= 255:
+                out.append(val)
+                i += 4
+                continue
+        out.extend(escaped[i].encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace").strip()
+
+
+def discover_lan_shairport_and_tv_peers(own_device_name: str) -> tuple[set[str], set[str]]:
+    """Skanner Avahi _airplay._tcp for andre Midio/ShairportSync-bokser (som krever RAOP) og UxPlay TV-mottakere."""
+    own_low = (own_device_name or "midio").strip().lower()
+    exclude_names: set[str] = {own_device_name.strip() or "Midio", f"{own_device_name.strip() or 'Midio'} TV"}
+    raop_peers: set[str] = set()
+
+    if not shutil.which("avahi-browse"):
+        return exclude_names, raop_peers
+
+    try:
+        raw = subprocess.run(
+            ["avahi-browse", "-rtp", "_airplay._tcp"],
+            capture_output=True,
+            text=True,
+            timeout=3.5,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return exclude_names, raop_peers
+
+    for line in (raw or "").splitlines():
+        if not line.startswith("=;"):
+            continue
+        cols = line.split(";")
+        if len(cols) < 10:
+            continue
+        dev_name = decode_avahi_escaped(cols[3])
+        if not dev_name or not SAFE_OWNTONE_DEV_RE.match(dev_name):
+            continue
+        txt_blob = ";".join(cols[9:])
+        low_name = dev_name.lower()
+
+        # UxPlay skjermdelingsmottakere (model=AppleTV3,2 med ' TV') skjules fra lyd-høyttalermenyen
+        if "model=AppleTV3,2" in txt_blob and low_name.endswith(" tv"):
+            exclude_names.add(dev_name)
+            continue
+
+        # ShairportSync-mottakere (andre Midio-enheter på LAN): OwnTone kjører NTP (fordi nqptp eier UDP 319/320),
+        # så ShairportSync må kontaktes via RAOP (airplay2_disable = true) for 100 % stabil multi-rom-strømming!
+        if "model=ShairportSync" in txt_blob:
+            if low_name in {own_low, f"{own_low}.local"}:
+                exclude_names.add(dev_name)
+            else:
+                raop_peers.add(dev_name)
+
+    return exclude_names, raop_peers
+
+
+def render_owntone_conf(exclude_names: set[str], raop_peers: set[str]) -> str:
+    blocks: list[str] = [
+        "# Autogenerert herdet OwnTone-konfigurasjon for Midio (127.0.0.1:3689)\n"
+        "general {\n"
+        '\tuid = "nobody"\n'
+        '\tdb_path = "/var/cache/owntone/database.db"\n'
+        '\tlogfile = "/dev/stderr"\n'
+        "\tloglevel = warning\n"
+        "\twebsocket_port = 0\n"
+        '\ttrusted_networks = { "localhost", "127.0.0.1", "::1" }\n'
+        "\tipv6 = yes\n"
+        "\tspeaker_autoselect = no\n"
+        "}\n\n"
+        "library {\n"
+        '\tname = "Midio AirPlay 2"\n'
+        "\tport = 3689\n"
+        '\tdirectories = { "/srv/media" }\n'
+        "\tpipe_autostart = false\n"
+        "\tpipe_sample_rate = 44100\n"
+        "\tpipe_bits_per_sample = 16\n"
+        "}\n\n"
+        "audio {\n"
+        '\ttype = "disabled"\n'
+        "}\n"
+    ]
+    for ex_name in sorted(exclude_names):
+        if SAFE_OWNTONE_DEV_RE.match(ex_name):
+            blocks.append(f'airplay "{ex_name}" {{\n\texclude = true\n}}\n')
+    for peer_name in sorted(raop_peers - exclude_names):
+        if SAFE_OWNTONE_DEV_RE.match(peer_name):
+            blocks.append(f'airplay "{peer_name}" {{\n\tairplay2_disable = true\n}}\n')
+    blocks.append("mpd {\n\tport = 0\n\thttp_port = 0\n}\n")
+    return "\n".join(blocks)
 
 
 class OwnToneMultiroomController:
@@ -26,9 +130,13 @@ class OwnToneMultiroomController:
 
     def __init__(self, env_mode: str, own_device_name: str = "Midio") -> None:
         self.env_mode = env_mode
-        self.own_device_name = own_device_name.strip().lower()
+        self.own_display_name = own_device_name.strip() or "Midio"
+        self.own_device_name = self.own_display_name.lower()
         self.base_url = os.environ.get("MIDIO_OWNTONE_URL", "http://127.0.0.1:3689").rstrip("/")
         self._is_sim = env_mode == "dev" and os.environ.get("MIDIO_USE_REAL_OWNTONE") != "1"
+        self._conf_lock = threading.Lock()
+        self._known_raop_peers: set[str] = set()
+        self._owntone_conf_path = Path(os.environ.get("MIDIO_OWNTONE_CONF", "/var/lib/midio/owntone.conf"))
 
         # Realistiske simulerte AirPlay 2-rom for lokal PC-testing
         self._sim_speakers: list[dict[str, Any]] = [
@@ -42,6 +150,68 @@ class OwnToneMultiroomController:
         media_dir = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
         self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
         self._bridge_pipe_uri_cache = ""
+
+        if not self._is_sim:
+            threading.Thread(
+                target=self.sync_owntone_config,
+                kwargs={"allow_restart": True},
+                name="midio-owntone-peer-sync",
+                daemon=True,
+            ).start()
+
+    def sync_owntone_config(self, extra_raop_names: set[str] | None = None, allow_restart: bool = True) -> bool:
+        """Oppdager ShairportSync-mottakere (andre Midio-bokser) og setter airplay2_disable = true automatisk."""
+        if self._is_sim:
+            return False
+
+        exclude_names, discovered_raop = discover_lan_shairport_and_tv_peers(self.own_display_name)
+        with self._conf_lock:
+            merged_raop = set(self._known_raop_peers) | discovered_raop | (extra_raop_names or set())
+            conf_text = render_owntone_conf(exclude_names, merged_raop)
+
+            existing = ""
+            if self._owntone_conf_path.is_file():
+                try:
+                    existing = self._owntone_conf_path.read_text(encoding="utf-8")
+                except OSError:
+                    existing = ""
+
+            if existing == conf_text:
+                self._known_raop_peers = merged_raop
+                return False
+
+            if not allow_restart and existing:
+                return False
+
+            try:
+                self._owntone_conf_path.parent.mkdir(parents=True, exist_ok=True)
+                # Skriv in-place (bevarer fil-inode for aktiv Docker single-file bind-mount!)
+                with open(self._owntone_conf_path, "w", encoding="utf-8") as fh:
+                    fh.write(conf_text)
+                self._known_raop_peers = merged_raop
+            except OSError as exc:
+                logger.warning("Kunne ikke skrive %s: %s", self._owntone_conf_path, exc)
+                return False
+
+        if allow_restart and shutil.which("docker"):
+            logger.info("Oppdaterte owntone.conf med RAOP-støtte for Midio/ShairportSync-enheter: %s", sorted(merged_raop))
+            try:
+                subprocess.run(
+                    ["docker", "restart", "midio-owntone"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10.0,
+                    check=False,
+                )
+                for _ in range(12):
+                    time.sleep(0.35)
+                    if self.is_available():
+                        break
+                return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return False
 
     def _api(self, path: str, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 3.0) -> tuple[int, Any]:
         url = f"{self.base_url}{path}"
@@ -151,7 +321,32 @@ class OwnToneMultiroomController:
         if not payload:
             return True, self.list_speakers()
 
+        target_name = ""
+        if selected is True:
+            for sp in self.list_speakers():
+                if sp["id"] == speaker_id:
+                    target_name = sp["name"]
+                    break
+
         code, _ = self._api(f"/api/outputs/{urllib.parse.quote(speaker_id)}", method="PUT", payload=payload)
+        # Selvreparasjon: hvis en nyoppstartet Midio/ShairportSync-boks avviste AirPlay 2 NTP (HTTP 400),
+        # konfigurer RAOP (airplay2_disable = true) for høyttaleren og aktiver den på nytt!
+        if code == 400 and selected is True and target_name:
+            restarted = self.sync_owntone_config(extra_raop_names={target_name}, allow_restart=True)
+            if restarted:
+                for _ in range(10):
+                    refreshed = self.list_speakers()
+                    match = next((s for s in refreshed if s["name"].lower() == target_name.lower()), None)
+                    if match is not None:
+                        code, _ = self._api(
+                            f"/api/outputs/{urllib.parse.quote(match['id'])}",
+                            method="PUT",
+                            payload=payload,
+                        )
+                        if 200 <= code < 300:
+                            break
+                    time.sleep(0.4)
+
         return (200 <= code < 300), self.list_speakers()
 
     def pair_speaker_pin(self, speaker_id: str, pin: str) -> bool:

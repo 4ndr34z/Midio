@@ -184,14 +184,16 @@ fi
 chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge || true
 chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
 
-# Sørg for at OwnTone kun ekskluderer denne Pi-ens eget AirPlay-navn (slik at flere Midio-enheter kan strømme til hverandre!)
-sed -i "s/^airplay \".*\" {/airplay \"${DISPLAY_NAME}\" {/" "${MIDIO_ROOT}/deploy/pi/owntone.conf" 2>/dev/null || true
+# Initialiser redigerbar /var/lib/midio/owntone.conf (oppdateres automatisk av midio-hostd med RAOP for andre Midio-bokser)
+cp -f "${MIDIO_ROOT}/deploy/pi/owntone.conf" /var/lib/midio/owntone.conf
+sed -i "s/^airplay \".*\" {/airplay \"${DISPLAY_NAME}\" {/" /var/lib/midio/owntone.conf 2>/dev/null || true
+chown "${PI_USER}:${PI_USER}" /var/lib/midio/owntone.conf 2>/dev/null || true
 
 docker rm -f midio-owntone 2>/dev/null || true
 if [[ "${DEB_ARCH}" == "armhf" ]]; then
   # 32-bit OS fallback på eldre RPi 3-installasjoner (bruker Debian sin innebygde owntone-pakke)
   apt-get install "${APT_OPTS[@]}" owntone || true
-  cp -f "${MIDIO_ROOT}/deploy/pi/owntone.conf" /etc/owntone.conf
+  cp -f /var/lib/midio/owntone.conf /etc/owntone.conf
   sed -i 's|/srv/media|/var/lib/midio/owntone-media|g' /etc/owntone.conf
   systemctl enable --now owntone || true
 else
@@ -200,7 +202,7 @@ else
     --restart unless-stopped \
     --network host \
     --security-opt no-new-privileges:true \
-    -v "${MIDIO_ROOT}/deploy/pi/owntone.conf:/etc/owntone.conf:ro" \
+    -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
     -v /var/lib/midio/owntone-cache:/var/cache/owntone \
     -v /var/lib/midio/owntone-media:/srv/media:ro \
     -v /run/dbus:/run/dbus:ro \

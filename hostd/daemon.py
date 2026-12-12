@@ -75,6 +75,7 @@ class MidioStateEngine:
         self.using_airplay_sender = False
         self.using_local_backend = False
         self.inbound_airplay_bridge_active = False
+        self.inbound_user_agent = ""
         self.track_title = ""
         self.track_artist = ""
         self.track_album = ""
@@ -283,6 +284,13 @@ class MidioStateEngine:
         )
         return merged
 
+    def _is_downstream_owntone_airplay_locked(self) -> bool:
+        """Sann når denne Pi-en mottar AirPlay-strøm fra en annen Midio/OwnTone-boks (skal kun spilles lokalt/BT, aldri videresendes i sløyfe)."""
+        if not self.playing or self.source != "airplay":
+            return False
+        ua = (self.inbound_user_agent or "").lower()
+        return "owntone" in ua or "forked-daapd" in ua
+
     def _active_engine_targets(self) -> tuple[bool, bool]:
         """Returnerer (want_airplay_owntone, want_local_mpv_pipewire).
 
@@ -291,6 +299,12 @@ class MidioStateEngine:
         - Kun AirPlay 2 (AirPlay på, ingen BT): (True, False)
         - AirPlay 2 + Bluetooth samtidig: (True, True)
         """
+        with self._lock:
+            downstream_receiver = self._is_downstream_owntone_airplay_locked()
+        if downstream_receiver:
+            self.backend.set_remote_airplay_active(False)
+            return False, True
+
         want_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
         self.backend.set_remote_airplay_active(want_airplay)
         want_local = (not want_airplay) or self.backend.has_selected_bluetooth_speakers()
@@ -780,6 +794,7 @@ class MidioStateEngine:
                 if self.source == source:
                     self.source = "idle"
                     self.playing = False
+                    self.inbound_user_agent = ""
                     self.track_title = ""
                     self.track_artist = ""
                     self.track_album = ""
@@ -827,6 +842,7 @@ class MidioStateEngine:
                 if self.source == source:
                     self.source = "idle"
                     self.playing = False
+                    self.inbound_user_agent = ""
                     self.track_title = ""
                     self.track_artist = ""
                     self.track_album = ""
@@ -835,6 +851,11 @@ class MidioStateEngine:
                     self._bump_rev_locked()
                     need_reconcile = True
             else:
+                if "user_agent" in meta and meta.get("user_agent"):
+                    new_ua = str(meta["user_agent"])
+                    if new_ua != self.inbound_user_agent:
+                        self.inbound_user_agent = new_ua
+                        need_reconcile = True
                 if self.source != source:
                     if source in {"airplay", "bluetooth"} and (ev == "start" or meta.get("title") or meta.get("artist")):
                         self._interrupt_previous_locked(source)
@@ -1067,6 +1088,11 @@ class MidioStateEngine:
                     self._tick_inbound_bridge_watchdog()
                 if tick_count % 30 == 0:
                     self._tick_nightly_auto_update()
+                if tick_count % 60 == 0:
+                    with self._lock:
+                        idle_now = not self.playing and self.source == "idle"
+                    if idle_now:
+                        self.airplay_sender.sync_owntone_config(allow_restart=True)
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
 

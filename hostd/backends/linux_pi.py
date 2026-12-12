@@ -337,6 +337,7 @@ class LinuxPiBackend:
         self._bt_lock = threading.RLock()
         self._bt_speakers_file = self.state_dir / "bt_speakers.json"
         self._bt_speakers: dict[str, dict[str, Any]] = {}
+        self._boot_selected_bt_macs: list[str] = []
         self._bt_conn_cache: dict[str, bool] = {}
         self._bt_conn_cache_ts = 0.0
         self._bt_loopback_procs: list[subprocess.Popen[bytes]] = []
@@ -344,6 +345,12 @@ class LinuxPiBackend:
 
         self._ensure_bluetooth_ready()
         self._sync_pipewire_output_routing()
+        if self._boot_selected_bt_macs:
+            threading.Thread(
+                target=self._reconnect_boot_bt_speakers,
+                name="bt-boot-reconnect",
+                daemon=True,
+            ).start()
 
         self._meta_pipe = Path(os.environ.get("MIDIO_SHAIRPORT_PIPE", str(self.run_dir / "shairport-meta")))
         try:
@@ -665,6 +672,7 @@ class LinuxPiBackend:
     def _load_bt_speakers(self) -> None:
         with self._bt_lock:
             self._bt_speakers = {}
+            self._boot_selected_bt_macs = []
             if not self._bt_speakers_file.is_file():
                 return
             try:
@@ -673,6 +681,9 @@ class LinuxPiBackend:
                     for k, val in raw.items():
                         mac = str(k).upper()
                         if MAC_RE.match(mac) and isinstance(val, dict):
+                            was_sel = bool(val.get("selected", False))
+                            if was_sel:
+                                self._boot_selected_bt_macs.append(mac)
                             self._bt_speakers[mac] = {
                                 "mac": mac,
                                 "name": str(val.get("name") or mac)[:80],
@@ -683,6 +694,15 @@ class LinuxPiBackend:
                             }
             except (OSError, ValueError):
                 self._bt_speakers = {}
+
+    def _reconnect_boot_bt_speakers(self) -> None:
+        """Gjenoppretter automatisk lydtilkobling til sist valgte Bluetooth-høyttalere etter omstart."""
+        time.sleep(1.5)
+        for mac in list(self._boot_selected_bt_macs):
+            if self._stop_event.is_set():
+                return
+            sid = self.mac_to_speaker_id(mac)
+            self.set_bluetooth_speaker_state(sid, selected=True)
 
     def _save_bt_speakers_locked(self) -> None:
         try:
@@ -1634,7 +1654,7 @@ class LinuxPiBackend:
 
     # --- AirPlay 2 shairport-sync metadata-leser ---
     def _read_shairport_metadata_loop(self) -> None:
-        current: dict[str, str] = {"title": "", "artist": "", "album": ""}
+        current: dict[str, str] = {"title": "", "artist": "", "album": "", "user_agent": ""}
         last_airplay_db: float | None = None
         last_vol_push_ts = 0.0
         while not self._stop_event.is_set():
@@ -1653,7 +1673,9 @@ class LinuxPiBackend:
                                 code_hex, b64_data = m.group(2), (m.group(3) or "").strip()
                                 code = bytes.fromhex(code_hex).decode("ascii", errors="ignore")
                                 raw = base64.b64decode(b64_data) if b64_data else b""
-                                if code == "minm":
+                                if code == "snua":
+                                    current["user_agent"] = raw.decode("utf-8", errors="replace").strip()[:120]
+                                elif code == "minm":
                                     new_title = raw.decode("utf-8", errors="replace")
                                     if new_title != current.get("title", ""):
                                         current["album"] = ""
@@ -1676,6 +1698,7 @@ class LinuxPiBackend:
                                     self.on_external_metadata("airplay", {"_event": "start", **current})
                                 elif code == "pend":
                                     last_airplay_db = None
+                                    current["user_agent"] = ""
                                 elif code == "pvol" and raw:
                                     try:
                                         ap_db = float(raw.decode("ascii", errors="ignore").split(",")[0].strip())
@@ -1697,7 +1720,7 @@ class LinuxPiBackend:
                                                     )
                                     except (ValueError, IndexError):
                                         pass
-                                if code in {"minm", "asar", "asal", "PICT"}:
+                                if code in {"minm", "asar", "asal", "PICT", "snua"}:
                                     self.on_external_metadata("airplay", dict(current))
                             buf = ""
             except OSError:

@@ -146,8 +146,11 @@ bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" |
 
 DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
 DISP_NAME="${DISP_NAME:-Midio}"
-sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" "${MIDIO_ROOT}/deploy/pi/owntone.conf" 2>/dev/null || true
-mkdir -p /run/midio /var/lib/midio/owntone-media
+mkdir -p /run/midio /var/lib/midio/owntone-media /var/lib/midio/owntone-cache
+if [[ ! -f /var/lib/midio/owntone.conf ]]; then
+  cp -f "${MIDIO_ROOT}/deploy/pi/owntone.conf" /var/lib/midio/owntone.conf
+  sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /var/lib/midio/owntone.conf 2>/dev/null || true
+fi
 chmod 0777 /run/midio 2>/dev/null || true
 [[ -p /run/midio/shairport-meta ]] || mkfifo -m 0666 /run/midio/shairport-meta
 chmod 0666 /run/midio/shairport-meta 2>/dev/null || true
@@ -170,10 +173,29 @@ fi
 chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true
 chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
 chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
-docker restart midio-owntone 2>/dev/null || true
 
 HOSTD_USER="$(systemctl show -p User --value midio-hostd.service 2>/dev/null || true)"
 HOSTD_USER="${HOSTD_USER:-pi}"
+chown "${HOSTD_USER}:${HOSTD_USER}" /var/lib/midio/owntone.conf 2>/dev/null || true
+
+# Sørg for at midio-owntone monterer /var/lib/midio/owntone.conf (slik at git-treet i /opt/midio alltid er 100 % rent)
+if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf'; then
+  docker rm -f midio-owntone 2>/dev/null || true
+  docker run -d \
+    --name midio-owntone \
+    --restart unless-stopped \
+    --network host \
+    --security-opt no-new-privileges:true \
+    -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
+    -v /var/lib/midio/owntone-cache:/var/cache/owntone \
+    -v /var/lib/midio/owntone-media:/srv/media:ro \
+    -v /run/dbus:/run/dbus:ro \
+    -v /run/avahi-daemon:/run/avahi-daemon:ro \
+    --entrypoint /usr/sbin/owntone \
+    owntone/owntone:latest -f -c /etc/owntone.conf || true
+else
+  docker restart midio-owntone 2>/dev/null || true
+fi
 HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
 
 if command -v uxplay >/dev/null 2>&1; then
