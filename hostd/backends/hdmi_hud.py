@@ -286,6 +286,8 @@ def build_conference_hud_svg(
     uxplay_active: bool = True,
     now_playing_text: str = "",
     low_res: bool = False,
+    target_w: int = 0,
+    target_h: int = 0,
 ) -> str:
     """Bygger mørk, OLED-sikret 1080p/720p Møteroms-velkomstskjerm for direkte visning i mpv DRM/KMS."""
     now = dt.datetime.now()
@@ -325,8 +327,12 @@ def build_conference_hud_svg(
     mice_dot = "#10b981" if mice_active else "#52525b"
 
     ip_hint = f"{safe_host}  •  {safe_ip}" if safe_ip else safe_host
-    out_w = 1280 if low_res else 1920
-    out_h = 720 if low_res else 1080
+    if target_w > 0 and target_h > 0:
+        out_w = int(target_w)
+        out_h = int(target_h)
+    else:
+        out_w = 1280 if low_res else 1920
+        out_h = 720 if low_res else 1080
 
     playing_block = ""
     if safe_playing:
@@ -339,7 +345,7 @@ def build_conference_hud_svg(
             f"</g>"
         )
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#06070b"/>
@@ -356,9 +362,9 @@ def build_conference_hud_svg(
     </radialGradient>
   </defs>
 
-  <rect width="1920" height="1080" fill="url(#bgGrad)"/>
-  <rect width="1920" height="1080" fill="url(#amberGlow)"/>
-  <rect width="1920" height="1080" fill="url(#emeraldGlow)"/>
+  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#bgGrad)"/>
+  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#amberGlow)"/>
+  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#emeraldGlow)"/>
 
   <g transform="translate({shift_x}, {shift_y})">
     <!-- Topplinje: Romnavn, statusmerke og klokke -->

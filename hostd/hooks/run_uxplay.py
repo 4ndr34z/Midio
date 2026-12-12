@@ -32,6 +32,16 @@ def _derive_distinct_airplay_mac() -> str:
     return f"da:{digest[0]:02x}:{digest[1]:02x}:{digest[2]:02x}:{digest[3]:02x}:{digest[4]:02x}"
 
 
+def _is_low_memory_board() -> bool:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                return (int(line.split()[1]) // 1024) < 1800
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def _is_hdmi_connected() -> bool:
     drm_root = Path("/sys/class/drm")
     if not drm_root.is_dir():
@@ -60,7 +70,7 @@ def main() -> int:
 
     host_default = (socket.gethostname().split(".")[0].strip() or "Midio").capitalize()
     room_name = f"{host_default} TV"
-    port = 7000
+    port = 7050
     require_pin = False
     pin_code = ""
 
@@ -71,8 +81,8 @@ def main() -> int:
                 rname = str(cfg.get("room_name") or "").strip()[:48]
                 if rname:
                     room_name = rname
-                p_val = int(cfg.get("port") or 7000)
-                if 1024 <= p_val <= 65535:
+                p_val = int(cfg.get("port") or 7050)
+                if 1024 <= p_val <= 65535 and p_val != 7000:
                     port = p_val
                 require_pin = bool(cfg.get("require_pin", False))
                 cand_pin = str(cfg.get("pin_code") or "").strip()
@@ -81,11 +91,19 @@ def main() -> int:
         except (OSError, ValueError):
             pass
 
+    low_mem = _is_low_memory_board()
+    out_w, out_h = (1280, 720) if low_mem else (1920, 1080)
+    req_size = "1280x720@30" if low_mem else "1920x1080@60"
+
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         vsink = "autovideosink"
     elif _is_hdmi_connected():
         if Path("/sys/module/vc4").is_dir():
-            vsink = "kmssink driver-name=vc4 force-modesetting=true"
+            # Skaler og pillarbox (f.eks. iPhone portrett) til 1080p/720p så vc4 LBM aldri går tom (ENOSPC) på 4K-TV
+            vsink = (
+                f"videoscale add-borders=true ! video/x-raw,width={out_w},height={out_h} "
+                f"! kmssink driver-name=vc4 force-modesetting=true"
+            )
         else:
             vsink = "kmssink"
     else:
@@ -99,6 +117,8 @@ def main() -> int:
         "-nh",
         "-m",
         _derive_distinct_airplay_mac(),
+        "-s",
+        req_size,
         "-p",
         str(port),
         "-as",

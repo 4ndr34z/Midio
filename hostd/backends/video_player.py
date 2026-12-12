@@ -28,8 +28,10 @@ from hostd.backends.mice_miracast import MiceMiracastReceiver
 logger = logging.getLogger("midio.video")
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
-AIRPLAY_VIDEO_PORT = 7000
-AIRPLAY_MIRROR_PORT = 7001
+# UxPlay -p 7050 bruker TCP 7050 for H.264 mirroring (raop_rtp_mirror) og TCP 7051 for RTSP kontroll (0 kollisjon med shairport-sync på :7000)
+AIRPLAY_VIDEO_PORT = 7050
+AIRPLAY_MIRROR_PORT = 7050
+AIRPLAY_RTSP_PORT = 7051
 _PROBE_HDMI_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdmi.py"
 _last_hdmi_probe_ts = 0.0
 _hdmi_probe_lock = threading.Lock()
@@ -252,7 +254,7 @@ class VideoController:
                 self._terminate_mpv_locked()
 
         self.ble_beacon = AirPlayBleProximityBeacon(
-            airplay_port=AIRPLAY_VIDEO_PORT,
+            airplay_port=AIRPLAY_RTSP_PORT,
             is_simulator=self.is_simulator,
         )
         self.mice_receiver = MiceMiracastReceiver(
@@ -628,12 +630,6 @@ class VideoController:
                 if was_ux_active:
                     self._resume_uxplay_after_drm()
 
-        out_w = min(fb_w, 1280 if self._low_mem else 1920)
-        out_h = min(fb_h, 720 if self._low_mem else 1080)
-        vf_chain = f"scale={out_w}:{out_h}"
-        if fb_w > out_w or fb_h > out_h:
-            vf_chain = f"{vf_chain},pad={fb_w}:{fb_h}:0:0:black"
-
         try:
             res = subprocess.run(
                 [
@@ -648,7 +644,7 @@ class VideoController:
                     "-i",
                     str(self.hud_svg_path),
                     "-vf",
-                    vf_chain,
+                    f"scale={fb_w}:{fb_h}",
                     "-pix_fmt",
                     pix_fmt,
                     "-frames:v",
@@ -658,7 +654,7 @@ class VideoController:
                     "/dev/fb0",
                 ],
                 capture_output=True,
-                timeout=5.0,
+                timeout=8.0,
                 check=False,
             )
             return res.returncode == 0
@@ -970,8 +966,15 @@ class VideoController:
             except Exception:
                 now_playing = ""
 
+        fb_target_w = 0
+        fb_target_h = 0
+        if not self.is_simulator and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            geom = self._read_fb0_geometry()
+            if geom is not None:
+                fb_target_w, fb_target_h, _ = geom
+
         minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-        sig = f"{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}"
+        sig = f"{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{fb_target_w}x{fb_target_h}"
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
@@ -990,6 +993,8 @@ class VideoController:
                 uxplay_active=bool(ux_on),
                 now_playing_text=now_playing,
                 low_res=self._low_mem,
+                target_w=fb_target_w,
+                target_h=fb_target_h,
             )
             if not ok_svg:
                 return
@@ -1271,7 +1276,7 @@ class VideoController:
                 "installed": ux_installed,
                 "active": ux_active,
                 "streaming": ux_connected,
-                "port": AIRPLAY_VIDEO_PORT,
+                "port": AIRPLAY_RTSP_PORT,
             },
             "dlna": {
                 "installed": dlna_installed,
