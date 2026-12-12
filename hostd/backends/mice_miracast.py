@@ -319,14 +319,12 @@ class MiceMiracastReceiver:
             self._avahi_proc = None
 
     def _p2p_proximity_loop(self) -> None:
-        """Konfigurerer WFD + MS-MICE (00-50-F2) nærhets-IE på p2p-dev-wlan0 for Windows Win+K-oppdagelse."""
+        """Konfigurerer WFD Primary Sink-subelement på p2p-dev-wlan0 for Windows Win+K / Miracast-oppdagelse."""
         if not shutil.which("busctl"):
             return
-        hostname = socket.gethostname().split(".")[0] or "midio"
-        wfd_ie = build_wfd_sink_ie(DEFAULT_WFD_RTSP_PORT)
-        mice_ie = build_ms_mice_wsc_ie(hostname)
-        combined = wfd_ie + mice_ie
-        byte_args = [str(len(combined)), *(str(b) for b in combined)]
+        # wpa_supplicant WFDIEs D-Bus-egenskapen forventer rå 9-bytes WFD Subelement 0 (00 00 06 00 11 1c 44 00 c8)
+        wfd_subelem0 = struct.pack("!BH", 0x00, 6) + struct.pack("!HHH", 0x0011, DEFAULT_WFD_RTSP_PORT, 200)
+        byte_args = [str(len(wfd_subelem0)), *(str(b) for b in wfd_subelem0)]
 
         # Sett globale WFDIEs på wpa_supplicant (tillatt via /etc/dbus-1/system.d/midio-wfd.conf)
         try:
