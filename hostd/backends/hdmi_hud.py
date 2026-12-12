@@ -452,6 +452,46 @@ def build_conference_hud_svg(
 """
 
 
+def _make_ambient_bg_data_uri(image_path: str | Path | None) -> str:
+    """Lager en ørliten (24x14, ~500 bytes) myk JPEG-bakgrunn så librsvg får Apple TV-glød uten treg feGaussianBlur."""
+    if not image_path or not shutil.which("ffmpeg"):
+        return ""
+    p = Path(image_path)
+    if not p.is_file():
+        return ""
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(p),
+                "-vf",
+                "scale=24:14:flags=area,gblur=sigma=2.2",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-q:v",
+                "6",
+                "-",
+            ],
+            capture_output=True,
+            timeout=2.5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.startswith(b"\xff\xd8\xff") and len(res.stdout) < 16384:
+            return f"data:image/jpeg;base64,{base64.b64encode(res.stdout).decode('ascii')}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def _encode_image_as_data_uri(image_path: str | Path | None) -> tuple[str, bool]:
     """Leser en lokal bildefil (JPEG/PNG/WebP/SVG) til base64 data-URI for librsvg. Returnerer (data_uri, is_raster)."""
     if not image_path:
@@ -637,20 +677,27 @@ def build_now_playing_hud_svg(
     album_lines = _wrap_svg_lines(display_album, max_chars=52, max_lines=2) if display_album else []
 
     if target_w > 0 and target_h > 0:
-        out_w = int(target_w)
-        out_h = int(target_h)
+        # Hold SVG-rasterisering maks 1920x1080 (ffmpeg -vf scale skalerer skarpt til 4K fb0 på ~30 ms!)
+        if target_w > 1920 or target_h > 1080:
+            out_w = 1920
+            out_h = 1080
+        else:
+            out_w = int(target_w)
+            out_h = int(target_h)
     else:
         out_w = 1280 if low_res else 1920
         out_h = 720 if low_res else 1080
 
-    # Bakgrunns-blur dersom vi har et raster-albumbilde
+    # Lynrask fargeglød-bakgrunn fra 24x14 pre-blurret albumbilde (0 ms feGaussianBlur i librsvg!)
     bg_art_layer = ""
     if hero_uri and hero_is_raster:
-        bg_art_layer = (
-            f'<image href="{hero_uri}" x="-180" y="-120" width="2280" height="1320" '
-            f'preserveAspectRatio="xMidYMid slice" filter="url(#ambientBlur)" opacity="0.24"/>'
-            f'<rect x="-320" y="-180" width="2560" height="1440" fill="url(#ambientScrim)"/>'
-        )
+        ambient_uri = _make_ambient_bg_data_uri(artwork_path)
+        if ambient_uri:
+            bg_art_layer = (
+                f'<image href="{ambient_uri}" xlink:href="{ambient_uri}" x="-180" y="-120" width="2280" height="1320" '
+                f'preserveAspectRatio="xMidYMid slice" opacity="0.34"/>'
+                f'<rect x="-320" y="-180" width="2560" height="1440" fill="url(#ambientScrim)"/>'
+            )
 
     # Venstre 560x560 albumbildekort (sentrert vertikalt)
     art_x, art_y, art_sz = 120, 240, 560
@@ -658,7 +705,7 @@ def build_now_playing_hud_svg(
         if hero_is_raster:
             artwork_card = (
                 f'<rect x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" rx="38" fill="#10131e"/>'
-                f'<image href="{hero_uri}" x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" '
+                f'<image href="{hero_uri}" xlink:href="{hero_uri}" x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" '
                 f'preserveAspectRatio="xMidYMid slice" clip-path="url(#coverClip)"/>'
                 f'<rect x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" rx="38" '
                 f'fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.5"/>'
@@ -671,7 +718,7 @@ def build_now_playing_hud_svg(
                 f'fill="#111522" stroke="rgba(255,255,255,0.14)" stroke-width="2.5"/>'
                 f'<rect x="{art_x + 14}" y="{art_y + 14}" width="{art_sz - 28}" height="{art_sz - 28}" rx="28" '
                 f'fill="url(#cardAccentWash)"/>'
-                f'<image href="{hero_uri}" x="{art_x + pad}" y="{art_y + pad}" '
+                f'<image href="{hero_uri}" xlink:href="{hero_uri}" x="{art_x + pad}" y="{art_y + pad}" '
                 f'width="{art_sz - pad * 2}" height="{art_sz - pad * 2}" preserveAspectRatio="xMidYMid meet"/>'
             )
     else:
@@ -702,7 +749,7 @@ def build_now_playing_hud_svg(
         eyebrow_block = (
             f'<rect x="{text_x}" y="{y_cursor - 34}" width="44" height="44" rx="10" fill="#161b2a" '
             f'stroke="rgba(255,255,255,0.12)" stroke-width="1.2"/>'
-            f'<image href="{logo_uri}" x="{text_x + 5}" y="{y_cursor - 29}" width="34" height="34" '
+            f'<image href="{logo_uri}" xlink:href="{logo_uri}" x="{text_x + 5}" y="{y_cursor - 29}" width="34" height="34" '
             f'preserveAspectRatio="xMidYMid meet"/>'
             f'<text x="{text_x + 60}" y="{y_cursor - 4}" fill="{accent}" font-family="DejaVu Sans, sans-serif" '
             f'font-size="24" font-weight="800" letter-spacing="1.6">{html.escape(eyebrow_text[:58].upper())}</text>'
@@ -802,7 +849,7 @@ def build_now_playing_hud_svg(
     if require_pin and len(clean_pin) == 4:
         cast_hint = f"{cast_hint}  •  PIN {clean_pin}"
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#05060b"/>
@@ -810,9 +857,9 @@ def build_now_playing_hud_svg(
       <stop offset="100%" stop-color="#06080f"/>
     </linearGradient>
     <linearGradient id="ambientScrim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#05060b" stop-opacity="0.78"/>
-      <stop offset="50%" stop-color="#080b14" stop-opacity="0.82"/>
-      <stop offset="100%" stop-color="#05060b" stop-opacity="0.90"/>
+      <stop offset="0%" stop-color="#05060b" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#080b14" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#05060b" stop-opacity="0.88"/>
     </linearGradient>
     <radialGradient id="accentGlow" cx="0.22" cy="0.48" r="0.58">
       <stop offset="0%" stop-color="{accent}" stop-opacity="0.24"/>
@@ -822,9 +869,6 @@ def build_now_playing_hud_svg(
       <stop offset="0%" stop-color="{accent}" stop-opacity="0.20"/>
       <stop offset="100%" stop-color="#0b0e17" stop-opacity="0.05"/>
     </linearGradient>
-    <filter id="ambientBlur" x="-10%" y="-10%" width="120%" height="120%">
-      <feGaussianBlur stdDeviation="38"/>
-    </filter>
     <clipPath id="coverClip">
       <rect x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" rx="38"/>
     </clipPath>

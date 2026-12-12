@@ -66,10 +66,10 @@ _NRK_PROG_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _TRACK_LOOKUP_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _NEG_ART_CACHE: dict[str, float] = {}
 
-_PROVIDER_TTL_SEC = 18.0
+_PROVIDER_TTL_SEC = 10.0
 _NRK_PROG_TTL_SEC = 600.0
 _TRACK_LOOKUP_TTL_SEC = 3600.0
-_NEG_ART_TTL_SEC = 120.0
+_NEG_ART_TTL_SEC = 25.0
 
 # Automatisk gjenkjenning av Bauer Media Norge-stasjoner (RadioPlay / PlanetRadio)
 _BAUER_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -254,7 +254,7 @@ def _cache_artwork_from_url(image_url: str, cache_seed: str = "") -> str:
 
     target = target_dir / f"{art_id}.bin"
     try:
-        raw, _ = _safe_fetch_bytes(clean_url, timeout=2.4, max_bytes=1_572_864)
+        raw, _ = _safe_fetch_bytes(clean_url, timeout=4.0, max_bytes=1_572_864)
         if len(raw) < 128 or not detect_image_mime(raw):
             raise ValueError("Ugyldig bildeformat")
         tmp_path = target_dir / f".{art_id}.{os.getpid()}.{threading.get_ident()}.tmp"

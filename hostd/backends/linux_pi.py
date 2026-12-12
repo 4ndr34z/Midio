@@ -343,6 +343,12 @@ class LinuxPiBackend:
         self._bt_loopback_procs: list[subprocess.Popen[bytes]] = []
         self._load_bt_speakers()
 
+        # Utgående HDMI TV-lyd som valgbar høyttaler i Høyttalere / Multi-rom
+        self._hdmi_state_file = self.state_dir / "local_hdmi_audio.json"
+        self._hdmi_selected = False
+        self._hdmi_volume = 65
+        self._load_hdmi_audio_state()
+
         self._ensure_bluetooth_ready()
         self._sync_pipewire_output_routing()
         if self._boot_selected_bt_macs:
@@ -475,6 +481,14 @@ class LinuxPiBackend:
                     self._run_quiet(["wpctl", "set-mute", str(wired["id"]), "1" if muted else "0"])
                 with self._bt_lock:
                     sel_bt = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
+                    hdmi_sel = bool(self._hdmi_selected)
+                if hdmi_sel:
+                    hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
+                    if hdmi_sink is not None:
+                        self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if muted else "0"])
+                        if not sel_bt and not self._has_remote_airplay:
+                            self._hdmi_volume = vol
+                            self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), f"{vol / 100.0:.2f}"])
                 for entry in sel_bt:
                     bt_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
                     if bt_sink is not None:
@@ -749,6 +763,198 @@ class LinuxPiBackend:
                         sinks.append({"id": node_id, "name": node_name, "desc": desc})
         return sinks
 
+    def _load_hdmi_audio_state(self) -> None:
+        with self._bt_lock:
+            self._hdmi_selected = False
+            self._hdmi_volume = 65
+            if not self._hdmi_state_file.is_file():
+                return
+            try:
+                raw = json.loads(self._hdmi_state_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._hdmi_selected = bool(raw.get("selected", False))
+                    self._hdmi_volume = max(0, min(100, int(raw.get("volume", 65))))
+            except (OSError, ValueError):
+                pass
+
+    def _save_hdmi_audio_state_locked(self) -> None:
+        try:
+            tmp = self._hdmi_state_file.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps({"selected": self._hdmi_selected, "volume": self._hdmi_volume}, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(self._hdmi_state_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre local_hdmi_audio.json: %s", exc)
+
+    @staticmethod
+    def _connected_drm_hdmi_ports() -> list[int]:
+        """Returnerer hvilke HDMI-porter (0-indeksert: HDMI-A-1 -> 0, HDMI-A-2 -> 1) som har tilkoblet TV."""
+        ports: list[int] = []
+        drm_root = Path("/sys/class/drm")
+        if not drm_root.is_dir():
+            return ports
+        for entry in sorted(drm_root.glob("card*-HDMI-*")):
+            st_file = entry / "status"
+            try:
+                if st_file.is_file() and st_file.read_text(encoding="utf-8").strip() == "connected":
+                    m = re.search(r"HDMI-[A-Z]-(\d+)$", entry.name)
+                    if m:
+                        ports.append(max(0, int(m.group(1)) - 1))
+                    else:
+                        ports.append(0)
+            except OSError:
+                continue
+        return ports
+
+    def _activate_hdmi_card_profiles(self) -> None:
+        """Aktiverer HDMI-lydprofil i PipeWire/PulseAudio dersom WirePlumber satte kortet til 'off' ved kald oppstart."""
+        if not shutil.which("pactl"):
+            return
+        raw = self._run_capture(["pactl", "-f", "json", "list", "cards"], timeout=3.5)
+        if not raw:
+            return
+        try:
+            cards = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(cards, list):
+            return
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            cname = str(card.get("name") or "")
+            props = card.get("properties") if isinstance(card.get("properties"), dict) else {}
+            cdesc = str(props.get("device.description") or props.get("alsa.card_name") or cname)
+            if "hdmi" not in f"{cname} {cdesc}".lower():
+                continue
+            active_prof = str(card.get("active_profile") or "").lower()
+            if active_prof and active_prof != "off" and "hdmi" in active_prof:
+                continue
+            profiles = card.get("profiles") if isinstance(card.get("profiles"), dict) else {}
+            chosen_prof = ""
+            for p_name, p_meta in profiles.items():
+                if "hdmi" not in p_name.lower() or not p_name.lower().startswith("output:"):
+                    continue
+                avail = str((p_meta or {}).get("available", "yes")).lower() if isinstance(p_meta, dict) else "yes"
+                if avail == "no":
+                    continue
+                if "hdmi-stereo" in p_name.lower():
+                    chosen_prof = p_name
+                    break
+                if not chosen_prof:
+                    chosen_prof = p_name
+            if chosen_prof:
+                logger.info("Aktiverer PipeWire HDMI-lydprofil %s på %s", chosen_prof, cname)
+                self._run_quiet(["pactl", "set-card-profile", cname, chosen_prof], timeout=3.0)
+
+    def _find_hdmi_pipewire_sink(
+        self,
+        sinks: list[dict[str, Any]] | None = None,
+        activate_profile: bool = False,
+    ) -> dict[str, Any] | None:
+        all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
+        hdmi_sinks = [
+            s for s in all_sinks
+            if s["name"] != "midio_input_bus"
+            and "bluez" not in s["name"].lower()
+            and self._classify_sink(s["name"], s["desc"]) == "hdmi"
+        ]
+        if not hdmi_sinks and activate_profile:
+            self._activate_hdmi_card_profiles()
+            time.sleep(0.35)
+            all_sinks = self._get_pipewire_audio_sinks()
+            hdmi_sinks = [
+                s for s in all_sinks
+                if s["name"] != "midio_input_bus"
+                and "bluez" not in s["name"].lower()
+                and self._classify_sink(s["name"], s["desc"]) == "hdmi"
+            ]
+        if not hdmi_sinks:
+            return None
+        if len(hdmi_sinks) == 1:
+            return hdmi_sinks[0]
+
+        # Hvis Pi 4/5 har både HDMI 0 og HDMI 1, velg porten som faktisk har TV tilkoblet via DRM
+        conn_ports = self._connected_drm_hdmi_ports()
+        if conn_ports:
+            target_idx = conn_ports[0]
+            # Sorter etter navn (fef00700 / 107c701400 / hdmi-0 kommer før fef05700 / 107c706400 / hdmi-1)
+            ordered = sorted(hdmi_sinks, key=lambda x: x["name"].lower())
+            if target_idx < len(ordered):
+                return ordered[target_idx]
+        return hdmi_sinks[0]
+
+    def has_selected_hdmi_speaker(self) -> bool:
+        with self._bt_lock:
+            return bool(self._hdmi_selected)
+
+    def list_hdmi_speakers(self) -> list[dict[str, Any]]:
+        sinks = self._get_pipewire_audio_sinks()
+        hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
+        drm_ports = self._connected_drm_hdmi_ports()
+        with self._bt_lock:
+            sel = bool(self._hdmi_selected)
+            vol = max(0, min(100, int(self._hdmi_volume)))
+
+        if hdmi_sink is None and not drm_ports and not sel:
+            return []
+
+        return [{
+            "id": "local_hdmi",
+            "name": "TV (HDMI)",
+            "type": "HDMI TV",
+            "selected": sel,
+            "connected": bool(hdmi_sink is not None or drm_ports),
+            "volume": vol,
+            "requires_auth": False,
+        }]
+
+    def set_hdmi_speaker_state(
+        self,
+        selected: bool | None = None,
+        volume: int | None = None,
+    ) -> tuple[bool, str]:
+        with self._bt_lock:
+            want_sel = self._hdmi_selected if selected is None else bool(selected)
+            want_vol = self._hdmi_volume if volume is None else max(0, min(100, int(volume)))
+
+        if want_sel:
+            hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=True)
+            if hdmi_sink is None:
+                return False, "Fant ingen aktiv HDMI-lydutgang. Sjekk at TV-en er koblet til med HDMI-kabel."
+
+        with self._bt_lock:
+            self._hdmi_selected = want_sel
+            self._hdmi_volume = want_vol
+            self._save_hdmi_audio_state_locked()
+
+        self._sync_pipewire_output_routing()
+        if want_sel and self.cec_auto_wake:
+            self.cec_power(True)
+        return True, ""
+
+    def apply_hdmi_room_preset(self, preset_speakers: list[dict[str, Any]]) -> None:
+        entry = next(
+            (
+                p for p in preset_speakers
+                if isinstance(p, dict) and str(p.get("speaker_id") or p.get("id") or "").lower() == "local_hdmi"
+            ),
+            None,
+        )
+        if entry is not None:
+            vol = entry.get("volume")
+            self.set_hdmi_speaker_state(selected=True, volume=(int(vol) if vol is not None else None))
+        else:
+            with self._bt_lock:
+                was_sel = self._hdmi_selected
+                self._hdmi_selected = False
+                if was_sel:
+                    self._save_hdmi_audio_state_locked()
+            if was_sel:
+                self._sync_pipewire_output_routing()
+
     def _find_bt_pipewire_sink(self, mac: str, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         needle = mac.lower().replace(":", "_")
         all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
@@ -804,6 +1010,8 @@ class LinuxPiBackend:
     def _sync_pipewire_output_routing(self) -> None:
         with self._bt_lock:
             selected_entries = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
+            hdmi_selected = bool(self._hdmi_selected)
+            hdmi_vol = max(0, min(100, int(self._hdmi_volume)))
             self._stop_bt_loopbacks_locked()
 
         sinks = self._get_pipewire_audio_sinks()
@@ -818,6 +1026,13 @@ class LinuxPiBackend:
             self._run_quiet(["wpctl", "set-volume", str(wired_target["id"]), f"{self._master_volume / 100.0:.2f}"])
             self._run_quiet(["wpctl", "set-mute", str(wired_target["id"]), "1" if self._master_muted else "0"])
 
+        hdmi_sink: dict[str, Any] | None = None
+        if hdmi_selected:
+            hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
+            if hdmi_sink is not None and shutil.which("wpctl"):
+                self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), f"{hdmi_vol / 100.0:.2f}"])
+                self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if self._master_muted else "0"])
+
         active_bt_sinks: list[dict[str, Any]] = []
         for entry in selected_entries:
             pw_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
@@ -829,15 +1044,21 @@ class LinuxPiBackend:
                     self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "1" if self._master_muted else "0"])
 
         # Foretrukket PipeWire-buss-arkitektur: alt (shairport-sync, librespot, Bluetooth inn og mpv) spiller
-        # til midio_input_bus, som rutes via pw-loopback til valgte Bluetooth-høyttalere og/eller lokal DAC.
+        # til midio_input_bus, som rutes via pw-loopback til valgte Bluetooth-høyttalere, TV (HDMI) og/eller lokal DAC.
         if bus is not None and shutil.which("pw-loopback"):
             self.mpv.set_audio_device("auto")
             loop_targets: list[dict[str, Any]] = list(active_bt_sinks)
-            if not active_bt_sinks and not self._has_remote_airplay and wired_target is not None:
+            if hdmi_sink is not None:
+                loop_targets.append(hdmi_sink)
+            if not loop_targets and not self._has_remote_airplay and wired_target is not None:
                 loop_targets.append(wired_target)
 
+            seen_names: set[str] = set()
             with self._bt_lock:
                 for dst in loop_targets:
+                    if dst["name"] in seen_names:
+                        continue
+                    seen_names.add(dst["name"])
                     try:
                         proc = subprocess.Popen(
                             [
@@ -859,16 +1080,13 @@ class LinuxPiBackend:
             return
 
         # Reserve-ruting dersom pw-cli / pw-loopback ikke er tilgjengelig
-        if not active_bt_sinks:
-            if wired_target is not None and shutil.which("wpctl"):
-                self._run_quiet(["wpctl", "set-default", str(wired_target["id"])])
+        fallback_target = hdmi_sink or (active_bt_sinks[0] if active_bt_sinks else wired_target)
+        if fallback_target is not None:
+            if shutil.which("wpctl"):
+                self._run_quiet(["wpctl", "set-default", str(fallback_target["id"])])
+            self.mpv.set_audio_device(f"pipewire/{fallback_target['name']}" if (hdmi_sink or active_bt_sinks) else "auto")
+        else:
             self.mpv.set_audio_device("auto")
-            return
-
-        primary_sink = active_bt_sinks[0]
-        if shutil.which("wpctl"):
-            self._run_quiet(["wpctl", "set-default", str(primary_sink["id"])])
-        self.mpv.set_audio_device(f"pipewire/{primary_sink['name']}")
 
     def is_inbound_pipe_feeder_active(self) -> bool:
         with self._bridge_lock:
@@ -1679,6 +1897,7 @@ class LinuxPiBackend:
                                     new_title = raw.decode("utf-8", errors="replace")
                                     if new_title != current.get("title", ""):
                                         current["album"] = ""
+                                        current["artwork"] = ""
                                     current["title"] = new_title
                                 elif code == "asar":
                                     current["artist"] = raw.decode("utf-8", errors="replace")

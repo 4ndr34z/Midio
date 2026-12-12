@@ -672,11 +672,19 @@ class VideoController:
                     "/dev/fb0",
                 ],
                 capture_output=True,
-                timeout=8.0,
+                text=True,
+                timeout=12.0,
                 check=False,
             )
-            return res.returncode == 0
-        except (OSError, subprocess.SubprocessError):
+            if res.returncode != 0:
+                logger.warning("HUD-rendering til /dev/fb0 feilet (rc=%d): %s", res.returncode, (res.stderr or "").strip()[:240])
+                return False
+            return True
+        except subprocess.TimeoutExpired:
+            logger.warning("HUD-rendering til /dev/fb0 fikk tidsavbrudd (12s)")
+            return False
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("HUD-rendering til /dev/fb0 feilet: %s", exc)
             return False
 
     def _ensure_mpv_video(self, low_latency: bool = False, static_image: bool = False, raw_mpegts: bool = False) -> bool:
@@ -1138,13 +1146,16 @@ class VideoController:
             if self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
                 return
 
-        # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7000
+        # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7050
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             if self._render_hud_to_fb0(hdmi):
                 with self._lock:
                     self._last_hud_signature = sig
                     if self._active_media_kind in {"idle", "hud"}:
                         self._active_media_kind = "hud"
+                return
+            if self._read_fb0_geometry() is not None:
+                # /dev/fb0 er tilgjengelig, men ffmpeg feilet midlertidig – ikke start konkurrerende mpv over UxPlay DRM
                 return
 
         with self._lock:

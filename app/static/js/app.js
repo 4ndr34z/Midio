@@ -1416,13 +1416,19 @@
 
     speakers.forEach((sp) => {
       const isBt = sp.type === "Bluetooth";
+      const isHdmi = sp.type === "HDMI TV";
       const pendingAction = pendingSpeakerOps.get(sp.id) || "";
       const isRowBusy = Boolean(pendingAction);
       const displayName = trB(sp.name);
-      const displayType = sp.type === "Lokal" || sp.type === "Lokal Pi" ? tx("Lokal Pi", "Local Pi") : sp.type;
+      const displayType =
+        sp.type === "Lokal" || sp.type === "Lokal Pi"
+          ? tx("Lokal Pi", "Local Pi")
+          : isHdmi
+            ? tx("HDMI TV-lyd", "HDMI TV Audio")
+            : sp.type;
 
       // Finn eventuelle Bluetooth-høyttalere knyttet til dette AirPlay-rommet
-      const linkedBtForThisRoom = !isBt
+      const linkedBtForThisRoom = !isBt && !isHdmi
         ? speakers.filter(
             (b) =>
               b.type === "Bluetooth" &&
@@ -1436,9 +1442,11 @@
         isRowBusy
           ? "rounded-2xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2.5 shadow-[0_0_20px_rgba(245,158,11,0.14)] transition"
           : sp.selected
-            ? isBt
-              ? "rounded-2xl border border-sky-400/50 bg-gradient-to-r from-sky-500/15 via-sky-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
-              : "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+            ? isHdmi
+              ? "rounded-2xl border border-emerald-400/50 bg-gradient-to-r from-emerald-500/15 via-emerald-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+              : isBt
+                ? "rounded-2xl border border-sky-400/50 bg-gradient-to-r from-sky-500/15 via-sky-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+                : "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
             : "rounded-2xl border border-white/[0.06] bg-white/[0.025] px-3.5 py-2 transition hover:border-white/15 hover:bg-white/[0.05]"
       );
 
@@ -1458,9 +1466,11 @@
         const switchTrack = el(
           "span",
           sp.selected
-            ? isBt
-              ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 p-0.5 transition"
-              : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
+            ? isHdmi
+              ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-emerald-400 to-emerald-500 p-0.5 transition"
+              : isBt
+                ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 p-0.5 transition"
+                : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
             : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-zinc-800 p-0.5 ring-1 ring-white/10 transition"
         );
         const switchKnob = el(
@@ -1479,25 +1489,33 @@
       let subText = sp.selected ? `${displayType} • ${tx("Aktiv", "Active")}` : displayType;
       if (isBt && !sp.selected) {
         subText = sp.connected ? `Bluetooth • ${tx("Tilkoblet", "Connected")}` : `Bluetooth • ${tx("Hvilemodus", "Standby")}`;
+      } else if (isHdmi && !sp.selected) {
+        subText = sp.connected
+          ? `${displayType} • ${tx("Klar", "Ready")}`
+          : `${displayType} • ${tx("Ikke tilkoblet", "Disconnected")}`;
       }
       if (isBt && sp.linked_room_name) {
         subText += ` • ${tx("Rom", "Room")}: ${trB(sp.linked_room_name)}`;
-      } else if (!isBt && linkedBtForThisRoom.length > 0) {
+      } else if (!isBt && !isHdmi && linkedBtForThisRoom.length > 0) {
         const btNames = linkedBtForThisRoom.map((b) => trB(b.name)).join(", ");
         subText += ` + BT (${btNames})`;
       }
 
       let subClass = sp.selected
-        ? isBt
-          ? "truncate text-[10px] font-semibold text-sky-300"
-          : "truncate text-[10px] font-semibold text-amber-300"
+        ? isHdmi
+          ? "truncate text-[10px] font-semibold text-emerald-300"
+          : isBt
+            ? "truncate text-[10px] font-semibold text-sky-300"
+            : "truncate text-[10px] font-semibold text-amber-300"
         : "truncate text-[10px] text-zinc-400";
       if (pendingAction === "connecting") {
-        subText = isBt
-          ? tx("Vekker Bluetooth-høyttaler og kobler til lyd...", "Waking Bluetooth speaker and routing audio...")
-          : linkedBtForThisRoom.length > 0
-            ? tx("Kobler til AirPlay 2 + tilknyttet Bluetooth...", "Connecting AirPlay 2 + linked Bluetooth...")
-            : tx("Kobler til AirPlay 2 og synkroniserer lyd...", "Connecting to AirPlay 2 and syncing audio...");
+        subText = isHdmi
+          ? tx("Sender lyd til TV over HDMI...", "Routing audio to TV over HDMI...")
+          : isBt
+            ? tx("Vekker Bluetooth-høyttaler og kobler til lyd...", "Waking Bluetooth speaker and routing audio...")
+            : linkedBtForThisRoom.length > 0
+              ? tx("Kobler til AirPlay 2 + tilknyttet Bluetooth...", "Connecting AirPlay 2 + linked Bluetooth...")
+              : tx("Kobler til AirPlay 2 og synkroniserer lyd...", "Connecting to AirPlay 2 and syncing audio...");
         subClass = "truncate text-[10px] font-extrabold text-amber-200 animate-pulse";
       } else if (pendingAction === "disconnecting") {
         subText = tx("Kobler fra høyttaler...", "Disconnecting speaker...");
@@ -1518,11 +1536,13 @@
           setMultiroomProgress(
             "working",
             tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`),
-            isBt
-              ? tx("Forhandler Bluetooth A2DP-tilkobling via PipeWire", "Negotiating Bluetooth A2DP connection via PipeWire")
-              : linkedBtForThisRoom.length > 0
-                ? tx("Starter både AirPlay 2 og tilknyttet Bluetooth-høyttaler", "Starting both AirPlay 2 and linked Bluetooth speaker")
-                : tx("AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)", "AirPlay 2 is negotiating connection and syncing audio buffer (2–5s)")
+            isHdmi
+              ? tx("Aktiverer direkte HDMI-lydutgang til TV via PipeWire", "Activating direct HDMI TV audio output via PipeWire")
+              : isBt
+                ? tx("Forhandler Bluetooth A2DP-tilkobling via PipeWire", "Negotiating Bluetooth A2DP connection via PipeWire")
+                : linkedBtForThisRoom.length > 0
+                  ? tx("Starter både AirPlay 2 og tilknyttet Bluetooth-høyttaler", "Starting both AirPlay 2 and linked Bluetooth speaker")
+                  : tx("AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)", "AirPlay 2 is negotiating connection and syncing audio buffer (2–5s)")
           );
           showProgressToast(tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`));
         } else {

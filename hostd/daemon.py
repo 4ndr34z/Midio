@@ -288,15 +288,21 @@ class MidioStateEngine:
             self.media_duration_sec = 0
         self.radio_icy_raw = ""
         self.radio_icy_art_url = ""
+        if next_source != prev:
+            self.artwork_file = ""
+            if hasattr(self, "_live_meta_lock"):
+                with self._live_meta_lock:
+                    self._live_display_meta = {}
 
     def list_all_speakers(self) -> list[dict[str, Any]]:
         ap = self.airplay_sender.list_speakers()
         bt = self.backend.list_bluetooth_speakers()
-        merged = ap + bt
+        hdmi = self.backend.list_hdmi_speakers()
+        merged = hdmi + ap + bt
         merged.sort(
             key=lambda x: (
-                0 if x.get("type") == "Lokal Pi" else (1 if x.get("selected") else 2),
-                0 if x.get("type") == "Bluetooth" else 1,
+                0 if x.get("type") in {"HDMI TV", "Lokal Pi"} else (1 if x.get("selected") else 2),
+                0 if x.get("type") == "HDMI TV" else (1 if x.get("type") == "Bluetooth" else 2),
                 str(x.get("name") or "").lower(),
             )
         )
@@ -313,9 +319,9 @@ class MidioStateEngine:
         """Returnerer (want_airplay_owntone, want_local_mpv_pipewire).
 
         - Kun Pi (ingen AirPlay, ingen BT): (False, True)
-        - Kun Bluetooth (ingen AirPlay, BT på): (False, True)
-        - Kun AirPlay 2 (AirPlay på, ingen BT): (True, False)
-        - AirPlay 2 + Bluetooth samtidig: (True, True)
+        - Kun Bluetooth / TV (HDMI) (ingen AirPlay): (False, True)
+        - Kun AirPlay 2 (AirPlay på, ingen BT, ingen TV HDMI): (True, False)
+        - AirPlay 2 + Bluetooth og/eller TV (HDMI) samtidig: (True, True)
         """
         with self._lock:
             downstream_receiver = self._is_downstream_owntone_airplay_locked()
@@ -325,7 +331,11 @@ class MidioStateEngine:
 
         want_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
         self.backend.set_remote_airplay_active(want_airplay)
-        want_local = (not want_airplay) or self.backend.has_selected_bluetooth_speakers()
+        want_local = (
+            (not want_airplay)
+            or self.backend.has_selected_bluetooth_speakers()
+            or self.backend.has_selected_hdmi_speaker()
+        )
         return want_airplay, want_local
 
     def _reconcile_live_output_engines(self) -> None:
@@ -650,7 +660,7 @@ class MidioStateEngine:
 
                 identity = self._media_identity_key_locked()
                 now = time.monotonic()
-                poll_interval = 18.0 if self.source in {"radio", "alarm"} else 60.0
+                poll_interval = 11.0 if self.source in {"radio", "alarm"} else 45.0
                 if identity == last_identity and not (triggered and (now - last_poll_ts) >= 2.0) and (now - last_poll_ts) < poll_interval:
                     continue
 
@@ -754,13 +764,14 @@ class MidioStateEngine:
                 pass
 
         station_logo_path = self._resolve_station_logo_path(str(st.get("logo_filename") or ""))
-        multi_label = ""
-        if multi_ap and self.backend.has_selected_bluetooth_speakers():
-            multi_label = "MULTI-ROM • AIRPLAY 2 + BT"
-        elif multi_ap:
-            multi_label = "MULTI-ROM • AIRPLAY 2"
-        elif self.backend.has_selected_bluetooth_speakers():
-            multi_label = "BLUETOOTH-HØYTTALER"
+        out_tags: list[str] = []
+        if self.backend.has_selected_hdmi_speaker():
+            out_tags.append("TV (HDMI)")
+        if multi_ap:
+            out_tags.append("AIRPLAY 2")
+        if self.backend.has_selected_bluetooth_speakers():
+            out_tags.append("BLUETOOTH")
+        multi_label = " + ".join(out_tags) if out_tags else ""
 
         return {
             "active": True,
@@ -896,6 +907,7 @@ class MidioStateEngine:
     def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> dict[str, Any]:
         ap_speakers = self.airplay_sender.apply_room_preset(preset_speakers)
         self.backend.apply_bluetooth_room_preset(preset_speakers, ap_speakers)
+        self.backend.apply_hdmi_room_preset(preset_speakers)
         self._reconcile_live_output_engines()
         with self._lock:
             self._bump_rev_locked()
@@ -910,7 +922,15 @@ class MidioStateEngine:
         linked_room_name: str | None = None,
     ) -> dict[str, Any]:
         sid = (speaker_id or "").strip()
-        if sid.lower().startswith("bt_"):
+        if sid.lower() == "local_hdmi":
+            ok, err_msg = self.backend.set_hdmi_speaker_state(selected=selected, volume=volume)
+            if not ok:
+                return {
+                    "ok": False,
+                    "error": err_msg or "Kunne ikke aktivere TV (HDMI)-lyd.",
+                    "airplay_speakers": self.list_all_speakers(),
+                }
+        elif sid.lower().startswith("bt_"):
             ok, err_msg = self.backend.set_bluetooth_speaker_state(
                 sid,
                 selected=selected,
@@ -1062,8 +1082,8 @@ class MidioStateEngine:
                     self.track_artist = meta["artist"]
                 if "album" in meta and meta.get("album") is not None:
                     self.track_album = meta.get("album", "")
-                if meta.get("artwork"):
-                    self.artwork_file = meta["artwork"]
+                if "artwork" in meta and meta.get("artwork") is not None:
+                    self.artwork_file = meta.get("artwork", "")
                 self._bump_rev_locked()
 
         if need_reconcile:
@@ -1157,15 +1177,17 @@ class MidioStateEngine:
         if not station and self.stations_by_slug:
             station = next(iter(self.stations_by_slug.values()))
 
-        # Hvis alarmen er knyttet til en rom-scene, aktiver både AirPlay 2- og Bluetooth-høyttalere i rommet
+        # Hvis alarmen er knyttet til en rom-scene, aktiver både AirPlay 2-, Bluetooth- og TV (HDMI)-høyttalere i rommet
         preset_speakers = alarm.get("room_preset_speakers")
         if isinstance(preset_speakers, list):
             ap_applied = self.airplay_sender.apply_room_preset(preset_speakers)
             self.backend.apply_bluetooth_room_preset(preset_speakers, ap_applied)
+            self.backend.apply_hdmi_room_preset(preset_speakers)
         elif alarm.get("room_preset_id") is None and "room_preset_id" in alarm:
             # Eksplisitt «Kun lokal Pi» valgt på alarmen
             ap_applied = self.airplay_sender.apply_room_preset([])
             self.backend.apply_bluetooth_room_preset([], ap_applied)
+            self.backend.apply_hdmi_room_preset([])
 
         want_airplay, want_local = self._active_engine_targets()
         target_vol = max(10, min(100, int(alarm.get("target_volume", 55))))
@@ -1456,7 +1478,7 @@ class MidioStateEngine:
 
     def get_status(self) -> dict[str, Any]:
         speakers = self.list_all_speakers()
-        has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth"} for sp in speakers)
+        has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth", "HDMI TV"} for sp in speakers)
         aux = self._get_cached_aux_status()
         with self._lock:
             return {

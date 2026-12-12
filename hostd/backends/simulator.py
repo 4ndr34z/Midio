@@ -38,6 +38,8 @@ class SimulatorBackend:
         self._dsp_profile = "flat"
         self.cec_auto_wake = False
         self._selected_sink = "hifiberry_dacplus_i2s"
+        self._hdmi_selected = False
+        self._hdmi_volume = 65
         self._sinks = [
             {"id": "hifiberry_dacplus_i2s", "label": "HiFiBerry DAC+ Pro (I2S HAT)", "type": "i2s_dac"},
             {"id": "usb_audio_dac", "label": "USB Hi-Res Audio DAC", "type": "usb_dac"},
@@ -191,6 +193,46 @@ class SimulatorBackend:
     def set_simulated_bt_connected(self, connected: bool) -> None:
         if self._bt_devices:
             self._bt_devices[0]["connected"] = connected
+
+    def has_selected_hdmi_speaker(self) -> bool:
+        return bool(self._hdmi_selected)
+
+    def list_hdmi_speakers(self) -> list[dict[str, Any]]:
+        return [{
+            "id": "local_hdmi",
+            "name": "TV (HDMI)",
+            "type": "HDMI TV",
+            "selected": bool(self._hdmi_selected),
+            "connected": True,
+            "volume": max(0, min(100, int(self._hdmi_volume))),
+            "requires_auth": False,
+        }]
+
+    def set_hdmi_speaker_state(
+        self,
+        selected: bool | None = None,
+        volume: int | None = None,
+    ) -> tuple[bool, str]:
+        if selected is not None:
+            self._hdmi_selected = bool(selected)
+        if volume is not None:
+            self._hdmi_volume = max(0, min(100, int(volume)))
+        return True, ""
+
+    def apply_hdmi_room_preset(self, preset_speakers: list[dict[str, Any]]) -> None:
+        entry = next(
+            (
+                p for p in preset_speakers
+                if isinstance(p, dict) and str(p.get("speaker_id") or p.get("id") or "").lower() == "local_hdmi"
+            ),
+            None,
+        )
+        if entry is not None:
+            self._hdmi_selected = True
+            if entry.get("volume") is not None:
+                self._hdmi_volume = max(0, min(100, int(entry["volume"])))
+        else:
+            self._hdmi_selected = False
 
     def has_selected_bluetooth_speakers(self) -> bool:
         return any(bool(v.get("selected")) for v in self._bt_speakers.values())
