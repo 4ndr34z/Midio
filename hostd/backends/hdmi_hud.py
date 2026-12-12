@@ -306,7 +306,7 @@ def build_conference_hud_svg(
     safe_playing = html.escape((now_playing_text or "").strip()[:88])
 
     qr_target = f"{cast_url}?pin={clean_pin}" if (require_pin and len(clean_pin) == 4) else cast_url
-    qr_group = render_qr_svg_group(qr_target, x=1336, y=282, box_px=268)
+    qr_group = render_qr_svg_group(qr_target, x=1366, y=282, box_px=268)
 
     mode_badge_fill = "#f59e0b" if require_pin else "#10b981"
     mode_badge_bg = "rgba(245,158,11,0.16)" if require_pin else "rgba(16,185,129,0.16)"
@@ -315,6 +315,11 @@ def build_conference_hud_svg(
     pin_heading = "ROM-KODE (PIN)" if require_pin else "KLAR TIL DELING"
     pin_display = spaced_pin if require_pin else "ÅPEN"
     pin_sub = "Roterer automatisk etter hver presentasjon" if require_pin else "Ingen PIN-kode nødvendig i hjemmemodus"
+    card3_sub = (
+        "Åpne adressen i Chrome, Firefox, Edge eller Safari, tast PIN-koden til høyre og klikk «Del skjerm»."
+        if require_pin
+        else "Åpne adressen i Chrome, Firefox, Edge eller Safari (eller skann QR-koden) og klikk «Del skjerm»."
+    )
 
     ble_dot = "#10b981" if (uxplay_active and ble_active) else ("#f59e0b" if uxplay_active else "#52525b")
     mice_dot = "#10b981" if mice_active else "#52525b"
@@ -399,7 +404,7 @@ def build_conference_hud_svg(
         <circle cx="48" cy="50" r="9" fill="#10b981"/>
         <text x="74" y="57" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="28" font-weight="800">3. Alle PC-er: Linux (KDE/Wayland/X11), Windows &amp; Mac</text>
         <text x="74" y="98" fill="#34d399" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700">{safe_url}</text>
-        <text x="74" y="132" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="18">Åpne adressen i Chrome, Firefox, Edge eller Safari, tast koden til høyre og klikk «Del skjerm».</text>
+        <text x="74" y="132" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="18">{card3_sub}</text>
       </g>
     </g>
 

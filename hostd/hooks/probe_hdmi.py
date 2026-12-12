@@ -14,7 +14,24 @@ from pathlib import Path
 
 DRM_ROOT = Path("/sys/class/drm")
 VC4_FORCE_HOTPLUG = Path("/sys/module/vc4/parameters/force_hotplug")
+VTCON_DIR = Path("/sys/class/vtconsole")
 EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
+
+
+def _unbind_framebuffer_vtconsole() -> None:
+    """Skjuler Linux tekstkonsoll (tty1 login:) fra HDMI-framebufferet (/dev/fb0) slik at TV-en kun viser Midio."""
+    if not VTCON_DIR.is_dir():
+        return
+    for vt in sorted(VTCON_DIR.glob("vtcon*")):
+        name_file = vt / "name"
+        bind_file = vt / "bind"
+        try:
+            desc = name_file.read_text(encoding="utf-8", errors="ignore").lower() if name_file.is_file() else ""
+            if "frame buffer" in desc and bind_file.is_file():
+                if bind_file.read_text(encoding="utf-8").strip() != "0":
+                    bind_file.write_text("0\n", encoding="utf-8")
+        except OSError:
+            continue
 
 
 def _read_status(connector_dir: Path) -> str:
@@ -63,6 +80,7 @@ def main() -> int:
     # Hurtigsjekk: hvis en port allerede står som connected med gyldig EDID, trenger vi ikke skrive til vc4
     for conn in connectors:
         if _read_status(conn) == "connected" and _has_valid_edid(conn):
+            _unbind_framebuffer_vtconsole()
             sys.stdout.write(json.dumps({"ok": True, "connected": True, "port": conn.name}) + "\n")
             return 0
 
@@ -70,6 +88,8 @@ def main() -> int:
         for conn in connectors:
             _trigger_detect(conn)
         connected_now = any(_read_status(c) == "connected" for c in connectors)
+        if connected_now:
+            _unbind_framebuffer_vtconsole()
         sys.stdout.write(json.dumps({"ok": True, "connected": connected_now, "mask": 0}) + "\n")
         return 0
 
@@ -102,6 +122,9 @@ def main() -> int:
     for conn in connectors:
         if not (_connector_bit(conn.name) & active_mask):
             _trigger_detect(conn)
+
+    if active_mask:
+        _unbind_framebuffer_vtconsole()
 
     sys.stdout.write(
         json.dumps({"ok": True, "connected": bool(active_mask), "mask": active_mask, "ports": active_ports}) + "\n"

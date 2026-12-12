@@ -29,6 +29,7 @@ logger = logging.getLogger("midio.video")
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".webm"}
 AIRPLAY_VIDEO_PORT = 7000
+AIRPLAY_MIRROR_PORT = 7001
 _PROBE_HDMI_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdmi.py"
 _last_hdmi_probe_ts = 0.0
 _hdmi_probe_lock = threading.Lock()
@@ -238,6 +239,7 @@ class VideoController:
         self._last_hud_signature = ""
         self._uxplay_client_connected = False
         self._uxplay_connected_since = 0.0
+        self._uxplay_paused_for_mpv = False
         self._hdmi_was_connected = False
 
         if not self.is_simulator:
@@ -481,6 +483,7 @@ class VideoController:
             with self._lock:
                 self._terminate_mpv_locked()
                 self._active_media_kind = "idle"
+            self._clear_fb0_black()
         elif want_hud and cur_kind in {"idle", "hud"}:
             self._refresh_standby_hud_if_idle(force=True)
 
@@ -505,11 +508,171 @@ class VideoController:
                 return candidate
         return ""
 
+    def _pause_uxplay_for_exclusive_drm(self) -> None:
+        """Frigir DRM Master fra UxPlay når mpv skal spille aktiv video (/cast, Miracast, YouTube eller lokal film)."""
+        if self.is_simulator or not shutil.which("uxplay"):
+            return
+        if self._service_active("midio-uxplay.service"):
+            self._uxplay_paused_for_mpv = True
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "stop", "midio-uxplay.service"],
+                    capture_output=True,
+                    timeout=4.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def _resume_uxplay_after_drm(self) -> None:
+        if self.is_simulator or not self._uxplay_paused_for_mpv:
+            return
+        self._uxplay_paused_for_mpv = False
+        if shutil.which("uxplay"):
+            self._write_uxplayrc()
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
+                    capture_output=True,
+                    timeout=4.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    @staticmethod
+    def _read_fb0_geometry() -> tuple[int, int, str] | None:
+        fb_dev = Path("/dev/fb0")
+        fb_sys = Path("/sys/class/graphics/fb0")
+        if not fb_dev.exists() or not os.access(fb_dev, os.W_OK) or not fb_sys.is_dir():
+            return None
+        try:
+            vsize = (fb_sys / "virtual_size").read_text(encoding="utf-8").strip()
+            bpp = int((fb_sys / "bits_per_pixel").read_text(encoding="utf-8").strip())
+            w_str, h_str = vsize.split(",", 1)
+            fb_w, fb_h = int(w_str), int(h_str)
+            if fb_w <= 0 or fb_h <= 0:
+                return None
+        except (OSError, ValueError):
+            return None
+        if bpp == 16:
+            pix_fmt = "rgb565le"
+        elif bpp == 24:
+            pix_fmt = "bgr24"
+        else:
+            pix_fmt = "bgra"
+        return fb_w, fb_h, pix_fmt
+
+    def _clear_fb0_black(self) -> None:
+        geom = self._read_fb0_geometry()
+        if geom is None:
+            return
+        fb_w, fb_h, pix_fmt = geom
+        bytes_per_px = 2 if pix_fmt == "rgb565le" else (3 if pix_fmt == "bgr24" else 4)
+        total_bytes = fb_w * fb_h * bytes_per_px
+        try:
+            with open("/dev/fb0", "wb") as fb_out:
+                chunk = b"\x00" * min(65536, total_bytes)
+                written = 0
+                while written < total_bytes:
+                    to_write = min(len(chunk), total_bytes - written)
+                    fb_out.write(chunk[:to_write])
+                    written += to_write
+        except OSError:
+            pass
+
+    def _render_hud_to_fb0(self, hdmi_info: dict[str, Any]) -> bool:
+        """Tegner velkomstskjermen direkte til /dev/fb0 (0 % CPU i hvile, null DRM-konflikt med UxPlay på :7000)."""
+        if self.is_simulator or not shutil.which("ffmpeg"):
+            return False
+        geom = self._read_fb0_geometry()
+        if geom is None:
+            return False
+        fb_w, fb_h, pix_fmt = geom
+
+        # Dersom HDMI CRTC ikke er aktivert ennå (f.eks. rett etter kald oppstart), lås 1080p60/720p60 med 1 mpv-frame
+        drm_dev = str(hdmi_info.get("drm_device") or "").strip()
+        drm_conn = str(hdmi_info.get("drm_connector") or "").strip()
+        drm_mode = str(hdmi_info.get("safe_drm_mode") or "").strip()
+        if drm_dev and drm_conn and shutil.which("mpv"):
+            card_name = Path(drm_dev).name
+            enabled_file = Path(f"/sys/class/drm/{card_name}-{drm_conn}/enabled")
+            is_enabled = True
+            if enabled_file.is_file():
+                try:
+                    is_enabled = enabled_file.read_text(encoding="utf-8").strip() == "enabled"
+                except OSError:
+                    pass
+            if not is_enabled:
+                was_ux_active = self._service_active("midio-uxplay.service")
+                if was_ux_active:
+                    self._pause_uxplay_for_exclusive_drm()
+                boot_cmd = [
+                    "mpv",
+                    "--no-config",
+                    "--no-terminal",
+                    "--vo=gpu,drm",
+                    "--gpu-context=drm",
+                    f"--drm-device={drm_dev}",
+                    f"--drm-connector={drm_conn}",
+                    "--no-audio",
+                    "--frames=1",
+                    str(self.hud_svg_path),
+                ]
+                if drm_mode:
+                    boot_cmd.insert(-3, f"--drm-mode={drm_mode}")
+                try:
+                    subprocess.run(boot_cmd, capture_output=True, timeout=5.0, check=False)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                if was_ux_active:
+                    self._resume_uxplay_after_drm()
+
+        out_w = min(fb_w, 1280 if self._low_mem else 1920)
+        out_h = min(fb_h, 720 if self._low_mem else 1080)
+        vf_chain = f"scale={out_w}:{out_h}"
+        if fb_w > out_w or fb_h > out_h:
+            vf_chain = f"{vf_chain},pad={fb_w}:{fb_h}:0:0:black"
+
+        try:
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "svg_pipe",
+                    "-i",
+                    str(self.hud_svg_path),
+                    "-vf",
+                    vf_chain,
+                    "-pix_fmt",
+                    pix_fmt,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "/dev/fb0",
+                ],
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def _ensure_mpv_video(self, low_latency: bool = False, static_image: bool = False, raw_mpegts: bool = False) -> bool:
         if self.is_simulator:
             return True
         if not shutil.which("mpv"):
             return False
+
+        if not static_image and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            self._pause_uxplay_for_exclusive_drm()
 
         with self._lock:
             if (
@@ -768,7 +931,8 @@ class VideoController:
                 need_pin_rotate = self._mode == "conference"
 
         if need_pin_rotate:
-            self.rotate_pin(restart_uxplay=True)
+            self.rotate_pin(restart_uxplay=False)
+        self._resume_uxplay_after_drm()
         if was_miracast and self.on_miracast_stop is not None:
             try:
                 self.on_miracast_stop()
@@ -811,8 +975,7 @@ class VideoController:
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
-                if self.is_simulator or (self._proc is not None and self._proc.poll() is None):
-                    return
+                return
 
             ok_svg = write_conference_hud_atomic(
                 self.hud_svg_path,
@@ -831,16 +994,27 @@ class VideoController:
             if not ok_svg:
                 return
 
-            self._last_hud_signature = sig
             if self.is_simulator:
+                self._last_hud_signature = sig
                 self._active_media_kind = "hud"
                 return
 
             if self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
                 return
 
+        # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7000
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            if self._render_hud_to_fb0(hdmi):
+                with self._lock:
+                    self._last_hud_signature = sig
+                    if self._active_media_kind in {"idle", "hud"}:
+                        self._active_media_kind = "hud"
+                return
+
+        with self._lock:
             if not self._ensure_mpv_video(static_image=True):
                 return
+            self._last_hud_signature = sig
             self._active_media_kind = "hud"
 
         self._ipc_cmd(["set_property", "image-display-duration", "inf"])
@@ -848,7 +1022,7 @@ class VideoController:
         self._ipc_cmd(["set_property", "pause", False])
 
     def _hud_and_drm_watchdog_loop(self) -> None:
-        """Frigir DRM/KMS på <250ms ved innkommende AirPlay (UxPlay :7000), oppdager HDMI hotplug og tegner velkomstskjerm."""
+        """Overvåker aktiv AirPlay-skjermdeling (:7001), oppdager HDMI hotplug og holder velkomstskjermen på /dev/fb0 oppdatert."""
         ticks = 0
         while not self._stop_event.is_set():
             time.sleep(0.25)
@@ -861,6 +1035,8 @@ class VideoController:
                     now_conn = bool(hdmi.get("connected") or self.is_simulator)
                     if now_conn and not self._hdmi_was_connected:
                         self._hdmi_was_connected = True
+                        # Tegn velkomstskjerm og lås 1080p60 CRTC først, start deretter UxPlay med kmssink
+                        self._refresh_standby_hud_if_idle(force=True)
                         if not self.is_simulator and shutil.which("uxplay"):
                             self._write_uxplayrc()
                             try:
@@ -872,24 +1048,20 @@ class VideoController:
                                 )
                             except (OSError, subprocess.SubprocessError):
                                 pass
-                        self._refresh_standby_hud_if_idle(force=True)
+                            self._refresh_standby_hud_if_idle(force=True)
                     elif not now_conn:
                         self._hdmi_was_connected = False
                 except Exception as exc:
                     logger.debug("HDMI-hotplug-sjekk feilet: %s", exc)
 
-            # 1. Rask DRM-overlevering til UxPlay når Mac/iPhone kobler til port 7000
+            # 1. Følg aktiv AirPlay Screen Mirroring-strøm på port 7001 (ignorerer passive /info-oppslag på port 7000)
             if not self.is_simulator:
-                ap_connected = _has_established_tcp_on_port(AIRPLAY_VIDEO_PORT)
-                if ap_connected and not self._uxplay_client_connected:
+                ap_mirroring = _has_established_tcp_on_port(AIRPLAY_MIRROR_PORT)
+                if ap_mirroring and not self._uxplay_client_connected:
                     self._uxplay_client_connected = True
                     self._uxplay_connected_since = time.monotonic()
-                    with self._lock:
-                        if self._active_media_kind == "hud":
-                            logger.info("Innkommende AirPlay TV på :7000 – frigir HDMI DRM for UxPlay")
-                            self._terminate_mpv_locked()
-                            self._active_media_kind = "idle"
-                elif not ap_connected and self._uxplay_client_connected:
+                    logger.info("Aktiv AirPlay-skjermdeling startet på :%d", AIRPLAY_MIRROR_PORT)
+                elif not ap_mirroring and self._uxplay_client_connected:
                     session_dur = time.monotonic() - self._uxplay_connected_since
                     self._uxplay_client_connected = False
                     # Roter PIN etter fullført AirPlay-presentasjon i møteromsmodus
@@ -954,7 +1126,8 @@ class VideoController:
                     pass
 
         if rotate_after_cast:
-            self.rotate_pin(restart_uxplay=True)
+            self.rotate_pin(restart_uxplay=False)
+        self._resume_uxplay_after_drm()
         # Vis møteroms-velkomstskjerm igjen dersom den er aktivert
         self._refresh_standby_hud_if_idle(force=True)
 
