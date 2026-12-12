@@ -70,7 +70,9 @@ class MidioStateEngine:
         self.media_duration_sec = 0
         self.active_stream_url = ""
         self.current_library_path = ""
+        self.current_library_uri = ""
         self.using_airplay_sender = False
+        self.using_local_backend = False
         self.track_title = ""
         self.track_artist = ""
         self.track_album = ""
@@ -90,12 +92,14 @@ class MidioStateEngine:
                 run_dir=self.run_dir,
                 fallback_wav_path=self.fallback_wav,
                 on_external_metadata=self._on_external_metadata,
+                state_dir=self.state_dir,
             )
         else:
             self.backend = LinuxPiBackend(
                 run_dir=self.run_dir,
                 fallback_wav_path=self.fallback_wav,
                 on_external_metadata=self._on_external_metadata,
+                state_dir=self.state_dir,
             )
 
         self.airplay_sender = OwnToneMultiroomController(
@@ -235,23 +239,88 @@ class MidioStateEngine:
             self.current_podcast = None
         if next_source != "library":
             self.current_library_path = ""
+            self.current_library_uri = ""
         if next_source not in {"podcast", "library"}:
             self.media_position_sec = 0
             self.media_duration_sec = 0
+
+    def list_all_speakers(self) -> list[dict[str, Any]]:
+        ap = self.airplay_sender.list_speakers()
+        bt = self.backend.list_bluetooth_speakers()
+        merged = ap + bt
+        merged.sort(
+            key=lambda x: (
+                0 if x.get("type") == "Lokal Pi" else (1 if x.get("selected") else 2),
+                0 if x.get("type") == "Bluetooth" else 1,
+                str(x.get("name") or "").lower(),
+            )
+        )
+        return merged
+
+    def _active_engine_targets(self) -> tuple[bool, bool]:
+        """Returnerer (want_airplay_owntone, want_local_mpv_pipewire).
+
+        - Kun Pi (ingen AirPlay, ingen BT): (False, True)
+        - Kun Bluetooth (ingen AirPlay, BT på): (False, True)
+        - Kun AirPlay 2 (AirPlay på, ingen BT): (True, False)
+        - AirPlay 2 + Bluetooth samtidig: (True, True)
+        """
+        want_airplay = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        want_local = (not want_airplay) or self.backend.has_selected_bluetooth_speakers()
+        return want_airplay, want_local
+
+    def _reconcile_live_output_engines(self) -> None:
+        """Starter/stopper AirPlay 2 (OwnTone) og lokal PipeWire/Bluetooth (mpv) sømløst midt i avspilling."""
+        want_airplay, want_local = self._active_engine_targets()
+        with self._lock:
+            active_src = self.source
+            is_live = self.playing and active_src in {"radio", "podcast", "library", "alarm"} and not self.alarm_fallback_active
+            if not is_live:
+                self.using_airplay_sender = want_airplay
+                self.using_local_backend = False
+                return
+            url = self.active_stream_url
+            if active_src == "alarm" and not url and self.current_station:
+                url = str(self.current_station.get("stream_url") or "")
+            lib_uri = self.current_library_uri
+            lib_path = self.current_library_path
+            was_airplay = self.using_airplay_sender
+            was_local = self.using_local_backend
+            vol, muted = self.volume, self.muted
+            pos = self.media_position_sec if active_src in {"podcast", "library"} else 0
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
+
+        ap_target = lib_uri if active_src == "library" else url
+        loc_target = (lib_path or url) if active_src == "library" else url
+
+        with self._playback_io_lock:
+            if want_airplay and not was_airplay and ap_target:
+                self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
+                if pos > 5 and active_src in {"podcast", "library"}:
+                    self.airplay_sender.seek_relative(pos)
+            elif not want_airplay and was_airplay:
+                self.airplay_sender.stop()
+
+            if want_local and not was_local and loc_target:
+                self.backend.play_stream(loc_target, volume=vol, muted=muted, loop=False, start_sec=pos)
+            elif not want_local and was_local:
+                self.backend.stop_radio()
 
     def play_station(self, station: dict[str, Any]) -> dict[str, Any]:
         url = str(station.get("stream_url", "")).strip()
         if not url:
             return {"ok": False, "error": "Mangler strømme-URL"}
 
-        use_multiroom = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        want_airplay, want_local = self._active_engine_targets()
 
         with self._lock:
             self._interrupt_previous_locked("radio")
             self.source = "radio"
             self.playing = True
             self.active_stream_url = url
-            self.using_airplay_sender = use_multiroom
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
             self.current_station = {
                 "id": station.get("id"),
                 "slug": station.get("slug", ""),
@@ -277,12 +346,17 @@ class MidioStateEngine:
             with self._lock:
                 if self._fade_generation != play_gen:
                     return {"ok": True, "status": self.get_status()}
-            if use_multiroom:
-                self.backend.stop_radio()
-                ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+            ok_ap = True
+            ok_loc = True
+            if want_airplay:
+                ok_ap = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
             else:
                 self.airplay_sender.stop()
-                ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+            if want_local:
+                ok_loc = self.backend.play_stream(url, volume=vol, muted=muted, loop=False)
+            else:
+                self.backend.stop_radio()
+            ok = ok_ap and ok_loc if (want_airplay and want_local) else (ok_ap if want_airplay else ok_loc)
         with self._lock:
             self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
@@ -294,14 +368,15 @@ class MidioStateEngine:
 
         start_sec = max(0, int(episode.get("start_sec") or 0))
         dur_sec = max(0, int(episode.get("duration_sec") or 0))
-        use_multiroom = self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
+        want_airplay, want_local = self._active_engine_targets()
 
         with self._lock:
             self._interrupt_previous_locked("podcast")
             self.source = "podcast"
             self.playing = True
             self.active_stream_url = url
-            self.using_airplay_sender = use_multiroom
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
             self.current_station = {
                 "slug": str(episode.get("feed_slug") or ""),
                 "name": str(episode.get("feed_title") or "Podkast"),
@@ -330,14 +405,19 @@ class MidioStateEngine:
             with self._lock:
                 if self._fade_generation != play_gen:
                     return {"ok": True, "status": self.get_status()}
-            if use_multiroom:
-                self.backend.stop_radio()
-                ok = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-                if ok and start_sec > 5:
+            ok_ap = True
+            ok_loc = True
+            if want_airplay:
+                ok_ap = self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
+                if ok_ap and start_sec > 5:
                     self.airplay_sender.seek_relative(start_sec)
             else:
                 self.airplay_sender.stop()
-                ok = self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=start_sec)
+            if want_local:
+                ok_loc = self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=start_sec)
+            else:
+                self.backend.stop_radio()
+            ok = ok_ap or ok_loc
         return {"ok": ok, "status": self.get_status()}
 
     def play_library_track(self, track: dict[str, Any]) -> dict[str, Any]:
@@ -346,18 +426,20 @@ class MidioStateEngine:
         if not uri and not local_path:
             return {"ok": False, "error": "Mangler filsti eller biblioteks-URI."}
 
-        use_multiroom = self.airplay_sender.is_available() and (
-            self.airplay_sender.has_selected_remote_speakers() or not local_path
-        )
-        play_target = uri if use_multiroom else local_path
+        want_airplay, want_local = self._active_engine_targets()
+        if not local_path and self.airplay_sender.is_available():
+            want_airplay = True
+            want_local = False
 
         with self._lock:
             self._interrupt_previous_locked("library")
             self.source = "library"
             self.playing = True
-            self.active_stream_url = play_target
+            self.active_stream_url = uri or local_path
             self.current_library_path = local_path
-            self.using_airplay_sender = use_multiroom
+            self.current_library_uri = uri
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
             self.current_station = None
             self.media_position_sec = 0
             self.media_duration_sec = max(0, int(track.get("duration_sec") or 0))
@@ -368,12 +450,17 @@ class MidioStateEngine:
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
-        if use_multiroom:
-            self.backend.stop_radio()
-            ok = self.airplay_sender.play_stream(uri, volume=(0 if muted else vol))
+        ok_ap = True
+        ok_loc = True
+        if want_airplay and uri:
+            ok_ap = self.airplay_sender.play_stream(uri, volume=(0 if muted else vol))
         else:
             self.airplay_sender.stop()
-            ok = self.backend.play_stream(local_path, volume=vol, muted=muted, loop=False)
+        if want_local and local_path:
+            ok_loc = self.backend.play_stream(local_path, volume=vol, muted=muted, loop=False)
+        else:
+            self.backend.stop_radio()
+        ok = ok_ap or ok_loc
         return {"ok": ok, "status": self.get_status()}
 
     def seek_media(self, delta_sec: int) -> dict[str, Any]:
@@ -381,14 +468,15 @@ class MidioStateEngine:
         with self._lock:
             cur_src = self.source
             use_multi = self.using_airplay_sender
+            use_loc = self.using_local_backend
             self.media_position_sec = max(0, self.media_position_sec + clamped)
             self._bump_rev_locked()
         if cur_src == "video":
             ok = self.video.seek_relative(clamped)
-        elif use_multi:
-            ok = self.airplay_sender.seek_relative(clamped)
         else:
-            ok = self.backend.seek_relative(clamped)
+            ok_ap = self.airplay_sender.seek_relative(clamped) if use_multi else False
+            ok_loc = self.backend.seek_relative(clamped) if use_loc else False
+            ok = ok_ap or ok_loc
         return {"ok": ok, "position_sec": self.media_position_sec, "status": self.get_status()}
 
     def play_tv_video(self, target: str, title: str, subtitle: str = "Fullskjerms HDMI-video") -> dict[str, Any]:
@@ -446,62 +534,60 @@ class MidioStateEngine:
         return {"ok": False, "error": "Ukjent TV-handling"}
 
     def apply_room_preset(self, preset_speakers: list[dict[str, Any]]) -> dict[str, Any]:
-        speakers = self.airplay_sender.apply_room_preset(preset_speakers)
-        has_remote = any(sp["selected"] and sp["type"] == "AirPlay 2" for sp in speakers)
+        ap_speakers = self.airplay_sender.apply_room_preset(preset_speakers)
+        self.backend.apply_bluetooth_room_preset(preset_speakers, ap_speakers)
+        self._reconcile_live_output_engines()
         with self._lock:
-            is_stream = self.source in {"radio", "podcast"} and self.playing and bool(self.active_stream_url)
-            url = self.active_stream_url
-            was_multi = self.using_airplay_sender
-            vol, muted = self.volume, self.muted
-            pos = self.media_position_sec if self.source == "podcast" else 0
-            if is_stream:
-                self.using_airplay_sender = has_remote
             self._bump_rev_locked()
-
-        if is_stream and has_remote and not was_multi:
-            with self._playback_io_lock:
-                self.backend.stop_radio()
-                self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-        elif is_stream and not has_remote and was_multi:
-            with self._playback_io_lock:
-                self.airplay_sender.stop()
-                self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=pos)
-        return {"ok": True, "airplay_speakers": speakers, "status": self.get_status()}
+        return {"ok": True, "airplay_speakers": self.list_all_speakers(), "status": self.get_status()}
 
     def update_airplay_speaker(
         self,
         speaker_id: str,
         selected: bool | None = None,
         volume: int | None = None,
+        linked_room_id: str | None = None,
+        linked_room_name: str | None = None,
     ) -> dict[str, Any]:
-        ok, speakers = self.airplay_sender.set_speaker_state(speaker_id, selected=selected, volume=volume)
-        if not ok:
-            return {"ok": False, "error": "Kunne ikke oppdatere AirPlay 2-høyttaler.", "airplay_speakers": speakers}
+        sid = (speaker_id or "").strip()
+        if sid.lower().startswith("bt_"):
+            ok, err_msg = self.backend.set_bluetooth_speaker_state(
+                sid,
+                selected=selected,
+                volume=volume,
+                linked_room_id=linked_room_id,
+                linked_room_name=linked_room_name,
+            )
+            # Hvis brukeren nettopp knyttet Bluetooth-høyttaleren til et AirPlay-rom som allerede er PÅ, aktiver den med én gang!
+            if ok and linked_room_id:
+                ap_list = self.airplay_sender.list_speakers()
+                target_room = next((r for r in ap_list if r["id"] == linked_room_id), None)
+                if target_room and target_room.get("selected"):
+                    self.backend.set_bluetooth_speaker_state(sid, selected=True)
+            if not ok:
+                return {
+                    "ok": False,
+                    "error": err_msg or "Kunne ikke oppdatere Bluetooth-høyttaler.",
+                    "airplay_speakers": self.list_all_speakers(),
+                }
+        else:
+            ok, ap_speakers = self.airplay_sender.set_speaker_state(sid, selected=selected, volume=volume)
+            if not ok:
+                return {
+                    "ok": False,
+                    "error": "Kunne ikke oppdatere AirPlay 2-høyttaler.",
+                    "airplay_speakers": self.list_all_speakers(),
+                }
+            # Automatisk rom-kobling: når et AirPlay-rom skrus av/på, skrus tilknyttede Bluetooth-høyttalere av/på samtidig!
+            if selected is not None:
+                toggled_room = next((r for r in ap_speakers if r["id"] == sid), None)
+                r_name = str(toggled_room["name"]) if toggled_room else ""
+                self.backend.sync_bluetooth_for_airplay_room(sid, r_name, bool(selected))
 
-        # Sømløs overlevering mellom lokal mpv og AirPlay 2 multi-rom mens radio eller podkast spiller
-        if selected is not None:
-            has_remote = any(sp["selected"] and sp["type"] == "AirPlay 2" for sp in speakers)
-            with self._lock:
-                is_stream = self.source in {"radio", "podcast"} and self.playing and bool(self.active_stream_url)
-                url = self.active_stream_url
-                was_multi = self.using_airplay_sender
-                vol, muted = self.volume, self.muted
-                pos = self.media_position_sec if self.source == "podcast" else 0
-                if is_stream:
-                    self.using_airplay_sender = has_remote
-
-            if is_stream and has_remote and not was_multi:
-                with self._playback_io_lock:
-                    self.backend.stop_radio()
-                    self.airplay_sender.play_stream(url, volume=(0 if muted else vol))
-            elif is_stream and not has_remote and was_multi:
-                with self._playback_io_lock:
-                    self.airplay_sender.stop()
-                    self.backend.play_stream(url, volume=vol, muted=muted, loop=False, start_sec=pos)
-
+        self._reconcile_live_output_engines()
         with self._lock:
             self._bump_rev_locked()
-        return {"ok": True, "airplay_speakers": speakers, "status": self.get_status()}
+        return {"ok": True, "airplay_speakers": self.list_all_speakers(), "status": self.get_status()}
 
     def handle_external_event(
         self,
@@ -600,8 +686,10 @@ class MidioStateEngine:
             self.video.stop()
         with self._lock:
             self.using_airplay_sender = False
+            self.using_local_backend = False
             self.active_stream_url = ""
             self.current_library_path = ""
+            self.current_library_uri = ""
             self.current_podcast = None
             self.media_position_sec = 0
             self.media_duration_sec = 0
@@ -654,16 +742,17 @@ class MidioStateEngine:
         if not station and self.stations_by_slug:
             station = next(iter(self.stations_by_slug.values()))
 
-        # Hvis alarmen er knyttet til en rom-scene, aktiver akkurat de rommene
+        # Hvis alarmen er knyttet til en rom-scene, aktiver både AirPlay 2- og Bluetooth-høyttalere i rommet
         preset_speakers = alarm.get("room_preset_speakers")
-        use_alarm_multiroom = False
         if isinstance(preset_speakers, list):
-            applied = self.airplay_sender.apply_room_preset(preset_speakers)
-            use_alarm_multiroom = any(sp["selected"] and sp["type"] == "AirPlay 2" for sp in applied)
+            ap_applied = self.airplay_sender.apply_room_preset(preset_speakers)
+            self.backend.apply_bluetooth_room_preset(preset_speakers, ap_applied)
         elif alarm.get("room_preset_id") is None and "room_preset_id" in alarm:
             # Eksplisitt «Kun lokal Pi» valgt på alarmen
-            self.airplay_sender.apply_room_preset([])
+            ap_applied = self.airplay_sender.apply_room_preset([])
+            self.backend.apply_bluetooth_room_preset([], ap_applied)
 
+        want_airplay, want_local = self._active_engine_targets()
         target_vol = max(10, min(100, int(alarm.get("target_volume", 55))))
         fade_sec = max(0, min(300, int(alarm.get("fade_in_sec", 45))))
         label = str(alarm.get("label", "Vekkerklokke"))
@@ -675,7 +764,9 @@ class MidioStateEngine:
             self.source = "alarm"
             self.playing = True
             self.muted = False
-            self.using_airplay_sender = use_alarm_multiroom and not force_fallback
+            self.active_stream_url = str(station["stream_url"]) if station else ""
+            self.using_airplay_sender = want_airplay and not force_fallback
+            self.using_local_backend = want_local or force_fallback
             start_vol = 8 if fade_sec > 0 else target_vol
             self.volume = start_vol
             self.pre_fade_volume = target_vol
@@ -690,17 +781,20 @@ class MidioStateEngine:
             with self._lock:
                 self.alarm_fallback_active = True
                 self.using_airplay_sender = False
+                self.using_local_backend = True
                 self.track_title = "Lokal fallback-vekketone (nettverksreserve)"
                 self._bump_rev_locked()
             self.backend.play_fallback_alarm(start_vol)
-        elif use_alarm_multiroom:
-            self.airplay_sender.play_stream(str(station["stream_url"]), volume=start_vol)
         else:
-            self.backend.play_stream(str(station["stream_url"]), volume=start_vol, muted=False, loop=False)
+            st_url = str(station["stream_url"])
+            if want_airplay:
+                self.airplay_sender.play_stream(st_url, volume=start_vol)
+            if want_local:
+                self.backend.play_stream(st_url, volume=start_vol, muted=False, loop=False)
 
         threading.Thread(
             target=self._run_alarm_fade_and_watchdog,
-            args=(gen, start_vol, target_vol, fade_sec, force_fallback or use_alarm_multiroom),
+            args=(gen, start_vol, target_vol, fade_sec, force_fallback or (want_airplay and not want_local)),
             name="alarm-fade-watchdog",
             daemon=True,
         ).start()
@@ -899,7 +993,8 @@ class MidioStateEngine:
         return fresh
 
     def get_status(self) -> dict[str, Any]:
-        speakers = self.airplay_sender.list_speakers()
+        speakers = self.list_all_speakers()
+        has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth"} for sp in speakers)
         aux = self._get_cached_aux_status()
         with self._lock:
             return {
@@ -923,7 +1018,7 @@ class MidioStateEngine:
                 },
                 "alarm_fallback_active": self.alarm_fallback_active,
                 "sleep_remaining_sec": self._sleep_remaining_sec(),
-                "multiroom_active": self.using_airplay_sender,
+                "multiroom_active": self.using_airplay_sender or has_extra,
                 "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
                 "cec": self.backend.get_cec_status(),
@@ -966,7 +1061,33 @@ class MidioStateEngine:
                 speaker_id=str(req.get("speaker_id", "")),
                 selected=req.get("selected"),
                 volume=req.get("volume"),
+                linked_room_id=req.get("linked_room_id"),
+                linked_room_name=req.get("linked_room_name"),
             )
+        if cmd == "bt_speakers_scan":
+            discovered = self.backend.scan_bluetooth_speakers(int(req.get("duration_sec", 7)))
+            return {"ok": True, "discovered": discovered}
+        if cmd == "bt_speaker_pair":
+            ok, msg_or_name = self.backend.pair_bluetooth_speaker(
+                mac=str(req.get("mac", "")),
+                name=str(req.get("name", "")),
+                linked_room_id=str(req.get("linked_room_id", "")),
+                linked_room_name=str(req.get("linked_room_name", "")),
+            )
+            self._invalidate_aux_cache()
+            if ok:
+                self._reconcile_live_output_engines()
+                with self._lock:
+                    self._bump_rev_locked()
+                return {"ok": True, "speaker_name": msg_or_name, "status": self.get_status()}
+            return {"ok": False, "error": msg_or_name, "status": self.get_status()}
+        if cmd == "bt_speaker_remove":
+            ok = self.backend.remove_bluetooth_speaker(str(req.get("speaker_id") or req.get("mac") or ""))
+            self._invalidate_aux_cache()
+            self._reconcile_live_output_engines()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok, "status": self.get_status()}
         if cmd == "apply_room_preset":
             speakers_list = req.get("speakers")
             if not isinstance(speakers_list, list):
@@ -977,7 +1098,7 @@ class MidioStateEngine:
                 speaker_id=str(req.get("speaker_id", "")),
                 pin=str(req.get("pin", "")),
             )
-            return {"ok": ok, "airplay_speakers": self.airplay_sender.list_speakers()}
+            return {"ok": ok, "airplay_speakers": self.list_all_speakers()}
         if cmd == "play_station":
             station = req.get("station")
             if not isinstance(station, dict):

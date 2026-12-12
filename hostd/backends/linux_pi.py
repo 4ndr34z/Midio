@@ -56,6 +56,7 @@ class MpvIpcController:
     def __init__(self, ipc_sock: Path) -> None:
         self.ipc_sock = ipc_sock
         self._proc: subprocess.Popen[bytes] | None = None
+        self._audio_device = "auto"
         self._lock = threading.RLock()
         with self._lock:
             self._kill_stale_mpv_locked()
@@ -163,6 +164,7 @@ class MpvIpcController:
                 "--keep-open=no",
                 "--cache=yes",
                 "--cache-secs=4",
+                f"--audio-device={self._audio_device}",
                 "--demuxer-max-bytes=8MiB" if low_mem else "--demuxer-max-bytes=16MiB",
                 f"--input-ipc-server={self.ipc_sock}",
             ]
@@ -249,6 +251,13 @@ class MpvIpcController:
             self.command(["set_property", "volume", vol])
             self.command(["set_property", "mute", bool(muted)])
 
+    def set_audio_device(self, audio_device: str) -> None:
+        dev = (audio_device or "auto").strip() or "auto"
+        with self._lock:
+            self._audio_device = dev
+            if self.ipc_sock.exists():
+                self.command(["set_property", "audio-device", dev])
+
     def get_icy_title(self) -> str:
         if not self.ipc_sock.exists():
             return ""
@@ -284,9 +293,12 @@ class LinuxPiBackend:
         run_dir: Path,
         fallback_wav_path: Path,
         on_external_metadata: Callable[[str, dict[str, str]], None],
+        state_dir: Path | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir = state_dir or self.run_dir
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.artwork_dir = self.run_dir / "artwork"
         self.artwork_dir.mkdir(parents=True, exist_ok=True)
         self.fallback_wav_path = fallback_wav_path
@@ -301,6 +313,15 @@ class LinuxPiBackend:
         self._bt_streaming_active = False
         self._device_alias = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
         self._stop_event = threading.Event()
+
+        # Utgående Bluetooth-høyttalere (A2DP Sink) med rom-kobling og PipeWire-ruting
+        self._bt_lock = threading.RLock()
+        self._bt_speakers_file = self.state_dir / "bt_speakers.json"
+        self._bt_speakers: dict[str, dict[str, Any]] = {}
+        self._bt_conn_cache: dict[str, bool] = {}
+        self._bt_conn_cache_ts = 0.0
+        self._bt_loopback_procs: list[subprocess.Popen[bytes]] = []
+        self._load_bt_speakers()
 
         self._ensure_bluetooth_ready()
 
@@ -562,13 +583,17 @@ class LinuxPiBackend:
         remaining = max(0, int(self._bt_pairing_until - time.time()))
         if remaining == 0 and self._bt_agent_proc is not None:
             self._stop_bt_agent()
+        with self._bt_lock:
+            outbound_macs = set(self._bt_speakers.keys())
         devices: list[dict[str, Any]] = []
         if shutil.which("bluetoothctl"):
             raw = self._run_capture(["bluetoothctl", "devices", "Paired"])
             for line in raw.splitlines():
                 parts = line.strip().split(" ", 2)
                 if len(parts) >= 3 and parts[0] == "Device" and MAC_RE.match(parts[1]):
-                    mac = parts[1]
+                    mac = parts[1].upper()
+                    if mac in outbound_macs:
+                        continue
                     name = parts[2].strip()
                     info = self._run_capture(["bluetoothctl", "info", mac])
                     if "Trusted: no" in info:
@@ -580,6 +605,496 @@ class LinuxPiBackend:
             "pairing_remaining_sec": remaining,
             "devices": devices,
         }
+
+    # --- Utgående Bluetooth-høyttalere (A2DP Sink, Rom-kobling & PipeWire-ruting) ---
+    @staticmethod
+    def mac_to_speaker_id(mac: str) -> str:
+        return "bt_" + mac.upper().replace(":", "_")
+
+    @staticmethod
+    def speaker_id_to_mac(speaker_id: str) -> str:
+        raw = (speaker_id or "").strip()
+        if raw.lower().startswith("bt_"):
+            cand = raw[3:].replace("_", ":").upper()
+            if MAC_RE.match(cand):
+                return cand
+        if MAC_RE.match(raw):
+            return raw.upper()
+        return ""
+
+    def _load_bt_speakers(self) -> None:
+        with self._bt_lock:
+            self._bt_speakers = {}
+            if not self._bt_speakers_file.is_file():
+                return
+            try:
+                raw = json.loads(self._bt_speakers_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, val in raw.items():
+                        mac = str(k).upper()
+                        if MAC_RE.match(mac) and isinstance(val, dict):
+                            self._bt_speakers[mac] = {
+                                "mac": mac,
+                                "name": str(val.get("name") or mac)[:80],
+                                "selected": False,
+                                "volume": max(0, min(100, int(val.get("volume", 60)))),
+                                "linked_room_id": str(val.get("linked_room_id") or "")[:80],
+                                "linked_room_name": str(val.get("linked_room_name") or "")[:80],
+                            }
+            except (OSError, ValueError):
+                self._bt_speakers = {}
+
+    def _save_bt_speakers_locked(self) -> None:
+        try:
+            tmp = self._bt_speakers_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._bt_speakers, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._bt_speakers_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre bt_speakers.json: %s", exc)
+
+    def _stop_bt_loopbacks_locked(self) -> None:
+        for proc in self._bt_loopback_procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=0.8)
+                except (OSError, subprocess.SubprocessError):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        self._bt_loopback_procs = []
+
+    def _get_pipewire_audio_sinks(self) -> list[dict[str, Any]]:
+        if not shutil.which("pw-dump"):
+            return []
+        raw = self._run_capture(["pw-dump", "Node"], timeout=3.5)
+        if not raw:
+            return []
+        try:
+            nodes = json.loads(raw)
+        except ValueError:
+            return []
+        sinks: list[dict[str, Any]] = []
+        if isinstance(nodes, list):
+            for n in nodes:
+                if not isinstance(n, dict):
+                    continue
+                props = (n.get("info") or {}).get("props") or {}
+                if props.get("media.class") == "Audio/Sink":
+                    node_id = n.get("id")
+                    node_name = str(props.get("node.name") or "").strip()
+                    desc = str(props.get("node.description") or node_name).strip()
+                    if isinstance(node_id, int) and node_name:
+                        sinks.append({"id": node_id, "name": node_name, "desc": desc})
+        return sinks
+
+    def _find_bt_pipewire_sink(self, mac: str, sinks: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        needle = mac.lower().replace(":", "_")
+        all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
+        for s in all_sinks:
+            low = s["name"].lower()
+            if "bluez" in low and needle in low:
+                return s
+        return None
+
+    def _sync_pipewire_output_routing(self) -> None:
+        with self._bt_lock:
+            selected_entries = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
+            self._stop_bt_loopbacks_locked()
+
+        sinks = self._get_pipewire_audio_sinks()
+        wired_sinks = [s for s in sinks if "bluez" not in s["name"].lower()]
+
+        if not selected_entries:
+            # Tilbakestill til lokal kablet lydutgang på Pi (DAC / AUX / HDMI)
+            if self._selected_sink != "auto" and self._selected_sink.isdigit() and shutil.which("wpctl"):
+                self._run_quiet(["wpctl", "set-default", self._selected_sink])
+            elif wired_sinks and shutil.which("wpctl"):
+                self._run_quiet(["wpctl", "set-default", str(wired_sinks[0]["id"])])
+            self.mpv.set_audio_device("auto")
+            return
+
+        active_bt_sinks: list[tuple[dict[str, Any], int]] = []
+        for entry in selected_entries:
+            pw_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
+            if pw_sink is not None:
+                vol = max(0, min(100, int(entry.get("volume", 60))))
+                active_bt_sinks.append((pw_sink, vol))
+                if shutil.which("wpctl"):
+                    self._run_quiet(["wpctl", "set-volume", str(pw_sink["id"]), f"{vol / 100.0:.2f}"])
+                    self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "0"])
+
+        if not active_bt_sinks:
+            self.mpv.set_audio_device("auto")
+            return
+
+        primary_sink, _ = active_bt_sinks[0]
+        if shutil.which("wpctl"):
+            self._run_quiet(["wpctl", "set-default", str(primary_sink["id"])])
+        self.mpv.set_audio_device(f"pipewire/{primary_sink['name']}")
+
+        # Hvis 2+ Bluetooth-høyttalere er valgt samtidig, speil lydstrømmen via PipeWire pw-loopback
+        if len(active_bt_sinks) > 1 and shutil.which("pw-loopback"):
+            with self._bt_lock:
+                for extra_sink, _ in active_bt_sinks[1:]:
+                    try:
+                        proc = subprocess.Popen(
+                            [
+                                "pw-loopback",
+                                "--capture-props",
+                                "stream.capture.sink=true",
+                                "-C",
+                                primary_sink["name"],
+                                "-P",
+                                extra_sink["name"],
+                            ],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        self._bt_loopback_procs.append(proc)
+                    except OSError:
+                        pass
+
+    def has_selected_bluetooth_speakers(self) -> bool:
+        with self._bt_lock:
+            return any(bool(v.get("selected")) for v in self._bt_speakers.values())
+
+    def _refresh_bt_conn_cache(self, force: bool = False) -> dict[str, bool]:
+        now = time.monotonic()
+        with self._bt_lock:
+            if not force and (now - self._bt_conn_cache_ts) < 3.5 and self._bt_conn_cache:
+                return dict(self._bt_conn_cache)
+            macs = list(self._bt_speakers.keys())
+
+        fresh: dict[str, bool] = {}
+        if macs and shutil.which("bluetoothctl"):
+            for mac in macs:
+                info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
+                fresh[mac] = "Connected: yes" in info
+        with self._bt_lock:
+            self._bt_conn_cache = fresh
+            self._bt_conn_cache_ts = now
+            # Hvis en tidligere valgt Bluetooth-høyttaler har slått seg fysisk av, marker den som av
+            changed = False
+            for mac, entry in self._bt_speakers.items():
+                if entry.get("selected") and not fresh.get(mac, False):
+                    entry["selected"] = False
+                    changed = True
+            if changed:
+                self._save_bt_speakers_locked()
+        if changed:
+            self._sync_pipewire_output_routing()
+        return fresh
+
+    def list_bluetooth_speakers(self) -> list[dict[str, Any]]:
+        conn_map = self._refresh_bt_conn_cache(force=False)
+        with self._bt_lock:
+            items = [dict(v) for v in self._bt_speakers.values()]
+        result: list[dict[str, Any]] = []
+        for it in items:
+            mac = it["mac"]
+            result.append({
+                "id": self.mac_to_speaker_id(mac),
+                "mac": mac,
+                "name": it["name"],
+                "type": "Bluetooth",
+                "selected": bool(it.get("selected", False)),
+                "connected": bool(conn_map.get(mac, False)),
+                "volume": max(0, min(100, int(it.get("volume", 60)))),
+                "requires_auth": False,
+                "linked_room_id": str(it.get("linked_room_id") or ""),
+                "linked_room_name": str(it.get("linked_room_name") or ""),
+            })
+        result.sort(key=lambda x: (not x["selected"], x["name"].lower()))
+        return result
+
+    def scan_bluetooth_speakers(self, duration_sec: int = 7) -> list[dict[str, Any]]:
+        if not shutil.which("bluetoothctl"):
+            return []
+        dur = max(4, min(15, int(duration_sec)))
+        if Path("/usr/sbin/rfkill").is_file():
+            self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
+        self._run_quiet(["bluetoothctl", "power", "on"])
+        self._run_capture(["bluetoothctl", "--timeout", str(dur), "scan", "on"], timeout=dur + 4.0)
+        self._run_quiet(["bluetoothctl", "scan", "off"])
+
+        with self._bt_lock:
+            existing_macs = set(self._bt_speakers.keys())
+
+        raw_devs = self._run_capture(["bluetoothctl", "devices"], timeout=3.5)
+        found: list[dict[str, Any]] = []
+        raw_mac_like = re.compile(r"^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$")
+
+        for line in raw_devs.splitlines():
+            parts = line.strip().split(" ", 2)
+            if len(parts) < 3 or parts[0] != "Device" or not MAC_RE.match(parts[1]):
+                continue
+            mac = parts[1].upper()
+            name = parts[2].strip()
+            info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
+            low_info = info.lower()
+            has_audio_sink = "0000110b-" in low_info or "audio sink" in low_info
+            has_audio_source = "0000110a-" in low_info or "audio source" in low_info
+            has_audio_icon = any(ic in low_info for ic in ("icon: audio-", "icon: multimedia-"))
+            paired = "paired: yes" in low_info
+            connected = "connected: yes" in low_info
+
+            # Hopp over rene telefoner/PC-er (kun Audio Source uten Audio Sink) og navnløse BLE-beacons
+            if has_audio_source and not has_audio_sink:
+                continue
+            if raw_mac_like.match(name) and not (has_audio_sink or has_audio_icon):
+                continue
+
+            found.append({
+                "mac": mac,
+                "speaker_id": self.mac_to_speaker_id(mac),
+                "name": name,
+                "is_audio_sink": bool(has_audio_sink or has_audio_icon),
+                "paired": paired,
+                "connected": connected,
+                "already_added": mac in existing_macs,
+            })
+
+        found.sort(key=lambda d: (not d["is_audio_sink"], d["already_added"], d["name"].lower()))
+        return found
+
+    def _connect_bt_sink_with_pipewire_wait(self, mac: str) -> bool:
+        info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
+        if "Connected: yes" not in info:
+            self._run_capture(["bluetoothctl", "--timeout", "12", "connect", mac], timeout=14.0)
+            info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
+            if "Connected: yes" not in info:
+                # Prøv direkte tilkobling mot A2DP Audio Sink-profilen
+                self._run_capture(
+                    ["bluetoothctl", "--timeout", "10", "connect", mac, "0000110b-0000-1000-8000-00805f9b34fb"],
+                    timeout=12.0,
+                )
+                info = self._run_capture(["bluetoothctl", "info", mac], timeout=2.5)
+                if "Connected: yes" not in info:
+                    return False
+
+        # Vent inntil 3.5s på at WirePlumber registrerer bluez_output-noden i PipeWire
+        for _ in range(14):
+            if self._find_bt_pipewire_sink(mac) is not None:
+                return True
+            time.sleep(0.25)
+        return True
+
+    def pair_bluetooth_speaker(
+        self,
+        mac: str,
+        name: str = "",
+        linked_room_id: str = "",
+        linked_room_name: str = "",
+    ) -> tuple[bool, str]:
+        clean_mac = (mac or "").strip().upper()
+        if not MAC_RE.match(clean_mac):
+            return False, "Ugyldig Bluetooth MAC-adresse."
+        if not shutil.which("bluetoothctl"):
+            return False, "Bluetooth-verktøy er ikke tilgjengelig på enheten."
+
+        if Path("/usr/sbin/rfkill").is_file():
+            self._run_quiet(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "bluetooth"])
+        self._run_quiet(["bluetoothctl", "power", "on"])
+        self._run_quiet(["bluetoothctl", "pairable", "on"])
+
+        temp_agent: subprocess.Popen[bytes] | None = None
+        if self._bt_agent_proc is None and shutil.which("bt-agent"):
+            try:
+                temp_agent = subprocess.Popen(
+                    ["bt-agent", "--capability=NoInputNoOutput"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                temp_agent = None
+
+        try:
+            info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
+            if not info:
+                # Kort skann hvis BlueZ ikke har enheten i cachen ennå
+                self._run_capture(["bluetoothctl", "--timeout", "5", "scan", "on"], timeout=7.0)
+                self._run_quiet(["bluetoothctl", "scan", "off"])
+                info = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
+
+            if "Paired: yes" not in info:
+                self._run_capture(["bluetoothctl", "--timeout", "15", "pair", clean_mac], timeout=17.0)
+            self._run_quiet(["bluetoothctl", "trust", clean_mac])
+
+            connected_ok = self._connect_bt_sink_with_pipewire_wait(clean_mac)
+            info_after = self._run_capture(["bluetoothctl", "info", clean_mac], timeout=3.0)
+            if not connected_ok and "Paired: yes" not in info_after:
+                return False, "Kunne ikke pare Bluetooth-høyttaleren. Sett høyttaleren i paringsmodus og prøv igjen."
+
+            resolved_name = (name or "").strip()
+            if not resolved_name:
+                m_alias = re.search(r"^\s*Alias:\s*(.+)$", info_after, re.MULTILINE)
+                m_name = re.search(r"^\s*Name:\s*(.+)$", info_after, re.MULTILINE)
+                resolved_name = (
+                    (m_alias.group(1).strip() if m_alias else "")
+                    or (m_name.group(1).strip() if m_name else "")
+                    or clean_mac
+                )
+
+            with self._bt_lock:
+                prev = self._bt_speakers.get(clean_mac, {})
+                self._bt_speakers[clean_mac] = {
+                    "mac": clean_mac,
+                    "name": resolved_name[:80],
+                    "selected": bool(connected_ok),
+                    "volume": int(prev.get("volume", 60)),
+                    "linked_room_id": (linked_room_id if linked_room_id else str(prev.get("linked_room_id") or ""))[:80],
+                    "linked_room_name": (linked_room_name if linked_room_name else str(prev.get("linked_room_name") or ""))[:80],
+                }
+                self._bt_conn_cache[clean_mac] = bool(connected_ok)
+                self._bt_conn_cache_ts = time.monotonic()
+                self._save_bt_speakers_locked()
+
+            self._sync_pipewire_output_routing()
+            if not connected_ok:
+                return False, f"Høyttaleren «{resolved_name}» ble paret, men svarte ikke på lydtilkobling ennå."
+            return True, resolved_name
+        finally:
+            if temp_agent is not None and temp_agent.poll() is None:
+                try:
+                    temp_agent.terminate()
+                except OSError:
+                    pass
+            if self._bt_pairing_until <= time.time():
+                self._run_quiet(["bluetoothctl", "pairable", "off"])
+
+    def set_bluetooth_speaker_state(
+        self,
+        speaker_id: str,
+        selected: bool | None = None,
+        volume: int | None = None,
+        linked_room_id: str | None = None,
+        linked_room_name: str | None = None,
+    ) -> tuple[bool, str]:
+        mac = self.speaker_id_to_mac(speaker_id)
+        if not mac:
+            return False, "Ugyldig Bluetooth-høyttaler-ID."
+
+        with self._bt_lock:
+            entry = self._bt_speakers.get(mac)
+            if not entry:
+                return False, "Fant ikke Bluetooth-høyttaleren."
+            sp_name = entry["name"]
+            if linked_room_id is not None:
+                entry["linked_room_id"] = str(linked_room_id).strip()[:80]
+            if linked_room_name is not None:
+                entry["linked_room_name"] = str(linked_room_name).strip()[:80]
+            if volume is not None:
+                entry["volume"] = max(0, min(100, int(volume)))
+            self._save_bt_speakers_locked()
+
+        if selected is True:
+            ok_conn = self._connect_bt_sink_with_pipewire_wait(mac)
+            with self._bt_lock:
+                if mac in self._bt_speakers:
+                    self._bt_speakers[mac]["selected"] = bool(ok_conn)
+                    self._bt_conn_cache[mac] = bool(ok_conn)
+                    self._bt_conn_cache_ts = time.monotonic()
+                    self._save_bt_speakers_locked()
+            self._sync_pipewire_output_routing()
+            if not ok_conn:
+                return False, f"Kunne ikke koble til «{sp_name}» (sjekk at Bluetooth-høyttaleren er slått på)."
+            return True, ""
+
+        if selected is False:
+            with self._bt_lock:
+                if mac in self._bt_speakers:
+                    self._bt_speakers[mac]["selected"] = False
+                    self._save_bt_speakers_locked()
+            self._sync_pipewire_output_routing()
+            return True, ""
+
+        if volume is not None:
+            pw_sink = self._find_bt_pipewire_sink(mac)
+            if pw_sink is not None and shutil.which("wpctl"):
+                vol_clamped = max(0, min(100, int(volume)))
+                self._run_quiet(["wpctl", "set-volume", str(pw_sink["id"]), f"{vol_clamped / 100.0:.2f}"])
+        return True, ""
+
+    def sync_bluetooth_for_airplay_room(
+        self,
+        room_id: str,
+        room_name: str,
+        room_selected: bool,
+        room_volume: int | None = None,
+    ) -> bool:
+        """Aktiverer eller deaktiverer automatisk Bluetooth-høyttalere som er knyttet til et AirPlay-rom."""
+        rid = (room_id or "").strip()
+        rname = (room_name or "").strip().lower()
+        with self._bt_lock:
+            matching_macs = [
+                mac
+                for mac, entry in self._bt_speakers.items()
+                if (rid and entry.get("linked_room_id") == rid)
+                or (rname and str(entry.get("linked_room_name") or "").strip().lower() == rname)
+            ]
+        if not matching_macs:
+            return False
+
+        changed = False
+        for mac in matching_macs:
+            sid = self.mac_to_speaker_id(mac)
+            ok, _ = self.set_bluetooth_speaker_state(
+                sid,
+                selected=room_selected,
+                volume=room_volume if (room_selected and room_volume is not None) else None,
+            )
+            if ok or not room_selected:
+                changed = True
+        return changed
+
+    def apply_bluetooth_room_preset(
+        self,
+        preset_speakers: list[dict[str, Any]],
+        active_airplay_speakers: list[dict[str, Any]],
+    ) -> None:
+        by_id = {str(p.get("speaker_id") or ""): p for p in preset_speakers if isinstance(p, dict)}
+        by_name = {str(p.get("name") or "").strip().lower(): p for p in preset_speakers if isinstance(p, dict)}
+        active_room_ids = {str(s.get("id") or "") for s in active_airplay_speakers if s.get("selected") and s.get("type") == "AirPlay 2"}
+        active_room_names = {str(s.get("name") or "").strip().lower() for s in active_airplay_speakers if s.get("selected") and s.get("type") == "AirPlay 2"}
+
+        with self._bt_lock:
+            bt_snapshot = [dict(v) for v in self._bt_speakers.values()]
+
+        for entry in bt_snapshot:
+            mac = entry["mac"]
+            sid = self.mac_to_speaker_id(mac)
+            direct_match = by_id.get(sid) or by_name.get(entry["name"].strip().lower())
+            room_linked = (
+                bool(entry.get("linked_room_id")) and entry["linked_room_id"] in active_room_ids
+            ) or (
+                bool(entry.get("linked_room_name")) and entry["linked_room_name"].strip().lower() in active_room_names
+            )
+            if direct_match is not None:
+                vol = max(0, min(100, int(direct_match.get("volume", entry["volume"]))))
+                self.set_bluetooth_speaker_state(sid, selected=True, volume=vol)
+            elif room_linked:
+                self.set_bluetooth_speaker_state(sid, selected=True)
+            elif entry.get("selected"):
+                self.set_bluetooth_speaker_state(sid, selected=False)
+
+    def remove_bluetooth_speaker(self, speaker_id_or_mac: str) -> bool:
+        mac = self.speaker_id_to_mac(speaker_id_or_mac)
+        if not mac:
+            return False
+        with self._bt_lock:
+            existed = mac in self._bt_speakers
+            self._bt_speakers.pop(mac, None)
+            self._bt_conn_cache.pop(mac, None)
+            self._save_bt_speakers_locked()
+        if shutil.which("bluetoothctl"):
+            self._run_quiet(["bluetoothctl", "disconnect", mac])
+            self._run_quiet(["bluetoothctl", "remove", mac])
+        self._sync_pipewire_output_routing()
+        return existed
 
     def _monitor_bluetooth_audio_loop(self) -> None:
         """Overvåker aktiv A2DP-lydstrøm og AVRCP-låtinfo («Sist startet vinner»)."""
@@ -600,8 +1115,17 @@ class LinuxPiBackend:
             transport_paths = [ln.strip() for ln in tree.splitlines() if "/fd" in ln]
             player_paths = [ln.strip() for ln in tree.splitlines() if "/player" in ln]
 
+            with self._bt_lock:
+                outbound_macs = set(self._bt_speakers.keys())
+
             is_active = False
             for tp in transport_paths:
+                m_dev = re.search(r"/dev_([0-9A-Fa-f_]{17})(?:/|$)", tp)
+                if m_dev:
+                    tp_mac = m_dev.group(1).replace("_", ":").upper()
+                    if tp_mac in outbound_macs:
+                        # Dette er vår egen utgående lydstrøm til en Bluetooth-høyttaler – ikke en innkommende telefon!
+                        continue
                 state_out = self._run_capture([
                     "busctl", "--system", "get-property", "org.bluez", tp,
                     "org.bluez.MediaTransport1", "State",
@@ -686,14 +1210,14 @@ class LinuxPiBackend:
                 time.sleep(2.0)
 
     @staticmethod
-    def _run_quiet(cmd: list[str]) -> bool:
+    def _run_quiet(cmd: list[str], timeout: float = 4.0) -> bool:
         try:
             res = subprocess.run(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=4,
+                timeout=timeout,
                 check=False,
             )
             return res.returncode == 0
@@ -701,14 +1225,14 @@ class LinuxPiBackend:
             return False
 
     @staticmethod
-    def _run_capture(cmd: list[str]) -> str:
+    def _run_capture(cmd: list[str], timeout: float = 4.0) -> str:
         try:
             res = subprocess.run(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                timeout=4,
+                timeout=timeout,
                 check=False,
                 text=True,
             )
@@ -721,4 +1245,6 @@ class LinuxPiBackend:
         if self._bt_timer is not None:
             self._bt_timer.cancel()
         self._stop_bt_agent()
+        with self._bt_lock:
+            self._stop_bt_loopbacks_locked()
         self.mpv.shutdown()

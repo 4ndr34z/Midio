@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from hostd.backends.linux_pi import DSP_PROFILES, MAC_RE, SINK_ID_RE, MpvIpcController
+from hostd.backends.linux_pi import DSP_PROFILES, MAC_RE, SINK_ID_RE, LinuxPiBackend, MpvIpcController
 
 
 class SimulatorBackend:
@@ -19,9 +19,12 @@ class SimulatorBackend:
         run_dir: Path,
         fallback_wav_path: Path,
         on_external_metadata: Callable[[str, dict[str, str]], None],
+        state_dir: Path | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir = state_dir or self.run_dir
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.artwork_dir = self.run_dir / "artwork"
         self.artwork_dir.mkdir(parents=True, exist_ok=True)
         self.fallback_wav_path = fallback_wav_path
@@ -45,6 +48,22 @@ class SimulatorBackend:
         self._bt_devices = [
             {"mac": "A4:83:E7:21:9C:10", "name": "Andreas sin iPhone", "connected": False},
             {"mac": "DC:A6:32:8F:04:55", "name": "MacBook Pro", "connected": False},
+        ]
+        self._bt_speakers: dict[str, dict[str, Any]] = {
+            "04:FE:A1:7B:22:90": {
+                "mac": "04:FE:A1:7B:22:90",
+                "name": "JBL Flip 6 (Bluetooth)",
+                "selected": False,
+                "connected": True,
+                "volume": 55,
+                "linked_room_id": "",
+                "linked_room_name": "",
+            }
+        }
+        self._bt_discoverable_catalog = [
+            {"mac": "04:FE:A1:7B:22:90", "name": "JBL Flip 6 (Bluetooth)", "is_audio_sink": True},
+            {"mac": "2C:41:A1:99:14:08", "name": "Bose SoundLink Flex", "is_audio_sink": True},
+            {"mac": "F8:4E:17:63:B1:CC", "name": "Sony SRS-XB23", "is_audio_sink": True},
         ]
 
     def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
@@ -172,6 +191,143 @@ class SimulatorBackend:
     def set_simulated_bt_connected(self, connected: bool) -> None:
         if self._bt_devices:
             self._bt_devices[0]["connected"] = connected
+
+    def has_selected_bluetooth_speakers(self) -> bool:
+        return any(bool(v.get("selected")) for v in self._bt_speakers.values())
+
+    def list_bluetooth_speakers(self) -> list[dict[str, Any]]:
+        res = []
+        for mac, it in self._bt_speakers.items():
+            res.append({
+                "id": LinuxPiBackend.mac_to_speaker_id(mac),
+                "mac": mac,
+                "name": it["name"],
+                "type": "Bluetooth",
+                "selected": bool(it.get("selected", False)),
+                "connected": bool(it.get("connected", True)),
+                "volume": max(0, min(100, int(it.get("volume", 60)))),
+                "requires_auth": False,
+                "linked_room_id": str(it.get("linked_room_id") or ""),
+                "linked_room_name": str(it.get("linked_room_name") or ""),
+            })
+        res.sort(key=lambda x: (not x["selected"], x["name"].lower()))
+        return res
+
+    def scan_bluetooth_speakers(self, duration_sec: int = 7) -> list[dict[str, Any]]:
+        found = []
+        for item in self._bt_discoverable_catalog:
+            mac = item["mac"]
+            found.append({
+                "mac": mac,
+                "speaker_id": LinuxPiBackend.mac_to_speaker_id(mac),
+                "name": item["name"],
+                "is_audio_sink": True,
+                "paired": mac in self._bt_speakers,
+                "connected": mac in self._bt_speakers,
+                "already_added": mac in self._bt_speakers,
+            })
+        return found
+
+    def pair_bluetooth_speaker(
+        self,
+        mac: str,
+        name: str = "",
+        linked_room_id: str = "",
+        linked_room_name: str = "",
+    ) -> tuple[bool, str]:
+        clean_mac = (mac or "").strip().upper()
+        if not MAC_RE.match(clean_mac):
+            return False, "Ugyldig Bluetooth MAC-adresse."
+        resolved_name = (name or "").strip() or next(
+            (d["name"] for d in self._bt_discoverable_catalog if d["mac"] == clean_mac),
+            f"Bluetooth-høyttaler ({clean_mac[-5:]})",
+        )
+        self._bt_speakers[clean_mac] = {
+            "mac": clean_mac,
+            "name": resolved_name[:80],
+            "selected": True,
+            "connected": True,
+            "volume": 60,
+            "linked_room_id": (linked_room_id or "")[:80],
+            "linked_room_name": (linked_room_name or "")[:80],
+        }
+        return True, resolved_name
+
+    def set_bluetooth_speaker_state(
+        self,
+        speaker_id: str,
+        selected: bool | None = None,
+        volume: int | None = None,
+        linked_room_id: str | None = None,
+        linked_room_name: str | None = None,
+    ) -> tuple[bool, str]:
+        mac = LinuxPiBackend.speaker_id_to_mac(speaker_id)
+        if not mac or mac not in self._bt_speakers:
+            return False, "Fant ikke Bluetooth-høyttaleren."
+        entry = self._bt_speakers[mac]
+        if linked_room_id is not None:
+            entry["linked_room_id"] = str(linked_room_id).strip()[:80]
+        if linked_room_name is not None:
+            entry["linked_room_name"] = str(linked_room_name).strip()[:80]
+        if volume is not None:
+            entry["volume"] = max(0, min(100, int(volume)))
+        if selected is not None:
+            entry["selected"] = bool(selected)
+            entry["connected"] = True
+        return True, ""
+
+    def sync_bluetooth_for_airplay_room(
+        self,
+        room_id: str,
+        room_name: str,
+        room_selected: bool,
+        room_volume: int | None = None,
+    ) -> bool:
+        rid = (room_id or "").strip()
+        rname = (room_name or "").strip().lower()
+        changed = False
+        for entry in self._bt_speakers.values():
+            if (rid and entry.get("linked_room_id") == rid) or (
+                rname and str(entry.get("linked_room_name") or "").strip().lower() == rname
+            ):
+                entry["selected"] = bool(room_selected)
+                if room_selected and room_volume is not None:
+                    entry["volume"] = max(0, min(100, int(room_volume)))
+                changed = True
+        return changed
+
+    def apply_bluetooth_room_preset(
+        self,
+        preset_speakers: list[dict[str, Any]],
+        active_airplay_speakers: list[dict[str, Any]],
+    ) -> None:
+        by_id = {str(p.get("speaker_id") or ""): p for p in preset_speakers if isinstance(p, dict)}
+        by_name = {str(p.get("name") or "").strip().lower(): p for p in preset_speakers if isinstance(p, dict)}
+        active_room_ids = {str(s.get("id") or "") for s in active_airplay_speakers if s.get("selected") and s.get("type") == "AirPlay 2"}
+        active_room_names = {str(s.get("name") or "").strip().lower() for s in active_airplay_speakers if s.get("selected") and s.get("type") == "AirPlay 2"}
+
+        for mac, entry in self._bt_speakers.items():
+            sid = LinuxPiBackend.mac_to_speaker_id(mac)
+            direct_match = by_id.get(sid) or by_name.get(entry["name"].strip().lower())
+            room_linked = (
+                bool(entry.get("linked_room_id")) and entry["linked_room_id"] in active_room_ids
+            ) or (
+                bool(entry.get("linked_room_name")) and entry["linked_room_name"].strip().lower() in active_room_names
+            )
+            if direct_match is not None:
+                entry["selected"] = True
+                entry["volume"] = max(0, min(100, int(direct_match.get("volume", entry["volume"]))))
+            elif room_linked:
+                entry["selected"] = True
+            else:
+                entry["selected"] = False
+
+    def remove_bluetooth_speaker(self, speaker_id_or_mac: str) -> bool:
+        mac = LinuxPiBackend.speaker_id_to_mac(speaker_id_or_mac)
+        if not mac or mac not in self._bt_speakers:
+            return False
+        self._bt_speakers.pop(mac, None)
+        return True
 
     def shutdown(self) -> None:
         if self.mpv.is_available():

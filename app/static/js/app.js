@@ -740,7 +740,10 @@
   }
 
   function hasActiveRemoteRooms() {
-    return Array.isArray(latestSpeakersCache) && latestSpeakersCache.some((s) => s.selected && s.type === "AirPlay 2");
+    return (
+      Array.isArray(latestSpeakersCache) &&
+      latestSpeakersCache.some((s) => s.selected && (s.type === "AirPlay 2" || s.type === "Bluetooth"))
+    );
   }
 
   function updateBottomSpeakersButton() {
@@ -752,7 +755,7 @@
 
     const isBusy = pendingSpeakerOps.size > 0 || pendingRoomPresetId !== null || browserAudioBuffering;
     const remoteSelected = Array.isArray(latestSpeakersCache)
-      ? latestSpeakersCache.filter((s) => s.selected && s.type === "AirPlay 2")
+      ? latestSpeakersCache.filter((s) => s.selected && (s.type === "AirPlay 2" || s.type === "Bluetooth"))
       : [];
 
     icon?.classList.toggle("hidden", isBusy);
@@ -763,13 +766,19 @@
     } else if (browserAudioMode === "only") {
       lbl.textContent = tx("Kun her", "Only here");
     } else if (browserAudioMode === "both" && remoteSelected.length > 0) {
-      lbl.textContent = tx(`Her + Pi + ${remoteSelected.length}`, `Here + Pi + ${remoteSelected.length}`);
+      lbl.textContent = tx(`Her + ${remoteSelected.length} på`, `Here + ${remoteSelected.length} on`);
     } else if (browserAudioMode === "both") {
       lbl.textContent = tx("Her + Pi", "Here + Pi");
     } else if (remoteSelected.length === 1) {
-      lbl.textContent = `Pi + ${trB(remoteSelected[0].name)}`;
+      const one = remoteSelected[0];
+      lbl.textContent = one.type === "Bluetooth" ? `BT • ${trB(one.name)}` : trB(one.name);
     } else if (remoteSelected.length > 1) {
-      lbl.textContent = tx(`Pi + ${remoteSelected.length} rom`, `Pi + ${remoteSelected.length} rooms`);
+      const hasAp = remoteSelected.some((s) => s.type === "AirPlay 2");
+      const hasBt = remoteSelected.some((s) => s.type === "Bluetooth");
+      lbl.textContent =
+        hasAp && hasBt
+          ? tx(`${remoteSelected.length} på (AirPlay + BT)`, `${remoteSelected.length} on (AirPlay + BT)`)
+          : tx(`${remoteSelected.length} høyttalere på`, `${remoteSelected.length} speakers on`);
     } else {
       lbl.textContent = tx("Høyttalere", "Speakers");
     }
@@ -1107,7 +1116,7 @@
     latestMultiroomActive = multiroomActive;
 
     const isBusy = pendingSpeakerOps.size > 0 || pendingRoomPresetId !== null;
-    const selectedRemote = speakers.filter((s) => s.selected && s.type === "AirPlay 2").length;
+    const selectedRemote = speakers.filter((s) => s.selected && (s.type === "AirPlay 2" || s.type === "Bluetooth")).length;
     if (badge) {
       clearChildren(badge);
       if (isBusy) {
@@ -1117,7 +1126,7 @@
         badge.appendChild(bRow);
         badge.className = "rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200";
       } else if (selectedRemote > 0) {
-        badge.textContent = tx(`${selectedRemote} rom på`, `${selectedRemote} ${selectedRemote === 1 ? "room" : "rooms"} on`);
+        badge.textContent = tx(`${selectedRemote} aktiv`, `${selectedRemote} active`);
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
       } else {
         badge.textContent = multiroomActive ? tx("Multi-rom", "Multi-room") : tx("Kun Pi", "Pi Only");
@@ -1140,23 +1149,45 @@
     clearChildren(wrap);
     if (!speakers.length) {
       wrap.appendChild(
-        el("p", "text-xs text-zinc-500", tx("Ingen eksterne AirPlay 2-høyttalere funnet ennå.", "No external AirPlay 2 speakers discovered yet."))
+        el(
+          "p",
+          "text-xs text-zinc-500",
+          tx(
+            "Ingen eksterne AirPlay 2- eller Bluetooth-høyttalere funnet ennå.",
+            "No external AirPlay 2 or Bluetooth speakers added yet."
+          )
+        )
       );
       return;
     }
 
+    const airplayRooms = speakers.filter((s) => s.type === "AirPlay 2");
+
     speakers.forEach((sp) => {
+      const isBt = sp.type === "Bluetooth";
       const pendingAction = pendingSpeakerOps.get(sp.id) || "";
       const isRowBusy = Boolean(pendingAction);
       const displayName = trB(sp.name);
-      const displayType = sp.type === "Lokal" ? tx("Lokal", "Local") : sp.type;
+      const displayType = sp.type === "Lokal" || sp.type === "Lokal Pi" ? tx("Lokal Pi", "Local Pi") : sp.type;
+
+      // Finn eventuelle Bluetooth-høyttalere knyttet til dette AirPlay-rommet
+      const linkedBtForThisRoom = !isBt
+        ? speakers.filter(
+            (b) =>
+              b.type === "Bluetooth" &&
+              ((b.linked_room_id && b.linked_room_id === sp.id) ||
+                (b.linked_room_name && b.linked_room_name.toLowerCase() === String(sp.name || "").toLowerCase()))
+          )
+        : [];
 
       const card = el(
         "div",
         isRowBusy
           ? "rounded-2xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2.5 shadow-[0_0_20px_rgba(245,158,11,0.14)] transition"
           : sp.selected
-            ? "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+            ? isBt
+              ? "rounded-2xl border border-sky-400/50 bg-gradient-to-r from-sky-500/15 via-sky-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
+              : "rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.05] to-white/[0.02] px-3.5 py-2.5 transition"
             : "rounded-2xl border border-white/[0.06] bg-white/[0.025] px-3.5 py-2 transition hover:border-white/15 hover:bg-white/[0.05]"
       );
 
@@ -1176,7 +1207,9 @@
         const switchTrack = el(
           "span",
           sp.selected
-            ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
+            ? isBt
+              ? "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 p-0.5 transition"
+              : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-gradient-to-r from-amber-400 to-amber-500 p-0.5 transition"
             : "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-zinc-800 p-0.5 ring-1 ring-white/10 transition"
         );
         const switchKnob = el(
@@ -1193,13 +1226,31 @@
       nameWrap.appendChild(el("p", "truncate text-xs font-bold text-white", displayName));
 
       let subText = sp.selected ? `${displayType} • ${tx("Aktiv", "Active")}` : displayType;
-      let subClass = sp.selected ? "text-[10px] font-semibold text-amber-300" : "text-[10px] text-zinc-500";
+      if (isBt && !sp.selected) {
+        subText = sp.connected ? `Bluetooth • ${tx("Tilkoblet", "Connected")}` : `Bluetooth • ${tx("Hvilemodus", "Standby")}`;
+      }
+      if (isBt && sp.linked_room_name) {
+        subText += ` • ${tx("Rom", "Room")}: ${trB(sp.linked_room_name)}`;
+      } else if (!isBt && linkedBtForThisRoom.length > 0) {
+        const btNames = linkedBtForThisRoom.map((b) => trB(b.name)).join(", ");
+        subText += ` + BT (${btNames})`;
+      }
+
+      let subClass = sp.selected
+        ? isBt
+          ? "truncate text-[10px] font-semibold text-sky-300"
+          : "truncate text-[10px] font-semibold text-amber-300"
+        : "truncate text-[10px] text-zinc-400";
       if (pendingAction === "connecting") {
-        subText = tx("Kobler til AirPlay 2 og synkroniserer lyd...", "Connecting to AirPlay 2 and syncing audio...");
-        subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
+        subText = isBt
+          ? tx("Vekker Bluetooth-høyttaler og kobler til lyd...", "Waking Bluetooth speaker and routing audio...")
+          : linkedBtForThisRoom.length > 0
+            ? tx("Kobler til AirPlay 2 + tilknyttet Bluetooth...", "Connecting AirPlay 2 + linked Bluetooth...")
+            : tx("Kobler til AirPlay 2 og synkroniserer lyd...", "Connecting to AirPlay 2 and syncing audio...");
+        subClass = "truncate text-[10px] font-extrabold text-amber-200 animate-pulse";
       } else if (pendingAction === "disconnecting") {
         subText = tx("Kobler fra høyttaler...", "Disconnecting speaker...");
-        subClass = "text-[10px] font-extrabold text-amber-200 animate-pulse";
+        subClass = "truncate text-[10px] font-extrabold text-amber-200 animate-pulse";
       }
       nameWrap.appendChild(el("p", subClass, subText));
 
@@ -1216,7 +1267,11 @@
           setMultiroomProgress(
             "working",
             tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`),
-            tx("AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)", "AirPlay 2 is negotiating connection and syncing audio buffer (2–5s)")
+            isBt
+              ? tx("Forhandler Bluetooth A2DP-tilkobling via PipeWire", "Negotiating Bluetooth A2DP connection via PipeWire")
+              : linkedBtForThisRoom.length > 0
+                ? tx("Starter både AirPlay 2 og tilknyttet Bluetooth-høyttaler", "Starting both AirPlay 2 and linked Bluetooth speaker")
+                : tx("AirPlay 2 forhandler tilkobling og synkroniserer lydbuffer (2–5 sek)", "AirPlay 2 is negotiating connection and syncing audio buffer (2–5s)")
           );
           showProgressToast(tx(`Kobler til «${displayName}»...`, `Connecting to "${displayName}"...`));
         } else {
@@ -1261,18 +1316,21 @@
 
       topRow.appendChild(toggleBtn);
 
+      const rightBox = el("div", "flex shrink-0 items-center gap-1.5");
+      let volLabelNode = null;
+
       if (isRowBusy) {
-        topRow.appendChild(
+        rightBox.appendChild(
           el(
             "span",
-            "shrink-0 rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200",
+            "rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200",
             pendingAction === "connecting" ? tx("Kobler...", "Linking...") : tx("Stopper...", "Stopping...")
           )
         );
       } else if (sp.requires_auth) {
         const pinBtn = el(
           "button",
-          "shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300",
+          "rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300",
           "PIN"
         );
         pinBtn.type = "button";
@@ -1291,19 +1349,52 @@
             showToast(err.message, true);
           }
         });
-        topRow.appendChild(pinBtn);
+        rightBox.appendChild(pinBtn);
       } else {
-        topRow.appendChild(
-          el(
-            "span",
-            sp.selected
-              ? "shrink-0 font-mono text-[11px] font-extrabold text-amber-300"
-              : "shrink-0 font-mono text-[11px] text-zinc-500",
-            `${sp.volume}%`
-          )
+        volLabelNode = el(
+          "span",
+          sp.selected
+            ? isBt
+              ? "font-mono text-[11px] font-extrabold text-sky-300"
+              : "font-mono text-[11px] font-extrabold text-amber-300"
+            : "font-mono text-[11px] text-zinc-500",
+          `${sp.volume}%`
         );
+        rightBox.appendChild(volLabelNode);
       }
 
+      if (isBt && !isRowBusy) {
+        const forgetBtn = el(
+          "button",
+          "rounded-lg border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-xs font-bold text-zinc-400 transition hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-200",
+          "×"
+        );
+        forgetBtn.type = "button";
+        forgetBtn.title = tx(`Glem Bluetooth-høyttaleren ${displayName}`, `Forget Bluetooth speaker ${displayName}`);
+        forgetBtn.addEventListener("click", async () => {
+          if (
+            !window.confirm(
+              tx(
+                `Vil du koble fra og glemme Bluetooth-høyttaleren «${displayName}»?`,
+                `Disconnect and forget Bluetooth speaker "${displayName}"?`
+              )
+            )
+          ) {
+            return;
+          }
+          try {
+            const res = await apiRequest(`/api/player/bluetooth/${encodeURIComponent(sp.id)}`, "DELETE");
+            lastSpeakersSignature = "";
+            if (res.status) renderStatus(res.status);
+            showToast(tx(`Fjernet Bluetooth-høyttaleren «${displayName}».`, `Removed Bluetooth speaker "${displayName}".`));
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        rightBox.appendChild(forgetBtn);
+      }
+
+      topRow.appendChild(rightBox);
       card.appendChild(topRow);
 
       if (sp.selected && !isRowBusy) {
@@ -1318,7 +1409,7 @@
         slider.addEventListener("input", () => {
           speakerSliderBusyUntil = Date.now() + 1800;
           const v = Number(slider.value);
-          if (topRow.lastChild) topRow.lastChild.textContent = `${v}%`;
+          if (volLabelNode) volLabelNode.textContent = `${v}%`;
           if (spDebounce) clearTimeout(spDebounce);
           spDebounce = setTimeout(async () => {
             try {
@@ -1335,8 +1426,217 @@
         card.appendChild(volRow);
       }
 
+      // Rom-kobling for Bluetooth-høyttalere: knytt høyttaleren til et valgfritt AirPlay-rom!
+      if (isBt && airplayRooms.length > 0 && !isRowBusy) {
+        const linkRow = el("div", "mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2");
+        linkRow.appendChild(
+          el("span", "shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400", tx("Knytt til rom:", "Link to room:"))
+        );
+        const sel = document.createElement("select");
+        sel.className =
+          "min-w-0 flex-1 rounded-lg border border-white/10 bg-zinc-900/90 px-2 py-1 text-[11px] font-semibold text-zinc-200 focus:border-sky-400 focus:outline-none";
+        const noneOpt = document.createElement("option");
+        noneOpt.value = "";
+        noneOpt.textContent = tx("Frittstående (velges separat)", "Standalone (toggle separately)");
+        sel.appendChild(noneOpt);
+
+        airplayRooms.forEach((rm) => {
+          const opt = document.createElement("option");
+          opt.value = rm.id;
+          opt.dataset.roomName = rm.name;
+          opt.textContent = trB(rm.name);
+          if (
+            (sp.linked_room_id && sp.linked_room_id === rm.id) ||
+            (!sp.linked_room_id && sp.linked_room_name && sp.linked_room_name.toLowerCase() === String(rm.name || "").toLowerCase())
+          ) {
+            opt.selected = true;
+          }
+          sel.appendChild(opt);
+        });
+
+        sel.addEventListener("change", async () => {
+          const chosenId = sel.value;
+          const chosenOpt = sel.options[sel.selectedIndex];
+          const chosenName = chosenId && chosenOpt ? chosenOpt.dataset.roomName || chosenOpt.textContent || "" : "";
+          try {
+            const res = await apiRequest("/api/player/speakers", "POST", {
+              speaker_id: sp.id,
+              linked_room_id: chosenId,
+              linked_room_name: chosenName,
+            });
+            lastSpeakersSignature = "";
+            if (res.status) renderStatus(res.status);
+            showToast(
+              chosenId
+                ? tx(
+                    `Knyttet «${displayName}» til rommet «${trB(chosenName)}»!`,
+                    `Linked "${displayName}" to room "${trB(chosenName)}"!`
+                  )
+                : tx(`«${displayName}» er nå frittstående.`, `"${displayName}" is now standalone.`)
+            );
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        linkRow.appendChild(sel);
+        card.appendChild(linkRow);
+      }
+
       wrap.appendChild(card);
     });
+  }
+
+  async function scanAndRenderBluetoothSpeakers() {
+    const scanBtn = document.getElementById("btn-scan-bt-speakers");
+    const box = document.getElementById("bt-scan-results-box");
+    const list = document.getElementById("bt-scan-results-list");
+    if (!scanBtn || !box || !list) return;
+
+    scanBtn.disabled = true;
+    clearChildren(scanBtn);
+    scanBtn.appendChild(createSpinnerSvg("h-3.5 w-3.5 shrink-0 animate-spin text-sky-300"));
+    scanBtn.appendChild(el("span", "", tx("Søker etter Bluetooth-høyttalere (7 sek)...", "Scanning for Bluetooth speakers (7s)...")));
+
+    box.classList.remove("hidden");
+    clearChildren(list);
+    list.appendChild(
+      el("p", "py-1.5 text-xs text-sky-200", tx("Leter etter høyttalere i paringsmodus...", "Looking for speakers in pairing mode..."))
+    );
+
+    const restoreScanBtn = () => {
+      scanBtn.disabled = false;
+      clearChildren(scanBtn);
+      const lbl = el("span", "", tx("+ Søk etter Bluetooth-høyttaler på nytt", "+ Scan for Bluetooth speakers again"));
+      lbl.id = "bt-scan-btn-label";
+      scanBtn.appendChild(lbl);
+    };
+
+    try {
+      const res = await apiRequest("/api/player/bluetooth/scan", "POST", {});
+      restoreScanBtn();
+      clearChildren(list);
+      const discovered = Array.isArray(res.discovered) ? res.discovered : [];
+      if (!discovered.length) {
+        list.appendChild(
+          el(
+            "p",
+            "py-1.5 text-xs text-zinc-400",
+            tx(
+              "Fant ingen nye Bluetooth-høyttalere. Hold inne Bluetooth-knappen på høyttaleren til den blinker, og søk på nytt.",
+              "No Bluetooth speakers found. Hold the pairing button on your speaker until it flashes, then scan again."
+            )
+          )
+        );
+        return;
+      }
+
+      const airplayRooms = Array.isArray(latestSpeakersCache)
+        ? latestSpeakersCache.filter((s) => s.type === "AirPlay 2")
+        : [];
+
+      discovered.forEach((dev) => {
+        const row = el(
+          "div",
+          "flex flex-col gap-2 rounded-xl border border-white/10 bg-white/[0.04] p-2.5"
+        );
+        const top = el("div", "flex items-center justify-between gap-2");
+        const info = el("div", "min-w-0 flex-1");
+        info.appendChild(el("p", "truncate text-xs font-extrabold text-white", dev.name || dev.mac));
+        info.appendChild(
+          el(
+            "p",
+            "truncate font-mono text-[10px] text-zinc-400",
+            `${dev.mac}${dev.is_audio_sink ? " • A2DP Audio" : ""}`
+          )
+        );
+
+        let roomSelect = null;
+        if (airplayRooms.length > 0 && !dev.already_added) {
+          roomSelect = document.createElement("select");
+          roomSelect.className =
+            "w-full rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-semibold text-zinc-200 focus:border-sky-400 focus:outline-none";
+          const standaloneOpt = document.createElement("option");
+          standaloneOpt.value = "";
+          standaloneOpt.textContent = tx("Rom: Frittstående (kan endres når som helst)", "Room: Standalone (can be changed anytime)");
+          roomSelect.appendChild(standaloneOpt);
+          airplayRooms.forEach((rm) => {
+            const opt = document.createElement("option");
+            opt.value = rm.id;
+            opt.dataset.roomName = rm.name;
+            opt.textContent = `${tx("Knytt til rom", "Link to room")}: ${trB(rm.name)}`;
+            roomSelect.appendChild(opt);
+          });
+        }
+
+        const pairBtn = el(
+          "button",
+          dev.already_added
+            ? "shrink-0 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold text-emerald-300"
+            : "shrink-0 rounded-lg bg-sky-400 px-3 py-1 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-sky-300",
+          dev.already_added ? tx("Lagt til", "Added") : tx("Koble til", "Connect")
+        );
+        pairBtn.type = "button";
+        pairBtn.disabled = Boolean(dev.already_added);
+        pairBtn.addEventListener("click", async () => {
+          pairBtn.disabled = true;
+          clearChildren(pairBtn);
+          pairBtn.appendChild(createSpinnerSvg("h-3 w-3 animate-spin text-zinc-950"));
+          const chosenId = roomSelect ? roomSelect.value : "";
+          const chosenOpt = roomSelect && roomSelect.selectedIndex >= 0 ? roomSelect.options[roomSelect.selectedIndex] : null;
+          const chosenName = chosenId && chosenOpt ? chosenOpt.dataset.roomName || "" : "";
+
+          setMultiroomProgress(
+            "working",
+            tx(`Parer og kobler til «${dev.name}»...`, `Pairing and connecting "${dev.name}"...`),
+            tx("Setter opp Bluetooth A2DP-lydutgang i PipeWire", "Configuring Bluetooth A2DP audio sink in PipeWire")
+          );
+          showProgressToast(tx(`Parer med «${dev.name}»...`, `Pairing with "${dev.name}"...`));
+          try {
+            const pairRes = await apiRequest("/api/player/bluetooth/pair", "POST", {
+              mac: dev.mac,
+              name: dev.name,
+              linked_room_id: chosenId,
+              linked_room_name: chosenName,
+            });
+            lastSpeakersSignature = "";
+            if (pairRes.status) renderStatus(pairRes.status);
+            pairBtn.className =
+              "shrink-0 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold text-emerald-300";
+            pairBtn.textContent = tx("Tilkoblet!", "Connected!");
+            if (roomSelect) roomSelect.classList.add("hidden");
+            setMultiroomProgress(
+              "done",
+              tx(`Bluetooth-høyttaler «${pairRes.speaker_name || dev.name}» er klar!`, `Bluetooth speaker "${pairRes.speaker_name || dev.name}" is ready!`),
+              ""
+            );
+            showToast(
+              chosenName
+                ? tx(
+                    `Koblet til «${pairRes.speaker_name || dev.name}» og knyttet den til «${trB(chosenName)}»!`,
+                    `Connected "${pairRes.speaker_name || dev.name}" and linked it to "${trB(chosenName)}"!`
+                  )
+                : tx(`Koblet til Bluetooth-høyttaleren «${pairRes.speaker_name || dev.name}»!`, `Connected Bluetooth speaker "${pairRes.speaker_name || dev.name}"!`)
+            );
+          } catch (err) {
+            pairBtn.disabled = false;
+            pairBtn.textContent = tx("Koble til", "Connect");
+            setMultiroomProgress("hidden");
+            showToast(err.message, true);
+          }
+        });
+
+        top.appendChild(info);
+        top.appendChild(pairBtn);
+        row.appendChild(top);
+        if (roomSelect) row.appendChild(roomSelect);
+        list.appendChild(row);
+      });
+    } catch (err) {
+      restoreScanBtn();
+      clearChildren(list);
+      list.appendChild(el("p", "py-1 text-xs text-rose-400", trB(err.message)));
+      showToast(err.message, true);
+    }
   }
 
   // --- Sanntids Server-Sent Events (SSE) med automatisk polling-reserve ---
@@ -3490,6 +3790,11 @@
       } catch (err) {
         showToast(err.message, true);
       }
+    });
+
+    // Søk etter utgående Bluetooth-høyttalere fra Høyttalere-popupen
+    document.getElementById("btn-scan-bt-speakers")?.addEventListener("click", () => {
+      scanAndRenderBluetoothSpeakers();
     });
 
     // DSP / EQ knapper

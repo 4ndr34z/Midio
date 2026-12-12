@@ -28,6 +28,7 @@ from app.services.podcasts import (
 )
 from app.services.radio_catalog import create_or_cache_station_logo
 from app.validators import (
+    MAC_RE,
     SINK_ID_RE,
     SLUG_RE,
     ValidationError,
@@ -323,7 +324,7 @@ def player_update_speaker():
     body = request.get_json(silent=True) or {}
     speaker_id = str(body.get("speaker_id") or "").strip()
     if not SINK_ID_RE.match(speaker_id):
-        return jsonify({"ok": False, "error": "Ugyldig AirPlay 2-høyttaler-ID."}), 400
+        return jsonify({"ok": False, "error": "Ugyldig høyttaler-ID."}), 400
 
     payload: dict[str, object] = {"cmd": "airplay_speaker_set", "speaker_id": speaker_id}
     if "selected" in body and body["selected"] is not None:
@@ -336,10 +337,69 @@ def player_update_speaker():
         if not 0 <= vol <= 100:
             return jsonify({"ok": False, "error": "Volum må være mellom 0 og 100."}), 400
         payload["volume"] = vol
+    if "linked_room_id" in body and body["linked_room_id"] is not None:
+        l_id = str(body.get("linked_room_id") or "").strip()
+        if l_id and not SINK_ID_RE.match(l_id):
+            return jsonify({"ok": False, "error": "Ugyldig rom-ID."}), 400
+        payload["linked_room_id"] = l_id
+        payload["linked_room_name"] = str(body.get("linked_room_name") or "").strip()[:80]
 
-    resp = hostd_rpc(payload)
+    resp = hostd_rpc(payload, timeout=22.0)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere høyttaler.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/bluetooth/scan")
+@lan_session_required
+def player_scan_bluetooth_speakers():
+    resp = hostd_rpc({"cmd": "bt_speakers_scan", "duration_sec": 7}, timeout=20.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke søke etter Bluetooth-høyttalere.")}), 502
+    return jsonify(resp)
+
+
+@player_api_bp.post("/bluetooth/pair")
+@lan_session_required
+def player_pair_bluetooth_speaker():
+    body = request.get_json(silent=True) or {}
+    mac = str(body.get("mac") or "").strip().upper()
+    if not MAC_RE.match(mac):
+        return jsonify({"ok": False, "error": "Ugyldig Bluetooth MAC-adresse."}), 400
+    name = str(body.get("name") or "").strip()[:80]
+    linked_room_id = str(body.get("linked_room_id") or "").strip()
+    if linked_room_id and not SINK_ID_RE.match(linked_room_id):
+        return jsonify({"ok": False, "error": "Ugyldig rom-ID."}), 400
+    linked_room_name = str(body.get("linked_room_name") or "").strip()[:80]
+
+    resp = hostd_rpc(
+        {
+            "cmd": "bt_speaker_pair",
+            "mac": mac,
+            "name": name,
+            "linked_room_id": linked_room_id,
+            "linked_room_name": linked_room_name,
+        },
+        timeout=35.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke koble til Bluetooth-høyttaler.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.delete("/bluetooth/<speaker_id>")
+@lan_session_required
+def player_remove_bluetooth_speaker(speaker_id: str):
+    sid = (speaker_id or "").strip()
+    if not SINK_ID_RE.match(sid) or not sid.lower().startswith("bt_"):
+        return jsonify({"ok": False, "error": "Ugyldig Bluetooth-høyttaler-ID."}), 400
+    resp = hostd_rpc({"cmd": "bt_speaker_remove", "speaker_id": sid}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke fjerne Bluetooth-høyttaler.")}), 502
     if isinstance(resp.get("status"), dict):
         resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)
@@ -366,7 +426,7 @@ def player_apply_room_preset():
             return jsonify({"ok": False, "error": "Fant ikke rom-scenen."}), 404
         speakers_list = row["speakers_json"] if isinstance(row["speakers_json"], list) else []
 
-    resp = hostd_rpc({"cmd": "apply_room_preset", "speakers": speakers_list})
+    resp = hostd_rpc({"cmd": "apply_room_preset", "speakers": speakers_list}, timeout=22.0)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "Kunne ikke aktivere rom-scene."}), 502
     if isinstance(resp.get("status"), dict):
@@ -385,12 +445,12 @@ def player_save_room_preset():
     st_resp = hostd_rpc({"cmd": "status"})
     speakers = st_resp.get("status", {}).get("airplay_speakers", []) if st_resp.get("ok") else []
     selected = [
-        {"speaker_id": str(s["id"]), "name": str(s["name"]), "volume": int(s["volume"])}
+        {"speaker_id": str(s["id"]), "name": str(s["name"]), "volume": int(s["volume"]), "type": str(s.get("type") or "AirPlay 2")}
         for s in speakers
-        if isinstance(s, dict) and s.get("selected") and s.get("type") == "AirPlay 2"
+        if isinstance(s, dict) and s.get("selected") and s.get("type") in {"AirPlay 2", "Bluetooth"}
     ]
     if not selected:
-        return jsonify({"ok": False, "error": "Huk av minst ett AirPlay 2-rom før du lagrer en scene."}), 400
+        return jsonify({"ok": False, "error": "Huk av minst ett rom eller en Bluetooth-høyttaler før du lagrer en scene."}), 400
 
     with get_db_conn() as conn:
         with conn.cursor() as cur:
