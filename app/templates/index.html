@@ -5,21 +5,21 @@
 <div class="mx-auto max-w-7xl px-3.5 pb-36 pt-3 sm:px-6 lg:px-8 lg:pb-32 lg:pt-5">
 
   <!-- Samlet Sticky Topplinje: Logo + Hovednavigasjon (Radio / Podkast / Bibliotek / TV) + Språk & Innstillinger -->
-  <header class="glass-panel sticky top-2.5 z-30 rounded-[1.5rem] px-3.5 py-2.5 sm:px-5 sm:py-3">
-    <div class="flex flex-wrap items-center justify-between gap-2.5">
-      <div class="flex items-center gap-3">
-        <div class="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-amber-400/35 bg-zinc-950 shadow-[0_0_20px_rgba(245,158,11,0.3)] sm:h-11 sm:w-11">
+  <header class="glass-panel sticky top-2.5 z-30 rounded-[1.5rem] px-3 py-2.5 sm:px-5 sm:py-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+        <div class="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-amber-400/35 bg-zinc-950 shadow-[0_0_20px_rgba(245,158,11,0.3)] sm:h-11 sm:w-11">
           <img
             src="{{ url_for('static', filename='icons/icon-128.png', v='4.0') }}"
             alt="Midio logo"
             class="h-full w-full object-cover"
           />
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <h1 id="device-title" class="bg-gradient-to-r from-white via-zinc-100 to-zinc-400 bg-clip-text text-lg font-black tracking-tight text-transparent sm:text-xl">Midio</h1>
+        <div class="flex min-w-0 items-center gap-2">
+          <h1 id="device-title" class="truncate bg-gradient-to-r from-white via-zinc-100 to-zinc-400 bg-clip-text text-base font-black tracking-tight text-transparent sm:text-xl">Midio</h1>
           <span
             id="active-source-badge"
-            class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-zinc-200"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2 py-0.5 text-[11px] font-bold tracking-wide text-zinc-200 sm:px-2.5"
           >
             <span id="source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
             <span id="source-label" data-i18n="header_ready">{{ t.header_ready }}</span>
@@ -27,59 +27,59 @@
         </div>
       </div>
 
-      <!-- Integrert Hovednavigasjon på Desktop -->
-      <nav data-i18n-aria="nav_aria" aria-label="{{ t.nav_aria }}" class="glass-inset order-3 flex w-full gap-1 rounded-2xl p-1 lg:order-2 lg:w-auto">
+      <!-- Responsiv 4-felts Hovednavigasjon (4 like kolonner med ikon over tekst på mobil, rad på nettbrett/PC) -->
+      <nav data-i18n-aria="nav_aria" aria-label="{{ t.nav_aria }}" class="glass-inset order-3 grid w-full grid-cols-4 gap-1 rounded-2xl p-1 lg:order-2 lg:flex lg:w-auto">
         <button
           type="button"
           data-main-view="radio"
-          class="main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow-md lg:flex-initial"
+          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-1.5 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow-md sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
         >
-          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
             <circle cx="12" cy="12" r="2" />
             <path stroke-linecap="round" d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
           </svg>
-          <span data-i18n="nav_radio">{{ t.nav_radio }}</span>
+          <span class="truncate" data-i18n="nav_radio">{{ t.nav_radio }}</span>
         </button>
         <button
           type="button"
           data-main-view="podcasts"
-          class="main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white lg:flex-initial"
+          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
         >
-          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
           </svg>
-          <span data-i18n="nav_podcasts">{{ t.nav_podcasts }}</span>
+          <span class="truncate" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</span>
         </button>
         <button
           type="button"
           data-main-view="library"
-          class="main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white lg:flex-initial"
+          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
         >
-          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l12-2v13" />
             <circle cx="6" cy="18" r="3" />
             <circle cx="18" cy="16" r="3" />
           </svg>
-          <span data-i18n="nav_library">{{ t.nav_library }}</span>
+          <span class="truncate" data-i18n="nav_library">{{ t.nav_library }}</span>
         </button>
         <button
           type="button"
           data-main-view="tv"
-          class="main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white lg:flex-initial"
+          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
         >
-          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <rect x="2" y="4" width="20" height="13" rx="2.5" />
             <path stroke-linecap="round" d="M8 21h8M12 17v4" />
           </svg>
-          <span data-i18n="nav_tv">{{ t.nav_tv }}</span>
+          <span class="truncate" data-i18n="nav_tv">{{ t.nav_tv }}</span>
         </button>
       </nav>
 
-      <div class="order-2 flex items-center gap-2 lg:order-3">
+      <div class="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
         <span
           id="sleep-badge"
-          class="hidden items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-300"
+          class="hidden items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-bold text-amber-300 sm:px-2.5 sm:text-xs"
         >
           <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
@@ -111,13 +111,15 @@
         <button
           type="button"
           id="open-admin-btn"
-          class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-3.5 py-2 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.1] focus:outline-none focus:ring-2 focus:ring-amber-500"
+          aria-label="{{ t.header_settings }}"
+          data-i18n-aria="header_settings"
+          class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.1] focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-3.5"
         >
           <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          <span id="admin-btn-text">{{ t.header_settings if is_admin else t.header_admin }}</span>
+          <span id="admin-btn-text" class="hidden sm:inline">{{ t.header_settings if is_admin else t.header_admin }}</span>
         </button>
       </div>
     </div>

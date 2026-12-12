@@ -1888,8 +1888,8 @@
       const v = tab.getAttribute("data-main-view");
       const active = v === viewName;
       tab.className = active
-        ? "main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow-md lg:flex-initial"
-        : "main-view-tab flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white lg:flex-initial";
+        ? "main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-1.5 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow-md sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
+        : "main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs";
     });
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
     document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
