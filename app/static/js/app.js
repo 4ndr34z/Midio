@@ -2500,7 +2500,7 @@
       }
       if (startRes.status) renderStatus(startRes.status);
 
-      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 3_200_000 } : { videoBitsPerSecond: 3_200_000 };
+      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 2_200_000 } : { videoBitsPerSecond: 2_200_000 };
       let recorder = null;
       try {
         recorder = new MediaRecorder(stream, recOpts);
@@ -2555,7 +2555,7 @@
         });
       });
 
-      recorder.start(250);
+      recorder.start(80);
       showToast(tx("Skjermdeling til TV startet!", "Screen sharing to TV started!"));
     } catch (err) {
       showToast(err.message || tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);

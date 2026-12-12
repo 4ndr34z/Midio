@@ -199,7 +199,7 @@ class _ScreencastBridge:
     def __init__(self, sock_path: Path) -> None:
         self.sock_path = sock_path
         self._stop = threading.Event()
-        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=96)
+        self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=20)
         self._header_chunk: bytes = b""
         self._header_lock = threading.Lock()
         self._unix_srv: socket.socket | None = None
@@ -208,6 +208,9 @@ class _ScreencastBridge:
         self._conn_lock = threading.Lock()
         self._path_token = secrets.token_hex(12)
         self._stream_url = ""
+
+    def queued_chunks(self) -> int:
+        return self._queue.qsize()
 
     def start(self) -> str:
         self.sock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -226,6 +229,12 @@ class _ScreencastBridge:
 
         tcp_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         tcp_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Begrens loopback TCP-buffer kraftig (Linux lo auto-tuner ellers til 2.5+ MB = flere sekunder kø!)
+        try:
+            tcp_srv.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32_768)
+            tcp_srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32_768)
+        except OSError:
+            pass
         tcp_srv.bind(("127.0.0.1", 0))
         tcp_port = int(tcp_srv.getsockname()[1])
         tcp_srv.listen(4)
@@ -293,6 +302,11 @@ class _ScreencastBridge:
             with self._conn_lock:
                 self._active_mpv_conn = conn
             try:
+                try:
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32_768)
+                except OSError:
+                    pass
                 conn.settimeout(3.0)
                 req_buf = b""
                 while b"\r\n\r\n" not in req_buf and len(req_buf) < 4096:
@@ -412,6 +426,7 @@ class VideoController:
         self._pipe_keepalive_fd: int | None = None
         self._screencast_bridge: _ScreencastBridge | None = None
         self._paused = False
+        self._live_speed = 1.0
         self._active_media_kind = "idle"  # idle | hud | video | screencast | miracast
         self._sim_playing = False
         self._sim_uxplay = True
@@ -969,34 +984,36 @@ class VideoController:
                     ])
                 elif low_latency:
                     # NB: --profile=low-latency setter vd-lavc-threads=1 som gjør at software H.264-dekoding
-                    # på Raspberry Pi faller bakpå og bygger sekunder med forsinkelse. Vi overstyrer til
-                    # flertrådet low-delay-dekoding + minimal demuxer-probe og framedrop i både dekoder og VO!
+                    # på Raspberry Pi faller bakpå. Vi overstyrer til flertrådet low-delay-dekoding + tvinger
+                    # --demuxer=lavf med nobuffer/flush_packets (ellers ignorerer mpv sin interne demux_mkv
+                    # lavf-opsjonene på /cast WebM!) og knøttliten demuxer-buffer + framedrop.
                     built.extend([
                         "--keep-open=no",
                         "--profile=low-latency",
                         "--cache=no",
+                        "--stream-buffer-size=4KiB",
+                        "--demuxer=lavf",
                         "--demuxer-readahead-secs=0",
-                        "--demuxer-max-bytes=512KiB",
+                        "--demuxer-max-bytes=64KiB",
+                        "--demuxer-max-back-bytes=0",
+                        "--demuxer-lavf-probesize=32768",
+                        "--demuxer-lavf-analyzeduration=0.08",
                         "--vd-lavc-threads=2" if self._low_mem else "--vd-lavc-threads=4",
                         "--vd-lavc-fast",
                         "--vd-lavc-o=flags=low_delay",
                         "--framedrop=decoder+vo",
                         "--video-latency-hacks=yes",
-                        "--audio-buffer=0.04",
+                        "--audio-buffer=0.02",
+                        "--audio-pitch-correction=yes",
                     ])
                     if raw_mpegts:
                         built.extend([
-                            "--demuxer=lavf",
                             "--demuxer-lavf-format=mpegts",
-                            "--demuxer-lavf-probesize=65536",
-                            "--demuxer-lavf-analyzeduration=0.25",
-                            "--demuxer-lavf-o=fflags=+nobuffer+discardcorrupt,flags=low_delay",
+                            "--demuxer-lavf-o=fflags=+nobuffer+discardcorrupt+flush_packets,flags=low_delay,max_delay=0",
                         ])
                     else:
                         built.extend([
-                            "--demuxer-lavf-probesize=65536",
-                            "--demuxer-lavf-analyzeduration=0.25",
-                            "--demuxer-lavf-o=fflags=+nobuffer,flags=low_delay",
+                            "--demuxer-lavf-o=fflags=+nobuffer+flush_packets,flags=low_delay,max_delay=0",
                             "--untimed",
                         ])
                 else:
@@ -1059,6 +1076,7 @@ class VideoController:
             return False
 
     def _terminate_mpv_locked(self) -> None:
+        self._live_speed = 1.0
         if self._screencast_bridge is not None:
             try:
                 self._screencast_bridge.stop()
@@ -1469,6 +1487,36 @@ class VideoController:
                             pass
                     logger.warning("mpv avsluttet uventet under Miracast – avbryter økt og gjenoppretter HDMI: %s", err_tail or "ingen logg")
                     self.mice_receiver.abort_active_session()
+
+            # 1c. Aktiv live catch-up (hvert 0.5 s) for Miracast og /cast: spoler mykt inn oppstarts- og nettverkskø
+            if not self.is_simulator and ticks % 2 == 0:
+                with self._lock:
+                    live_kind = self._active_media_kind
+                    live_paused = self._paused
+                    live_bridge = self._screencast_bridge
+                    cur_speed = self._live_speed
+                if live_kind in {"miracast", "screencast"} and not live_paused:
+                    queued = live_bridge.queued_chunks() if (live_kind == "screencast" and live_bridge is not None) else 0
+                    cache_res = self._ipc_cmd(["get_property", "demuxer-cache-duration"])
+                    raw_dur = cache_res.get("data") if cache_res.get("error") == "success" else None
+                    cache_dur = float(raw_dur) if isinstance(raw_dur, (int, float)) else 0.0
+
+                    if cache_dur > 1.5 or queued >= 8:
+                        target_speed = 1.5
+                    elif cache_dur > 0.55 or queued >= 4:
+                        target_speed = 1.25
+                    elif cache_dur > 0.20 or queued >= 2:
+                        target_speed = 1.10
+                    elif cache_dur <= 0.12 and queued <= 1:
+                        target_speed = 1.0
+                    else:
+                        target_speed = cur_speed
+
+                    if target_speed != cur_speed:
+                        res_spd = self._ipc_cmd(["set_property", "speed", target_speed])
+                        if res_spd.get("error") == "success":
+                            with self._lock:
+                                self._live_speed = target_speed
 
             # 2. Oppdater HDMI umiddelbart ved medie-/låt-/coverendring (med 0.35s debounce), ellers hvert 5./10. sekund
             dirty_ready = self._hud_dirty_event.is_set() and (time.monotonic() - self._hud_last_dirty_ts) >= 0.35

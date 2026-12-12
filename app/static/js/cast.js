@@ -165,7 +165,7 @@
     const videoConstraints = {
       width: { ideal: 1920, max: 1920 },
       height: { ideal: 1080, max: 1080 },
-      frameRate: { ideal: 30, max: 30 },
+      frameRate: { ideal: 25, max: 30 },
     };
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -215,8 +215,8 @@
     let recorder = null;
     try {
       const recOpts = chosenMime
-        ? { mimeType: chosenMime, videoBitsPerSecond: 3_500_000 }
-        : { videoBitsPerSecond: 3_500_000 };
+        ? { mimeType: chosenMime, videoBitsPerSecond: 2_200_000 }
+        : { videoBitsPerSecond: 2_200_000 };
       try {
         recorder = new MediaRecorder(stream, recOpts);
       } catch (_mimeErr) {
@@ -276,7 +276,7 @@
     });
 
     try {
-      recorder.start(200);
+      recorder.start(80);
     } catch (startErr) {
       await stopPresentation(true);
       showToast(

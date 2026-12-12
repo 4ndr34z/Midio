@@ -581,18 +581,18 @@ class MiceMiracastReceiver:
                 udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 udp_sock.bind(("0.0.0.0", 0))
             try:
-                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262_144)
+                udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65_536)
             except OSError:
                 pass
             local_rtp_port = int(udp_sock.getsockname()[1])
             udp_sock.settimeout(1.0)
 
             local_ts_port = _pick_free_local_udp_port()
-            # Merk: FFmpeg udp:// fifo_size måles i antall 188-byte TS-pakker! 1024 pakker ≈ 192 KB (hindrer flersekunders kø)
-            local_media_url = f"udp://127.0.0.1:{local_ts_port}?fifo_size=1024&buffer_size=262144&overrun_nonfatal=1"
+            # Merk: FFmpeg udp:// fifo_size måles i antall 188-byte TS-pakker! 256 pakker ≈ 48 KB (~120 ms maks buffer)
+            local_media_url = f"udp://127.0.0.1:{local_ts_port}?fifo_size=256&buffer_size=65536&overrun_nonfatal=1"
             tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
-                tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262_144)
+                tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65_536)
             except OSError:
                 pass
 
