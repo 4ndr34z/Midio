@@ -37,13 +37,13 @@ PY
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
 
     echo "==> Sikrer v2 + TV/Video/WebRTC maskinvarepakker (HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, yt-dlp)..."
-    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
         v4l-utils gpiod uxplay gmediarender \
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
         gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-pipewire gstreamer1.0-nice \
-        python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 || true
+        python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 || true
       sudo systemctl disable --now gmediarender.service 2>/dev/null || true
     fi
     if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/yt-dlp ]]; then

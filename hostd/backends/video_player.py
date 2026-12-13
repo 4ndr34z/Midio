@@ -621,10 +621,25 @@ class VideoController:
             return False
         with self._lock:
             active_tok = self._active_cast_token
-            is_cast = self._active_media_kind == "screencast"
+            is_cast = self._active_media_kind in {"screencast", "webrtc"}
         if not is_cast or not active_tok:
             return False
         return secrets.compare_digest(tok, active_tok)
+
+    def fast_access_state(self, cast_token: str = "") -> dict[str, bool]:
+        """Lynrask (0 subprosesser) tilgangssjekk for aktiv /cast (WebRTC og HTTP)."""
+        tok = (cast_token or "").strip()
+        with self._lock:
+            require_pin = self._mode == "conference"
+            ux_streaming = self._uxplay_client_connected
+            active_tok = self._active_cast_token
+            is_cast = self._active_media_kind in {"screencast", "webrtc"}
+        owns_cast = bool(tok and is_cast and active_tok and secrets.compare_digest(tok, active_tok))
+        return {
+            "require_pin": require_pin,
+            "uxplay_streaming": ux_streaming,
+            "owns_cast": owns_cast,
+        }
 
     def configure_conference(
         self,

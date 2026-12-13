@@ -2467,11 +2467,6 @@
         let pc = null;
         try {
           pc = new RTCPeerConnection({ iceServers: [] });
-          stream.getVideoTracks().forEach((tr) => {
-            try {
-              if ("contentHint" in tr) tr.contentHint = "detail";
-            } catch (_e) {}
-          });
           stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
           try {
             const caps = typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities
@@ -2489,6 +2484,18 @@
                     t.setCodecPreferences(pref);
                   }
                 });
+              }
+            }
+          } catch (_e) {}
+          try {
+            for (const sender of pc.getSenders()) {
+              if (sender.track && sender.track.kind === "video" && typeof sender.getParameters === "function") {
+                const params = sender.getParameters();
+                params.degradationPreference = "balanced";
+                if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+                params.encodings[0].maxBitrate = 4_000_000;
+                params.encodings[0].maxFramerate = 30;
+                await sender.setParameters(params);
               }
             }
           } catch (_e) {}
@@ -2655,29 +2662,51 @@
 
       screencastRecorder = recorder;
 
-      let uploadChain = Promise.resolve();
+      const pendingBlobs = [];
+      let uploading = false;
+      const pumpUploads = async () => {
+        if (uploading) return;
+        uploading = true;
+        try {
+          while (screencastActive && pendingBlobs.length > 0) {
+            const batch = [];
+            let batchBytes = 0;
+            while (pendingBlobs.length > 0 && (batch.length === 0 || batchBytes + pendingBlobs[0].size <= 2_200_000)) {
+              const next = pendingBlobs.shift();
+              batch.push(next);
+              batchBytes += next.size;
+            }
+            const payload = batch.length === 1 ? batch[0] : new Blob(batch);
+            try {
+              const resp = await fetch("/api/player/tv/screencast/chunk", {
+                method: "POST",
+                headers: {
+                  "X-CSRF-Token": csrfToken,
+                  "Content-Type": "application/octet-stream",
+                },
+                body: payload,
+                credentials: "same-origin",
+              });
+              if (!resp.ok && (resp.status === 409 || resp.status === 403)) {
+                stopBrowserScreencast(false);
+                return;
+              }
+            } catch (_err) {
+              // Kort nettverksglipp
+            }
+          }
+        } finally {
+          uploading = false;
+          if (screencastActive && pendingBlobs.length > 0) {
+            pumpUploads();
+          }
+        }
+      };
+
       recorder.ondataavailable = (ev) => {
         if (!screencastActive || !ev.data || ev.data.size === 0) return;
-        const blob = ev.data;
-        uploadChain = uploadChain.then(async () => {
-          if (!screencastActive) return;
-          try {
-            const resp = await fetch("/api/player/tv/screencast/chunk", {
-              method: "POST",
-              headers: {
-                "X-CSRF-Token": csrfToken,
-                "Content-Type": "application/octet-stream",
-              },
-              body: blob,
-              credentials: "same-origin",
-            });
-            if (!resp.ok && resp.status === 409) {
-              stopBrowserScreencast(false);
-            }
-          } catch (_err) {
-            // Kort nettverksglipp
-          }
-        });
+        pendingBlobs.push(ev.data);
+        pumpUploads();
       };
 
       stream.getVideoTracks().forEach((tr) => {

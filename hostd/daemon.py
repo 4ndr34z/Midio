@@ -2099,17 +2099,17 @@ class MidioStateEngine:
             valid = self.video.verify_room_pin(str(req.get("pin", "")))
             return {"ok": True, "valid": valid}
         if cmd == "tv_check_access":
-            tv_st = self.video.status(include_pin=False)
+            acc = self.video.fast_access_state(str(req.get("cast_token", "")))
             with self._lock:
                 cur_src = self.source
                 is_play = self.playing
             return {
                 "ok": True,
-                "require_pin": bool(tv_st.get("conference", {}).get("require_pin")),
-                "uxplay_streaming": bool(tv_st.get("uxplay", {}).get("streaming")),
+                "require_pin": acc["require_pin"],
+                "uxplay_streaming": acc["uxplay_streaming"],
                 "source": cur_src,
                 "playing": is_play,
-                "owns_cast": self.video.verify_cast_token(str(req.get("cast_token", ""))),
+                "owns_cast": acc["owns_cast"],
             }
         if cmd == "tv_cast_qr":
             svg = self.video.get_cast_qr_svg(

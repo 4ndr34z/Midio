@@ -121,11 +121,6 @@
     try {
       // Tom iceServers = 100 % lokalt LAN (ingen eksterne STUN/TURN-servere)
       pc = new RTCPeerConnection({ iceServers: [] });
-      stream.getVideoTracks().forEach((tr) => {
-        try {
-          if ("contentHint" in tr) tr.contentHint = "detail";
-        } catch (_e) {}
-      });
       stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
 
       // Prioriter H.264 og VP8 (unngå tung VP9/AV1 på Raspberry Pi)
@@ -149,13 +144,15 @@
         }
       } catch (_e) {}
 
-      // Sett fornuftig maks bitrate for skarpt og jevnt 1080p-bilde
+      // Sett balansert sanntidsprofil (full FPS ved bevegelse + skarp 1080p tekst)
       try {
         for (const sender of pc.getSenders()) {
           if (sender.track && sender.track.kind === "video" && typeof sender.getParameters === "function") {
             const params = sender.getParameters();
+            params.degradationPreference = "balanced";
             if (!params.encodings || !params.encodings.length) params.encodings = [{}];
             params.encodings[0].maxBitrate = 4_000_000;
+            params.encodings[0].maxFramerate = 30;
             await sender.setParameters(params);
           }
         }
@@ -421,34 +418,56 @@
     await requestWakeLock();
     syncUiState();
 
-    let uploadChain = Promise.resolve();
+    const pendingBlobs = [];
+    let uploading = false;
+    const pumpUploads = async () => {
+      if (uploading) return;
+      uploading = true;
+      try {
+        while (castingActive && !frozen && pendingBlobs.length > 0) {
+          const batch = [];
+          let batchBytes = 0;
+          while (pendingBlobs.length > 0 && (batch.length === 0 || batchBytes + pendingBlobs[0].size <= 2_200_000)) {
+            const next = pendingBlobs.shift();
+            batch.push(next);
+            batchBytes += next.size;
+          }
+          const payload = batch.length === 1 ? batch[0] : new Blob(batch);
+          try {
+            const resp = await fetch("/api/player/tv/screencast/chunk", {
+              method: "POST",
+              headers: {
+                "X-CSRF-Token": csrfToken,
+                "Content-Type": "application/octet-stream",
+              },
+              body: payload,
+              credentials: "same-origin",
+            });
+            if (!resp.ok && (resp.status === 409 || resp.status === 403)) {
+              const errData = await resp.json().catch(() => ({}));
+              showToast(
+                errData.error || tx("Tilkoblingen til TV-mottakeren ble brutt.", "Connection to TV receiver was lost."),
+                true
+              );
+              stopPresentation(false);
+              return;
+            }
+          } catch (_netErr) {
+            // Tolerer kort nettverksglipp
+          }
+        }
+      } finally {
+        uploading = false;
+        if (castingActive && !frozen && pendingBlobs.length > 0) {
+          pumpUploads();
+        }
+      }
+    };
+
     recorder.ondataavailable = (chunkEv) => {
       if (!castingActive || frozen || !chunkEv.data || chunkEv.data.size === 0) return;
-      const blob = chunkEv.data;
-      uploadChain = uploadChain.then(async () => {
-        if (!castingActive || frozen) return;
-        try {
-          const resp = await fetch("/api/player/tv/screencast/chunk", {
-            method: "POST",
-            headers: {
-              "X-CSRF-Token": csrfToken,
-              "Content-Type": "application/octet-stream",
-            },
-            body: blob,
-            credentials: "same-origin",
-          });
-          if (!resp.ok && (resp.status === 409 || resp.status === 403)) {
-            const errData = await resp.json().catch(() => ({}));
-            showToast(
-              errData.error || tx("Tilkoblingen til TV-mottakeren ble brutt.", "Connection to TV receiver was lost."),
-              true
-            );
-            stopPresentation(false);
-          }
-        } catch (_netErr) {
-          // Tolerer kort nettverksglipp
-        }
-      });
+      pendingBlobs.push(chunkEv.data);
+      pumpUploads();
     };
 
     stream.getVideoTracks().forEach((tr) => {

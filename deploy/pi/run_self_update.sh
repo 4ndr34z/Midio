@@ -16,7 +16,9 @@ ENV_BACKUP="${STATE_DIR}/.env.upgrade.bak"
 REPO_URL="https://github.com/4ndr34z/Midio.git"
 
 mkdir -p "${STATE_DIR}"
-: >"${LOG_FILE}"
+if [[ "${1:-}" != "--post-fetch" ]]; then
+  : >"${LOG_FILE}"
+fi
 exec >>"${LOG_FILE}" 2>&1
 
 write_state() {
@@ -55,27 +57,6 @@ get_current_sha() {
   fi
 }
 
-OLD_SHA="$(get_current_sha)"
-NEW_SHA="${OLD_SHA}"
-
-echo "[$(date -Is)] Starter Midio systemoppgradering (fra ${OLD_SHA})..."
-write_state "1" "backing_up" "12" "Tar sikkerhetskopi av nåværende versjon og .env..." "${OLD_SHA}" ""
-
-# --- 1. Sikkerhetskopi for automatisk Rollback ---
-if [[ -f "${MIDIO_ROOT}/.env" ]]; then
-  cp -f "${MIDIO_ROOT}/.env" "${ENV_BACKUP}"
-  chmod 600 "${ENV_BACKUP}"
-fi
-
-rm -rf "${BACKUP_DIR}"
-mkdir -p "${BACKUP_DIR}"
-tar -C "${MIDIO_ROOT}" \
-  --exclude="./build" \
-  --exclude="./node_modules" \
-  --exclude="./.git" \
-  --exclude="__pycache__" \
-  -cf - . | tar -C "${BACKUP_DIR}" -xf -
-
 rollback_on_failure() {
   local reason="$1"
   echo "[$(date -Is)] FEIL: ${reason}"
@@ -88,7 +69,7 @@ rollback_on_failure() {
   fi
   if [[ -f "${ENV_BACKUP}" ]]; then
     cp -f "${ENV_BACKUP}" "${MIDIO_ROOT}/.env"
-    chmod 600 "${MIDIO_ROOT}/.env"
+    chmod 600 "${ENV_BACKUP}"
   fi
 
   cd "${MIDIO_ROOT}" || exit 1
@@ -102,39 +83,65 @@ rollback_on_failure() {
   exit 1
 }
 
-# --- 2. Hent siste versjon fra offisielt GitHub-repo ---
-write_state "1" "downloading" "30" "Henter siste versjon fra GitHub (4ndr34z/Midio)..." "${OLD_SHA}" ""
-echo "[$(date -Is)] Henter fra ${REPO_URL} ..."
+if [[ "${1:-}" != "--post-fetch" ]]; then
+  OLD_SHA="$(get_current_sha)"
+  NEW_SHA="${OLD_SHA}"
 
-if ! command -v git >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true
-  DEBIAN_FRONTEND=noninteractive apt-get install -y git || rollback_on_failure "Kunne ikke installere git"
+  echo "[$(date -Is)] Starter Midio systemoppgradering (fra ${OLD_SHA})..."
+  write_state "1" "backing_up" "12" "Tar sikkerhetskopi av nåværende versjon og .env..." "${OLD_SHA}" ""
+
+  # --- 1. Sikkerhetskopi for automatisk Rollback ---
+  if [[ -f "${MIDIO_ROOT}/.env" ]]; then
+    cp -f "${MIDIO_ROOT}/.env" "${ENV_BACKUP}"
+    chmod 600 "${ENV_BACKUP}"
+  fi
+
+  rm -rf "${BACKUP_DIR}"
+  mkdir -p "${BACKUP_DIR}"
+  tar -C "${MIDIO_ROOT}" \
+    --exclude="./build" \
+    --exclude="./node_modules" \
+    --exclude="./.git" \
+    --exclude="__pycache__" \
+    -cf - . | tar -C "${BACKUP_DIR}" -xf -
+
+  # --- 2. Hent siste versjon fra offisielt GitHub-repo ---
+  write_state "1" "downloading" "30" "Henter siste versjon fra GitHub (4ndr34z/Midio)..." "${OLD_SHA}" ""
+  echo "[$(date -Is)] Henter fra ${REPO_URL} ..."
+
+  if ! command -v git >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y git || rollback_on_failure "Kunne ikke installere git"
+  fi
+
+  git config --system --add safe.directory "${MIDIO_ROOT}" 2>/dev/null || true
+
+  if [[ ! -d "${MIDIO_ROOT}/.git" ]]; then
+    git -C "${MIDIO_ROOT}" init -b main || rollback_on_failure "Kunne ikke initialisere git i /opt/midio"
+    git -C "${MIDIO_ROOT}" remote add origin "${REPO_URL}" 2>/dev/null || git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
+  else
+    git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
+  fi
+
+  if ! git -C "${MIDIO_ROOT}" fetch --depth=25 origin main; then
+    rollback_on_failure "Fikk ikke kontakt med GitHub"
+  fi
+
+  if ! git -C "${MIDIO_ROOT}" reset --hard origin/main; then
+    rollback_on_failure "Kunne ikke pakke ut ny kildekode"
+  fi
+
+  # Gjenopprett alltid lokal .env (bevarer SECRET_KEY, POSTGRES_PASSWORD, Admin-PIN og enhetsnavn!)
+  if [[ -f "${ENV_BACKUP}" ]]; then
+    cp -f "${ENV_BACKUP}" "${MIDIO_ROOT}/.env"
+    chmod 600 "${MIDIO_ROOT}/.env"
+  fi
+
+  chmod +x "${MIDIO_ROOT}/deploy/pi/"*.sh "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
+  exec bash "${MIDIO_ROOT}/deploy/pi/run_self_update.sh" --post-fetch "${OLD_SHA}"
 fi
 
-git config --system --add safe.directory "${MIDIO_ROOT}" 2>/dev/null || true
-
-if [[ ! -d "${MIDIO_ROOT}/.git" ]]; then
-  git -C "${MIDIO_ROOT}" init -b main || rollback_on_failure "Kunne ikke initialisere git i /opt/midio"
-  git -C "${MIDIO_ROOT}" remote add origin "${REPO_URL}" 2>/dev/null || git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
-else
-  git -C "${MIDIO_ROOT}" remote set-url origin "${REPO_URL}"
-fi
-
-if ! git -C "${MIDIO_ROOT}" fetch --depth=25 origin main; then
-  rollback_on_failure "Fikk ikke kontakt med GitHub"
-fi
-
-if ! git -C "${MIDIO_ROOT}" reset --hard origin/main; then
-  rollback_on_failure "Kunne ikke pakke ut ny kildekode"
-fi
-
-# Gjenopprett alltid lokal .env (bevarer SECRET_KEY, POSTGRES_PASSWORD, Admin-PIN og enhetsnavn!)
-if [[ -f "${ENV_BACKUP}" ]]; then
-  cp -f "${ENV_BACKUP}" "${MIDIO_ROOT}/.env"
-  chmod 600 "${MIDIO_ROOT}/.env"
-fi
-
-chmod +x "${MIDIO_ROOT}/deploy/pi/"*.sh "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
+OLD_SHA="${2:-$(get_current_sha)}"
 NEW_SHA="$(git -C "${MIDIO_ROOT}" rev-parse --short=7 HEAD 2>/dev/null || echo "ny")"
 FULL_SHA="$(git -C "${MIDIO_ROOT}" rev-parse HEAD 2>/dev/null || echo "${NEW_SHA}")"
 
@@ -145,11 +152,11 @@ echo "[$(date -Is)] Kjører maskinvareprofilering og vertsoppdatering..."
 bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" || true
 
 # Sikre GStreamer WebRTC-pakker for lav-latens /cast (tar ~5 s første gang dersom manglende)
-if ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+if ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
   echo "[$(date -Is)] Installerer GStreamer WebRTC-pakker for lav-latens /cast..."
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
-    gstreamer1.0-nice python3-gi gir1.2-gstreamer-1.0 \
+    gstreamer1.0-nice python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 \
     gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 >/dev/null 2>&1 || true
 fi
 
