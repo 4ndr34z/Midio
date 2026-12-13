@@ -10,11 +10,15 @@ from flask import Blueprint, current_app, jsonify, request, session
 from app.auth import (
     admin_required,
     get_csrf_token,
+    get_host_network_topology,
+    get_network_access_lock_config,
+    get_request_lock_state,
     is_admin_authenticated,
     is_default_pin_active,
     is_ip_rate_limited,
     log_audit_event,
     update_admin_pin,
+    update_network_access_lock_config,
     verify_admin_pin,
 )
 from app.db import get_db_conn
@@ -152,6 +156,26 @@ def _save_tls_config_from_body(conn, body: dict[str, Any]) -> tuple[dict[str, An
     return record, creds
 
 
+def _build_access_lock_admin_state() -> dict[str, Any]:
+    cfg = get_network_access_lock_config(force_refresh=True)
+    topo = get_host_network_topology(force_refresh=True)
+    req_st = get_request_lock_state()
+    return {
+        "mode": cfg["mode"],
+        "has_access_pin": bool(cfg["has_access_pin"]),
+        "client_ip": req_st["client_ip"],
+        "client_iface": req_st["client_iface"],
+        "topology": {
+            "wlan0_ips": topo.get("wlan0_ips") or [],
+            "eth_ips": topo.get("eth_ips") or [],
+            "hotspot_ips": topo.get("hotspot_ips") or [],
+            "hotspot_active": bool(topo.get("hotspot_active", False)),
+            "default_iface": topo.get("default_iface") or "",
+            "default_kind": topo.get("default_kind") or "other",
+        },
+    }
+
+
 @admin_api_bp.post("/login")
 def admin_login():
     ip = _client_ip()
@@ -178,7 +202,15 @@ def admin_login():
 @admin_api_bp.post("/logout")
 def admin_logout():
     session.pop("is_admin", None)
-    return jsonify({"ok": True, "is_admin": False, "csrf_token": get_csrf_token()})
+    session.pop("access_unlocked", None)
+    session.pop("access_lock_ver", None)
+    st = get_request_lock_state()
+    return jsonify({
+        "ok": True,
+        "is_admin": False,
+        "locked_now": bool(st["locked"]),
+        "csrf_token": get_csrf_token(),
+    })
 
 
 @admin_api_bp.get("/overview")
@@ -255,6 +287,7 @@ def admin_overview():
         "hardware": hw_report,
         "updater": upd_status,
         "tls": tls_state,
+        "access_lock": _build_access_lock_admin_state(),
         "dsp": host_status.get("dsp", {}),
         "cec": host_status.get("cec", {}),
         "hardware_knob": host_status.get("hardware_knob", {}),
@@ -275,6 +308,32 @@ def admin_change_pin():
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     return jsonify({"ok": True, "default_pin_warning": False})
+
+
+@admin_api_bp.get("/access-lock")
+@admin_required
+def admin_get_access_lock():
+    return jsonify({"ok": True, "access_lock": _build_access_lock_admin_state()})
+
+
+@admin_api_bp.post("/access-lock")
+@admin_required
+def admin_set_access_lock():
+    """Konfigurerer nettverkslås (Av / Kun wlan0 / Bedriftsnett / Alle) og valgfri separat Tilgangs-PIN."""
+    body = request.get_json(silent=True) or {}
+    mode = body.get("mode")
+    access_pin = body.get("access_pin")
+    clear_access_pin = bool(body.get("clear_access_pin", False))
+    try:
+        update_network_access_lock_config(
+            mode=str(mode) if mode is not None else None,
+            access_pin=str(access_pin) if access_pin is not None else None,
+            clear_access_pin=clear_access_pin,
+            actor_ip=_client_ip(),
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "access_lock": _build_access_lock_admin_state()})
 
 
 @admin_api_bp.post("/output")

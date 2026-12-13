@@ -371,6 +371,9 @@
       if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
     }
     if (!resp.ok || data.ok === false) {
+      if (resp.status === 401 && data && data.locked === true && window.location.pathname === "/") {
+        window.location.replace("/");
+      }
       const err = new Error(trB(data.error || `${tx("Feilkode", "Error code")} ${resp.status}`));
       err.status = resp.status;
       throw err;
@@ -5194,6 +5197,60 @@
     };
   }
 
+  function renderAdminAccessLock(lockData) {
+    if (!lockData) return;
+    const mode = String(lockData.mode || "off");
+    const hasPin = Boolean(lockData.has_access_pin);
+    const badge = document.getElementById("access-lock-badge");
+    const modeSel = document.getElementById("access-lock-mode");
+    const pinStatus = document.getElementById("access-lock-pin-status");
+    const clearBtn = document.getElementById("btn-clear-access-pin");
+    const topoText = document.getElementById("access-lock-topo-text");
+
+    if (modeSel) modeSel.value = mode;
+    if (badge) {
+      const modeLabels = {
+        off: tx("Av", "Off"),
+        wlan0: tx("Aktiv: Kun wlan0", "Active: wlan0 only"),
+        corp: tx("Aktiv: Bedriftsnett", "Active: Corporate LAN"),
+        all: tx("Aktiv: Alle nettverk", "Active: All networks"),
+      };
+      badge.textContent = modeLabels[mode] || mode;
+      badge.className =
+        mode === "off"
+          ? "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-extrabold text-zinc-300"
+          : "rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200";
+    }
+    if (pinStatus) {
+      pinStatus.textContent = hasPin
+        ? tx("Separat Tilgangs-PIN aktiv (+ Admin-PIN)", "Separate Access PIN active (+ Admin PIN)")
+        : tx("Kun Admin-PIN", "Admin PIN only");
+      pinStatus.className = hasPin
+        ? "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200"
+        : "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400";
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", !hasPin);
+    }
+    if (topoText) {
+      const topo = lockData.topology || {};
+      const parts = [];
+      parts.push(
+        `${tx("Din tilkobling", "Your connection")}: ${lockData.client_iface || "?"} (${lockData.client_ip || "?"})`
+      );
+      if (Array.isArray(topo.wlan0_ips) && topo.wlan0_ips.length) {
+        parts.push(`wlan0: ${topo.wlan0_ips.join(", ")}`);
+      }
+      if (Array.isArray(topo.eth_ips) && topo.eth_ips.length) {
+        parts.push(`eth0: ${topo.eth_ips.join(", ")}`);
+      }
+      if (topo.hotspot_active && Array.isArray(topo.hotspot_ips) && topo.hotspot_ips.length) {
+        parts.push(`USB-Wi-Fi: ${topo.hotspot_ips.join(", ")}`);
+      }
+      topoText.textContent = parts.join("  •  ");
+    }
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
@@ -5223,6 +5280,7 @@
       renderAdminHardwareReport(data.hardware);
       renderAdminUpdater(data.updater);
       renderAdminTls(data.tls);
+      renderAdminAccessLock(data.access_lock);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -5753,8 +5811,12 @@
 
     // Admin logout
     document.getElementById("admin-logout-btn")?.addEventListener("click", async () => {
-      await apiRequest("/api/admin/logout", "POST", {});
+      const res = await apiRequest("/api/admin/logout", "POST", {});
       isAdmin = false;
+      if (res && res.locked_now) {
+        window.location.replace("/");
+        return;
+      }
       const btnText = document.getElementById("admin-btn-text");
       if (btnText) {
         btnText.setAttribute("data-i18n", "header_admin");
@@ -5762,6 +5824,16 @@
       }
       closeModal("admin-modal");
       showToast(tx("Admin-modus låst.", "Admin mode locked."));
+    });
+
+    // Lås side igjen for vanlig bruker som har låst opp med Tilgangs-PIN
+    document.getElementById("access-relock-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/access/lock", "POST", {});
+        window.location.replace("/");
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
 
     // Admin faner
@@ -6112,6 +6184,44 @@
         if (secInput) secInput.value = "";
         if (res.tls) renderAdminTls(res.tls);
         startTlsIssuancePolling();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Lagre Nettverkslås (wlan0 / bedriftsnett / alle) og valgfri separat Tilgangs-PIN
+    document.getElementById("access-lock-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const modeSel = document.getElementById("access-lock-mode");
+      const pinInput = document.getElementById("access-lock-pin-input");
+      const payload = {
+        mode: modeSel ? modeSel.value : "off",
+      };
+      const newAccessPin = (pinInput ? pinInput.value : "").trim();
+      if (newAccessPin) {
+        payload.access_pin = newAccessPin;
+      }
+      try {
+        const res = await apiRequest("/api/admin/access-lock", "POST", payload);
+        if (pinInput) pinInput.value = "";
+        if (res.access_lock) renderAdminAccessLock(res.access_lock);
+        showToast(tx("Nettverkslås er oppdatert!", "Network access lock updated!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("btn-clear-access-pin")?.addEventListener("click", async () => {
+      const modeSel = document.getElementById("access-lock-mode");
+      const pinInput = document.getElementById("access-lock-pin-input");
+      try {
+        const res = await apiRequest("/api/admin/access-lock", "POST", {
+          mode: modeSel ? modeSel.value : "off",
+          clear_access_pin: true,
+        });
+        if (pinInput) pinInput.value = "";
+        if (res.access_lock) renderAdminAccessLock(res.access_lock);
+        showToast(tx("Separat Tilgangs-PIN er fjernet (kun Admin-PIN aktiv).", "Separate Access PIN removed (Admin PIN only)."));
       } catch (err) {
         showToast(err.message, true);
       }

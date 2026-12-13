@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -1980,6 +1983,140 @@ class MidioStateEngine:
             "status": self.get_status(),
         }
 
+    def get_network_topology(self) -> dict[str, Any]:
+        """Returnerer vertens nettverksgrensesnitt og CIDR-subnett for Zero Trust nettverkslås (wlan0 / eth0 / USB-hotspot)."""
+        hs_iface = ""
+        hs_active = False
+        try:
+            hs_st = self.video.hotspot.status(include_secret=False)
+            hs_iface = str(hs_st.get("iface") or "").strip()
+            hs_active = bool(hs_st.get("active"))
+        except Exception:
+            pass
+
+        if self.backend.is_simulator:
+            return {
+                "ok": True,
+                "is_simulator": True,
+                "wlan0_cidrs": ["192.168.1.0/24"],
+                "eth_cidrs": [],
+                "hotspot_cidrs": ["10.42.0.0/24"],
+                "wlan0_ips": ["192.168.1.50"],
+                "eth_ips": [],
+                "hotspot_ips": ["10.42.0.1"] if hs_active else [],
+                "hotspot_iface": hs_iface or "wlan1",
+                "hotspot_active": hs_active,
+                "default_iface": "wlan0",
+                "default_kind": "wlan0",
+            }
+
+        wlan0_cidrs: list[str] = []
+        eth_cidrs: list[str] = []
+        hotspot_cidrs: list[str] = ["10.42.0.0/24"]
+        wlan0_ips: list[str] = []
+        eth_ips: list[str] = []
+        hotspot_ips: list[str] = []
+        default_iface = ""
+
+        ip_bin = shutil.which("ip") or ("/usr/sbin/ip" if Path("/usr/sbin/ip").is_file() else "/sbin/ip")
+        if ip_bin and Path(ip_bin).is_file():
+            try:
+                res = subprocess.run(
+                    [ip_bin, "-j", "addr", "show"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    entries = json.loads(res.stdout)
+                    if isinstance(entries, list):
+                        for item in entries:
+                            if not isinstance(item, dict):
+                                continue
+                            ifname = str(item.get("ifname") or "").strip()
+                            if not ifname or ifname == "lo" or ifname.startswith(("docker", "br-", "veth", "virbr")):
+                                continue
+                            addr_info = item.get("addr_info") or []
+                            for a in addr_info:
+                                if not isinstance(a, dict):
+                                    continue
+                                local_ip = str(a.get("local") or "").strip()
+                                prefix = a.get("prefixlen")
+                                if not local_ip or prefix is None:
+                                    continue
+                                try:
+                                    net = ipaddress.ip_network(f"{local_ip}/{int(prefix)}", strict=False)
+                                except ValueError:
+                                    continue
+                                if net.is_loopback or net.is_link_local:
+                                    continue
+                                cidr = str(net)
+                                is_hotspot_if = bool(
+                                    (hs_iface and ifname == hs_iface)
+                                    or (cidr == "10.42.0.0/24" and ifname.startswith("wl") and ifname != "wlan0")
+                                )
+                                if is_hotspot_if:
+                                    if cidr not in hotspot_cidrs:
+                                        hotspot_cidrs.append(cidr)
+                                    if local_ip not in hotspot_ips:
+                                        hotspot_ips.append(local_ip)
+                                elif ifname == "wlan0" or (ifname.startswith("wl") and not is_hotspot_if):
+                                    if cidr not in wlan0_cidrs:
+                                        wlan0_cidrs.append(cidr)
+                                    if local_ip not in wlan0_ips:
+                                        wlan0_ips.append(local_ip)
+                                elif ifname.startswith(("eth", "end", "enp", "enx", "eno")):
+                                    if cidr not in eth_cidrs:
+                                        eth_cidrs.append(cidr)
+                                    if local_ip not in eth_ips:
+                                        eth_ips.append(local_ip)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+
+            try:
+                rres = subprocess.run(
+                    [ip_bin, "-j", "route", "show", "default"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                if rres.returncode == 0 and rres.stdout.strip():
+                    routes = json.loads(rres.stdout)
+                    if isinstance(routes, list) and routes:
+                        routes_sorted = sorted(
+                            (r for r in routes if isinstance(r, dict) and r.get("dev")),
+                            key=lambda r: int(r.get("metric", 0) or 0),
+                        )
+                        if routes_sorted:
+                            default_iface = str(routes_sorted[0].get("dev") or "").strip()
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+
+        default_kind = "other"
+        if hs_iface and default_iface == hs_iface:
+            default_kind = "hotspot"
+        elif default_iface == "wlan0" or default_iface.startswith("wl"):
+            default_kind = "wlan0"
+        elif default_iface.startswith(("eth", "end", "enp", "enx", "eno")):
+            default_kind = "eth0"
+
+        return {
+            "ok": True,
+            "is_simulator": False,
+            "wlan0_cidrs": wlan0_cidrs,
+            "eth_cidrs": eth_cidrs,
+            "hotspot_cidrs": hotspot_cidrs,
+            "wlan0_ips": wlan0_ips,
+            "eth_ips": eth_ips,
+            "hotspot_ips": hotspot_ips,
+            "hotspot_iface": hs_iface,
+            "hotspot_active": hs_active,
+            "default_iface": default_iface,
+            "default_kind": default_kind,
+        }
+
     def handle_rpc(self, req: dict[str, Any]) -> dict[str, Any]:
         cmd = str(req.get("cmd", ""))
         if cmd == "status":
@@ -2116,6 +2253,8 @@ class MidioStateEngine:
             }
         if cmd == "tv_hotspot_qr":
             return {"ok": True, "svg": self.video.get_hotspot_qr_svg()}
+        if cmd == "network_topology":
+            return self.get_network_topology()
         if cmd == "tv_verify_pin":
             valid = self.video.verify_room_pin(str(req.get("pin", "")))
             return {"ok": True, "valid": valid}

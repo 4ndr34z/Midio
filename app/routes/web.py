@@ -6,10 +6,17 @@ import io
 import re
 from pathlib import Path
 
-from flask import Blueprint, Response, abort, current_app, jsonify, render_template, request, send_file
+from flask import Blueprint, Response, abort, current_app, jsonify, make_response, render_template, request, send_file, session
 from werkzeug.utils import secure_filename
 
-from app.auth import get_csrf_token, is_admin_authenticated, is_default_pin_active
+from app.auth import (
+    get_csrf_token,
+    get_request_lock_state,
+    is_access_pin_rate_limited,
+    is_admin_authenticated,
+    is_default_pin_active,
+    verify_access_unlock_pin,
+)
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc
 from app.i18n import UI_STRINGS, detect_language
@@ -89,8 +96,85 @@ def serve_hotspot_qr_svg():
     return resp
 
 
+@web_bp.get("/api/access/status")
+def access_lock_status():
+    """Returnerer ikke-sensitiv status for nettverkslåsen for gjeldende klient."""
+    st = get_request_lock_state()
+    return jsonify({
+        "ok": True,
+        "locked": st["locked"],
+        "mode": st["mode"],
+        "client_iface": st["client_iface"],
+        "has_access_pin": st["has_access_pin"],
+        "is_admin": st["is_admin"],
+        "unlocked": st["unlocked"],
+    })
+
+
+@web_bp.post("/api/access/unlock")
+def access_lock_unlock():
+    """Låser opp hovedsiden for gjeldende sesjon med separat Tilgangs-PIN eller Admin-PIN."""
+    ip = (request.remote_addr or "0.0.0.0")[:64]
+    if is_access_pin_rate_limited(ip):
+        return jsonify({
+            "ok": False,
+            "error": "For mange mislykkede forsøk. Vent 10 minutter før du prøver igjen.",
+        }), 429
+
+    body = request.get_json(silent=True) or {}
+    pin = str(body.get("pin") or "")
+    ok, err, role = verify_access_unlock_pin(pin, ip)
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 401
+
+    return jsonify({
+        "ok": True,
+        "role": role,
+        "is_admin": is_admin_authenticated(),
+        "csrf_token": get_csrf_token(),
+    })
+
+
+@web_bp.post("/api/access/lock")
+def access_lock_relock():
+    """Låser sesjonen igjen (fjerner både tilgangs-opplåsing og eventuell Admin-økt)."""
+    session.pop("access_unlocked", None)
+    session.pop("access_lock_ver", None)
+    session.pop("is_admin", None)
+    st = get_request_lock_state()
+    return jsonify({
+        "ok": True,
+        "locked": st["locked"],
+        "is_admin": False,
+        "csrf_token": get_csrf_token(),
+    })
+
+
 @web_bp.get("/")
 def index():
+    lock_state = get_request_lock_state()
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
+
+    if lock_state["locked"]:
+        host_resp = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False})
+        tv_status = host_resp.get("tv", {}) if host_resp.get("ok") else {}
+        conf = tv_status.get("conference", {}) if isinstance(tv_status, dict) else {}
+        html = render_template(
+            "locked.html",
+            lang=lang,
+            t=t,
+            lock_state=lock_state,
+            room_name=conf.get("room_name") or current_app.config.get("DEVICE_NAME", "Midio"),
+            conference=conf,
+            is_admin=False,
+            is_dev=(current_app.config["ENV_MODE"] == "dev"),
+            csrf_token=get_csrf_token(),
+        )
+        resp = make_response(html, 200)
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
     with get_db_conn() as conn:
         radio_country = get_active_radio_country(conn)
         with conn.cursor() as cur:
@@ -129,8 +213,6 @@ def index():
     favorites = [s for s in stations if s["is_favorite"]]
     host_resp = hostd_rpc({"cmd": "status"})
     initial_status = host_resp.get("status") if host_resp.get("ok") else None
-    lang = detect_language(request)
-    t = UI_STRINGS[lang]
     radio_country_name = get_country_display_name(radio_country, lang)
 
     return render_template(
@@ -145,6 +227,7 @@ def index():
         room_presets=room_presets,
         podcast_feeds=podcast_feeds,
         initial_status=initial_status,
+        lock_state=lock_state,
         is_admin=is_admin_authenticated(),
         default_pin_warning=is_default_pin_active(),
         is_dev=(current_app.config["ENV_MODE"] == "dev"),

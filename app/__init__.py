@@ -11,7 +11,7 @@ from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from app.auth import get_csrf_token, verify_csrf_request
+from app.auth import enforce_network_access_lock, get_csrf_token, verify_csrf_request
 from app.config import Config
 from app.db import get_db_conn, init_db_pool
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
@@ -49,6 +49,7 @@ def create_app() -> Flask:
     init_db_pool(app.config["DATABASE_URL"])
 
     app.before_request(verify_csrf_request)
+    app.before_request(enforce_network_access_lock)
 
     @app.context_processor
     def inject_globals():
