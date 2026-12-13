@@ -48,9 +48,11 @@
   let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
   let pendingCountrySwitch = "";
   let pendingConferencePayload = null;
+  let pendingHotspotPayload = null;
   let latestConferencePin = "";
   let latestConferenceRequirePin = false;
   let lastQrSignature = "";
+  let lastHotspotQrSig = "";
   let openAdminToCountryTab = false;
   let fsSeekDragging = false;
   let fsKioskActive = false;
@@ -2333,6 +2335,78 @@
         lastQrSignature = qrSig;
         qrImg.src = `/artwork/conference-qr.svg?t=${Date.now()}`;
       }
+
+      const textsDetails = document.getElementById("tv-custom-texts-details");
+      if (textsDetails) {
+        textsDetails.classList.toggle("hidden", !isAdmin);
+      }
+      if (conf.texts && typeof conf.texts === "object") {
+        document.querySelectorAll("input[data-conf-text-key]").forEach((inp) => {
+          const k = inp.getAttribute("data-conf-text-key");
+          if (k && Object.prototype.hasOwnProperty.call(conf.texts, k) && document.activeElement !== inp) {
+            inp.value = conf.texts[k] ?? "";
+          }
+        });
+      }
+    }
+
+    if (tv.hotspot) {
+      const hs = tv.hotspot;
+      const hsBadge = document.getElementById("tv-hotspot-status-badge");
+      const hsBtn = document.getElementById("tv-toggle-hotspot");
+      const hsForm = document.getElementById("tv-hotspot-form");
+      const hsSsid = document.getElementById("tv-hotspot-ssid");
+      const hsPw = document.getElementById("tv-hotspot-password");
+      const hsIso = document.getElementById("tv-hotspot-isolate-cb");
+      const hsQr = document.getElementById("tv-hotspot-qr-img");
+
+      if (hsBadge) {
+        if (!hs.dongle_present) {
+          hsBadge.textContent = tx("Ingen USB-dongle", "No USB dongle");
+          hsBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-400";
+        } else if (hs.active) {
+          const bandStr = hs.band ? `${hs.band}${hs.channel ? ` ch ${hs.channel}` : ""}` : "AP";
+          const cliStr = `${hs.clients || 0} ${tx("tilkoblet", "connected")}`;
+          hsBadge.textContent = `${hs.iface || "wlan1"} • ${bandStr} • ${cliStr}`;
+          hsBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-emerald-300";
+        } else {
+          hsBadge.textContent = hs.last_error
+            ? tx("Feil – se innstillinger", "Error")
+            : `${hs.iface || "USB"} • ${tx("Av", "Off")}`;
+          hsBadge.className = "rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-200";
+        }
+      }
+
+      if (hsBtn && !hsBtn.disabled) {
+        const on = Boolean(hs.active);
+        hsBtn.dataset.active = on ? "1" : "0";
+        hsBtn.textContent = on ? tx("På", "On") : tx("Av", "Off");
+        hsBtn.className = on
+          ? "shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/30"
+          : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
+      }
+
+      if (hsForm) {
+        hsForm.classList.toggle("hidden", !isAdmin);
+      }
+      if (hsSsid && document.activeElement !== hsSsid && hs.ssid) {
+        hsSsid.value = hs.ssid;
+      }
+      if (hsPw && document.activeElement !== hsPw && hs.password) {
+        hsPw.value = hs.password;
+      }
+      if (hsIso) {
+        hsIso.checked = hs.isolate_lan !== false;
+      }
+      if (hsQr) {
+        const showQr = Boolean(isAdmin && hs.ssid && hs.password);
+        hsQr.classList.toggle("hidden", !showQr);
+        const nextSig = `${hs.ssid}|${hs.password}|${isAdmin ? "1" : "0"}`;
+        if (showQr && nextSig !== lastHotspotQrSig) {
+          lastHotspotQrSig = nextSig;
+          hsQr.src = `/artwork/hotspot-qr.svg?t=${Date.now()}`;
+        }
+      }
     }
 
     if (httpsHelper) {
@@ -2422,6 +2496,18 @@
         showToast(tx("Byttet til Hjemmemodus (uten PIN).", "Switched to Home Mode (no PIN)."));
       } else if (payload.rotate_pin_now) {
         showToast(tx("Genererte ny 4-sifret Rom-PIN!", "Generated new 4-digit Room PIN!"));
+      } else if (payload.reset_texts) {
+        if (res.tv?.conference?.texts) {
+          document.querySelectorAll("input[data-conf-text-key]").forEach((inp) => {
+            const k = inp.getAttribute("data-conf-text-key");
+            if (k && Object.prototype.hasOwnProperty.call(res.tv.conference.texts, k)) {
+              inp.value = res.tv.conference.texts[k] ?? "";
+            }
+          });
+        }
+        showToast(tx("Tilbakestilte tekster på TV og /cast til standard.", "Reset TV and /cast texts to defaults."));
+      } else if (payload.texts) {
+        showToast(tx("Oppdaterte tekster på TV-skjerm og /cast!", "Updated texts on TV screen and /cast!"));
       } else {
         showToast(tx("Møteromsinnstillinger oppdatert.", "Meeting room settings updated."));
       }
@@ -2432,6 +2518,43 @@
         openModal("login-modal");
         return;
       }
+      showToast(err.message, true);
+    }
+  }
+
+  async function applyHotspotConfig(payload) {
+    if (!isAdmin) {
+      pendingHotspotPayload = payload;
+      openModal("login-modal");
+      document.getElementById("admin-pin-input")?.focus();
+      return;
+    }
+    const hsBtn = document.getElementById("tv-toggle-hotspot");
+    if (hsBtn && Object.prototype.hasOwnProperty.call(payload, "enabled")) {
+      hsBtn.disabled = true;
+      hsBtn.textContent = payload.enabled ? tx("Starter...", "Starting...") : tx("Stopper...", "Stopping...");
+    }
+    try {
+      const res = await apiRequest("/api/player/tv/hotspot", "POST", payload);
+      if (hsBtn) hsBtn.disabled = false;
+      if (res.tv) renderTvStatus(res.tv);
+      if (res.status) renderStatus(res.status);
+      if (payload.enabled === false) {
+        showToast(tx("Direkte Møteroms-Wi-Fi deaktivert.", "Direct Room Wi-Fi disabled."));
+      } else if (payload.regenerate_password) {
+        showToast(tx("Genererte nytt WPA2-passord og oppdaterte TV-skjermen!", "Generated new WPA2 password and updated TV screen!"));
+      } else {
+        showToast(tx("Direkte 5 GHz Møteroms-Wi-Fi med Internett er oppdatert!", "Direct 5 GHz Room Wi-Fi with Internet updated!"));
+      }
+    } catch (err) {
+      if (hsBtn) hsBtn.disabled = false;
+      if (err.status === 401) {
+        isAdmin = false;
+        pendingHotspotPayload = payload;
+        openModal("login-modal");
+        return;
+      }
+      loadTvOverview();
       showToast(err.message, true);
     }
   }
@@ -5595,6 +5718,13 @@
           btnText.textContent = tx("Innstillinger", "Settings");
         }
         closeModal("login-modal");
+        loadTvOverview();
+        if (pendingHotspotPayload) {
+          const hsPayload = pendingHotspotPayload;
+          pendingHotspotPayload = null;
+          await applyHotspotConfig(hsPayload);
+          return;
+        }
         if (pendingConferencePayload) {
           const confPayload = pendingConferencePayload;
           pendingConferencePayload = null;
@@ -6160,6 +6290,41 @@
       if (val.length >= 2) {
         applyConferenceConfig({ room_name: val });
       }
+    });
+
+    document.getElementById("tv-toggle-hotspot")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      const wantOn = btn.dataset.active !== "1";
+      applyHotspotConfig({ enabled: wantOn });
+    });
+
+    document.getElementById("tv-hotspot-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const ssid = (document.getElementById("tv-hotspot-ssid")?.value || "").trim();
+      const password = (document.getElementById("tv-hotspot-password")?.value || "").trim();
+      const isolateLan = Boolean(document.getElementById("tv-hotspot-isolate-cb")?.checked);
+      const payload = { enabled: true, ssid, isolate_lan: isolateLan };
+      if (password) payload.password = password;
+      applyHotspotConfig(payload);
+    });
+
+    document.getElementById("tv-hotspot-regen-btn")?.addEventListener("click", () => {
+      applyHotspotConfig({ enabled: true, regenerate_password: true });
+    });
+
+    document.getElementById("tv-custom-texts-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const texts = {};
+      document.querySelectorAll("input[data-conf-text-key]").forEach((inp) => {
+        const k = inp.getAttribute("data-conf-text-key");
+        if (k) texts[k] = inp.value;
+      });
+      applyConferenceConfig({ texts });
+    });
+
+    document.getElementById("tv-texts-reset-btn")?.addEventListener("click", () => {
+      applyConferenceConfig({ reset_texts: true });
     });
 
     document.getElementById("tv-toggle-ble")?.addEventListener("click", async (ev) => {

@@ -75,6 +75,20 @@ def serve_conference_qr_svg():
     return resp
 
 
+@web_bp.get("/artwork/hotspot-qr.svg")
+def serve_hotspot_qr_svg():
+    """Leverer 100 % lokal SVG Wi-Fi QR-kode kun for autentisert Admin (Zero Trust)."""
+    if not is_admin_authenticated():
+        abort(401)
+    resp_rpc = hostd_rpc({"cmd": "tv_hotspot_qr"})
+    svg_text = str(resp_rpc.get("svg") or "")
+    if not resp_rpc.get("ok") or not svg_text.startswith("<svg"):
+        abort(404)
+    resp = Response(svg_text, mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
+
+
 @web_bp.get("/")
 def index():
     with get_db_conn() as conn:

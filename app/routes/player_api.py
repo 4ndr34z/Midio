@@ -1101,10 +1101,32 @@ def player_tv_get_conference():
     return jsonify({"ok": True, "tv": resp.get("tv", {})})
 
 
+_ALLOWED_TEXT_KEYS: dict[str, int] = {
+    "hud_eyebrow": 64,
+    "hud_heading": 56,
+    "hud_airplay_title": 48,
+    "hud_airplay_line": 76,
+    "hud_miracast_title": 48,
+    "hud_miracast_line": 76,
+    "hud_browser_title": 48,
+    "hud_browser_line": 76,
+    "hud_wifi_label": 32,
+    "hud_cast_label": 32,
+    "hud_pin_label": 28,
+    "hud_footer": 88,
+    "cast_heading": 56,
+    "cast_sub": 120,
+    "cast_pin_label": 40,
+    "cast_name_label": 40,
+    "cast_name_ph": 40,
+    "cast_start_btn": 40,
+}
+
+
 @player_api_bp.post("/tv/conference")
 @admin_required
 def player_tv_set_conference():
-    """Bytter mellom Hjemmemodus og Møteromsmodus (med PIN, velkomstskjerm og nærhetsfyr). Krever Admin."""
+    """Bytter mellom Hjemmemodus og Møteromsmodus, og lagrer redigerbare skjermtekster. Krever Admin."""
     body = request.get_json(silent=True) or {}
     payload: dict[str, Any] = {"cmd": "tv_conference_config"}
 
@@ -1127,10 +1149,72 @@ def player_tv_set_conference():
         payload["room_name"] = rname
     if body.get("rotate_pin_now"):
         payload["rotate_pin_now"] = True
+    if body.get("reset_texts"):
+        payload["reset_texts"] = True
+    elif isinstance(body.get("texts"), dict):
+        cleaned_texts: dict[str, str] = {}
+        for k, max_len in _ALLOWED_TEXT_KEYS.items():
+            if k in body["texts"] and body["texts"][k] is not None:
+                val = " ".join(str(body["texts"][k]).replace("\r", " ").replace("\n", " ").split())
+                if len(val) > max_len:
+                    return jsonify({"ok": False, "error": f"Teksten for '{k}' kan ikke overstige {max_len} tegn."}), 400
+                cleaned_texts[k] = val
+        payload["texts"] = cleaned_texts
 
     resp = hostd_rpc(payload)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": "Kunne ikke oppdatere møteromsmodus."}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/tv/hotspot")
+@admin_required
+def player_tv_set_hotspot():
+    """Konfigurerer 5 GHz direkte Møteroms-Wi-Fi (USB-dongle med Zero Trust Internett-deling). Krever Admin."""
+    actor_ip = (request.remote_addr or "unknown").strip()
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, Any] = {"cmd": "tv_hotspot_config"}
+
+    if "enabled" in body and body["enabled"] is not None:
+        payload["enabled"] = bool(body["enabled"])
+    if "isolate_lan" in body and body["isolate_lan"] is not None:
+        payload["isolate_lan"] = bool(body["isolate_lan"])
+    if body.get("regenerate_password"):
+        payload["regenerate_password"] = True
+
+    if "ssid" in body and body["ssid"] is not None:
+        ssid = str(body["ssid"]).strip()
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in ssid) or not (2 <= len(ssid.encode("utf-8")) <= 32):
+            return jsonify({"ok": False, "error": "Wi-Fi-navn (SSID) må være mellom 2 og 32 tegn."}), 400
+        payload["ssid"] = ssid
+
+    if "password" in body and body["password"] is not None and not body.get("regenerate_password"):
+        pw = str(body["password"]).strip()
+        if pw:
+            if not (8 <= len(pw) <= 63) or any(ord(c) < 0x20 or ord(c) > 0x7E for c in pw):
+                return jsonify({"ok": False, "error": "WPA2-passord må være mellom 8 og 63 vanlige ASCII-tegn."}), 400
+            payload["password"] = pw
+
+    resp = hostd_rpc(payload, timeout=32.0)
+    log_audit_event(
+        "hotspot_config_updated",
+        actor_ip,
+        {
+            "enabled": payload.get("enabled"),
+            "ssid": payload.get("ssid"),
+            "isolate_lan": payload.get("isolate_lan"),
+            "password_changed": bool("password" in payload or payload.get("regenerate_password")),
+            "ok": bool(resp.get("ok")),
+        },
+    )
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": str(resp.get("error") or "Kunne ikke oppdatere USB Wi-Fi Hotspot."),
+            "tv": resp.get("tv", {}),
+        }), 400
     if isinstance(resp.get("status"), dict):
         resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)

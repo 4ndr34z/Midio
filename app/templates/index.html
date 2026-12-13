@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import favorite_card, station_item %}
+{% from "macros.html" import favorite_card, station_item, conf_text_input %}
 
 {% block content %}
 <div class="mx-auto max-w-7xl px-3.5 pb-36 pt-3 sm:px-6 lg:px-8 lg:pb-32 lg:pt-5">
@@ -503,6 +503,137 @@
               >{{ t.tv_off }}</button>
             </div>
           </div>
+
+          <!-- Direkte 5 GHz Møteroms-Wi-Fi (USB-dongle + Zero Trust Internett) -->
+          <div id="tv-hotspot-card" class="glass-inset mt-4 rounded-2xl border border-sky-400/20 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <p class="text-xs font-extrabold text-white" data-i18n="tv_hotspot_title">{{ t.tv_hotspot_title }}</p>
+                  <span id="tv-hotspot-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10px] font-bold text-zinc-400">USB</span>
+                </div>
+                <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_hotspot_sub">{{ t.tv_hotspot_sub }}</p>
+              </div>
+              <button
+                type="button"
+                id="tv-toggle-hotspot"
+                class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50"
+              >{{ t.tv_off }}</button>
+            </div>
+
+            <form id="tv-hotspot-form" class="mt-3.5 hidden space-y-3 border-t border-white/[0.07] pt-3.5">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div class="flex-1">
+                  <label for="tv-hotspot-ssid" class="block text-[11px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="tv_hotspot_ssid_label">{{ t.tv_hotspot_ssid_label }}</label>
+                  <input
+                    id="tv-hotspot-ssid"
+                    type="text"
+                    maxlength="32"
+                    placeholder="Midio Wi-Fi"
+                    class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-1.5 text-xs font-bold text-zinc-100 placeholder-zinc-500 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+                <div class="flex-1">
+                  <label for="tv-hotspot-password" class="block text-[11px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="tv_hotspot_pw_label">{{ t.tv_hotspot_pw_label }}</label>
+                  <div class="mt-1 flex items-center gap-1.5">
+                    <input
+                      id="tv-hotspot-password"
+                      type="text"
+                      minlength="8"
+                      maxlength="63"
+                      placeholder="xxxx-xxxx"
+                      class="w-full rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-1.5 font-mono text-xs font-bold text-amber-300 placeholder-zinc-600 focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      id="tv-hotspot-regen-btn"
+                      data-i18n="tv_hotspot_new_pw_btn"
+                      class="shrink-0 rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+                    >{{ t.tv_hotspot_new_pw_btn }}</button>
+                  </div>
+                </div>
+                <img
+                  id="tv-hotspot-qr-img"
+                  alt="Wi-Fi QR"
+                  class="hidden h-16 w-16 shrink-0 rounded-xl border border-white/15 bg-white p-1 shadow sm:block"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <label class="flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-200">
+                  <input
+                    type="checkbox"
+                    id="tv-hotspot-isolate-cb"
+                    checked
+                    class="h-4 w-4 rounded border-white/20 bg-zinc-900 text-sky-400 focus:ring-sky-400"
+                  />
+                  <span data-i18n="tv_hotspot_isolate_label">{{ t.tv_hotspot_isolate_label }}</span>
+                </label>
+
+                <button
+                  type="submit"
+                  data-i18n="tv_hotspot_save_btn"
+                  class="rounded-xl border border-sky-400/45 bg-sky-500/20 px-4 py-1.5 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/30"
+                >{{ t.tv_hotspot_save_btn }}</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Sammenleggbart tekstredigeringspanel for TV-velkomstskjerm og /cast (kun synlig for innlogget Admin) -->
+          <details id="tv-custom-texts-details" class="glass-inset mt-4 hidden rounded-2xl border border-white/10 p-4">
+            <summary class="cursor-pointer select-none text-xs font-extrabold text-amber-300" data-i18n="tv_texts_summary">{{ t.tv_texts_summary }}</summary>
+            <p class="mt-2 text-[11px] text-zinc-400" data-i18n="tv_texts_hint">{{ t.tv_texts_hint }}</p>
+
+            <form id="tv-custom-texts-form" class="mt-3.5 space-y-4">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+              <div>
+                <p class="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-amber-400">TV-velkomstskjerm (HDMI)</p>
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {{ conf_text_input('hud_eyebrow', 'Toppetikett (valgfri)', 64, 'Tom = skjult') }}
+                  {{ conf_text_input('hud_heading', 'Hovedoverskrift på TV', 56, 'Del skjerm til TV') }}
+                  {{ conf_text_input('hud_airplay_title', 'Kort 1 – Tittel (Apple)', 48, 'Mac, iPhone & iPad') }}
+                  {{ conf_text_input('hud_airplay_line', 'Kort 1 – Tekst', 76, 'AirPlay / Skjermdublering → «{room}»') }}
+                  {{ conf_text_input('hud_miracast_title', 'Kort 2 – Tittel (PC)', 48, 'Windows & Linux') }}
+                  {{ conf_text_input('hud_miracast_line', 'Kort 2 – Tekst', 76, 'Win + K / Trådløse skjermer → «{room}»') }}
+                  {{ conf_text_input('hud_browser_title', 'Kort 3 – Tittel (Nettleser)', 48, 'Nettleser') }}
+                  {{ conf_text_input('hud_browser_line', 'Kort 3 – Tekst', 76, '{url}') }}
+                  {{ conf_text_input('hud_wifi_label', 'QR-etikett Wi-Fi', 32, '1. Wi-Fi + Internett') }}
+                  {{ conf_text_input('hud_cast_label', 'QR-etikett /cast', 32, '2. Del i nettleser') }}
+                  {{ conf_text_input('hud_pin_label', 'PIN-etikett på TV', 28, 'ROM-KODE') }}
+                  {{ conf_text_input('hud_footer', 'Bunntekst på TV (valgfri)', 88, 'Tom = skjult') }}
+                </div>
+              </div>
+
+              <div class="border-t border-white/[0.07] pt-3">
+                <p class="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-emerald-400">Nettleserside (/cast)</p>
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {{ conf_text_input('cast_heading', 'Overskrift på /cast', 56, 'Del skjerm og lyd') }}
+                  {{ conf_text_input('cast_sub', 'Undertittel på /cast (valgfri)', 120, 'Tom = skjult') }}
+                  {{ conf_text_input('cast_pin_label', 'PIN-felt etikett', 40, 'Rom-kode (4 siffer)') }}
+                  {{ conf_text_input('cast_name_label', 'Navnefelt etikett (tom = skjul felt)', 40, 'Navn (valgfritt)') }}
+                  {{ conf_text_input('cast_name_ph', 'Navnefelt plassholder', 40, 'F.eks. Ola') }}
+                  {{ conf_text_input('cast_start_btn', 'Tekst på startknapp', 40, 'Del skjerm nå') }}
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  id="tv-texts-reset-btn"
+                  data-i18n="tv_texts_reset_btn"
+                  class="rounded-xl border border-white/15 bg-white/[0.05] px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/10"
+                >{{ t.tv_texts_reset_btn }}</button>
+
+                <button
+                  type="submit"
+                  data-i18n="tv_texts_save_btn"
+                  class="rounded-xl bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+                >{{ t.tv_texts_save_btn }}</button>
+              </div>
+            </form>
+          </details>
 
           <div class="glass-inset mt-5 rounded-2xl p-4">
             <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400" data-i18n="tv_url_heading">{{ t.tv_url_heading }}</h3>

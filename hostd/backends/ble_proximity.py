@@ -182,42 +182,20 @@ class AirPlayBleProximityBeacon:
         payload = build_airplay_ble_manufacturer_payload(ip_now, self.airplay_port, self._seed)
         hex_tokens = " ".join(f"0x{b:02x}" for b in payload)
 
-        # Primærmetode: BlueZ D-Bus LEAdvertisingManager1 via vedvarende bluetoothctl-prosess (krever ikke root)
-        if shutil.which("bluetoothctl"):
-            try:
-                proc = subprocess.Popen(
-                    ["bluetoothctl"],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    bufsize=1,
-                )
-                if proc.stdin is not None:
-                    cmds = (
-                        "power on\n"
-                        "advertise off\n"
-                        "advertise.clear\n"
-                        f"advertise.manufacturer 0x004c {hex_tokens}\n"
-                        "advertise broadcast\n"
-                    )
-                    proc.stdin.write(cmds)
-                    proc.stdin.flush()
-                time.sleep(0.35)
-                if proc.poll() is None:
-                    self._proc = proc
-                    self._current_ip = ip_now
-                    self._active = True
-                    logger.info("AirPlay BLE-nærhetsfyr aktivt på hci0 (%s:%d)", ip_now, self.airplay_port)
-                    return True
-            except OSError as exc:
-                logger.warning("Kunne ikke starte BLE-nærhetsfyr via bluetoothctl: %s", exc)
-
-        # Sekundærmetode: kjernebasert btmgmt add-adv
+        # Primærmetode: kjernebasert btmgmt add-adv med -g (LE General Discoverable AD Flags 0x02/0x06,
+        # 100–150 ms intervall og null ekstra CSIP RSI-felt eller bakgrunnsprosess)
         if Path("/usr/bin/btmgmt").is_file():
-            # AD Structure: [Len=0x0D] [Type=0xFF] [0x4C, 0x00] + 10 bytes payload = 14 bytes totalt
+            # AD Structure: [Len=0x0D] [Type=0xFF] [0x4C, 0x00] + 10 bytes payload = 14 bytes (+ 3 bytes AD Flags fra -g)
             ad_hex = "0dff4c00" + payload.hex()
             try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/btmgmt", "rm-adv", "1"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                    check=False,
+                )
                 res = subprocess.run(
                     ["sudo", "-n", "/usr/bin/btmgmt", "add-adv", "-d", ad_hex, "-g", "1"],
                     capture_output=True,
@@ -233,6 +211,40 @@ class AirPlayBleProximityBeacon:
                     return True
             except (OSError, subprocess.SubprocessError):
                 pass
+
+        # Sekundærmetode: BlueZ D-Bus LEAdvertisingManager1 via vedvarende bluetoothctl-prosess (krever ikke root)
+        if shutil.which("bluetoothctl"):
+            try:
+                proc = subprocess.Popen(
+                    ["bluetoothctl"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+                # Vent på at bluetoothctl kobler til bluetoothd over D-Bus før kommandoer sendes
+                time.sleep(0.45)
+                if proc.stdin is not None and proc.poll() is None:
+                    cmds = (
+                        "power on\n"
+                        "advertise off\n"
+                        "advertise.clear\n"
+                        "advertise.discoverable on\n"
+                        f"advertise.manufacturer 0x004c {hex_tokens}\n"
+                        "advertise peripheral\n"
+                    )
+                    proc.stdin.write(cmds)
+                    proc.stdin.flush()
+                time.sleep(0.35)
+                if proc.poll() is None:
+                    self._proc = proc
+                    self._current_ip = ip_now
+                    self._active = True
+                    logger.info("AirPlay BLE-nærhetsfyr aktivt på hci0 (%s:%d)", ip_now, self.airplay_port)
+                    return True
+            except OSError as exc:
+                logger.warning("Kunne ikke starte BLE-nærhetsfyr via bluetoothctl: %s", exc)
 
         return False
 

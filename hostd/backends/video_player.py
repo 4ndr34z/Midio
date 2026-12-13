@@ -24,8 +24,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hostd.backends.ble_proximity import AirPlayBleProximityBeacon, detect_primary_lan_ipv4
-from hostd.backends.hdmi_hud import render_qr_svg, write_conference_hud_atomic, write_now_playing_hud_atomic
+from hostd.backends.hdmi_hud import (
+    DEFAULT_CONFERENCE_TEXTS,
+    render_qr_svg,
+    sanitize_conference_texts,
+    write_conference_hud_atomic,
+    write_now_playing_hud_atomic,
+)
 from hostd.backends.mice_miracast import MiceMiracastReceiver
+from hostd.backends.usb_hotspot import UsbHotspotManager
 
 logger = logging.getLogger("midio.video")
 
@@ -450,6 +457,7 @@ class VideoController:
         self._ble_enabled = True
         self._mice_enabled = True
         self._room_name = f"{self.device_name} TV"
+        self._custom_texts: dict[str, str] = dict(DEFAULT_CONFERENCE_TEXTS)
         self._pin_code = self._generate_pin()
         self._active_cast_token = ""
         self._last_hud_signature = ""
@@ -478,6 +486,12 @@ class VideoController:
             is_simulator=self.is_simulator,
             on_stream_start=self._handle_miracast_stream_start,
             on_stream_stop=self._handle_miracast_stream_stop,
+        )
+        self.usb_hotspot = UsbHotspotManager(
+            state_dir=self.state_dir,
+            device_name=self.device_name,
+            is_simulator=self.is_simulator,
+            on_state_change=self.notify_media_state_changed,
         )
 
         self._write_uxplayrc()
@@ -519,6 +533,8 @@ class VideoController:
                 rname = str(raw.get("room_name") or "").strip()[:48]
                 if rname:
                     self._room_name = rname
+                if isinstance(raw.get("texts"), dict):
+                    self._custom_texts = sanitize_conference_texts(raw.get("texts"))
         except (OSError, ValueError):
             pass
 
@@ -532,6 +548,7 @@ class VideoController:
                 "ble_proximity": self._ble_enabled,
                 "mice_enabled": self._mice_enabled,
                 "room_name": self._room_name,
+                "texts": self._custom_texts,
             }
             tmp = self.config_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -649,6 +666,8 @@ class VideoController:
         mice_enabled: bool | None = None,
         room_name: str | None = None,
         rotate_pin_now: bool = False,
+        texts: dict[str, Any] | None = None,
+        reset_texts: bool = False,
     ) -> dict[str, Any]:
         uxplay_needs_reload = False
         auto_enable_uxplay = False
@@ -691,6 +710,12 @@ class VideoController:
                 self._pin_code = self._generate_pin()
                 if self._mode == "conference":
                     uxplay_needs_reload = True
+            if reset_texts:
+                self._custom_texts = dict(DEFAULT_CONFERENCE_TEXTS)
+            elif isinstance(texts, dict):
+                merged = dict(self._custom_texts)
+                merged.update(texts)
+                self._custom_texts = sanitize_conference_texts(merged)
 
             self._last_hud_signature = ""
             self._save_config_locked()
@@ -728,6 +753,36 @@ class VideoController:
         if include_pin and require_pin and len(pin) == 4:
             target_url = f"{target_url}?pin={pin}"
         return render_qr_svg(target_url, size_px=240)
+
+    def get_hotspot_qr_svg(self) -> str:
+        hs_info = self.usb_hotspot.hud_display_info()
+        st = self.usb_hotspot.status(include_secret=True)
+        ssid = str(st.get("ssid") or "Midio Wi-Fi")
+        pw = str(st.get("password") or "")
+        from hostd.backends.usb_hotspot import build_wifi_qr_payload
+
+        payload = hs_info.get("qr_payload") or build_wifi_qr_payload(ssid, pw)
+        return render_qr_svg(str(payload), size_px=240)
+
+    def configure_hotspot(
+        self,
+        enabled: bool | None = None,
+        ssid: str | None = None,
+        password: str | None = None,
+        isolate_lan: bool | None = None,
+        regenerate_password: bool = False,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        ok, err_msg, _hs = self.usb_hotspot.configure(
+            enabled=enabled,
+            ssid=ssid,
+            password=password,
+            isolate_lan=isolate_lan,
+            regenerate_password=regenerate_password,
+        )
+        with self._lock:
+            self._last_hud_signature = ""
+        self._refresh_standby_hud_if_idle(force=True)
+        return ok, err_msg, self.status(include_pin=True)
 
     def _default_cast_url(self) -> str:
         host = socket.gethostname().split(".")[0].strip() or "midio"
@@ -1449,6 +1504,7 @@ class VideoController:
             room_name = self._room_name
             pin_code = self._pin_code
             require_pin = self._mode == "conference"
+            custom_texts = dict(self._custom_texts)
             ble_on = self.ble_beacon.status().get("active", False)
             mice_on = self.mice_receiver.status().get("enabled", False)
 
@@ -1457,6 +1513,7 @@ class VideoController:
             return
 
         ux_on = self._sim_uxplay if self.is_simulator else (shutil.which("uxplay") is not None and self._service_active("midio-uxplay.service"))
+        hs_hud = self.usb_hotspot.hud_display_info()
         lan_ip = detect_primary_lan_ipv4()
         host_short = socket.gethostname().split(".")[0].strip() or "midio"
         host_local = f"{host_short}.local"
@@ -1484,6 +1541,8 @@ class VideoController:
                 fb_target_w, fb_target_h, _ = geom
 
         minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        texts_sig = json.dumps(custom_texts, sort_keys=True, ensure_ascii=False)
+        hs_sig = f"{hs_hud.get('active')}|{hs_hud.get('ssid')}|{hs_hud.get('password')}|{hs_hud.get('band_label')}"
         show_now_playing = bool(np_display.get("active"))
         if show_now_playing:
             # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
@@ -1499,7 +1558,7 @@ class VideoController:
                 f"{np_display.get('multiroom_label','')}|{fb_target_w}x{fb_target_h}"
             )
         else:
-            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{fb_target_w}x{fb_target_h}"
+            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|{fb_target_w}x{fb_target_h}"
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
@@ -1549,6 +1608,12 @@ class VideoController:
                     low_res=self._low_mem,
                     target_w=fb_target_w,
                     target_h=fb_target_h,
+                    custom_texts=custom_texts,
+                    hotspot_active=bool(hs_hud.get("active")),
+                    hotspot_ssid=str(hs_hud.get("ssid") or ""),
+                    hotspot_password=str(hs_hud.get("password") or ""),
+                    hotspot_qr_payload=str(hs_hud.get("qr_payload") or ""),
+                    hotspot_band_label=str(hs_hud.get("band_label") or ""),
                 )
             if not ok_svg:
                 return
@@ -1780,6 +1845,7 @@ class VideoController:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self.usb_hotspot.shutdown()
         self.ble_beacon.stop()
         self.mice_receiver.stop()
         with self._lock:
@@ -1900,10 +1966,12 @@ class VideoController:
 
         ble_st = self.ble_beacon.status()
         mice_st = self.mice_receiver.status()
+        hotspot_st = self.usb_hotspot.status(include_secret=include_pin)
         with self._lock:
             mode = self._mode
             show_hud = self._show_standby_hud
             room_name = self._room_name
+            custom_texts = dict(self._custom_texts)
             pin_val = self._pin_code if include_pin else ""
             media_kind = self._active_media_kind
             hud_mode = self._hud_display_mode
@@ -1927,6 +1995,7 @@ class VideoController:
             },
             "mice": mice_st,
             "ble_beacon": ble_st,
+            "hotspot": hotspot_st,
             "conference": {
                 "mode": mode,
                 "require_pin": mode == "conference",
@@ -1936,5 +2005,7 @@ class VideoController:
                 "room_name": room_name,
                 "cast_path": "/cast",
                 "pin_code": pin_val,
+                "texts": custom_texts,
+                "default_texts": dict(DEFAULT_CONFERENCE_TEXTS),
             },
         }

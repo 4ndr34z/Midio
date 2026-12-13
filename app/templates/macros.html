@@ -103,3 +103,17 @@
   >{{ "★" if st.is_favorite else "☆" }}</button>
 </div>
 {% endmacro %}
+
+{% macro conf_text_input(field_key, label_text, max_len, placeholder_text='') %}
+<div>
+  <label for="conf-txt-{{ field_key }}" class="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">{{ label_text }}</label>
+  <input
+    id="conf-txt-{{ field_key }}"
+    type="text"
+    maxlength="{{ max_len }}"
+    data-conf-text-key="{{ field_key }}"
+    placeholder="{{ placeholder_text }}"
+    class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-100 placeholder-zinc-600 focus:border-amber-400 focus:outline-none"
+  />
+</div>
+{% endmacro %}

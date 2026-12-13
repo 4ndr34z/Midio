@@ -2090,11 +2090,32 @@ class MidioStateEngine:
                 mice_enabled=req.get("mice_enabled"),
                 room_name=req.get("room_name"),
                 rotate_pin_now=bool(req.get("rotate_pin_now", False)),
+                texts=req.get("texts") if isinstance(req.get("texts"), dict) else None,
+                reset_texts=bool(req.get("reset_texts", False)),
             )
             self._invalidate_aux_cache()
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "tv": tv_st, "status": self.get_status()}
+        if cmd == "tv_hotspot_config":
+            ok_hs, err_hs, tv_st = self.video.configure_hotspot(
+                enabled=req.get("enabled"),
+                ssid=req.get("ssid"),
+                password=req.get("password"),
+                isolate_lan=req.get("isolate_lan"),
+                regenerate_password=bool(req.get("regenerate_password", False)),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {
+                "ok": ok_hs,
+                "error": err_hs,
+                "tv": tv_st,
+                "status": self.get_status(),
+            }
+        if cmd == "tv_hotspot_qr":
+            return {"ok": True, "svg": self.video.get_hotspot_qr_svg()}
         if cmd == "tv_verify_pin":
             valid = self.video.verify_room_pin(str(req.get("pin", "")))
             return {"ok": True, "valid": valid}

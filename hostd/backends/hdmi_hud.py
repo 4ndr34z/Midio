@@ -24,6 +24,67 @@ _SOURCE_META: dict[str, tuple[str, str]] = {
     "alarm": ("VEKKERKLOKKE", "#f97316"),
 }
 
+DEFAULT_CONFERENCE_TEXTS: dict[str, str] = {
+    "hud_eyebrow": "",
+    "hud_heading": "Del skjerm til TV",
+    "hud_airplay_title": "Mac, iPhone & iPad",
+    "hud_airplay_line": "AirPlay / Skjermdublering → «{room}»",
+    "hud_miracast_title": "Windows & Linux",
+    "hud_miracast_line": "Win + K / Trådløse skjermer → «{room}»",
+    "hud_browser_title": "Nettleser",
+    "hud_browser_line": "{url}",
+    "hud_wifi_label": "1. Wi-Fi + Internett",
+    "hud_cast_label": "2. Del i nettleser",
+    "hud_pin_label": "ROM-KODE",
+    "hud_footer": "",
+    "cast_heading": "Del skjerm og lyd",
+    "cast_sub": "",
+    "cast_pin_label": "Rom-kode (4 siffer)",
+    "cast_name_label": "Navn (valgfritt)",
+    "cast_name_ph": "F.eks. Ola",
+    "cast_start_btn": "Del skjerm nå",
+}
+
+CONFERENCE_TEXT_MAX_LEN: dict[str, int] = {
+    "hud_eyebrow": 64,
+    "hud_heading": 56,
+    "hud_airplay_title": 48,
+    "hud_airplay_line": 76,
+    "hud_miracast_title": 48,
+    "hud_miracast_line": 76,
+    "hud_browser_title": 48,
+    "hud_browser_line": 76,
+    "hud_wifi_label": 32,
+    "hud_cast_label": 32,
+    "hud_pin_label": 28,
+    "hud_footer": 88,
+    "cast_heading": 56,
+    "cast_sub": 120,
+    "cast_pin_label": 40,
+    "cast_name_label": 40,
+    "cast_name_ph": 40,
+    "cast_start_btn": 40,
+}
+
+
+def sanitize_conference_texts(raw: dict[str, Any] | None) -> dict[str, str]:
+    """Returnerer fullstendig tekst-ordbok der tom streng ("") er tillatt for å skjule valgfrie felter."""
+    merged = dict(DEFAULT_CONFERENCE_TEXTS)
+    if not isinstance(raw, dict):
+        return merged
+    for key, max_len in CONFERENCE_TEXT_MAX_LEN.items():
+        if key in raw and raw[key] is not None:
+            val = " ".join(str(raw[key]).replace("\r", " ").replace("\n", " ").split())
+            merged[key] = val[:max_len]
+    return merged
+
+
+def _fmt_hud_text(template: str, room_raw: str, url_raw: str, max_len: int = 84) -> str:
+    if not template:
+        return ""
+    expanded = template.replace("{room}", room_raw).replace("{url}", url_raw).strip()
+    return html.escape(expanded[:max_len])
+
 # ISO/IEC 18004 ECC Level L: (version: (total_codewords, ec_codewords_per_block, num_blocks, alignment_centers))
 _QR_VERSION_SPECS_L: dict[int, tuple[int, int, int, tuple[int, ...]]] = {
     1: (26, 7, 1, ()),
@@ -305,8 +366,14 @@ def build_conference_hud_svg(
     low_res: bool = False,
     target_w: int = 0,
     target_h: int = 0,
+    custom_texts: dict[str, Any] | None = None,
+    hotspot_active: bool = False,
+    hotspot_ssid: str = "",
+    hotspot_password: str = "",
+    hotspot_qr_payload: str = "",
+    hotspot_band_label: str = "",
 ) -> str:
-    """Bygger mørk, OLED-sikret 1080p/720p Møteroms-velkomstskjerm for direkte visning i mpv DRM/KMS."""
+    """Bygger minimalistisk, OLED-sikret 1080p/720p Møteroms-velkomstskjerm for direkte visning på HDMI."""
     now = dt.datetime.now()
     clock_str = now.strftime("%H:%M")
     date_str = now.strftime("%d.%m.%Y")
@@ -316,34 +383,33 @@ def build_conference_hud_svg(
     shift_x = ((minute_idx % 7) - 3) * 3
     shift_y = (((minute_idx // 7) % 5) - 2) * 3
 
-    safe_room = html.escape((room_name or "Midio TV").strip()[:48])
-    safe_url = html.escape((cast_url or f"https://{hostname_local}/cast").strip()[:96])
+    room_raw = (room_name or "Midio TV").strip()[:48] or "Midio TV"
+    url_raw = (cast_url or f"https://{hostname_local}/cast").strip()[:96]
+    short_url_raw = url_raw.replace("https://", "").replace("http://", "")
+    safe_room = html.escape(room_raw)
+    safe_short_url = html.escape(short_url_raw[:42])
     safe_host = html.escape((hostname_local or "midio.local").strip()[:64])
     safe_ip = html.escape((lan_ip or "").strip()[:45])
     clean_pin = "".join(ch for ch in (pin_code or "") if ch.isdigit())[:4]
     spaced_pin = " ".join(clean_pin) if len(clean_pin) == 4 else "----"
     safe_playing = html.escape((now_playing_text or "").strip()[:88])
 
-    qr_target = f"{cast_url}?pin={clean_pin}" if (require_pin and len(clean_pin) == 4) else cast_url
-    qr_group = render_qr_svg_group(qr_target, x=1366, y=282, box_px=268)
-
-    mode_badge_fill = "#f59e0b" if require_pin else "#10b981"
-    mode_badge_bg = "rgba(245,158,11,0.16)" if require_pin else "rgba(16,185,129,0.16)"
-    mode_badge_text = "MØTEROMSMODUS • PIN-SIKRET" if require_pin else "HJEMMEMODUS • ÅPEN DELING"
-
-    pin_heading = "ROM-KODE (PIN)" if require_pin else "KLAR TIL DELING"
-    pin_display = spaced_pin if require_pin else "ÅPEN"
-    pin_sub = "Roterer automatisk etter hver presentasjon" if require_pin else "Ingen PIN-kode nødvendig i hjemmemodus"
-    card3_sub = (
-        "Åpne adressen i Chrome, Firefox, Edge eller Safari, tast PIN-koden til høyre og klikk «Del skjerm»."
-        if require_pin
-        else "Åpne adressen i Chrome, Firefox, Edge eller Safari (eller skann QR-koden) og klikk «Del skjerm»."
-    )
+    txt = sanitize_conference_texts(custom_texts)
+    eyebrow_svg_txt = _fmt_hud_text(txt["hud_eyebrow"], room_raw, url_raw, 64)
+    heading_svg_txt = _fmt_hud_text(txt["hud_heading"], room_raw, url_raw, 56)
+    footer_svg_txt = _fmt_hud_text(txt["hud_footer"], room_raw, url_raw, 88)
+    wifi_lbl = _fmt_hud_text(txt["hud_wifi_label"], room_raw, url_raw, 32)
+    cast_lbl = _fmt_hud_text(txt["hud_cast_label"], room_raw, url_raw, 32)
+    pin_lbl = _fmt_hud_text(txt["hud_pin_label"], room_raw, url_raw, 28)
 
     ble_dot = "#10b981" if (uxplay_active and ble_active) else ("#f59e0b" if uxplay_active else "#52525b")
     mice_dot = "#10b981" if mice_active else "#52525b"
 
-    ip_hint = f"{safe_host}  •  {safe_ip}" if safe_ip else safe_host
+    if hotspot_active and hotspot_ssid:
+        ip_hint = f"Wi-Fi: {html.escape(hotspot_ssid[:28])}  •  {safe_host}"
+    else:
+        ip_hint = safe_host
+
     if target_w > 0 and target_h > 0:
         out_w = int(target_w)
         out_h = int(target_h)
@@ -351,16 +417,160 @@ def build_conference_hud_svg(
         out_w = 1280 if low_res else 1920
         out_h = 720 if low_res else 1080
 
+    # Venstre kolonne: Kun ikke-tomme metodekort (stables automatisk med ren luft)
+    cards_spec = [
+        (
+            _fmt_hud_text(txt["hud_airplay_title"], room_raw, url_raw, 48),
+            _fmt_hud_text(txt["hud_airplay_line"], room_raw, url_raw, 76),
+            ble_dot,
+            "#23293a",
+            False,
+        ),
+        (
+            _fmt_hud_text(txt["hud_miracast_title"], room_raw, url_raw, 48),
+            _fmt_hud_text(txt["hud_miracast_line"], room_raw, url_raw, 76),
+            mice_dot,
+            "#23293a",
+            False,
+        ),
+        (
+            _fmt_hud_text(txt["hud_browser_title"], room_raw, url_raw, 48),
+            _fmt_hud_text(txt["hud_browser_line"], room_raw, url_raw, 76),
+            "#10b981",
+            "#25453a",
+            True,
+        ),
+    ]
+
+    left_parts: list[str] = []
+    ly = 0
+    if eyebrow_svg_txt:
+        left_parts.append(
+            f'<text x="0" y="{ly + 22}" fill="#f59e0b" font-family="DejaVu Sans, sans-serif" '
+            f'font-size="19" font-weight="800" letter-spacing="2">{eyebrow_svg_txt}</text>'
+        )
+        ly += 44
+    if heading_svg_txt:
+        left_parts.append(
+            f'<text x="0" y="{ly + 44}" fill="#ffffff" font-family="DejaVu Sans, sans-serif" '
+            f'font-size="44" font-weight="800">{heading_svg_txt}</text>'
+        )
+        ly += 86
+    else:
+        ly += 16
+
+    for c_title, c_line, dot_col, stroke_col, is_mono in cards_spec:
+        if not c_title and not c_line:
+            continue
+        line_font = "DejaVu Sans Mono, monospace" if is_mono else "DejaVu Sans, sans-serif"
+        line_col = "#34d399" if is_mono else "#d4d4d8"
+        if c_title and c_line:
+            card_h = 128
+            inner = (
+                f'<circle cx="42" cy="46" r="8" fill="{dot_col}"/>'
+                f'<text x="66" y="54" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="27" font-weight="800">{c_title}</text>'
+                f'<text x="66" y="96" fill="{line_col}" font-family="{line_font}" font-size="23" font-weight="600">{c_line}</text>'
+            )
+        else:
+            only_txt = c_title or c_line
+            card_h = 92
+            inner = (
+                f'<circle cx="42" cy="46" r="8" fill="{dot_col}"/>'
+                f'<text x="66" y="55" fill="#ffffff" font-family="{line_font}" font-size="26" font-weight="700">{only_txt}</text>'
+            )
+        left_parts.append(
+            f'<g transform="translate(0, {ly})">'
+            f'<rect width="950" height="{card_h}" rx="26" fill="#10131d" stroke="{stroke_col}" stroke-width="1.8"/>'
+            f"{inner}"
+            f"</g>"
+        )
+        ly += card_h + 24
+
+    if footer_svg_txt:
+        left_parts.append(
+            f'<text x="6" y="{ly + 24}" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" '
+            f'font-size="20" font-weight="600">{footer_svg_txt}</text>'
+        )
+
+    # Høyre kolonne: QR-kode(r) + eventuell 4-sifret Rom-PIN
+    qr_cast_target = f"{url_raw}?pin={clean_pin}" if (require_pin and len(clean_pin) == 4) else url_raw
+    show_wifi_qr = bool(hotspot_active and hotspot_ssid and hotspot_qr_payload)
+
+    right_box_h = 660 if require_pin else 528
+    right_parts: list[str] = [
+        '<g transform="translate(1115, 214)">'
+        f'<rect width="695" height="{right_box_h}" rx="36" fill="#111521" stroke="#283044" stroke-width="2"/>'
+        "</g>"
+    ]
+
+    if show_wifi_qr:
+        safe_ssid = html.escape(hotspot_ssid[:24])
+        safe_pw = html.escape(hotspot_password[:24])
+        qr_y = 286 if require_pin else 320
+        lbl_y = qr_y - 22
+        if wifi_lbl:
+            right_parts.append(
+                f'<text x="1296" y="{lbl_y}" text-anchor="middle" fill="#38bdf8" font-family="DejaVu Sans, sans-serif" '
+                f'font-size="19" font-weight="800" letter-spacing="1.2">{wifi_lbl}</text>'
+            )
+        if cast_lbl:
+            right_parts.append(
+                f'<text x="1628" y="{lbl_y}" text-anchor="middle" fill="#34d399" font-family="DejaVu Sans, sans-serif" '
+                f'font-size="19" font-weight="800" letter-spacing="1.2">{cast_lbl}</text>'
+            )
+        right_parts.append(render_qr_svg_group(hotspot_qr_payload, x=1192, y=qr_y, box_px=208))
+        right_parts.append(render_qr_svg_group(qr_cast_target, x=1524, y=qr_y, box_px=208))
+
+        meta_y = qr_y + 244
+        right_parts.append(
+            f'<text x="1296" y="{meta_y}" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, sans-serif" '
+            f'font-size="22" font-weight="800">{safe_ssid}</text>'
+            f'<text x="1296" y="{meta_y + 32}" text-anchor="middle" fill="#fbbf24" font-family="DejaVu Sans Mono, monospace" '
+            f'font-size="22" font-weight="800">{safe_pw}</text>'
+            f'<text x="1628" y="{meta_y + 16}" text-anchor="middle" fill="#d4d4d8" font-family="DejaVu Sans Mono, monospace" '
+            f'font-size="19" font-weight="700">{safe_short_url}</text>'
+        )
+    else:
+        qr_sz = 252 if require_pin else 284
+        qr_x = 1462 - (qr_sz // 2)
+        qr_y = 286 if require_pin else 320
+        if cast_lbl:
+            right_parts.append(
+                f'<text x="1462" y="{qr_y - 22}" text-anchor="middle" fill="#34d399" font-family="DejaVu Sans, sans-serif" '
+                f'font-size="20" font-weight="800" letter-spacing="1.4">{cast_lbl}</text>'
+            )
+        right_parts.append(render_qr_svg_group(qr_cast_target, x=qr_x, y=qr_y, box_px=qr_sz))
+        right_parts.append(
+            f'<text x="1462" y="{qr_y + qr_sz + 38}" text-anchor="middle" fill="#d4d4d8" '
+            f'font-family="DejaVu Sans Mono, monospace" font-size="22" font-weight="700">{safe_short_url}</text>'
+        )
+
+    if require_pin:
+        pin_box_y = 696 if show_wifi_qr else 670
+        if pin_lbl:
+            right_parts.append(
+                f'<text x="1462" y="{pin_box_y}" text-anchor="middle" fill="#f59e0b" font-family="DejaVu Sans, sans-serif" '
+                f'font-size="19" font-weight="800" letter-spacing="2.2">{pin_lbl}</text>'
+            )
+        right_parts.append(
+            f'<rect x="1252" y="{pin_box_y + 18}" width="420" height="106" rx="24" fill="#090b11" stroke="#f59e0b" stroke-width="2.2"/>'
+            f'<text x="1462" y="{pin_box_y + 94}" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans Mono, monospace" '
+            f'font-size="68" font-weight="900" letter-spacing="8">{spaced_pin}</text>'
+        )
+
     playing_block = ""
     if safe_playing:
         playing_block = (
             f'<g transform="translate(110, 938)">'
-            f'<rect width="980" height="58" rx="18" fill="#12151f" stroke="#2a3042" stroke-width="1.5"/>'
-            f'<circle cx="30" cy="29" r="6" fill="#f59e0b"/>'
-            f'<text x="50" y="36" fill="#e4e4e7" font-family="DejaVu Sans, Liberation Sans, sans-serif" '
-            f'font-size="21" font-weight="700">Bakgrunnslyd: {safe_playing}</text>'
+            f'<rect width="950" height="54" rx="16" fill="#12151f" stroke="#252b3d" stroke-width="1.4"/>'
+            f'<circle cx="28" cy="27" r="5.5" fill="#f59e0b"/>'
+            f'<text x="48" y="34" fill="#d4d4d8" font-family="DejaVu Sans, Liberation Sans, sans-serif" '
+            f'font-size="20" font-weight="700">{safe_playing}</text>'
             f"</g>"
         )
+
+    left_svg = "".join(left_parts)
+    right_svg = "".join(right_parts)
 
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
   <defs>
@@ -370,11 +580,11 @@ def build_conference_hud_svg(
       <stop offset="100%" stop-color="#07090f"/>
     </linearGradient>
     <radialGradient id="amberGlow" cx="0.18" cy="0.2" r="0.55">
-      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.13"/>
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.12"/>
       <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="emeraldGlow" cx="0.82" cy="0.78" r="0.5">
-      <stop offset="0%" stop-color="#10b981" stop-opacity="0.10"/>
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.09"/>
       <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
     </radialGradient>
   </defs>
@@ -384,68 +594,24 @@ def build_conference_hud_svg(
   <rect x="-320" y="-180" width="2560" height="1440" fill="url(#emeraldGlow)"/>
 
   <g transform="translate({shift_x}, {shift_y})">
-    <!-- Topplinje: Romnavn, statusmerke og klokke -->
+    <!-- Topplinje: Romnavn og klokke -->
     <g transform="translate(110, 86)">
-      <rect x="0" y="0" width="66" height="66" rx="18" fill="#f59e0b"/>
-      <text x="33" y="46" text-anchor="middle" fill="#090a10" font-family="DejaVu Sans, sans-serif" font-size="38" font-weight="900">M</text>
-      <text x="88" y="36" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="38" font-weight="800">{safe_room}</text>
-      <text x="88" y="64" fill="#a1a1aa" font-family="DejaVu Sans Mono, monospace" font-size="20">{ip_hint}</text>
-
-      <rect x="760" y="8" width="380" height="46" rx="23" fill="{mode_badge_bg}" stroke="{mode_badge_fill}" stroke-width="1.5"/>
-      <text x="950" y="38" text-anchor="middle" fill="{mode_badge_fill}" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="800" letter-spacing="1.2">{mode_badge_text}</text>
+      <rect x="0" y="0" width="64" height="64" rx="18" fill="#f59e0b"/>
+      <text x="32" y="45" text-anchor="middle" fill="#090a10" font-family="DejaVu Sans, sans-serif" font-size="36" font-weight="900">M</text>
+      <text x="86" y="35" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="38" font-weight="800">{safe_room}</text>
+      <text x="86" y="63" fill="#a1a1aa" font-family="DejaVu Sans Mono, monospace" font-size="19">{ip_hint}</text>
 
       <text x="1700" y="42" text-anchor="end" fill="#ffffff" font-family="DejaVu Sans Mono, monospace" font-size="52" font-weight="800">{clock_str}</text>
       <text x="1700" y="70" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="19" font-weight="600">{date_str}</text>
     </g>
 
-    <!-- Venstre kolonne: 3 trådløse måter å dele skjerm + lyd på (0 ekstra software) -->
-    <g transform="translate(110, 214)">
-      <text x="0" y="26" fill="#f59e0b" font-family="DejaVu Sans, sans-serif" font-size="20" font-weight="800" letter-spacing="2">TRÅDLØS PRESENTASJON • LYD &amp; BILDE UTEN EKSTRA PROGRAMVARE</text>
-      <text x="0" y="76" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="44" font-weight="800">Del skjermen din direkte til TV-en</text>
-
-      <!-- Kort 1: Apple AirPlay + Bluetooth LE Nærhet -->
-      <g transform="translate(0, 118)">
-        <rect width="1020" height="162" rx="28" fill="#10131d" stroke="#252b3d" stroke-width="1.8"/>
-        <circle cx="48" cy="50" r="9" fill="{ble_dot}"/>
-        <text x="74" y="57" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="28" font-weight="800">1. Mac, iPhone &amp; iPad (AirPlay + Bluetooth-nærhet)</text>
-        <text x="74" y="98" fill="#d4d4d8" font-family="DejaVu Sans, sans-serif" font-size="23">Åpne Kontrollpanel → Skjermdublering og velg «{safe_room}».</text>
-        <text x="74" y="132" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18">Oppdages automatisk via Bluetooth LE når du er i rommet – også fra gjestenett.</text>
-      </g>
-
-      <!-- Kort 2: Windows Win+K & Linux GNOME (Miracast / MS-MICE) -->
-      <g transform="translate(0, 304)">
-        <rect width="1020" height="162" rx="28" fill="#10131d" stroke="#252b3d" stroke-width="1.8"/>
-        <circle cx="48" cy="50" r="9" fill="{mice_dot}"/>
-        <text x="74" y="57" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="28" font-weight="800">2. Windows 10/11 &amp; Linux GNOME (Miracast / MICE)</text>
-        <text x="74" y="98" fill="#d4d4d8" font-family="DejaVu Sans, sans-serif" font-size="23">Trykk Win + K på Windows (eller Trådløse skjermer i Linux) → «{safe_room}».</text>
-        <text x="74" y="132" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18">Strømmer H.264-bilde og lyd direkte over lokalnettet uten ekstra drivere.</text>
-      </g>
-
-      <!-- Kort 3: Universell Nettleser-deling (Alle Linux, Windows & Mac) -->
-      <g transform="translate(0, 490)">
-        <rect width="1020" height="162" rx="28" fill="#10131d" stroke="#2b4c3f" stroke-width="1.8"/>
-        <circle cx="48" cy="50" r="9" fill="#10b981"/>
-        <text x="74" y="57" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="28" font-weight="800">3. Alle PC-er: Linux (KDE/Wayland/X11), Windows &amp; Mac</text>
-        <text x="74" y="98" fill="#34d399" font-family="DejaVu Sans Mono, monospace" font-size="25" font-weight="700">{safe_url}</text>
-        <text x="74" y="132" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="18">{card3_sub}</text>
-      </g>
+    <!-- Venstre kolonne -->
+    <g transform="translate(110, 224)">
+      {left_svg}
     </g>
 
-    <!-- Høyre kolonne: QR-kode og 4-sifret Rom-PIN -->
-    <g transform="translate(1190, 214)">
-      <rect width="620" height="652" rx="36" fill="#111521" stroke="#2e3548" stroke-width="2"/>
-      <text x="310" y="52" text-anchor="middle" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="19" font-weight="800" letter-spacing="2">HURTIGSTART &amp; TILGANG</text>
-    </g>
-
-    {qr_group}
-
-    <g transform="translate(1190, 584)">
-      <text x="310" y="16" text-anchor="middle" fill="{mode_badge_fill}" font-family="DejaVu Sans, sans-serif" font-size="21" font-weight="800" letter-spacing="2.2">{pin_heading}</text>
-      <rect x="85" y="38" width="450" height="118" rx="24" fill="#090b11" stroke="{mode_badge_fill}" stroke-width="2.2"/>
-      <text x="310" y="122" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans Mono, monospace" font-size="74" font-weight="900" letter-spacing="8">{pin_display}</text>
-      <text x="310" y="196" text-anchor="middle" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="18">{pin_sub}</text>
-      <text x="310" y="230" text-anchor="middle" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="16">Lyd spilles automatisk på rommets valgte høyttalere</text>
-    </g>
+    <!-- Høyre kolonne -->
+    {right_svg}
 
     {playing_block}
   </g>
