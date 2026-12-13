@@ -15,6 +15,10 @@ Har du gode høyttalere, en stereo-forsterker, en Bluetooth-høyttaler eller en 
 
 Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte (`NO | EN`) uten at musikken stopper.
 
+<p align="center">
+  <img src="docs/midio-arkitektur.jpg" alt="Midio – Slik henger alt sammen" width="100%" />
+</p>
+
 ---
 
 ## Hva gjør Midio unikt?
