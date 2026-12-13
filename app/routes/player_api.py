@@ -18,8 +18,9 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file,
 
 from app.auth import (
     admin_required,
+    format_wait_duration_nb,
+    get_room_pin_lockout,
     is_admin_authenticated,
-    is_room_pin_rate_limited,
     lan_session_required,
     log_audit_event,
 )
@@ -1220,14 +1221,55 @@ def player_tv_set_hotspot():
     return jsonify(resp)
 
 
+def _room_pin_lockout_response(actor_ip: str):
+    """Returnerer HTTP 429 + Retry-After dersom IP er i progressiv brute-force-sperre for Rom-PIN."""
+    lock = get_room_pin_lockout(actor_ip)
+    if not lock["locked"]:
+        return None
+    wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
+    resp = jsonify({
+        "ok": False,
+        "error_code": "room_pin_locked",
+        "retry_after_sec": lock["retry_after_sec"],
+        "error": f"For mange feil PIN-forsøk. Vent {wait_txt} før du prøver på nytt.",
+    })
+    resp.headers["Retry-After"] = str(lock["retry_after_sec"])
+    return resp, 429
+
+
+def _record_room_pin_failure(actor_ip: str, pin_provided: bool, default_msg: str):
+    """Logger mislykket Rom-PIN-forsøk og returnerer umiddelbar 429-sperre når grensen (2/3/4/5) nås."""
+    if pin_provided:
+        log_audit_event("room_pin_failed", actor_ip)
+        lock = get_room_pin_lockout(actor_ip)
+        if lock["locked"]:
+            wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
+            resp = jsonify({
+                "ok": False,
+                "error_code": "room_pin_locked",
+                "retry_after_sec": lock["retry_after_sec"],
+                "error": f"Feil Rom-PIN ({lock['fail_count']} feil på rad). Sperret i {wait_txt}.",
+            })
+            resp.headers["Retry-After"] = str(lock["retry_after_sec"])
+            return resp, 429
+    return jsonify({
+        "ok": False,
+        "error_code": "invalid_room_pin",
+        "retry_after_sec": 0,
+        "error": default_msg,
+    }), 403
+
+
 @player_api_bp.post("/tv/play-url")
 @lan_session_required
 def player_tv_play_url():
     """Sender nettvideo (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) til HDMI-TV via yt-dlp + mpv."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm and is_room_pin_rate_limited(actor_ip):
-        return jsonify({"ok": False, "error": "For mange feil PIN-forsøk. Vent 5 minutter."}), 429
+    if not is_adm:
+        locked_resp = _room_pin_lockout_response(actor_ip)
+        if locked_resp is not None:
+            return locked_resp
 
     body = request.get_json(silent=True) or {}
     raw_url = str(body.get("url") or "").strip()
@@ -1251,10 +1293,14 @@ def player_tv_play_url():
     })
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            if pin:
-                log_audit_event("room_pin_failed", actor_ip)
-            return jsonify({"ok": False, "error_code": "invalid_room_pin", "error": "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus."}), 403
+            return _record_room_pin_failure(
+                actor_ip,
+                bool(pin),
+                "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus.",
+            )
         return jsonify({"ok": False, "error": "Kunne ikke starte video på HDMI-utgangen."}), 502
+    if not is_adm and pin:
+        log_audit_event("room_pin_ok", actor_ip)
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
@@ -1264,8 +1310,10 @@ def player_tv_play_local():
     """Spiller av en lokal film (.mp4/.mkv/.mov/.webm) fra /var/lib/midio/owntone-media på HDMI-TV."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm and is_room_pin_rate_limited(actor_ip):
-        return jsonify({"ok": False, "error": "For mange feil PIN-forsøk. Vent 5 minutter."}), 429
+    if not is_adm:
+        locked_resp = _room_pin_lockout_response(actor_ip)
+        if locked_resp is not None:
+            return locked_resp
 
     body = request.get_json(silent=True) or {}
     raw_path = str(body.get("path") or "").strip()
@@ -1293,10 +1341,14 @@ def player_tv_play_local():
     })
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            if pin:
-                log_audit_event("room_pin_failed", actor_ip)
-            return jsonify({"ok": False, "error_code": "invalid_room_pin", "error": "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus."}), 403
+            return _record_room_pin_failure(
+                actor_ip,
+                bool(pin),
+                "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus.",
+            )
         return jsonify({"ok": False, "error": "Kunne ikke starte lokal film på HDMI."}), 502
+    if not is_adm and pin:
+        log_audit_event("room_pin_ok", actor_ip)
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
@@ -1366,11 +1418,10 @@ def player_tv_webrtc_offer():
     """Forhandler lav-latens LAN WebRTC-skjermdeling (SDP offer -> answer) mot hostd GStreamer webrtcbin."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm and is_room_pin_rate_limited(actor_ip):
-        return jsonify({
-            "ok": False,
-            "error": "For mange feil PIN-forsøk. Vent 5 minutter før du prøver på nytt.",
-        }), 429
+    if not is_adm:
+        locked_resp = _room_pin_lockout_response(actor_ip)
+        if locked_resp is not None:
+            return locked_resp
 
     body = request.get_json(silent=True) or {}
     sdp = str(body.get("sdp") or "").strip()
@@ -1392,12 +1443,11 @@ def player_tv_webrtc_offer():
     )
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            log_audit_event("room_pin_failed", actor_ip)
-            return jsonify({
-                "ok": False,
-                "error_code": "invalid_room_pin",
-                "error": "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
-            }), 403
+            return _record_room_pin_failure(
+                actor_ip,
+                True,
+                "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+            )
         status_code = 503 if resp.get("unavailable") else 502
         return jsonify({
             "ok": False,
@@ -1405,6 +1455,8 @@ def player_tv_webrtc_offer():
             "error": str(resp.get("error") or "WebRTC-mottaker utilgjengelig."),
         }), status_code
 
+    if not is_adm and pin:
+        log_audit_event("room_pin_ok", actor_ip)
     session["cast_token"] = str(resp.get("cast_token") or "")
     return jsonify({
         "ok": True,
@@ -1420,11 +1472,10 @@ def player_tv_screencast_start():
     """Starter lav-latens mottaker på HDMI for trådløs PC/Mac/Linux skjermdeling fra nettleseren (med PIN-sjekk)."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm and is_room_pin_rate_limited(actor_ip):
-        return jsonify({
-            "ok": False,
-            "error": "For mange feil PIN-forsøk. Vent 5 minutter før du prøver på nytt.",
-        }), 429
+    if not is_adm:
+        locked_resp = _room_pin_lockout_response(actor_ip)
+        if locked_resp is not None:
+            return locked_resp
 
     body = request.get_json(silent=True) or {}
     label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
@@ -1438,15 +1489,16 @@ def player_tv_screencast_start():
     }, timeout=15.0)
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            log_audit_event("room_pin_failed", actor_ip)
-            return jsonify({
-                "ok": False,
-                "error_code": "invalid_room_pin",
-                "error": "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
-            }), 403
+            return _record_room_pin_failure(
+                actor_ip,
+                True,
+                "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+            )
         err_msg = str(resp.get("error") or "Kunne ikke klargjøre HDMI-skjermdeling.")
         return jsonify({"ok": False, "error": err_msg}), 502
 
+    if not is_adm and pin:
+        log_audit_event("room_pin_ok", actor_ip)
     session["cast_token"] = str(resp.get("cast_token") or "")
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 

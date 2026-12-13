@@ -46,9 +46,43 @@
       const err = new Error(data.error || `HTTP ${resp.status}`);
       err.code = data.error_code || "";
       err.status = resp.status;
+      err.retryAfterSec = Number(data.retry_after_sec || 0);
       throw err;
     }
     return data;
+  }
+
+  let castLockTimer = null;
+
+  function startCastLockoutCountdown(seconds) {
+    const startBtn = document.getElementById("cast-start-btn");
+    if (!startBtn) return;
+    if (castLockTimer) {
+      clearInterval(castLockTimer);
+      castLockTimer = null;
+    }
+    const origText = startBtn.dataset.origLabel || startBtn.textContent || "";
+    if (!startBtn.dataset.origLabel) startBtn.dataset.origLabel = origText;
+    let rem = Math.max(0, Math.ceil(Number(seconds) || 0));
+    if (rem <= 0) return;
+
+    const tick = () => {
+      if (rem <= 0) {
+        clearInterval(castLockTimer);
+        castLockTimer = null;
+        startBtn.disabled = false;
+        startBtn.textContent = startBtn.dataset.origLabel || origText;
+        return;
+      }
+      startBtn.disabled = true;
+      const m = Math.floor(rem / 60);
+      const s = rem % 60;
+      const waitTxt = m > 0 ? (s > 0 ? `${m}m ${s}s` : `${m}m`) : `${s}s`;
+      startBtn.textContent = tx(`Sperret (${waitTxt})`, `Locked (${waitTxt})`);
+      rem -= 1;
+    };
+    tick();
+    castLockTimer = setInterval(tick, 1000);
   }
 
   async function requestWakeLock() {
@@ -328,10 +362,13 @@
       rtcRes = await tryStartWebRtcCast(stream, label, pinVal);
     } catch (err) {
       stream.getTracks().forEach((t) => t.stop());
-      if (err.code === "invalid_room_pin") {
+      if (err.code === "invalid_room_pin" || err.code === "room_pin_locked") {
         requirePin = true;
         document.getElementById("cast-pin-group")?.classList.remove("hidden");
         document.getElementById("cast-pin-input")?.focus();
+      }
+      if (err.retryAfterSec > 0) {
+        startCastLockoutCountdown(err.retryAfterSec);
       }
       showToast(err.message, true);
       return;
@@ -375,10 +412,13 @@
       });
     } catch (err) {
       stream.getTracks().forEach((t) => t.stop());
-      if (err.code === "invalid_room_pin") {
+      if (err.code === "invalid_room_pin" || err.code === "room_pin_locked") {
         requirePin = true;
         document.getElementById("cast-pin-group")?.classList.remove("hidden");
         document.getElementById("cast-pin-input")?.focus();
+      }
+      if (err.retryAfterSec > 0) {
+        startCastLockoutCountdown(err.retryAfterSec);
       }
       showToast(err.message, true);
       return;

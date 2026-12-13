@@ -10,9 +10,9 @@ from flask import Blueprint, Response, abort, current_app, jsonify, make_respons
 from werkzeug.utils import secure_filename
 
 from app.auth import (
+    get_admin_access_lockout,
     get_csrf_token,
     get_request_lock_state,
-    is_access_pin_rate_limited,
     is_admin_authenticated,
     is_default_pin_active,
     verify_access_unlock_pin,
@@ -100,6 +100,7 @@ def serve_hotspot_qr_svg():
 def access_lock_status():
     """Returnerer ikke-sensitiv status for nettverkslåsen for gjeldende klient."""
     st = get_request_lock_state()
+    lockout = get_admin_access_lockout(st["client_ip"]) if st["locked"] else {"retry_after_sec": 0}
     return jsonify({
         "ok": True,
         "locked": st["locked"],
@@ -108,6 +109,7 @@ def access_lock_status():
         "has_access_pin": st["has_access_pin"],
         "is_admin": st["is_admin"],
         "unlocked": st["unlocked"],
+        "retry_after_sec": int(lockout.get("retry_after_sec") or 0),
     })
 
 
@@ -115,17 +117,19 @@ def access_lock_status():
 def access_lock_unlock():
     """Låser opp hovedsiden for gjeldende sesjon med separat Tilgangs-PIN eller Admin-PIN."""
     ip = (request.remote_addr or "0.0.0.0")[:64]
-    if is_access_pin_rate_limited(ip):
-        return jsonify({
-            "ok": False,
-            "error": "For mange mislykkede forsøk. Vent 10 minutter før du prøver igjen.",
-        }), 429
-
     body = request.get_json(silent=True) or {}
     pin = str(body.get("pin") or "")
-    ok, err, role = verify_access_unlock_pin(pin, ip)
+    ok, err, role, retry_after = verify_access_unlock_pin(pin, ip)
     if not ok:
-        return jsonify({"ok": False, "error": err}), 401
+        status_code = 429 if retry_after > 0 else 401
+        resp = jsonify({
+            "ok": False,
+            "error": err,
+            "retry_after_sec": retry_after,
+        })
+        if retry_after > 0:
+            resp.headers["Retry-After"] = str(retry_after)
+        return resp, status_code
 
     return jsonify({
         "ok": True,
@@ -157,6 +161,7 @@ def index():
     t = UI_STRINGS[lang]
 
     if lock_state["locked"]:
+        lockout = get_admin_access_lockout(lock_state["client_ip"])
         host_resp = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False})
         tv_status = host_resp.get("tv", {}) if host_resp.get("ok") else {}
         conf = tv_status.get("conference", {}) if isinstance(tv_status, dict) else {}
@@ -165,6 +170,7 @@ def index():
             lang=lang,
             t=t,
             lock_state=lock_state,
+            retry_after_sec=int(lockout.get("retry_after_sec") or 0),
             room_name=conf.get("room_name") or current_app.config.get("DEVICE_NAME", "Midio"),
             conference=conf,
             is_admin=False,

@@ -376,6 +376,7 @@
       }
       const err = new Error(trB(data.error || `${tx("Feilkode", "Error code")} ${resp.status}`));
       err.status = resp.status;
+      err.retryAfterSec = Number(data.retry_after_sec || 0);
       throw err;
     }
     return data;
@@ -5803,8 +5804,37 @@
         await loadAdminOverview();
       } catch (err) {
         if (errEl) {
-          errEl.textContent = trB(err.message);
-          errEl.classList.remove("hidden");
+          if (err.retryAfterSec > 0) {
+            let rem = Math.ceil(err.retryAfterSec);
+            const submitBtn = document.querySelector("#admin-login-form button[type='submit']");
+            if (window._midioAdminLockTimer) clearInterval(window._midioAdminLockTimer);
+            const tick = () => {
+              if (rem <= 0) {
+                clearInterval(window._midioAdminLockTimer);
+                window._midioAdminLockTimer = null;
+                if (submitBtn) submitBtn.disabled = false;
+                errEl.classList.add("hidden");
+                return;
+              }
+              if (submitBtn) submitBtn.disabled = true;
+              const mins = Math.floor(rem / 60);
+              const secs = rem % 60;
+              const waitLabel = mins > 0
+                ? (secs > 0 ? `${mins} min ${secs} sek` : `${mins} min`)
+                : `${secs} sek`;
+              errEl.textContent = tx(
+                `For mange feil forsøk. Vent ${waitLabel} før du prøver igjen.`,
+                `Too many failed attempts. Wait ${waitLabel} before trying again.`
+              );
+              errEl.classList.remove("hidden");
+              rem -= 1;
+            };
+            tick();
+            window._midioAdminLockTimer = setInterval(tick, 1000);
+          } else {
+            errEl.textContent = trB(err.message);
+            errEl.classList.remove("hidden");
+          }
         }
       }
     });

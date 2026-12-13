@@ -179,17 +179,19 @@ def _build_access_lock_admin_state() -> dict[str, Any]:
 @admin_api_bp.post("/login")
 def admin_login():
     ip = _client_ip()
-    if is_ip_rate_limited(ip):
-        return jsonify({
-            "ok": False,
-            "error": "For mange mislykkede innloggingsforsøk. Vent 10 minutter.",
-        }), 429
-
     body = request.get_json(silent=True) or {}
     pin = str(body.get("pin") or "")
-    ok, err = verify_admin_pin(pin, ip)
+    ok, err, retry_after = verify_admin_pin(pin, ip)
     if not ok:
-        return jsonify({"ok": False, "error": err}), 401
+        status_code = 429 if retry_after > 0 else 401
+        resp = jsonify({
+            "ok": False,
+            "error": err,
+            "retry_after_sec": retry_after,
+        })
+        if retry_after > 0:
+            resp.headers["Retry-After"] = str(retry_after)
+        return resp, status_code
 
     return jsonify({
         "ok": True,

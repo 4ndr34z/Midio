@@ -6,6 +6,7 @@
   id="lock-app-root"
   data-mode="{{ lock_state.mode }}"
   data-iface="{{ lock_state.client_iface }}"
+  data-retry-after="{{ retry_after_sec|default(0) }}"
   class="mx-auto flex min-h-screen max-w-lg flex-col justify-center px-4 py-8 sm:px-6"
 >
   <header class="mb-5 flex items-center justify-between gap-3">
@@ -112,5 +113,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/locked.js', v='5.14') }}" defer></script>
+<script src="{{ url_for('static', filename='js/locked.js', v='5.15') }}" defer></script>
 {% endblock %}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import ipaddress
 import json
+import math
 import secrets
 import threading
 import time
@@ -17,8 +18,20 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc
 
-MAX_FAILED_ATTEMPTS = 5
-LOCKOUT_WINDOW_MINUTES = 10
+# Progressiv brute-force-sperre per IP (etter siste vellykkede PIN-innlogging i glidende vindu):
+# 1 feil -> 0 s, 2 feil -> 30 s, 3 feil -> 1 min, 4 feil -> 5 min, 5+ feil -> 10 min
+PIN_LOCKOUT_WINDOW_MINUTES = 30
+PIN_LOCKOUT_STEPS_SEC: tuple[tuple[int, int], ...] = (
+    (5, 600),  # 5+ feil: 10 minutter
+    (4, 300),  # 4 feil:  5 minutter
+    (3, 60),   # 3 feil:  1 minutt
+    (2, 30),   # 2 feil:  30 sekunder
+)
+
+_ADMIN_ACCESS_FAIL_EVENTS = ("admin_login_failed", "access_pin_failed")
+_ADMIN_ACCESS_OK_EVENTS = ("admin_login_ok", "access_pin_ok")
+_ROOM_PIN_FAIL_EVENTS = ("room_pin_failed",)
+_ROOM_PIN_OK_EVENTS = ("room_pin_ok",)
 
 VALID_ACCESS_LOCK_MODES = ("off", "wlan0", "corp", "all")
 
@@ -97,48 +110,119 @@ def log_audit_event(event_type: str, actor_ip: str, details: dict[str, Any] | No
         conn.commit()
 
 
-def is_ip_rate_limited(actor_ip: str) -> bool:
+def compute_lockout_duration_sec(fail_count: int) -> int:
+    """Returnerer progressiv sperretid i sekunder basert på antall feil på rad."""
+    n = int(fail_count or 0)
+    for threshold, sec in PIN_LOCKOUT_STEPS_SEC:
+        if n >= threshold:
+            return sec
+    return 0
+
+
+def format_wait_duration_nb(seconds: int) -> str:
+    """Formaterer gjenstående sperretid på lesbart norsk (f.eks. '30 sekunder', '4 min 15 sek')."""
+    s = max(1, int(seconds))
+    if s < 60:
+        return f"{s} sekund" if s == 1 else f"{s} sekunder"
+    mins, rem = divmod(s, 60)
+    if rem == 0:
+        return f"{mins} minutt" if mins == 1 else f"{mins} minutter"
+    return f"{mins} min {rem} sek"
+
+
+def get_pin_lockout_status(
+    actor_ip: str,
+    failed_events: tuple[str, ...],
+    ok_events: tuple[str, ...],
+) -> dict[str, Any]:
+    """Beregner progressiv brute-force-sperre fra PostgreSQL audit_events siden siste vellykkede PIN."""
+    ip = (actor_ip or "0.0.0.0")[:64]
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT COUNT(*) AS cnt
-                FROM audit_events
-                WHERE event_type = 'admin_login_failed'
-                  AND actor_ip = %s
-                  AND created_at >= NOW() - (%s * INTERVAL '1 minute')
+                WITH baseline AS (
+                    SELECT GREATEST(
+                        NOW() - (%s * INTERVAL '1 minute'),
+                        COALESCE(
+                            (
+                                SELECT MAX(created_at)
+                                FROM audit_events
+                                WHERE actor_ip = %s
+                                  AND event_type = ANY(%s)
+                                  AND created_at >= NOW() - (%s * INTERVAL '1 minute')
+                            ),
+                            NOW() - (%s * INTERVAL '1 minute')
+                        )
+                    ) AS since_ts
+                )
+                SELECT
+                    COUNT(*) AS fail_count,
+                    EXTRACT(EPOCH FROM (NOW() - MAX(e.created_at))) AS last_fail_age_sec
+                FROM audit_events e, baseline b
+                WHERE e.actor_ip = %s
+                  AND e.event_type = ANY(%s)
+                  AND e.created_at > b.since_ts
                 """,
-                (actor_ip[:64], LOCKOUT_WINDOW_MINUTES),
+                (
+                    PIN_LOCKOUT_WINDOW_MINUTES,
+                    ip,
+                    list(ok_events),
+                    PIN_LOCKOUT_WINDOW_MINUTES,
+                    PIN_LOCKOUT_WINDOW_MINUTES,
+                    ip,
+                    list(failed_events),
+                ),
             )
             row = cur.fetchone()
-            return bool(row and int(row["cnt"]) >= MAX_FAILED_ATTEMPTS)
+
+    fail_count = int(row["fail_count"] or 0) if row else 0
+    lockout_sec = compute_lockout_duration_sec(fail_count)
+    if lockout_sec <= 0 or not row or row["last_fail_age_sec"] is None:
+        return {
+            "locked": False,
+            "retry_after_sec": 0,
+            "fail_count": fail_count,
+            "lockout_sec": lockout_sec,
+        }
+
+    age_sec = max(0.0, float(row["last_fail_age_sec"]))
+    remaining = max(0, int(math.ceil(lockout_sec - age_sec)))
+    return {
+        "locked": remaining > 0,
+        "retry_after_sec": remaining,
+        "fail_count": fail_count,
+        "lockout_sec": lockout_sec,
+    }
+
+
+def get_admin_access_lockout(actor_ip: str) -> dict[str, Any]:
+    return get_pin_lockout_status(actor_ip, _ADMIN_ACCESS_FAIL_EVENTS, _ADMIN_ACCESS_OK_EVENTS)
+
+
+def get_room_pin_lockout(actor_ip: str) -> dict[str, Any]:
+    return get_pin_lockout_status(actor_ip, _ROOM_PIN_FAIL_EVENTS, _ROOM_PIN_OK_EVENTS)
+
+
+def is_ip_rate_limited(actor_ip: str) -> bool:
+    return bool(get_admin_access_lockout(actor_ip)["locked"])
 
 
 def is_room_pin_rate_limited(actor_ip: str) -> bool:
-    """Beskytter 4-sifret møteroms-PIN mot gjetting over LAN (maks 6 feil på 5 minutter per IP)."""
-    with get_db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM audit_events
-                WHERE event_type = 'room_pin_failed'
-                  AND actor_ip = %s
-                  AND created_at >= NOW() - (5 * INTERVAL '1 minute')
-                """,
-                (actor_ip[:64],),
-            )
-            row = cur.fetchone()
-            return bool(row and int(row["cnt"]) >= 6)
+    """Progressiv brute-force-sperre for 4-sifret møteroms-PIN (30s / 1m / 5m / 10m)."""
+    return bool(get_room_pin_lockout(actor_ip)["locked"])
 
 
-def verify_admin_pin(pin_input: str, actor_ip: str) -> tuple[bool, str]:
-    if is_ip_rate_limited(actor_ip):
-        return False, "For mange mislykkede forsøk. Vent 10 minutter før du prøver igjen."
+def verify_admin_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, int]:
+    """Verifiserer Admin-PIN. Returnerer (ok, feilmelding, retry_after_sec)."""
+    lock = get_admin_access_lockout(actor_ip)
+    if lock["locked"]:
+        wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
+        return False, f"For mange feil forsøk. Vent {wait_txt} før du prøver igjen.", lock["retry_after_sec"]
 
     pin = (pin_input or "").strip()
     if not pin or len(pin) > 64:
-        return False, "Oppgi gyldig PIN eller passord."
+        return False, "Oppgi gyldig PIN eller passord.", 0
 
     with get_db_conn() as conn:
         with conn.cursor() as cur:
@@ -146,21 +230,32 @@ def verify_admin_pin(pin_input: str, actor_ip: str) -> tuple[bool, str]:
             row = cur.fetchone()
 
     if not row:
-        return False, "Admin-autentisering er ikke konfigurert."
+        return False, "Admin-autentisering er ikke konfigurert.", 0
 
     stored_hash = str(row["value_json"].get("hash", ""))
     if stored_hash and check_password_hash(stored_hash, pin):
         # Roter sesjonsdata ved innlogging
         old_csrf = get_csrf_token()
+        cast_tok = session.get("cast_token")
         session.clear()
         session["csrf_token"] = old_csrf
         session["is_admin"] = True
+        if cast_tok:
+            session["cast_token"] = cast_tok
         session.permanent = True
         log_audit_event("admin_login_ok", actor_ip)
-        return True, ""
+        return True, "", 0
 
     log_audit_event("admin_login_failed", actor_ip)
-    return False, "Feil Admin-PIN eller passord."
+    after = get_admin_access_lockout(actor_ip)
+    if after["locked"]:
+        wait_txt = format_wait_duration_nb(after["retry_after_sec"])
+        return (
+            False,
+            f"Feil Admin-PIN ({after['fail_count']} feil på rad). Sperret i {wait_txt}.",
+            after["retry_after_sec"],
+        )
+    return False, "Feil Admin-PIN eller passord.", 0
 
 
 def is_default_pin_active() -> bool:
@@ -438,34 +533,23 @@ def get_request_lock_state() -> dict[str, Any]:
 
 
 def is_access_pin_rate_limited(actor_ip: str) -> bool:
-    """Beskytter både Tilgangs-PIN og Admin-PIN mot gjetting (maks 5 feil på 10 minutter per IP)."""
-    with get_db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                FROM audit_events
-                WHERE event_type IN ('access_pin_failed', 'admin_login_failed')
-                  AND actor_ip = %s
-                  AND created_at >= NOW() - (%s * INTERVAL '1 minute')
-                """,
-                (actor_ip[:64], LOCKOUT_WINDOW_MINUTES),
-            )
-            row = cur.fetchone()
-            return bool(row and int(row["cnt"]) >= MAX_FAILED_ATTEMPTS)
+    """Progressiv brute-force-sperre for Tilgangs-PIN og Admin-PIN (30s / 1m / 5m / 10m)."""
+    return bool(get_admin_access_lockout(actor_ip)["locked"])
 
 
-def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, str]:
+def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, str, int]:
     """Verifiserer enten separat Tilgangs-PIN (vanlig bruker) eller Admin-PIN (full tilgang).
 
-    Returnerer (ok, feilmelding, role) der role er 'access', 'admin' eller ''.
+    Returnerer (ok, feilmelding, role, retry_after_sec) der role er 'access', 'admin' eller ''.
     """
-    if is_access_pin_rate_limited(actor_ip):
-        return False, "For mange mislykkede forsøk. Vent 10 minutter før du prøver igjen.", ""
+    lock = get_admin_access_lockout(actor_ip)
+    if lock["locked"]:
+        wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
+        return False, f"For mange feil forsøk. Vent {wait_txt} før du prøver igjen.", "", lock["retry_after_sec"]
 
     pin = (pin_input or "").strip()
     if not pin or len(pin) > 64:
-        return False, "Oppgi gyldig tilgangs-PIN eller Admin-PIN.", ""
+        return False, "Oppgi gyldig tilgangs-PIN eller Admin-PIN.", "", 0
 
     cfg = get_network_access_lock_config(force_refresh=True)
     access_hash = str(cfg.get("pin_hash") or "")
@@ -486,7 +570,7 @@ def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, 
             session["cast_token"] = cast_tok
         session.permanent = True
         log_audit_event("access_pin_ok", actor_ip)
-        return True, "", "admin" if was_admin else "access"
+        return True, "", ("admin" if was_admin else "access"), 0
 
     # 2. Admin-PIN fungerer alltid som opplåsing (og gir full Admin-tilgang)
     with get_db_conn() as conn:
@@ -506,10 +590,19 @@ def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, 
             session["cast_token"] = cast_tok
         session.permanent = True
         log_audit_event("admin_login_ok", actor_ip, {"via": "access_lock"})
-        return True, "", "admin"
+        return True, "", "admin", 0
 
     log_audit_event("access_pin_failed", actor_ip)
-    return False, "Feil tilgangs-PIN eller Admin-PIN.", ""
+    after = get_admin_access_lockout(actor_ip)
+    if after["locked"]:
+        wait_txt = format_wait_duration_nb(after["retry_after_sec"])
+        return (
+            False,
+            f"Feil tilgangs-PIN ({after['fail_count']} feil på rad). Sperret i {wait_txt}.",
+            "",
+            after["retry_after_sec"],
+        )
+    return False, "Feil tilgangs-PIN eller Admin-PIN.", "", 0
 
 
 # Eksplisitt allowlist for stier som alltid skal være tilgjengelige selv når nettverkslåsen er aktiv
