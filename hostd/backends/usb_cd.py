@@ -16,6 +16,7 @@ import struct
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -100,6 +101,8 @@ class UsbCdController:
         self._is_busy_cb = is_busy_cb
 
         self.config_path = self.state_dir / "usb_cd_config.json"
+        self.disc_cache_path = self.state_dir / "cd_disc_cache.json"
+        self.cover_cache_dir = self.state_dir / "cd_covers"
         self.cover_path = self.run_dir / "cd_cover.jpg"
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -523,19 +526,97 @@ class UsbCdController:
                 except OSError:
                     pass
 
+    def _load_cached_disc(self, discid: str) -> dict[str, Any] | None:
+        try:
+            if not self.disc_cache_path.is_file():
+                return None
+            raw = json.loads(self.disc_cache_path.read_text(encoding="utf-8"))
+            entry = raw.get(discid) if isinstance(raw, dict) else None
+            return dict(entry) if isinstance(entry, dict) and entry.get("album") else None
+        except (OSError, ValueError):
+            return None
+
+    def _save_cached_disc(self, discid: str, disc: dict[str, Any], cover_img: bytes | None) -> None:
+        if not discid or disc.get("artist") == "Lyd-CD":
+            return
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            cache: dict[str, Any] = {}
+            if self.disc_cache_path.is_file():
+                loaded = json.loads(self.disc_cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cache = loaded
+            cache[discid] = {
+                "artist": disc.get("artist", ""),
+                "album": disc.get("album", ""),
+                "year": disc.get("year", ""),
+                "tracks": disc.get("tracks", []),
+            }
+            if len(cache) > 250:
+                for old_k in list(cache.keys())[:-250]:
+                    cache.pop(old_k, None)
+            tmp = self.disc_cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.disc_cache_path)
+            if cover_img:
+                self.cover_cache_dir.mkdir(parents=True, exist_ok=True)
+                safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", discid)[:64]
+                (self.cover_cache_dir / f"{safe_id}.jpg").write_bytes(cover_img)
+        except (OSError, ValueError):
+            pass
+
     def _enrich_from_musicbrainz(self, disc: dict[str, Any]) -> dict[str, Any]:
         discid = str(disc.get("discid") or "").strip()
         if not discid:
             return disc
+
+        cached = self._load_cached_disc(discid)
+        if cached:
+            disc["artist"] = str(cached.get("artist") or disc["artist"])[:140]
+            disc["album"] = str(cached.get("album") or disc["album"])[:160]
+            disc["year"] = str(cached.get("year") or "")[:4]
+            c_tracks = cached.get("tracks") if isinstance(cached.get("tracks"), list) else []
+            for idx, ct in enumerate(c_tracks):
+                if idx < len(disc["tracks"]) and isinstance(ct, dict):
+                    if ct.get("title"):
+                        disc["tracks"][idx]["title"] = str(ct["title"])[:160]
+                    if ct.get("artist"):
+                        disc["tracks"][idx]["artist"] = str(ct["artist"])[:140]
+            safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", discid)[:64]
+            cached_cov = self.cover_cache_dir / f"{safe_id}.jpg"
+            if cached_cov.is_file():
+                try:
+                    img = cached_cov.read_bytes()
+                    if img:
+                        self.run_dir.mkdir(parents=True, exist_ok=True)
+                        self.cover_path.write_bytes(img)
+                        disc["artwork_file"] = str(self.cover_path)
+                        with self._lock:
+                            self._cover_bytes = img
+                except OSError:
+                    pass
+            return disc
+
         url = f"https://musicbrainz.org/ws/2/discid/{urllib.parse.quote(discid)}?fmt=json&inc=artists+recordings+release-groups"
         if not _is_safe_https(url):
             return disc
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=6.5) as resp:
-                data = json.loads(resp.read(450_000).decode("utf-8", errors="replace"))
-        except Exception:
-            return disc
+        data: Any = None
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    data = json.loads(resp.read(1_500_000).decode("utf-8", errors="replace"))
+                break
+            except urllib.error.HTTPError as he:
+                if he.code in {429, 503} and attempt < 2:
+                    time.sleep(1.35 * (attempt + 1))
+                    continue
+                return disc
+            except Exception:
+                if attempt < 1:
+                    time.sleep(1.0)
+                    continue
+                return disc
 
         releases = data.get("releases") if isinstance(data, dict) else None
         if not isinstance(releases, list) or not releases:
@@ -585,6 +666,7 @@ class UsbCdController:
         # Hent CD-cover fra Cover Art Archive
         rel_id = str(rel.get("id") or "").strip()
         rg_id = str((rel.get("release-group") or {}).get("id") or "").strip()
+        saved_img: bytes | None = None
         for candidate_url in (
             f"https://coverartarchive.org/release/{rel_id}/front-500" if rel_id else "",
             f"https://coverartarchive.org/release-group/{rg_id}/front-500" if rg_id else "",
@@ -602,12 +684,14 @@ class UsbCdController:
                             tmp.write_bytes(img)
                             tmp.replace(self.cover_path)
                             disc["artwork_file"] = str(self.cover_path)
+                            saved_img = img
                             with self._lock:
                                 self._cover_bytes = img
                             break
             except Exception:
                 continue
 
+        self._save_cached_disc(discid, disc, saved_img)
         return disc
 
     def _notify_state_changed(self) -> None:
@@ -692,7 +776,20 @@ class UsbCdController:
                         self._cover_bytes = None
                 elif play_busy or rip_busy:
                     # Rør ALDRI /dev/sr0 med ioctl mens mpv spiller CD eller cdparanoia ripper!
-                    pass
+                    # Men dersom MusicBrainz ga midlertidig 503 ved oppstart, berik kun via nettverk uten disk-I/O:
+                    with self._lock:
+                        unriched = (
+                            json.loads(json.dumps(self._current_disc))
+                            if (self._current_disc and self._current_disc.get("artist") == "Lyd-CD")
+                            else None
+                        )
+                    if unriched and not rip_busy:
+                        enriched_bg = self._enrich_from_musicbrainz(unriched)
+                        if enriched_bg.get("artist") != "Lyd-CD":
+                            with self._lock:
+                                if self._current_disc and self._current_disc.get("discid") == enriched_bg.get("discid"):
+                                    self._current_disc = enriched_bg
+                                    changed = True
                 elif was_disc and not stalled:
                     if not self._is_disc_still_loaded(dev):
                         with self._lock:
