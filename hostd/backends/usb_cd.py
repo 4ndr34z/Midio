@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import collections
+import ctypes
+import errno
 import fcntl
 import hashlib
 import ipaddress
@@ -11,6 +13,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -29,6 +32,7 @@ logger = logging.getLogger("midio.usb_cd")
 # Linux CD-ROM ioctl-konstanter (<linux/cdrom.h>)
 _CDROMREADTOCHDR = 0x5305
 _CDROMREADTOCENTRY = 0x5306
+_CDROMREADAUDIO = 0x530E
 _CDROM_SELECT_SPEED = 0x5322
 _CDROM_MEDIA_CHANGED = 0x5325
 _CDROM_DRIVE_STATUS = 0x5326
@@ -38,6 +42,17 @@ _CDROM_LEADOUT = 0xAA
 _CDS_DISC_OK = 4
 _CDS_AUDIO = 100
 _CDS_MIXED = 105
+_CD_FRAMESIZE_RAW = 2352
+_F_SETPIPE_SZ = 1031
+
+
+class _CdromReadAudio(ctypes.Structure):
+    _fields_ = [
+        ("lba", ctypes.c_int),
+        ("addr_format", ctypes.c_uint8),
+        ("nframes", ctypes.c_int),
+        ("buf", ctypes.c_void_p),
+    ]
 
 _USER_AGENT = "Midio-HiFi/2.1 (+https://github.com/4ndr34z/Midio)"
 _SAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -147,6 +162,7 @@ class UsbCdController:
         self._last_vbus_recover_mono = 0.0
         self._play_lock = threading.Lock()
         self._play_cd_proc: subprocess.Popen[bytes] | None = None
+        self._play_cd_thread: threading.Thread | None = None
         self._play_pw_proc: subprocess.Popen[bytes] | None = None
         self._play_stop_ev = threading.Event()
         self._play_session_seq = 0
@@ -412,10 +428,14 @@ class UsbCdController:
         self._play_stop_ev.set()
         with self._lock:
             self._play_active = False
+        cd_thr = self._play_cd_thread
         p_cd = self._play_cd_proc
         p_pw = self._play_pw_proc
+        self._play_cd_thread = None
         self._play_cd_proc = None
         self._play_pw_proc = None
+        if cd_thr is not None and cd_thr.is_alive() and cd_thr is not threading.current_thread():
+            cd_thr.join(timeout=1.6)
         for p in (p_cd, p_pw):
             if p is not None and p.poll() is None:
                 try:
@@ -425,7 +445,7 @@ class UsbCdController:
         for p in (p_cd, p_pw):
             if p is not None and p.poll() is None:
                 try:
-                    p.wait(timeout=1.8)
+                    p.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     try:
                         p.kill()
@@ -442,9 +462,27 @@ class UsbCdController:
         with self._lock:
             return bool(self._play_active)
 
+    @staticmethod
+    def _read_track_lba_span_from_fd(fd: int, trk_num: int) -> tuple[int, int] | None:
+        hdr_buf = bytearray(2)
+        fcntl.ioctl(fd, _CDROMREADTOCHDR, hdr_buf)
+        first_trk, last_trk = struct.unpack("BB", hdr_buf)
+        if trk_num < first_trk or trk_num > last_trk or last_trk > 99:
+            return None
+
+        def _lba(t: int) -> int:
+            buf = bytearray(struct.pack("BBBiB", t, 0, _CDROM_LBA, 0, 0))
+            fcntl.ioctl(fd, _CDROMREADTOCENTRY, buf)
+            _t, _ac, _fmt, val, _dm = struct.unpack("BBBiB", buf)
+            return int(val)
+
+        start_lba = _lba(trk_num)
+        end_lba = _lba(trk_num + 1) if trk_num < last_trk else _lba(_CDROM_LEADOUT)
+        return start_lba, max(start_lba + 1, end_lba)
+
     def start_playback(self, track_num: int = 1, start_offset_sec: float = 0.0) -> tuple[bool, str]:
-        """Leser hvert CD-spor uavbrutt til tmpfs RAM-buffer (~12-15s uten pipe-backpressure),
-        mater PipeWire midio_input_bus i sanntid, og lar CD-drevet spinne helt ned og hvile lydløst resten av låten."""
+        """Leser Red Book CDDA direkte med kjerne-ioctl (CDROMREADAUDIO @ musestille 2x uten libcdda 24x close-spike)
+        til tmpfs RAM-buffer, og strømmer atomisk til PipeWire midio_input_bus."""
         with self._lock:
             if self._rip_state.get("active"):
                 return False, "Kan ikke spille av mens FLAC-ripping pågår."
@@ -460,7 +498,6 @@ class UsbCdController:
         off_s = max(0.0, min(tr_dur - 0.5, float(start_offset_sec)))
 
         with self._play_lock:
-            # Garanter at forrige cdparanoia er 100 % avsluttet før /dev/sr* åpnes på nytt (null SCSI-kollisjon!)
             self._stop_playback_locked()
 
             if self.is_simulator:
@@ -473,11 +510,10 @@ class UsbCdController:
                     self._play_active = True
                 return True, ""
 
-            cdparanoia = shutil.which("cdparanoia")
             pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
             ffmpeg = shutil.which("ffmpeg")
-            if not cdparanoia or (not pw_cat and not ffmpeg):
-                return False, "Mangler cdparanoia eller PipeWire pw-cat på verten."
+            if not pw_cat and not ffmpeg:
+                return False, "Mangler PipeWire pw-cat på verten."
 
             dev = self._resolve_device_path()
             if not Path(dev).exists() and self._has_orphan_usb_cd_bridge():
@@ -486,59 +522,50 @@ class UsbCdController:
             if not Path(dev).exists():
                 return False, f"Fant ikke CD-drev ({dev})."
 
+            if pw_cat and pw_cat.endswith("pw-cat"):
+                sink_cmd = [
+                    pw_cat,
+                    "-p",
+                    "--raw",
+                    "--target",
+                    "midio_input_bus",
+                    "--rate",
+                    "44100",
+                    "--channels",
+                    "2",
+                    "--format",
+                    "s16",
+                    "--latency",
+                    "100ms",
+                    "-",
+                ]
+            else:
+                sink_cmd = [
+                    ffmpeg or "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                    "-f",
+                    "pulse",
+                    "midio_input_bus",
+                ]
+
             self._play_session_seq += 1
             session_id = self._play_session_seq
             stop_ev = threading.Event()
             self._play_stop_ev = stop_ev
-
-            try:
-                if pw_cat and pw_cat.endswith("pw-cat"):
-                    sink_cmd = [
-                        pw_cat,
-                        "-p",
-                        "--raw",
-                        "--target",
-                        "midio_input_bus",
-                        "--rate",
-                        "44100",
-                        "--channels",
-                        "2",
-                        "--format",
-                        "s16",
-                        "--latency",
-                        "100ms",
-                        "-",
-                    ]
-                else:
-                    sink_cmd = [
-                        ffmpeg or "ffmpeg",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-f",
-                        "s16le",
-                        "-ar",
-                        "44100",
-                        "-ac",
-                        "2",
-                        "-i",
-                        "pipe:0",
-                        "-f",
-                        "pulse",
-                        "midio_input_bus",
-                    ]
-                p_pw = subprocess.Popen(
-                    sink_cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    bufsize=0,
-                )
-            except OSError as exc:
-                return False, f"Kunne ikke starte CD-avspilling: {exc}"
-
-            self._play_pw_proc = p_pw
+            self._play_pw_proc = None
             self._play_cd_proc = None
+            self._play_cd_thread = None
+
             with self._lock:
                 self._play_disc_snapshot = disc
                 self._play_cur_track_idx = t_idx
@@ -550,23 +577,162 @@ class UsbCdController:
             cache_dir = self._pcm_cache_dir()
             pcm_file = cache_dir / f"cd_stream_{session_id}.pcm"
 
-            def _session_worker() -> None:
-                pw_in = p_pw.stdin
+            def _kill_pw(proc: subprocess.Popen[bytes] | None) -> None:
+                if proc is None:
+                    return
                 try:
-                    if pw_in is None:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except OSError:
+                    pass
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=0.5)
+                    except (OSError, subprocess.SubprocessError):
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+
+            def _spawn_pw() -> tuple[subprocess.Popen[bytes] | None, int]:
+                if stop_ev.is_set():
+                    return None, -1
+                try:
+                    proc = subprocess.Popen(
+                        sink_cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        bufsize=0,
+                    )
+                except OSError:
+                    return None, -1
+                if proc.stdin is None:
+                    _kill_pw(proc)
+                    return None, -1
+                pw_fd = proc.stdin.fileno()
+                try:
+                    fcntl.fcntl(pw_fd, _F_SETPIPE_SZ, 262144)
+                except OSError:
+                    pass
+                try:
+                    os.set_blocking(pw_fd, False)
+                except OSError:
+                    pass
+                with self._play_lock:
+                    if stop_ev.is_set():
+                        _kill_pw(proc)
+                        return None, -1
+                    old_pw = self._play_pw_proc
+                    self._play_pw_proc = proc
+                if old_pw is not None and old_pw is not proc:
+                    _kill_pw(old_pw)
+                return proc, pw_fd
+
+            def _cdda_rip_track(cur_t_no: int, cur_off: float, target_pcm: Path, rip_done: threading.Event) -> None:
+                fd: int | None = None
+                wfd: int | None = None
+                try:
+                    for attempt in range(3):
+                        if stop_ev.is_set():
+                            return
+                        cur_dev = self._resolve_device_path()
+                        if not Path(cur_dev).exists():
+                            self._try_auto_vbus_recover(force=True)
+                            cur_dev = self._resolve_device_path()
+                            if not Path(cur_dev).exists():
+                                stop_ev.wait(0.4)
+                                continue
+                        try:
+                            with self._dev_io_lock:
+                                fd = os.open(cur_dev, os.O_RDONLY | os.O_NONBLOCK)
+                                try:
+                                    # Musestille 2x lesefart (<250 mA) – og os.close(fd) sender ALDRI 24x restore-spike!
+                                    fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 2)
+                                except OSError:
+                                    pass
+                                span = self._read_track_lba_span_from_fd(fd, cur_t_no)
+                            if span is not None:
+                                break
+                        except OSError:
+                            span = None
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                            fd = None
+                        if attempt == 1:
+                            self._try_auto_vbus_recover(force=True)
+                        else:
+                            stop_ev.wait(0.4)
+                    else:
                         return
+
+                    if fd is None or span is None:
+                        return
+                    start_lba, end_lba = span
+                    cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
+                    wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+                    batch_frames = 16
+                    raw_buf = (ctypes.c_uint8 * (batch_frames * _CD_FRAMESIZE_RAW))()
+                    req = _CdromReadAudio()
+                    req.addr_format = _CDROM_LBA
+                    req.buf = ctypes.addressof(raw_buf)
+                    zero_sector = b"\x00" * _CD_FRAMESIZE_RAW
+
+                    while cur_lba < end_lba and not stop_ev.is_set():
+                        nf = min(batch_frames, end_lba - cur_lba)
+                        req.lba = cur_lba
+                        req.nframes = nf
+                        try:
+                            fcntl.ioctl(fd, _CDROMREADAUDIO, req)
+                            os.write(wfd, ctypes.string_at(raw_buf, nf * _CD_FRAMESIZE_RAW))
+                            cur_lba += nf
+                        except OSError as exc:
+                            if exc.errno == errno.ENODEV or stop_ev.is_set():
+                                break
+                            # Ripe på enkeltsektor: les sektor-for-sektor gjennom blokken så låten aldri stopper
+                            for sub_lba in range(cur_lba, cur_lba + nf):
+                                if stop_ev.is_set():
+                                    break
+                                req.lba = sub_lba
+                                req.nframes = 1
+                                try:
+                                    fcntl.ioctl(fd, _CDROMREADAUDIO, req)
+                                    os.write(wfd, ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
+                                except OSError as sub_exc:
+                                    if sub_exc.errno == errno.ENODEV:
+                                        return
+                                    os.write(wfd, zero_sector)
+                            cur_lba += nf
+                except OSError:
+                    pass
+                finally:
+                    if wfd is not None:
+                        try:
+                            os.close(wfd)
+                        except OSError:
+                            pass
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    rip_done.set()
+
+            def _session_worker() -> None:
+                p_pw: subprocess.Popen[bytes] | None = None
+                pw_fd = -1
+                try:
                     for cur_idx in range(t_idx, len(tracks)):
                         if stop_ev.is_set():
                             break
                         cur_tr = tracks[cur_idx]
                         cur_t_no = int(cur_tr.get("num") or (cur_idx + 1))
                         cur_off = off_s if cur_idx == t_idx else 0.0
-                        if cur_off >= 1.0:
-                            mm = int(cur_off) // 60
-                            ss = int(cur_off) % 60
-                            span_arg = f"{cur_t_no}[{mm}:{ss:02d}.00]-{cur_t_no}"
-                        else:
-                            span_arg = str(cur_t_no)
 
                         with self._lock:
                             if stop_ev.is_set():
@@ -577,71 +743,23 @@ class UsbCdController:
                         if cur_idx > t_idx:
                             self._notify_state_changed()
 
-                        p_cd: subprocess.Popen[bytes] | None = None
-                        for attempt in range(3):
+                        pcm_file.unlink(missing_ok=True)
+                        rip_done = threading.Event()
+                        cd_thr = threading.Thread(
+                            target=_cdda_rip_track,
+                            args=(cur_t_no, cur_off, pcm_file, rip_done),
+                            name="midio-cd-ioctl-read",
+                            daemon=True,
+                        )
+                        with self._play_lock:
                             if stop_ev.is_set():
                                 break
-                            pcm_file.unlink(missing_ok=True)
-                            cur_dev = self._resolve_device_path()
-                            if not Path(cur_dev).exists():
-                                self._try_auto_vbus_recover(force=True)
-                                cur_dev = self._resolve_device_path()
-                                if not Path(cur_dev).exists():
-                                    stop_ev.wait(0.5)
-                                    continue
-
-                            cand_cd: subprocess.Popen[bytes] | None = None
-                            with self._dev_io_lock:
-                                if stop_ev.is_set():
-                                    break
-                                try:
-                                    cand_cd = subprocess.Popen(
-                                        [
-                                            cdparanoia,
-                                            "-q",
-                                            "-Z",
-                                            "-S",
-                                            "2",
-                                            "-r",
-                                            "-d",
-                                            cur_dev,
-                                            span_arg,
-                                            str(pcm_file),
-                                        ],
-                                        stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL,
-                                    )
-                                except OSError:
-                                    cand_cd = None
-                                if cand_cd is not None:
-                                    time.sleep(0.28)
-
-                            if cand_cd is None:
-                                continue
-                            if cand_cd.poll() is None or (pcm_file.is_file() and pcm_file.stat().st_size > 0):
-                                with self._play_lock:
-                                    if stop_ev.is_set():
-                                        try:
-                                            cand_cd.terminate()
-                                        except OSError:
-                                            pass
-                                        break
-                                    self._play_cd_proc = cand_cd
-                                p_cd = cand_cd
-                                break
-
-                            if attempt == 1:
-                                self._try_auto_vbus_recover(force=True)
-                            else:
-                                stop_ev.wait(0.45)
-
-                        if p_cd is None or stop_ev.is_set():
-                            break
+                            self._play_cd_thread = cd_thr
+                        cd_thr.start()
 
                         rfd: int | None = None
                         try:
-                            # 1) Vent til cdparanoia har opprettet tmpfs-filen og bufret ~1.2s (211 680 B) før lydstart
+                            # 1) Pre-buffring: vent til ~1.2s (211 680 B) ligger i RAM før pw-cat startes/mates
                             prebuf_bytes = 211_680
                             last_sz = 0
                             last_growth_m = time.monotonic()
@@ -655,13 +773,9 @@ class UsbCdController:
                                 if sz > last_sz:
                                     last_sz = sz
                                     last_growth_m = time.monotonic()
-                                if sz >= prebuf_bytes or p_cd.poll() is not None:
+                                if sz >= prebuf_bytes or rip_done.is_set():
                                     break
                                 if (time.monotonic() - last_growth_m) > 13.5:
-                                    try:
-                                        p_cd.kill()
-                                    except OSError:
-                                        pass
                                     break
                                 stop_ev.wait(0.04)
 
@@ -673,50 +787,58 @@ class UsbCdController:
                             if rfd is None:
                                 break
 
-                            # 2) Strøm fra tmpfs til PipeWire i sanntid (176 400 B/s).
-                            #    Når cdparanoia er ferdig med sporet (~12-16s), lukkes /dev/sr* og CD-drevet hviler helt stille!
+                            # 2) Strøm atomiske 4096-byte (<= PIPE_BUF) PCM-blokker fra tmpfs til PipeWire.
+                            #    Dersom PipeWire skifter buss-driver midt i avspillingen (f.eks. ved bytte av rom),
+                            #    fanger select-vakthunden dette på 1.5s og respawner pw-cat uten å miste ett eneste sample!
                             read_pos = 0
-                            cd_reaped = False
                             while not stop_ev.is_set():
-                                if p_pw.poll() is not None:
-                                    stop_ev.set()
-                                    break
                                 sz = os.fstat(rfd).st_size
                                 if sz > last_sz:
                                     last_sz = sz
                                     last_growth_m = time.monotonic()
-                                if not cd_reaped and p_cd.poll() is not None:
-                                    cd_reaped = True
-                                    try:
-                                        p_cd.wait(timeout=0.5)
-                                    except subprocess.SubprocessError:
-                                        pass
-                                    with self._play_lock:
-                                        if self._play_cd_proc is p_cd:
-                                            self._play_cd_proc = None
 
                                 avail = ((sz - read_pos) // 4) * 4
                                 if avail > 0:
+                                    if p_pw is None or p_pw.poll() is not None or pw_fd < 0:
+                                        p_pw, pw_fd = _spawn_pw()
+                                        if p_pw is None or pw_fd < 0:
+                                            stop_ev.wait(0.15)
+                                            continue
+
                                     chunk = os.pread(rfd, min(4096, avail), read_pos)
-                                    if chunk:
-                                        pw_in.write(chunk)
-                                        read_pos += len(chunk)
+                                    if not chunk:
+                                        continue
+                                    try:
+                                        _, writable, _ = select.select([], [pw_fd], [], 1.5)
+                                    except (OSError, ValueError):
+                                        writable = []
+                                    if not writable or p_pw.poll() is not None:
+                                        p_pw, pw_fd = _spawn_pw()
+                                        continue
+
+                                    try:
+                                        written = os.write(pw_fd, chunk)
+                                    except BlockingIOError:
+                                        stop_ev.wait(0.015)
+                                        continue
+                                    except (BrokenPipeError, OSError):
+                                        p_pw, pw_fd = _spawn_pw()
+                                        continue
+
+                                    if written > 0:
+                                        read_pos += written
                                         with self._lock:
                                             if not stop_ev.is_set():
                                                 self._play_cur_track_bytes = read_pos
-                                        continue
+                                    continue
 
-                                if cd_reaped or p_cd.poll() is not None:
+                                if rip_done.is_set():
                                     final_sz = os.fstat(rfd).st_size
                                     if ((final_sz - read_pos) // 4) * 4 <= 0:
                                         break
                                     continue
 
                                 if (time.monotonic() - last_growth_m) > 13.5:
-                                    try:
-                                        p_cd.kill()
-                                    except OSError:
-                                        pass
                                     break
                                 stop_ev.wait(0.03)
 
@@ -728,25 +850,13 @@ class UsbCdController:
                                     os.close(rfd)
                                 except OSError:
                                     pass
-                            if p_cd is not None and p_cd.poll() is None:
-                                try:
-                                    p_cd.terminate()
-                                    p_cd.wait(timeout=1.0)
-                                except (OSError, subprocess.SubprocessError):
-                                    try:
-                                        p_cd.kill()
-                                    except OSError:
-                                        pass
+                            cd_thr.join(timeout=1.5)
                             pcm_file.unlink(missing_ok=True)
                 except OSError:
                     pass
                 finally:
                     pcm_file.unlink(missing_ok=True)
-                    if pw_in is not None:
-                        try:
-                            pw_in.close()
-                        except OSError:
-                            pass
+                    _kill_pw(p_pw)
                     with self._lock:
                         if self._play_stop_ev is stop_ev:
                             self._play_active = False
@@ -1321,18 +1431,8 @@ class UsbCdController:
                             self._power_warning = False
                             self._power_stall_until = 0.0
 
-                if not drive_exists:
-                    with self._lock:
-                        if self._disc_present:
-                            changed = True
-                        self._disc_present = False
-                        self._current_disc = None
-                        self._cover_bytes = None
-                    if self._has_orphan_usb_cd_bridge():
-                        self._try_auto_vbus_recover()
-                elif play_busy or rip_busy:
-                    # Rør ALDRI /dev/sr0 med ioctl mens mpv spiller CD eller cdparanoia ripper!
-                    # Men dersom MusicBrainz ga midlertidig 503 ved oppstart, berik kun via nettverk uten disk-I/O:
+                if play_busy or rip_busy:
+                    # Rør ALDRI /dev/sr0 med ioctl og nullstill aldri aktiv plate mens CD spilles fra RAM eller rippes!
                     with self._lock:
                         unriched = (
                             json.loads(json.dumps(self._current_disc))
@@ -1346,6 +1446,15 @@ class UsbCdController:
                                 if self._current_disc and self._current_disc.get("discid") == enriched_bg.get("discid"):
                                     self._current_disc = enriched_bg
                                     changed = True
+                elif not drive_exists:
+                    with self._lock:
+                        if self._disc_present:
+                            changed = True
+                        self._disc_present = False
+                        self._current_disc = None
+                        self._cover_bytes = None
+                    if self._has_orphan_usb_cd_bridge():
+                        self._try_auto_vbus_recover()
                 elif was_disc and not stalled and not force_reprobe:
                     self._idle_toc_verify_ticks = (self._idle_toc_verify_ticks + 1) % 2
                     disc_state = self._check_loaded_disc_state(
