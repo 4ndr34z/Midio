@@ -59,8 +59,8 @@ def parse_lrc_lines(raw_lrc: str) -> list[dict[str, Any]]:
 
 def normalize_artist_title(artist: str, title: str, source: str = "") -> tuple[str, str]:
     """Renser radio-ICY og metadata slik at LRCLIB treffer selv på 'Artist - Tittel (Remastered)'."""
-    a = (artist or "").strip()
-    t = (title or "").strip()
+    a = (artist or "").replace("’", "'").replace("‘", "'").strip()
+    t = (title or "").replace("’", "'").replace("‘", "'").strip()
     if not t:
         return "", ""
     # Hvis radio ICY la "Artist - Tittel" i title eller satte stasjonsnavnet i artist
@@ -212,18 +212,18 @@ class LiveLyricsCache:
 
         hit = self._http_json(f"{_LRCLIB_BASE}/get?{urllib.parse.urlencode(params)}")
         parsed = self._extract_lrclib_record(hit)
-        if parsed is not None:
+        if parsed is not None and parsed.get("synced"):
             return parsed
 
-        # 2. Fallback /api/search for radio/remaster-varianter (velg synkronisert LRC med nærmeste varighetsmatch)
+        # 2. Fallback /api/search for radio/remaster-varianter eller når eksakt-treff manglet synkroniserte tidskoder
         search_qs = urllib.parse.urlencode({"artist_name": artist, "track_name": title})
         candidates = self._http_json(f"{_LRCLIB_BASE}/search?{search_qs}")
         if isinstance(candidates, list) and candidates:
             target_dur = int(duration_sec) if (duration_sec and 25 <= int(duration_sec) <= 3600) else 0
-            clean_alb_low = self._clean_album_name(album).lower()
+            clean_alb_low = self._clean_album_name(album).replace("’", "'").lower()
             best_synced: dict[str, Any] | None = None
             best_synced_score = 10**9
-            best_plain: dict[str, Any] | None = None
+            best_plain: dict[str, Any] | None = parsed if (parsed and not parsed.get("synced")) else None
             for cand in candidates[:15]:
                 if not isinstance(cand, dict) or cand.get("instrumental"):
                     continue
