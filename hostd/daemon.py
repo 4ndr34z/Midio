@@ -3303,20 +3303,26 @@ class MidioStateEngine:
         elif act == "nrk_restart":
             with self._lock:
                 cur_st = dict(self.current_station) if isinstance(self.current_station, dict) else None
-            if cur_st and cur_st.get("nrk_channel_id"):
+            if cur_st:
                 try:
-                    from app.services.nrk_live_guide import resolve_nrk_restart_playback
+                    from hostd.nrk_live_guide import normalize_nrk_channel_id, resolve_nrk_restart_playback
 
-                    rst = resolve_nrk_restart_playback(str(cur_st["nrk_channel_id"]), str(cur_st.get("name") or ""))
-                    self.play_podcast({
-                        "episode_uid": f"nrk_dvr:{rst['program_id']}",
-                        "feed_title": rst["feed_title"],
-                        "title": rst["title"],
-                        "subtitle": rst["subtitle"],
-                        "audio_url": rst["audio_url"],
-                        "duration_sec": rst["duration_sec"],
-                        "start_sec": 0,
-                    })
+                    nrk_ch = normalize_nrk_channel_id(
+                        str(cur_st.get("nrk_channel_id") or ""),
+                        str(cur_st.get("stream_url") or ""),
+                    )
+                    if nrk_ch:
+                        rst = resolve_nrk_restart_playback(nrk_ch, str(cur_st.get("name") or ""))
+                        self.play_podcast_episode({
+                            "episode_uid": f"nrk_dvr:{rst['program_id']}",
+                            "feed_title": rst["feed_title"],
+                            "title": rst["title"],
+                            "subtitle": rst["subtitle"],
+                            "audio_url": rst["audio_url"],
+                            "persistent_url": rst["audio_url"],
+                            "duration_sec": rst["duration_sec"],
+                            "start_sec": 0,
+                        })
                 except Exception as exc:
                     logger.warning("MQTT NRK-restart feilet: %s", exc)
         self.mqtt.publish_state(self.get_status())
@@ -4368,6 +4374,41 @@ class MidioStateEngine:
                 artist=str(req.get("artist", ""))[:200],
                 album=str(req.get("album", ""))[:200],
             )
+        if cmd == "resolve_lan_host":
+            raw_host = str(req.get("host") or "").strip().lower().rstrip(".")
+            if not re.match(r"^[a-z0-9][a-z0-9.-]{0,120}[a-z0-9]$", raw_host) or raw_host in {"localhost", "ip6-localhost"}:
+                return {"ok": False, "error": "Ugyldig vertsnavn"}
+            resolved_ip = ""
+            if raw_host.endswith(".local") and shutil.which("avahi-resolve-host-name"):
+                try:
+                    av = subprocess.run(
+                        ["avahi-resolve-host-name", "-4", raw_host],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.5,
+                        check=False,
+                    )
+                    parts = (av.stdout or "").strip().split()
+                    if len(parts) >= 2:
+                        resolved_ip = parts[1].strip()
+                except Exception:
+                    pass
+            if not resolved_ip:
+                try:
+                    infos = socket.getaddrinfo(raw_host, None, socket.AF_INET, socket.SOCK_STREAM)
+                    if infos:
+                        resolved_ip = str(infos[0][4][0])
+                except OSError:
+                    pass
+            if not resolved_ip:
+                return {"ok": False, "error": f"Fant ikke '{raw_host}' på nettverket"}
+            try:
+                ip_obj = ipaddress.ip_address(resolved_ip)
+                if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or str(ip_obj).startswith("169.254."):
+                    return {"ok": False, "error": "Blokkert nettverksadresse"}
+            except ValueError:
+                return {"ok": False, "error": "Ugyldig IP-svar"}
+            return {"ok": True, "host": raw_host, "ip": str(ip_obj)}
         return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
 
     def shutdown(self) -> None:

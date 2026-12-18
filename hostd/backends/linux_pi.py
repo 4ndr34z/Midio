@@ -711,7 +711,7 @@ class LinuxPiBackend:
 
     def set_crossover_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
         self.eq.set_crossover_config(cfg)
-        self._reconcile_bluetooth_routing()
+        self._sync_pipewire_output_routing()
         return self.get_dsp_status()
 
     def export_eq_profiles(self) -> dict[str, Any]:
@@ -719,6 +719,7 @@ class LinuxPiBackend:
 
     def import_eq_profiles(self, data: dict[str, Any]) -> dict[str, Any]:
         self.eq.import_all(data)
+        self._sync_pipewire_output_routing()
         self._refresh_eq_runtime()
         return self.get_dsp_status()
 

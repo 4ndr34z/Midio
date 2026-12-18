@@ -10,6 +10,8 @@ import logging
 import secrets
 import socket
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,11 +20,31 @@ from typing import Any
 from cryptography.fernet import Fernet, InvalidToken
 from flask import current_app
 
+from app.hostd_client import hostd_rpc
 from app.validators import ValidationError
 
 logger = logging.getLogger("midio.nas_music")
 
 _USER_AGENT = "Midio-HiFi/2.1"
+_MDNS_LOCK = threading.Lock()
+_MDNS_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _resolve_host_via_hostd(host: str) -> str:
+    now = time.time()
+    with _MDNS_LOCK:
+        cached = _MDNS_CACHE.get(host)
+        if cached and cached[0] > now:
+            return cached[1]
+    try:
+        resp = hostd_rpc({"cmd": "resolve_lan_host", "host": host}, timeout=3.0)
+        ip_str = str(resp.get("ip") or "").strip() if resp.get("ok") else ""
+    except Exception:
+        ip_str = ""
+    if ip_str:
+        with _MDNS_LOCK:
+            _MDNS_CACHE[host] = (now + 60.0, ip_str)
+    return ip_str
 
 
 def _derive_fernet() -> Fernet:
@@ -68,13 +90,18 @@ def validate_nas_base_url(raw_url: str) -> str:
     if not (1 <= port <= 65535):
         raise ValidationError("Ugyldig portnummer.")
 
+    resolved_ips: list[str] = []
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        resolved_ips = [str(info[4][0]) for info in infos]
     except OSError as exc:
-        raise ValidationError(f"Fant ikke NAS-verten '{host}' på nettverket.") from exc
+        fallback_ip = _resolve_host_via_hostd(host)
+        if not fallback_ip:
+            raise ValidationError(f"Fant ikke NAS-verten '{host}' på nettverket.") from exc
+        resolved_ips = [fallback_ip]
 
-    for info in infos:
-        ip_obj = ipaddress.ip_address(info[4][0])
+    for raw_ip in resolved_ips:
+        ip_obj = ipaddress.ip_address(raw_ip)
         if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast:
             raise ValidationError("Ugyldig nettverksadresse (loopback / link-local er blokkert).")
         # Blokkér eksplisitt sky-metadata 169.254.169.254
@@ -138,8 +165,21 @@ def _http_request(
 ) -> tuple[bytes, str]:
     validate_nas_base_url(url)
     hdrs = {"User-Agent": _USER_AGENT, **(headers or {})}
-    req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
-    ctx = _build_ssl_ctx(verify_tls) if url.startswith("https://") else None
+    target_url = url
+    sp = urllib.parse.urlsplit(url)
+    if sp.hostname:
+        port = sp.port or (443 if sp.scheme == "https" else 80)
+        try:
+            socket.getaddrinfo(sp.hostname, port, type=socket.SOCK_STREAM)
+        except OSError:
+            fb_ip = _resolve_host_via_hostd(sp.hostname.lower())
+            if fb_ip and sp.scheme == "http":
+                orig_netloc = f"{sp.hostname}:{sp.port}" if sp.port else sp.hostname
+                new_netloc = f"{fb_ip}:{sp.port}" if sp.port else fb_ip
+                hdrs.setdefault("Host", orig_netloc)
+                target_url = urllib.parse.urlunsplit((sp.scheme, new_netloc, sp.path, sp.query, sp.fragment))
+    req = urllib.request.Request(target_url, data=body, headers=hdrs, method=method)
+    ctx = _build_ssl_ctx(verify_tls) if target_url.startswith("https://") else None
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             ctype = str(resp.headers.get("Content-Type") or "application/octet-stream")
