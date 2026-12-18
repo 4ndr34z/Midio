@@ -141,7 +141,9 @@ class UsbCdController:
             "completed_at": 0.0,
         }
 
-        # Dedikert stillegående 2x CDDA -> PipeWire (midio_input_bus) PCM-motor (omgår mpv/libcdio SG_IO-lås og 24x støy)
+        # Dedikert stillegående 1x CDDA -> PipeWire (midio_input_bus) PCM-motor (minimalt strømtrekk og 0 støy)
+        self._dev_io_lock = threading.Lock()
+        self._last_vbus_recover_mono = 0.0
         self._play_lock = threading.Lock()
         self._play_cd_proc: subprocess.Popen[bytes] | None = None
         self._play_pw_proc: subprocess.Popen[bytes] | None = None
@@ -196,6 +198,53 @@ class UsbCdController:
                     self._cfg["device"] = dev
             self._save_config_locked()
         return self.status()
+
+    def _try_auto_vbus_recover(self) -> bool:
+        """Kaldstarter USB VBUS via godkjent root-hook dersom PATA/USB-broen har frosset etter over-current."""
+        if self.is_simulator:
+            return False
+        now_m = time.monotonic()
+        with self._lock:
+            if (now_m - self._last_vbus_recover_mono) < 75.0:
+                return False
+            self._last_vbus_recover_mono = now_m
+        hook = Path(__file__).resolve().parent.parent / "hooks" / "recover_usb_cd.py"
+        if not hook.is_file():
+            return False
+        logger.warning("USB CD-drev svarer ikke etter strømfall – kjører automatisk VBUS-kaldstart (%s)...", hook)
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", str(hook)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=14.0,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
+    def _has_orphan_usb_cd_bridge() -> bool:
+        """Sjekker om en kjent USB PATA/optisk bro (f.eks. Super Top 14cd:6600) står i USB-treet uten /dev/sr*."""
+        usb_root = Path("/sys/bus/usb/devices")
+        if not usb_root.is_dir():
+            return False
+        for entry in usb_root.iterdir():
+            vid_f = entry / "idVendor"
+            pid_f = entry / "idProduct"
+            prod_f = entry / "product"
+            if not (vid_f.is_file() and pid_f.is_file()):
+                continue
+            try:
+                vid = vid_f.read_text(encoding="utf-8").strip().lower()
+                pid = pid_f.read_text(encoding="utf-8").strip().lower()
+                prod = prod_f.read_text(encoding="utf-8", errors="ignore").strip().lower() if prod_f.is_file() else ""
+                if (vid == "14cd" and pid == "6600") or any(k in prod for k in ("ide device", "cd-rom", "dvd", "optical")):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def _resolve_device_path(self) -> str:
         with self._lock:
@@ -412,13 +461,31 @@ class UsbCdController:
             stop_ev = threading.Event()
             self._play_stop_ev = stop_ev
 
+            p_cd: subprocess.Popen[bytes] | None = None
+            for attempt in range(4):
+                dev = self._resolve_device_path()
+                # Hold _dev_io_lock under oppstart så _poll_loop aldri holder en åpen fd som blokkerer cdparanoia O_EXCL
+                with self._dev_io_lock:
+                    try:
+                        cand_cd = subprocess.Popen(
+                            [cdparanoia, "-q", "-Z", "-S", "1", "-r", "-d", dev, span_arg, "-"],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except OSError as exc:
+                        return False, f"Kunne ikke starte CD-avspilling: {exc}"
+                    time.sleep(0.28)
+                if cand_cd.poll() is None:
+                    p_cd = cand_cd
+                    break
+                time.sleep(0.45)
+
+            if p_cd is None:
+                threading.Thread(target=self._try_auto_vbus_recover, name="cd-vbus-recover", daemon=True).start()
+                return False, "CD-drevet er midlertidig opptatt – vennligst prøv igjen om 4 sekunder."
+
             try:
-                p_cd = subprocess.Popen(
-                    [cdparanoia, "-q", "-Z", "-S", "2", "-r", "-d", dev, span_arg, "-"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                )
                 if pw_cat and pw_cat.endswith("pw-cat"):
                     sink_cmd = [
                         pw_cat,
@@ -461,6 +528,10 @@ class UsbCdController:
                     stderr=subprocess.DEVNULL,
                 )
             except OSError as exc:
+                try:
+                    p_cd.terminate()
+                except OSError:
+                    pass
                 return False, f"Kunne ikke starte CD-avspilling: {exc}"
 
             self._play_cd_proc = p_cd
@@ -777,83 +848,84 @@ class UsbCdController:
 
     def _read_disc_toc(self, dev: str) -> dict[str, Any] | None:
         """Leser Red Book lyd-CD TOC via Linux ioctl uten å kreve eksterne Python-pakker."""
-        fd: int | None = None
-        try:
-            fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+        with self._dev_io_lock:
+            fd: int | None = None
             try:
-                # Lås drevet til stillegående 4x straks det åpnes (lavt støynivå og minimalt USB-strømtrekk)
-                fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 4)
-            except OSError:
-                pass
-            drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-            if drv_status != _CDS_DISC_OK:
-                return None
-            disc_type = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
-            if disc_type not in {_CDS_AUDIO, _CDS_MIXED}:
-                return None
-
-            hdr_buf = bytearray(2)
-            fcntl.ioctl(fd, _CDROMREADTOCHDR, hdr_buf)
-            first_trk, last_trk = struct.unpack("BB", hdr_buf)
-            if first_trk < 1 or last_trk < first_trk or last_trk > 99:
-                return None
-
-            def _read_lba(trk_num: int) -> int:
-                # struct cdrom_tocentry: u8 cdte_track, u8 adr_ctrl, u8 cdte_format, [pad], i32 lba, u8 datamode
-                buf = bytearray(struct.pack("BBBiB", trk_num, 0, _CDROM_LBA, 0, 0))
-                fcntl.ioctl(fd, _CDROMREADTOCENTRY, buf)
-                _t, _ac, _fmt, lba, _dm = struct.unpack("BBBiB", buf)
-                return int(lba)
-
-            track_lbas: list[int] = []
-            for t in range(first_trk, last_trk + 1):
-                track_lbas.append(_read_lba(t))
-            leadout_lba = _read_lba(_CDROM_LEADOUT)
-
-            # MusicBrainz bruker Red Book-rammeoffset = LBA + 150 (2 sek lead-in)
-            mb_offsets = [0] * 99
-            for idx, lba in enumerate(track_lbas):
-                tr_no = first_trk + idx
-                if 1 <= tr_no <= 99:
-                    mb_offsets[tr_no - 1] = lba + 150
-            leadout_offset = leadout_lba + 150
-            discid = compute_musicbrainz_discid(first_trk, last_trk, leadout_offset, mb_offsets)
-
-            tracks: list[dict[str, Any]] = []
-            total_sec = 0
-            for idx, lba in enumerate(track_lbas):
-                next_lba = track_lbas[idx + 1] if idx + 1 < len(track_lbas) else leadout_lba
-                exact_sec = round(max(1.0, max(0, next_lba - lba) / 75.0), 3)
-                dur_sec = max(1, int(round(exact_sec)))
-                total_sec += dur_sec
-                tr_no = first_trk + idx
-                tracks.append(
-                    {
-                        "num": tr_no,
-                        "title": f"Spor {tr_no:02d}",
-                        "artist": "Lyd-CD",
-                        "duration_sec": dur_sec,
-                        "dur_exact_sec": exact_sec,
-                    }
-                )
-            return {
-                "discid": discid,
-                "artist": "Lyd-CD",
-                "album": f"Lyd-CD ({len(tracks)} spor)",
-                "year": "",
-                "artwork_file": "",
-                "track_count": len(tracks),
-                "total_duration_sec": total_sec,
-                "tracks": tracks,
-            }
-        except OSError:
-            return None
-        finally:
-            if fd is not None:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
                 try:
-                    os.close(fd)
+                    # Lås drevet til 1x (laveste støynivå og minimalt USB-strømtrekk på Pi 4)
+                    fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 1)
                 except OSError:
                     pass
+                drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                if drv_status != _CDS_DISC_OK:
+                    return None
+                disc_type = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
+                if disc_type not in {_CDS_AUDIO, _CDS_MIXED}:
+                    return None
+
+                hdr_buf = bytearray(2)
+                fcntl.ioctl(fd, _CDROMREADTOCHDR, hdr_buf)
+                first_trk, last_trk = struct.unpack("BB", hdr_buf)
+                if first_trk < 1 or last_trk < first_trk or last_trk > 99:
+                    return None
+
+                def _read_lba(trk_num: int) -> int:
+                    # struct cdrom_tocentry: u8 cdte_track, u8 adr_ctrl, u8 cdte_format, [pad], i32 lba, u8 datamode
+                    buf = bytearray(struct.pack("BBBiB", trk_num, 0, _CDROM_LBA, 0, 0))
+                    fcntl.ioctl(fd, _CDROMREADTOCENTRY, buf)
+                    _t, _ac, _fmt, lba, _dm = struct.unpack("BBBiB", buf)
+                    return int(lba)
+
+                track_lbas: list[int] = []
+                for t in range(first_trk, last_trk + 1):
+                    track_lbas.append(_read_lba(t))
+                leadout_lba = _read_lba(_CDROM_LEADOUT)
+            except OSError:
+                return None
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+        # MusicBrainz bruker Red Book-rammeoffset = LBA + 150 (2 sek lead-in)
+        mb_offsets = [0] * 99
+        for idx, lba in enumerate(track_lbas):
+            tr_no = first_trk + idx
+            if 1 <= tr_no <= 99:
+                mb_offsets[tr_no - 1] = lba + 150
+        leadout_offset = leadout_lba + 150
+        discid = compute_musicbrainz_discid(first_trk, last_trk, leadout_offset, mb_offsets)
+
+        tracks: list[dict[str, Any]] = []
+        total_sec = 0
+        for idx, lba in enumerate(track_lbas):
+            next_lba = track_lbas[idx + 1] if idx + 1 < len(track_lbas) else leadout_lba
+            exact_sec = round(max(1.0, max(0, next_lba - lba) / 75.0), 3)
+            dur_sec = max(1, int(round(exact_sec)))
+            total_sec += dur_sec
+            tr_no = first_trk + idx
+            tracks.append(
+                {
+                    "num": tr_no,
+                    "title": f"Spor {tr_no:02d}",
+                    "artist": "Lyd-CD",
+                    "duration_sec": dur_sec,
+                    "dur_exact_sec": exact_sec,
+                }
+            )
+        return {
+            "discid": discid,
+            "artist": "Lyd-CD",
+            "album": f"Lyd-CD ({len(tracks)} spor)",
+            "year": "",
+            "artwork_file": "",
+            "track_count": len(tracks),
+            "total_duration_sec": total_sec,
+            "tracks": tracks,
+        }
 
     def _load_cached_disc(self, discid: str) -> dict[str, Any] | None:
         try:
@@ -1056,30 +1128,30 @@ class UsbCdController:
 
     def _check_loaded_disc_state(self, dev: str, prev_discid: str, verify_toc: bool = False) -> str:
         """Sjekker om platen fortsatt sitter i ('same'), er tatt ut ('ejected') eller er byttet ('changed')."""
-        fd: int | None = None
-        try:
-            fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+        with self._dev_io_lock:
+            fd: int | None = None
             try:
-                # Lås drevet til stillegående 4x straks det åpnes (lavt støynivå og minimalt USB-strømtrekk)
-                fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 4)
-            except OSError:
-                pass
-            drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-            if drv_status != _CDS_DISC_OK:
-                return "ejected"
-            try:
-                if fcntl.ioctl(fd, _CDROM_MEDIA_CHANGED, 0) == 1:
-                    return "changed"
-            except OSError:
-                pass
-        except OSError:
-            return "ejected"
-        finally:
-            if fd is not None:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
                 try:
-                    os.close(fd)
+                    fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 1)
                 except OSError:
                     pass
+                drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                if drv_status != _CDS_DISC_OK:
+                    return "ejected"
+                try:
+                    if fcntl.ioctl(fd, _CDROM_MEDIA_CHANGED, 0) == 1:
+                        return "changed"
+                except OSError:
+                    pass
+            except OSError:
+                return "ejected"
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
 
         # udevd (cdrom_id) kan lese og tømme CDROM_MEDIA_CHANGED-flagget når skuffen lukkes;
         # verifiser derfor også TOC-discid fra drevets SRAM i hvile så raske platebytter alltid fanges
@@ -1130,6 +1202,8 @@ class UsbCdController:
                         self._disc_present = False
                         self._current_disc = None
                         self._cover_bytes = None
+                    if self._has_orphan_usb_cd_bridge():
+                        self._try_auto_vbus_recover()
                 elif play_busy or rip_busy:
                     # Rør ALDRI /dev/sr0 med ioctl mens mpv spiller CD eller cdparanoia ripper!
                     # Men dersom MusicBrainz ga midlertidig 503 ved oppstart, berik kun via nettverk uten disk-I/O:

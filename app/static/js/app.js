@@ -7608,7 +7608,16 @@
         list.dataset.sig = sig;
         clearChildren(list);
         disc.tracks.forEach((tr) => {
-          const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3 py-2");
+          const playThisTrack = async () => {
+            try {
+              showToast(`${tx("Starter spor", "Starting track")} ${tr.num}: ${tr.title}...`);
+              const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.num });
+              if (res.status) renderStatus(res.status);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          };
+          const row = el("div", "flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3 py-2 transition hover:border-amber-400/40 hover:bg-white/[0.04]");
           const left = el("div", "flex min-w-0 items-center gap-3");
           left.appendChild(el("span", "w-6 shrink-0 font-mono text-xs font-bold text-sky-300", String(tr.num).padStart(2, "0")));
           left.appendChild(el("span", "truncate text-xs font-bold text-white", tr.title));
@@ -7618,14 +7627,11 @@
           right.appendChild(el("span", "font-mono text-[11px] text-zinc-400", `${mins}:${secs}`));
           const pBtn = el("button", "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶");
           pBtn.type = "button";
-          pBtn.addEventListener("click", async () => {
-            try {
-              const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.num });
-              if (res.status) renderStatus(res.status);
-            } catch (err) {
-              showToast(err.message, true);
-            }
+          pBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            playThisTrack();
           });
+          row.addEventListener("click", playThisTrack);
           right.appendChild(pBtn);
           row.appendChild(left);
           row.appendChild(right);
