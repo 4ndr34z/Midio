@@ -361,6 +361,7 @@ class MpvIpcController:
                 "--cache-secs=12",
                 "--demuxer-readahead-secs=10",
                 "--audio-buffer=0.25",
+                "--cdda-device=/dev/sr0",
                 f"--audio-device={self._audio_device}",
                 "--demuxer-max-bytes=12MiB" if low_mem else "--demuxer-max-bytes=24MiB",
                 f"--input-ipc-server={self.ipc_sock}",
@@ -707,6 +708,11 @@ class LinuxPiBackend:
         self._dsp_profile = cur_preset
         self._refresh_eq_runtime()
         return self.get_dsp_status(output_key=target_key)
+
+    def set_crossover_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        self.eq.set_crossover_config(cfg)
+        self._reconcile_bluetooth_routing()
+        return self.get_dsp_status()
 
     def export_eq_profiles(self) -> dict[str, Any]:
         return self.eq.export_all()
@@ -1833,6 +1839,30 @@ class LinuxPiBackend:
                 owntone_master_sync=use_master_src,
             )
 
+            xo_cfg = self.eq.get_crossover_config()
+            sub_sink: dict[str, Any] | None = None
+            if xo_cfg.get("enabled") and xo_cfg.get("sub_sink_name"):
+                want_sub = str(xo_cfg["sub_sink_name"]).strip()
+                for cand in sinks:
+                    cname = str(cand.get("name") or "")
+                    if cname in _INTERNAL_VIRTUAL_SINKS or cname.startswith("midio_eq_"):
+                        continue
+                    ctype = self._classify_sink(cname, str(cand.get("desc") or ""))
+                    if cname == want_sub or str(cand.get("id")) == want_sub or ctype == want_sub:
+                        sub_sink = cand
+                        break
+
+            main_names_active = {dst["name"] for dst, _k, _sl, _ek, _ev in loop_entries}
+            xo_active_now = bool(sub_sink is not None and sub_sink["name"] not in main_names_active)
+            if xo_active_now and sub_sink is not None and shutil.which("wpctl"):
+                sub_vol_str = (
+                    self._hdmi_pct_to_wpctl(self._master_volume)
+                    if self._classify_sink(sub_sink["name"], sub_sink["desc"]) == "hdmi"
+                    else f"{self._master_volume / 100.0:.2f}"
+                )
+                self._run_quiet(["wpctl", "set-volume", str(sub_sink["id"]), sub_vol_str])
+                self._run_quiet(["wpctl", "set-mute", str(sub_sink["id"]), "1" if self._master_muted else "0"])
+
             sink_names_set = {s["name"] for s in sinks}
             seen_names: set[str] = set()
             new_eq_slots: dict[str, str] = {}
@@ -1854,12 +1884,14 @@ class LinuxPiBackend:
                     else:
                         delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
 
+                    xo_role = "main_hp" if (xo_active_now and xo_cfg.get("highpass_mains", True) and kind == "hdmi") else "full"
                     play_target_name = self.eq.ensure_pipewire_eq_sink(
                         slot_id=eq_slot,
                         output_key=eq_key,
                         target_sink_name=dst["name"],
                         volume_pct=eq_vol,
                         available_sink_names=sink_names_set,
+                        crossover_role=xo_role,
                     )
                     if play_target_name.startswith("midio_eq_"):
                         new_eq_slots[eq_slot] = eq_key
@@ -1887,6 +1919,44 @@ class LinuxPiBackend:
                         self._bt_loopback_procs.append(proc)
                     except OSError:
                         pass
+
+                # Dedikert 2.1 Linkwitz-Riley 24 dB/okt Subwoofer-lavpass + fase + TrueRoom sub-EQ
+                if xo_active_now and sub_sink is not None and cal_ov is None:
+                    sub_play_target = self.eq.ensure_pipewire_eq_sink(
+                        slot_id="subwoofer",
+                        output_key="subwoofer",
+                        target_sink_name=sub_sink["name"],
+                        volume_pct=self._master_volume,
+                        available_sink_names=sink_names_set,
+                        crossover_role="sub_lp",
+                    )
+                    if sub_play_target.startswith("midio_eq_"):
+                        new_eq_slots["subwoofer"] = "subwoofer"
+                    sub_delay = max(0, min(2000, int(delays["hdmi_delay_ms"]) + int(xo_cfg.get("sub_delay_ms", 0))))
+                    sub_cmd = [
+                        "pw-loopback",
+                        "--latency",
+                        "30",
+                        "--capture-props",
+                        "stream.capture.sink=true",
+                        "-C",
+                        capture_bus_name,
+                        "-P",
+                        sub_play_target,
+                    ]
+                    if sub_delay > 5:
+                        sub_cmd.extend(["--delay", f"{sub_delay / 1000.0:.3f}"])
+                    try:
+                        sub_proc = subprocess.Popen(
+                            sub_cmd,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        self._bt_loopback_procs.append(sub_proc)
+                    except OSError:
+                        pass
+
             self._active_eq_slots = new_eq_slots
             self.eq.prune_unused_pipewire_slots(set(new_eq_slots.keys()))
             self._refresh_eq_runtime()

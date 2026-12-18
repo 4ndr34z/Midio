@@ -179,6 +179,11 @@ class SimulatorBackend:
         self._refresh_eq_runtime()
         return self.get_dsp_status(output_key=target_key)
 
+    def set_crossover_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        self.eq.set_crossover_config(cfg)
+        self._refresh_eq_runtime()
+        return self.get_dsp_status()
+
     def export_eq_profiles(self) -> dict[str, Any]:
         return self.eq.export_all()
 

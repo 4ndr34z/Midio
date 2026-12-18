@@ -208,6 +208,49 @@
       </div>
 
       <section aria-labelledby="favorites-heading">
+        <!-- Luftbåren DAB+ / FM Offline-radio via USB RTL-SDR -->
+        <div class="mb-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              id="rtlsdr-toggle-panel-btn"
+              class="inline-flex items-center gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/20"
+            >
+              <span data-i18n="rtlsdr_pill_btn">{{ t.rtlsdr_pill_btn }}</span>
+              <span id="rtlsdr-dongle-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
+            </button>
+          </div>
+          <div id="rtlsdr-radio-panel" class="glass-inset mt-2.5 hidden rounded-2xl border border-emerald-400/25 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs font-extrabold text-emerald-300" data-i18n="rtlsdr_panel_title">{{ t.rtlsdr_panel_title }}</p>
+              <span id="rtlsdr-status-text" class="font-mono text-[11px] text-zinc-400"></span>
+            </div>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <form id="rtlsdr-fm-form" class="flex items-center gap-1.5">
+                <input
+                  id="rtlsdr-fm-mhz-input"
+                  type="number"
+                  min="87.5"
+                  max="108.0"
+                  step="0.1"
+                  value="91.8"
+                  class="w-24 rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs font-bold text-white"
+                />
+                <span class="font-mono text-xs text-zinc-400">MHz</span>
+                <button type="submit" data-i18n="rtlsdr_tune_fm_btn" class="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">{{ t.rtlsdr_tune_fm_btn }}</button>
+              </form>
+              <div id="rtlsdr-fm-presets" class="flex flex-wrap gap-1.5"></div>
+              <button
+                type="button"
+                id="rtlsdr-scan-dab-btn"
+                data-i18n="rtlsdr_scan_btn"
+                class="ml-auto rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
+              >{{ t.rtlsdr_scan_btn }}</button>
+            </div>
+            <div id="rtlsdr-dab-list" class="mt-3 flex flex-wrap gap-1.5"></div>
+          </div>
+        </div>
+
         <div class="mb-3.5 flex flex-wrap items-center justify-between gap-2 px-1">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]"></span>
@@ -409,15 +452,19 @@
         </section>
       </div>
 
-      <!-- VISNING 3: Lokalt Hi-Fi Musikkbibliotek -->
+      <!-- VISNING 3: Lokalt Hi-Fi Musikkbibliotek, Direkte NAS (Navidrome / Jellyfin) & USB CD-Spiller -->
       <div id="view-library" class="hidden space-y-6">
         <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="lib_heading">{{ t.lib_heading }}</h2>
-              <p class="mt-0.5 text-xs text-zinc-400"><span data-i18n="lib_sub_prefix">{{ t.lib_sub_prefix }}</span> <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
+              <div class="mt-2 inline-flex flex-wrap gap-1.5 rounded-2xl border border-white/10 bg-black/40 p-1">
+                <button type="button" data-lib-subtab="local" data-i18n="lib_tab_local" class="lib-subtab-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950">{{ t.lib_tab_local }}</button>
+                <button type="button" data-lib-subtab="nas" data-i18n="lib_tab_nas" class="lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_nas }}</button>
+                <button type="button" data-lib-subtab="cd" data-i18n="lib_tab_cd" class="lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_cd }}</button>
+              </div>
             </div>
-            <div class="relative w-full sm:w-72">
+            <div id="lib-search-wrap" class="relative w-full sm:w-72">
               <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" />
                 <path stroke-linecap="round" d="M20 20l-3.5-3.5" />
@@ -433,7 +480,69 @@
             </div>
           </div>
 
-          <div id="library-tracks-list" class="mt-4 space-y-2"></div>
+          <!-- 3A. Lokalt FLAC-bibliotek -->
+          <div id="lib-pane-local" class="mt-4">
+            <p class="mb-2 text-xs text-zinc-400"><span data-i18n="lib_sub_prefix">{{ t.lib_sub_prefix }}</span> <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
+            <div id="library-tracks-list" class="space-y-2"></div>
+          </div>
+
+          <!-- 3B. Direkte NAS-musikkbibliotek (Navidrome / OpenSubsonic / Jellyfin) -->
+          <div id="lib-pane-nas" class="mt-4 hidden space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex gap-1.5 rounded-xl border border-white/10 bg-zinc-900/80 p-1">
+                <button type="button" data-nas-sec="recent" data-i18n="nas_sec_recent" class="nas-sec-btn rounded-lg bg-purple-500 px-3 py-1 text-xs font-extrabold text-zinc-950">{{ t.nas_sec_recent }}</button>
+                <button type="button" data-nas-sec="albums" data-i18n="nas_sec_albums" class="nas-sec-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">{{ t.nas_sec_albums }}</button>
+                <button type="button" data-nas-sec="playlists" data-i18n="nas_sec_playlists" class="nas-sec-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">{{ t.nas_sec_playlists }}</button>
+              </div>
+              <span id="nas-server-badge" class="rounded-full border border-purple-400/30 bg-purple-500/15 px-3 py-1 font-mono text-[11px] font-bold text-purple-200">NAS</span>
+            </div>
+            <div id="nas-album-detail" class="glass-inset hidden rounded-2xl border border-purple-400/25 p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <button type="button" id="nas-back-btn" class="text-xs font-extrabold text-amber-300 hover:underline">&larr; Tilbake</button>
+                  <h3 id="nas-detail-title" class="mt-1 text-base font-black text-white"></h3>
+                  <p id="nas-detail-sub" class="text-xs text-zinc-400"></p>
+                </div>
+                <button type="button" id="nas-play-all-btn" data-i18n="nas_play_album_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.nas_play_album_btn }}</button>
+              </div>
+              <div id="nas-detail-tracks" class="mt-3 space-y-1.5"></div>
+            </div>
+            <div id="nas-grid" class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6"></div>
+            <div id="nas-tracks-results" class="space-y-1.5"></div>
+          </div>
+
+          <!-- 3C. USB CD-Spiller & Automatisk Tapsfri FLAC-Ripper -->
+          <div id="lib-pane-cd" class="mt-4 hidden space-y-4">
+            <div id="cd-empty-box" class="glass-inset rounded-2xl p-6 text-center">
+              <p class="text-sm font-bold text-zinc-200" data-i18n="lib_tab_cd">{{ t.lib_tab_cd }}</p>
+              <p class="mt-1 text-xs text-zinc-400" data-i18n="cd_empty_hint">{{ t.cd_empty_hint }}</p>
+            </div>
+            <div id="cd-disc-box" class="glass-inset hidden rounded-2xl border border-sky-400/25 p-4 sm:p-5">
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="flex items-center gap-4">
+                  <img id="cd-cover-img" src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="CD" class="h-20 w-20 rounded-2xl border border-white/15 object-cover" />
+                  <div>
+                    <p class="font-mono text-[10px] font-black uppercase tracking-widest text-sky-300">RED BOOK AUDIO CD • 16-BIT / 44.1 KHZ</p>
+                    <h3 id="cd-album-title" class="text-lg font-black text-white">—</h3>
+                    <p id="cd-album-artist" class="text-xs font-semibold text-zinc-300">—</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" id="cd-play-all-btn" data-i18n="cd_play_all_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cd_play_all_btn }}</button>
+                  <button type="button" id="cd-rip-btn" data-i18n="cd_rip_btn" class="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">{{ t.cd_rip_btn }}</button>
+                  <button type="button" id="cd-eject-btn" data-i18n="cd_eject_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">{{ t.cd_eject_btn }}</button>
+                </div>
+              </div>
+              <div id="cd-rip-progress-box" class="mt-3 hidden rounded-xl border border-emerald-400/30 bg-emerald-950/30 p-3">
+                <div class="flex items-center justify-between text-xs font-bold text-emerald-200">
+                  <span id="cd-rip-status-txt">Ripper til FLAC...</span>
+                  <button type="button" id="cd-cancel-rip-btn" class="text-[11px] font-extrabold text-rose-300 hover:underline">Avbryt</button>
+                </div>
+                <progress id="cd-rip-progress-bar" max="100" value="0" class="midio-progress mt-2 h-2 w-full"></progress>
+              </div>
+              <div id="cd-tracks-list" class="mt-4 space-y-1.5"></div>
+            </div>
+          </div>
         </section>
       </div>
 
@@ -835,7 +944,12 @@
                     <option value="cover" data-i18n="tv_np_viz_cover">{{ t.tv_np_viz_cover }}</option>
                     <option value="vu" data-i18n="tv_np_viz_vu">{{ t.tv_np_viz_vu }}</option>
                     <option value="spectrum" data-i18n="tv_np_viz_spectrum">{{ t.tv_np_viz_spectrum }}</option>
+                    <option value="lyrics" data-i18n="tv_np_viz_lyrics">{{ t.tv_np_viz_lyrics }}</option>
                   </select>
+                  <label class="ml-2 inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-zinc-300">
+                    <input type="checkbox" id="tv-lyrics-enable-cb" checked class="accent-amber-500" />
+                    <span data-i18n="tv_lyrics_toggle_label">{{ t.tv_lyrics_toggle_label }}</span>
+                  </label>
                 </div>
                 <button
                   type="submit"
@@ -900,6 +1014,34 @@
               </div>
             </form>
           </details>
+
+          <!-- Sosial «Jukebox / Fest-kø» med QR-kode på TV-en -->
+          <div class="glass-inset mt-5 rounded-2xl border border-amber-400/25 p-4 sm:p-5">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+              <div class="min-w-0 flex-1">
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400" data-i18n="jukebox_tv_title">{{ t.jukebox_tv_title }}</h3>
+                <p class="mt-0.5 text-xs text-zinc-400" data-i18n="jukebox_tv_sub">{{ t.jukebox_tv_sub }}</p>
+                <div class="mt-3 flex flex-wrap items-center gap-3">
+                  <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-extrabold text-white">
+                    <input type="checkbox" id="jukebox-enable-cb" class="accent-amber-500" />
+                    <span data-i18n="jukebox_enable_cb">{{ t.jukebox_enable_cb }}</span>
+                  </label>
+                  <span id="jukebox-pin-badge" class="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 font-mono text-xs font-black text-amber-300">PIN ----</span>
+                  <button type="button" id="jukebox-rotate-pin-btn" data-i18n="jukebox_rotate_pin_btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/10">{{ t.jukebox_rotate_pin_btn }}</button>
+                  <a href="/jukebox" target="_blank" rel="noopener" data-i18n="jukebox_open_link" class="text-xs font-extrabold text-amber-300 hover:underline">{{ t.jukebox_open_link }}</a>
+                </div>
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                  <button type="button" id="jukebox-next-btn" data-i18n="jukebox_next_btn" class="rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.jukebox_next_btn }}</button>
+                  <button type="button" id="jukebox-clear-btn" data-i18n="jukebox_clear_btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/10">{{ t.jukebox_clear_btn }}</button>
+                  <span id="jukebox-queue-summary" class="font-mono text-xs text-zinc-400"></span>
+                </div>
+                <div id="jukebox-host-queue-list" class="mt-3 max-h-44 space-y-1.5 overflow-y-auto"></div>
+              </div>
+              <div id="jukebox-qr-wrap" class="hidden shrink-0 rounded-2xl border border-white/15 bg-white p-2">
+                <img id="jukebox-qr-img" src="/artwork/jukebox-qr.svg" alt="Jukebox QR" class="h-28 w-28" />
+              </div>
+            </div>
+          </div>
 
           <div class="glass-inset mt-5 rounded-2xl p-4">
             <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400" data-i18n="tv_url_heading">{{ t.tv_url_heading }}</h3>
@@ -1389,6 +1531,51 @@
         <p id="trueroom-status-text" class="font-mono text-[10px] text-amber-200"></p>
       </div>
     </div>
+
+    <!-- Aktivt 2.1 Subwoofer-delefilter (24 dB/okt Linkwitz-Riley i PipeWire) -->
+    <details class="mt-2.5 rounded-2xl border border-sky-400/20 bg-zinc-950/75 p-3">
+      <summary class="cursor-pointer select-none text-xs font-extrabold text-sky-300" data-i18n="xover_title">{{ t.xover_title }}</summary>
+      <p class="mt-1 text-[10px] text-zinc-400" data-i18n="xover_sub">{{ t.xover_sub }}</p>
+      <div class="mt-2.5 space-y-2.5">
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-zinc-200">
+          <input type="checkbox" id="xover-enable-cb" class="accent-amber-500" />
+          <span data-i18n="xover_enable_label">{{ t.xover_enable_label }}</span>
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <div class="col-span-2">
+            <label for="xover-sub-sink-select" class="block text-[10px] font-semibold text-zinc-400" data-i18n="xover_sub_sink_label">{{ t.xover_sub_sink_label }}</label>
+            <select id="xover-sub-sink-select" class="mt-0.5 w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white">
+              <option value="minijack">3,5 mm AUX (Subwoofer)</option>
+              <option value="usb_dac">USB Audio DAC (Subwoofer)</option>
+              <option value="i2s_dac">I2S Hi-Fi DAC (Subwoofer)</option>
+              <option value="hdmi">HDMI (Subwoofer)</option>
+            </select>
+          </div>
+          <div>
+            <label for="xover-freq-input" class="flex justify-between text-[10px] font-semibold text-zinc-400">
+              <span data-i18n="xover_freq_label">{{ t.xover_freq_label }}</span>
+              <span id="xover-freq-val" class="font-mono text-amber-300">80 Hz</span>
+            </label>
+            <input id="xover-freq-input" type="range" min="40" max="120" step="5" value="80" class="mt-1 w-full accent-amber-500" />
+          </div>
+          <div>
+            <label for="xover-level-input" class="flex justify-between text-[10px] font-semibold text-zinc-400">
+              <span data-i18n="xover_level_label">{{ t.xover_level_label }}</span>
+              <span id="xover-level-val" class="font-mono text-amber-300">0.0 dB</span>
+            </label>
+            <input id="xover-level-input" type="range" min="-15" max="12" step="0.5" value="0" class="mt-1 w-full accent-amber-500" />
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-zinc-300">
+            <input type="checkbox" id="xover-hp-mains-cb" checked class="accent-amber-500" />
+            <span data-i18n="xover_hp_mains_label">{{ t.xover_hp_mains_label }}</span>
+          </label>
+          <button type="button" id="xover-phase-btn" data-invert="0" class="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] font-extrabold text-sky-300">0°</button>
+          <button type="button" id="xover-apply-btn" data-i18n="xover_save_btn" class="rounded-xl bg-sky-400 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-sky-300">{{ t.xover_save_btn }}</button>
+        </div>
+      </div>
+    </details>
   </div>
 
   <!-- Sleep-timer -->
@@ -1695,6 +1882,17 @@
           height="640"
           class="hidden h-full w-full"
         ></canvas>
+        <div id="fs-lyrics-box" class="hidden h-full w-full flex-col justify-between bg-zinc-950/95 p-5 text-left">
+          <div class="flex items-center justify-between border-b border-white/10 pb-2">
+            <span class="font-mono text-[10px] font-extrabold uppercase tracking-widest text-amber-400">LIVE LYRICS</span>
+            <div class="flex items-center gap-1">
+              <button type="button" id="fs-lyr-minus-btn" class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/20">-0.5s</button>
+              <span id="fs-lyr-offset-lbl" class="font-mono text-[10px] text-zinc-400">0.0s</span>
+              <button type="button" id="fs-lyr-plus-btn" class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-300 hover:bg-white/20">+0.5s</button>
+            </div>
+          </div>
+          <div id="fs-lyrics-lines" class="mt-2 flex-1 space-y-2.5 overflow-y-auto pr-1"></div>
+        </div>
         <img
           id="fs-station-badge"
           src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
@@ -1704,11 +1902,20 @@
         />
       </div>
 
-      <!-- Hurtigvelger mellom Cover, Klassisk Analog VU og 24-Bånds Spektrumanalysator -->
-      <div class="glass-inset mt-3.5 inline-flex items-center gap-1 rounded-2xl p-1">
-        <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
-        <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_vu }}</button>
-        <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
+      <!-- Hurtigvelger mellom Cover, Klassisk Analog VU, 24-Bånds Spektrumanalysator og Live Lyrics -->
+      <div class="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+        <div class="glass-inset inline-flex items-center gap-1 rounded-2xl p-1">
+          <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
+          <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_vu }}</button>
+          <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
+          <button type="button" data-fs-viz="lyrics" data-i18n="viz_mode_lyrics" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_lyrics }}</button>
+        </div>
+        <button
+          type="button"
+          id="fs-vinyl-id-btn"
+          data-i18n="vinyl_id_now_btn"
+          class="hidden rounded-2xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+        >{{ t.vinyl_id_now_btn }}</button>
       </div>
 
       <!-- Metadata + Favorittstjerne for aktiv radiokanal -->
@@ -2145,6 +2352,10 @@
             <input type="checkbox" id="linein-autosense-cb" checked class="accent-amber-500" />
             <span data-i18n="linein_autosense_label">{{ t.linein_autosense_label }}</span>
           </label>
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-amber-400/20 bg-zinc-900 px-3 py-2 text-xs font-semibold text-amber-200 sm:col-span-3">
+            <input type="checkbox" id="vinyl-id-enable-cb" checked class="accent-amber-500" />
+            <span data-i18n="vinyl_id_enable_label">{{ t.vinyl_id_enable_label }}</span>
+          </label>
           <div>
             <label for="linein-threshold-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="linein_threshold_label">{{ t.linein_threshold_label }}</label>
             <input id="linein-threshold-input" type="number" min="-60" max="-15" step="1" value="-42" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
@@ -2199,6 +2410,94 @@
           <div class="flex items-end gap-2 sm:col-span-2">
             <button type="submit" data-i18n="mqtt_save_btn" class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">{{ t.mqtt_save_btn }}</button>
             <p id="mqtt-topic-info" class="truncate font-mono text-[10px] text-zinc-400"></p>
+          </div>
+        </form>
+      </section>
+
+      <!-- Direkte NAS-musikkbibliotek (Navidrome / OpenSubsonic / Jellyfin) & Squeezelite -->
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white" data-i18n="nas_admin_title">{{ t.nas_admin_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="nas_admin_sub">{{ t.nas_admin_sub }}</p>
+          </div>
+          <span id="nas-admin-status-badge" class="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-bold text-purple-200">NAS</span>
+        </div>
+        <form id="nas-music-config-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-4">
+            <input type="checkbox" id="nas-enable-cb" class="accent-amber-500" />
+            <span data-i18n="nas_enable_label">{{ t.nas_enable_label }}</span>
+          </label>
+          <div>
+            <label for="nas-provider-select" class="block text-[11px] font-semibold text-zinc-400" data-i18n="nas_provider_label">{{ t.nas_provider_label }}</label>
+            <select id="nas-provider-select" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white">
+              <option value="subsonic">Navidrome / Subsonic</option>
+              <option value="jellyfin">Jellyfin</option>
+            </select>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="nas-url-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="nas_url_label">{{ t.nas_url_label }}</label>
+            <input id="nas-url-input" type="text" maxlength="250" placeholder="http://192.168.16.10:4533" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="nas-user-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="nas_user_label">{{ t.nas_user_label }}</label>
+            <input id="nas-user-input" type="text" maxlength="120" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="nas-pass-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="nas_pass_label">{{ t.nas_pass_label }}</label>
+            <input id="nas-pass-input" type="password" maxlength="200" autocomplete="new-password" placeholder="••••••••" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div class="flex items-center gap-2 sm:col-span-4">
+            <button type="submit" data-i18n="nas_save_test_btn" class="rounded-xl bg-purple-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-purple-400">{{ t.nas_save_test_btn }}</button>
+            <p id="nas-test-msg" class="truncate text-xs text-emerald-300"></p>
+          </div>
+        </form>
+        <form id="squeezelite-config-form" class="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" id="sq-enable-cb" class="accent-amber-500" />
+            <span data-i18n="sq_enable_label">{{ t.sq_enable_label }}</span>
+          </label>
+          <input id="sq-server-input" type="text" maxlength="120" placeholder="Auto-oppdag LMS (eller IP:3483)" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          <button type="submit" data-i18n="sq_save_btn" class="rounded-xl bg-white px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.sq_save_btn }}</button>
+        </form>
+      </section>
+
+      <!-- USB CD-Spiller & DAB+/FM Offline-beredskap -->
+      <section class="glass-inset grid grid-cols-1 gap-4 rounded-2xl p-4 sm:grid-cols-2">
+        <form id="cd-config-form" class="space-y-2.5">
+          <h3 class="text-sm font-bold text-white" data-i18n="cd_admin_title">{{ t.cd_admin_title }}</h3>
+          <p class="text-xs text-zinc-400" data-i18n="cd_admin_sub">{{ t.cd_admin_sub }}</p>
+          <select id="cd-auto-action-select" class="w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white">
+            <option value="ask" data-i18n="cd_auto_ask">{{ t.cd_auto_ask }}</option>
+            <option value="play" data-i18n="cd_auto_play">{{ t.cd_auto_play }}</option>
+            <option value="rip" data-i18n="cd_auto_rip">{{ t.cd_auto_rip }}</option>
+          </select>
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-300">
+            <input type="checkbox" id="cd-auto-eject-cb" checked class="accent-amber-500" />
+            <span data-i18n="cd_eject_after_label">{{ t.cd_eject_after_label }}</span>
+          </label>
+          <div>
+            <button type="submit" class="rounded-xl bg-white px-4 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Lagre CD-valg</button>
+          </div>
+        </form>
+
+        <form id="rtlsdr-config-form" class="space-y-2.5 border-t border-white/10 pt-3 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
+          <h3 class="text-sm font-bold text-white" data-i18n="rtlsdr_admin_title">{{ t.rtlsdr_admin_title }}</h3>
+          <p class="text-xs text-zinc-400" data-i18n="rtlsdr_admin_sub">{{ t.rtlsdr_admin_sub }}</p>
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-emerald-200">
+            <input type="checkbox" id="rtlsdr-fallback-cb" checked class="accent-amber-500" />
+            <span data-i18n="rtlsdr_fallback_cb">{{ t.rtlsdr_fallback_cb }}</span>
+          </label>
+          <div class="grid grid-cols-3 gap-2">
+            <select id="rtlsdr-fb-mode-select" class="rounded-xl border border-white/10 bg-zinc-900 px-2 py-1.5 text-xs font-semibold text-white">
+              <option value="dab">DAB+</option>
+              <option value="fm">FM</option>
+            </select>
+            <input id="rtlsdr-fb-dab-block" type="text" maxlength="4" value="12D" placeholder="12D" class="rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-white" />
+            <input id="rtlsdr-fb-fm-mhz" type="number" min="87.5" max="108.0" step="0.1" value="91.8" class="rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div>
+            <button type="submit" class="rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">Lagre DAB+/FM</button>
           </div>
         </form>
       </section>

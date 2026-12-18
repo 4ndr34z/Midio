@@ -166,6 +166,26 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null
     gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 >/dev/null 2>&1 || true
 fi
 
+# Sikre Vinyl-ID (fpcalc), USB CD-spiller/FLAC-ripper, RTL-SDR DAB+/FM og Squeezelite på verten
+if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v flac >/dev/null 2>&1 || ! command -v rtl_fm >/dev/null 2>&1 || ! command -v welle-cli >/dev/null 2>&1 || ! command -v squeezelite >/dev/null 2>&1; then
+  echo "[$(date -Is)] Installerer Vinyl-ID, USB CD/FLAC, RTL-SDR DAB+/FM og Squeezelite..."
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends \
+    libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite >/dev/null 2>&1 || true
+  systemctl disable --now squeezelite.service 2>/dev/null || true
+fi
+for grp in cdrom plugdev; do
+  getent group "${grp}" >/dev/null 2>&1 && usermod -aG "${grp}" pi 2>/dev/null || true
+done
+if [[ ! -f /etc/modprobe.d/midio-rtlsdr-blacklist.conf ]]; then
+  printf "blacklist dvb_usb_rtl28xxu\nblacklist rtl2832\nblacklist rtl2830\n" >/etc/modprobe.d/midio-rtlsdr-blacklist.conf 2>/dev/null || true
+  rmmod dvb_usb_rtl28xxu rtl2832 2>/dev/null || true
+fi
+if [[ ! -f /etc/udev/rules.d/60-midio-rtlsdr.rules ]]; then
+  printf 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"\nSUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", MODE="0666"\n' >/etc/udev/rules.d/60-midio-rtlsdr.rules 2>/dev/null || true
+  udevadm control --reload-rules 2>/dev/null || true
+fi
+
 DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
 DISP_NAME="${DISP_NAME:-Midio}"
 mkdir -p /run/midio /var/lib/midio/owntone-media /var/lib/midio/owntone-cache

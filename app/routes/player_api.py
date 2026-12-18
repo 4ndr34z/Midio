@@ -30,6 +30,7 @@ from app.auth import (
     get_ip_pin_stripe_lock,
     get_room_pin_lockout,
     is_admin_authenticated,
+    is_ip_rate_limited,
     issue_cast_session_token,
     lan_session_required,
     log_audit_event,
@@ -2813,3 +2814,506 @@ def player_fleet_sync_group():
     if isinstance(resp.get("status"), dict):
         resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)
+
+
+# --- 8. Vinyl-ID, Live Lyrics, 2.1 Subwoofer-delefilter, NAS Musikk, USB CD, RTL-SDR DAB+/FM & Fest-Jukebox ---
+@player_api_bp.post("/vinyl-id/identify")
+@lan_session_required
+def player_vinyl_id_identify():
+    resp = hostd_rpc({"cmd": "vinyl_id_identify"}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte Vinyl-ID.")}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.get("/lyrics")
+@lan_session_required
+def player_get_live_lyrics():
+    payload: dict[str, Any] = {"cmd": "lyrics_lookup"}
+    for key in ("artist", "title", "album", "source"):
+        val = request.args.get(key)
+        if val is not None:
+            payload[key] = str(val).strip()[:160]
+    if request.args.get("duration_sec"):
+        try:
+            payload["duration_sec"] = int(request.args["duration_sec"])
+        except ValueError:
+            pass
+    resp = hostd_rpc(payload, timeout=7.5)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "lyrics": {"found": False, "lines": [], "plain_lines": []}}), 200
+    return jsonify(resp)
+
+
+@player_api_bp.post("/lyrics/offset")
+@lan_session_required
+def player_set_lyrics_offset():
+    body = request.get_json(silent=True) or {}
+    try:
+        off = max(-15.0, min(15.0, float(body.get("offset_sec", 0.0))))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig tidsjustering."}), 400
+    resp = hostd_rpc({"cmd": "lyrics_offset", "offset_sec": off}, timeout=4.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/eq/crossover")
+@lan_session_required
+def player_set_subwoofer_crossover():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "set_crossover", "config": cfg_in}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere 2.1 Subwoofer-delefilter.")}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.get("/nas/browse")
+@lan_session_required
+def player_nas_browse():
+    from app.services.nas_music import browse_nas_library, load_nas_config, public_nas_config_view
+
+    section = str(request.args.get("section") or "recent").strip().lower()
+    if section not in {"recent", "albums", "playlists"}:
+        section = "recent"
+    q = str(request.args.get("q") or "").strip()[:90]
+    album_id = str(request.args.get("album_id") or "").strip()[:160]
+    playlist_id = str(request.args.get("playlist_id") or "").strip()[:160]
+
+    with get_db_conn() as conn:
+        cfg = load_nas_config(conn)
+    if not cfg.get("enabled") or not cfg.get("base_url"):
+        return jsonify({"ok": True, "configured": False, "nas": public_nas_config_view(cfg), "albums": [], "playlists": [], "tracks": []})
+    try:
+        data = browse_nas_library(cfg, section=section, query=q, album_id=album_id, playlist_id=playlist_id)
+        data["nas"] = public_nas_config_view(cfg)
+        return jsonify(data)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "configured": True, "nas": public_nas_config_view(cfg), "error": str(exc)}), 400
+
+
+@player_api_bp.get("/nas/cover/<path:cover_id>")
+def player_nas_cover_proxy(cover_id: str):
+    """Lokal cover-proxy for Navidrome / Subsonic / Jellyfin under streng 'self' CSP."""
+    from app.services.nas_music import fetch_nas_cover_bytes, load_nas_config
+
+    clean_id = (cover_id or "").strip()[:160]
+    cache_key = f"nas_cov::{clean_id}"
+    now = time.time()
+    with _ARTWORK_CACHE_LOCK:
+        hit = _ARTWORK_CACHE.get(cache_key)
+        if hit and hit[0] > now:
+            _ARTWORK_CACHE.move_to_end(cache_key)
+            return Response(hit[1], mimetype=hit[2], headers={"Cache-Control": "private, max-age=7200"})
+
+    with get_db_conn() as conn:
+        cfg = load_nas_config(conn)
+    if not cfg.get("enabled") or not cfg.get("base_url"):
+        return Response(b"", status=404)
+    try:
+        raw_bytes, _ct = fetch_nas_cover_bytes(cfg, clean_id)
+    except Exception:
+        return Response(b"", status=404)
+
+    mime = "image/png" if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") else ("image/webp" if raw_bytes[:4] == b"RIFF" else "image/jpeg")
+    with _ARTWORK_CACHE_LOCK:
+        _ARTWORK_CACHE[cache_key] = (now + 7200.0, raw_bytes, mime)
+        while len(_ARTWORK_CACHE) > 80:
+            _ARTWORK_CACHE.popitem(last=False)
+    return Response(raw_bytes, mimetype=mime, headers={"Cache-Control": "private, max-age=7200"})
+
+
+@player_api_bp.post("/nas/play")
+@lan_session_required
+def player_nas_play():
+    from app.services.nas_music import browse_nas_library, build_nas_stream_url, load_nas_config
+
+    body = request.get_json(silent=True) or {}
+    with get_db_conn() as conn:
+        cfg = load_nas_config(conn)
+    if not cfg.get("enabled") or not cfg.get("base_url"):
+        return jsonify({"ok": False, "error": "NAS-musikkbibliotek er ikke aktivert ennå."}), 400
+
+    album_id = str(body.get("album_id") or "").strip()[:160]
+    playlist_id = str(body.get("playlist_id") or "").strip()[:160]
+    start_index = max(0, int(body.get("start_index") or 0))
+
+    try:
+        if album_id or playlist_id:
+            b_res = browse_nas_library(cfg, album_id=album_id, playlist_id=playlist_id)
+            tracks = list(b_res.get("tracks") or [])
+            if not tracks:
+                return jsonify({"ok": False, "error": "Fant ingen lydspor i albumet/spillelisten."}), 404
+            idx = min(len(tracks) - 1, start_index)
+            first = dict(tracks[idx])
+            first["stream_url"] = build_nas_stream_url(cfg, str(first["id"]))
+            rest = []
+            for qt in tracks[idx + 1 : idx + 120]:
+                q_copy = dict(qt)
+                q_copy["stream_url"] = build_nas_stream_url(cfg, str(qt["id"]))
+                rest.append(q_copy)
+            resp = hostd_rpc({"cmd": "play_nas_track", "track": first, "queue_rest": rest}, timeout=12.0)
+        else:
+            track_id = str(body.get("track_id") or body.get("id") or "").strip()[:160]
+            stream_url = build_nas_stream_url(cfg, track_id)
+            tr_payload = {
+                "id": track_id,
+                "stream_url": stream_url,
+                "title": str(body.get("title") or "NAS-spor")[:180],
+                "artist": str(body.get("artist") or "NAS")[:140],
+                "album": str(body.get("album") or "")[:160],
+                "codec": str(body.get("codec") or "FLAC")[:16],
+                "bitrate": int(body.get("bitrate") or 0),
+                "duration_sec": max(0, int(body.get("duration_sec") or 0)),
+                "server_label": str(cfg.get("server_label") or "NAS Musikk"),
+            }
+            resp = hostd_rpc({"cmd": "play_nas_track", "track": tr_payload}, timeout=12.0)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte NAS-avspilling.")}), 502
+    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.get("/cd")
+@lan_session_required
+def player_cd_status():
+    resp = hostd_rpc({"cmd": "cd_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "usb_cd": resp.get("usb_cd", {})})
+
+
+@player_api_bp.post("/cd/play")
+@lan_session_required
+def player_cd_play():
+    body = request.get_json(silent=True) or {}
+    track_num = max(1, min(99, int(body.get("track_num") or 1)))
+    resp = hostd_rpc({"cmd": "cd_play", "track_num": track_num}, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke spille av lyd-CD.")}), 400
+    return jsonify({"ok": True, "usb_cd": resp.get("usb_cd", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/cd/rip")
+@lan_session_required
+def player_cd_rip():
+    resp = hostd_rpc({"cmd": "cd_rip"}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte FLAC-ripping.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/cd/cancel-rip")
+@lan_session_required
+def player_cd_cancel_rip():
+    resp = hostd_rpc({"cmd": "cd_cancel_rip"}, timeout=6.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/cd/eject")
+@lan_session_required
+def player_cd_eject():
+    resp = hostd_rpc({"cmd": "cd_eject"}, timeout=8.0)
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.get("/rtlsdr")
+@lan_session_required
+def player_rtlsdr_status():
+    resp = hostd_rpc({"cmd": "rtlsdr_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "rtlsdr": resp.get("rtlsdr", {})})
+
+
+@player_api_bp.post("/rtlsdr/fm")
+@lan_session_required
+def player_rtlsdr_play_fm():
+    body = request.get_json(silent=True) or {}
+    try:
+        mhz = round(max(87.5, min(108.0, float(body.get("mhz", 91.8)))), 1)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig FM-frekvens (87.5–108.0 MHz)."}), 400
+    label = str(body.get("label") or f"FM {mhz:.1f} MHz").strip()[:64]
+    resp = hostd_rpc({"cmd": "rtlsdr_play_fm", "mhz": mhz, "label": label}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte FM-mottaker.")}), 400
+    return jsonify({"ok": True, "rtlsdr": resp.get("rtlsdr", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/rtlsdr/dab")
+@lan_session_required
+def player_rtlsdr_play_dab():
+    body = request.get_json(silent=True) or {}
+    block = str(body.get("block") or "12D").strip().upper()[:4]
+    sid = str(body.get("sid") or "").strip()[:20]
+    label = str(body.get("label") or "").strip()[:64]
+    resp = hostd_rpc({"cmd": "rtlsdr_play_dab", "block": block, "sid": sid, "label": label}, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte DAB+-mottak.")}), 400
+    return jsonify({"ok": True, "rtlsdr": resp.get("rtlsdr", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/rtlsdr/scan")
+@lan_session_required
+def player_rtlsdr_scan_dab():
+    resp = hostd_rpc({"cmd": "rtlsdr_scan_dab"}, timeout=8.0)
+    return jsonify({"ok": bool(resp.get("ok")), "rtlsdr": resp.get("rtlsdr", {})})
+
+
+# --- Sosial «Jukebox / Fest-kø» (Vertskontroller + Sikrede Gjeste-endepunkter for /jukebox) ---
+@player_api_bp.post("/jukebox/config")
+@lan_session_required
+def player_jukebox_host_toggle():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "jukebox_config", "config": body}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke oppdatere Fest-Jukebox."}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/queue/next")
+@lan_session_required
+def player_queue_next():
+    resp = hostd_rpc({"cmd": "queue_next"}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Køen er tom.")}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/queue/remove")
+@lan_session_required
+def player_queue_remove():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "queue_remove", "item_id": str(body.get("item_id") or "")}, timeout=5.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/queue/clear")
+@lan_session_required
+def player_queue_clear():
+    resp = hostd_rpc({"cmd": "queue_clear"}, timeout=5.0)
+    return jsonify(resp)
+
+
+def _verify_jukebox_guest_access() -> tuple[bool, dict[str, Any], str]:
+    jb_resp = hostd_rpc({"cmd": "jukebox_status", "include_pin": True}, timeout=4.0)
+    jb = jb_resp.get("jukebox") if jb_resp.get("ok") else {}
+    if not isinstance(jb, dict) or not jb.get("enabled"):
+        return False, {}, "Fest-Jukebox er ikke aktiv akkurat nå."
+    if is_admin_authenticated() or not jb.get("require_pin", True):
+        return True, jb, ""
+    expected = str(jb.get("pin_code") or "")
+    if session.get("jukebox_guest_ok") and str(session.get("jukebox_verified_pin") or "") == expected:
+        return True, jb, ""
+    return False, jb, "Oppgi den 4-sifrede Fest-PIN-koden fra TV-skjermen."
+
+
+@player_api_bp.post("/jukebox/guest-auth")
+def player_jukebox_guest_auth():
+    ip = (request.remote_addr or "0.0.0.0")[:64]
+    if is_ip_rate_limited(ip):
+        return jsonify({"ok": False, "error": "For mange forsøk. Vent litt og prøv igjen."}), 429
+
+    body = request.get_json(silent=True) or {}
+    pin = "".join(ch for ch in str(body.get("pin") or "") if ch.isdigit())[:4]
+    jb_resp = hostd_rpc({"cmd": "jukebox_status", "include_pin": True}, timeout=4.0)
+    jb = jb_resp.get("jukebox") if jb_resp.get("ok") else {}
+    if not isinstance(jb, dict) or not jb.get("enabled"):
+        return jsonify({"ok": False, "error": "Fest-Jukebox er deaktivert."}), 403
+    expected = str(jb.get("pin_code") or "")
+    if jb.get("require_pin", True) and (not pin or not expected or not secrets.compare_digest(pin, expected)):
+        log_audit_event("jukebox_pin_failed", ip)
+        return jsonify({"ok": False, "error": "Feil 4-sifret Fest-PIN."}), 401
+
+    if not session.get("jukebox_guest_id"):
+        session["jukebox_guest_id"] = f"g_{secrets.token_hex(6)}"
+    session["jukebox_guest_ok"] = True
+    session["jukebox_verified_pin"] = expected
+    return jsonify({"ok": True})
+
+
+@player_api_bp.get("/jukebox/guest-state")
+def player_jukebox_guest_state():
+    ok_acc, jb, err = _verify_jukebox_guest_access()
+    if not ok_acc:
+        return jsonify({"ok": False, "pin_required": bool(jb.get("enabled")), "enabled": bool(jb.get("enabled")), "error": err}), 401
+    st_resp = hostd_rpc({"cmd": "status"}, timeout=4.0)
+    st = _enrich_status(st_resp.get("status", {})) if st_resp.get("ok") else {}
+    tr = st.get("track") or {}
+    station = st.get("station") or {}
+    return jsonify({
+        "ok": True,
+        "enabled": True,
+        "now_playing": {
+            "playing": bool(st.get("playing")),
+            "source": str(st.get("source") or "idle"),
+            "title": str(tr.get("title") or ""),
+            "artist": str(tr.get("artist") or ""),
+            "album": str(tr.get("album") or ""),
+            "artwork_url": str(
+                tr.get("live_artwork_url")
+                or (f"/artwork/current?v={urllib.parse.quote(str(tr.get('artwork_file')))}" if tr.get("artwork_file") else "")
+                or (f"/logos/{urllib.parse.quote(str(station.get('logo_filename')))}" if station.get("logo_filename") else "")
+            ),
+        },
+        "queue": jb.get("queue", []),
+        "allow_podcasts": bool(jb.get("allow_podcasts", True)),
+        "max_per_guest": int(jb.get("max_per_guest", 5)),
+    })
+
+
+@player_api_bp.get("/jukebox/guest-search")
+def player_jukebox_guest_search():
+    from app.services.nas_music import browse_nas_library, load_nas_config
+    from app.services.podcasts import search_nrk_podcasts
+
+    ok_acc, jb, err = _verify_jukebox_guest_access()
+    if not ok_acc:
+        return jsonify({"ok": False, "error": err}), 401
+
+    q = str(request.args.get("q") or "").strip()[:80]
+    items: list[dict[str, Any]] = []
+
+    # 1. Lokalt FLAC-bibliotek
+    lib_resp = hostd_rpc({"cmd": "library_list", "query": q}, timeout=4.5)
+    for tr in (lib_resp.get("tracks") or [])[:25]:
+        if isinstance(tr, dict):
+            items.append({
+                "kind": "library",
+                "id": str(tr.get("uri") or tr.get("path") or ""),
+                "title": str(tr.get("title") or "Spor"),
+                "artist": str(tr.get("artist") or "Lokalt FLAC"),
+                "album": str(tr.get("album") or ""),
+                "duration_sec": int(tr.get("duration_sec") or 0),
+                "uri": str(tr.get("uri") or ""),
+                "path": str(tr.get("path") or ""),
+                "badge": "FLAC",
+            })
+
+    # 2. NAS (Navidrome / OpenSubsonic / Jellyfin)
+    try:
+        with get_db_conn() as conn:
+            nas_cfg = load_nas_config(conn)
+        if nas_cfg.get("enabled") and nas_cfg.get("base_url"):
+            nas_res = browse_nas_library(nas_cfg, section="recent", query=q, limit=20)
+            for nt in (nas_res.get("tracks") or [])[:25]:
+                items.append({
+                    "kind": "nas",
+                    "nas_track_id": str(nt["id"]),
+                    "title": nt["title"],
+                    "artist": nt["artist"],
+                    "album": nt.get("album", ""),
+                    "duration_sec": int(nt.get("duration_sec") or 0),
+                    "cover_url": nt.get("cover_url", ""),
+                    "badge": f"NAS {nt.get('codec','FLAC')}",
+                })
+    except Exception:
+        pass
+
+    # 3. NRK Podkast-episoder (dersom tillatt og søkeord >= 2 tegn)
+    if jb.get("allow_podcasts", True) and len(q) >= 2:
+        try:
+            nrk_res = search_nrk_podcasts(q, limit=10)
+            for ep in (nrk_res.get("episodes") or [])[:10]:
+                if isinstance(ep, dict) and ep.get("audio_url"):
+                    items.append({
+                        "kind": "podcast",
+                        "episode_uid": str(ep.get("episode_uid") or ""),
+                        "title": str(ep.get("title") or "Episode"),
+                        "artist": str(ep.get("feed_title") or "NRK Podkast"),
+                        "album": str(ep.get("subtitle") or "")[:90],
+                        "duration_sec": int(ep.get("duration_sec") or 0),
+                        "audio_url": str(ep["audio_url"]),
+                        "badge": "NRK",
+                    })
+        except Exception:
+            pass
+
+    return jsonify({"ok": True, "results": items[:50]})
+
+
+@player_api_bp.post("/jukebox/guest-add")
+def player_jukebox_guest_add():
+    from app.services.nas_music import build_nas_stream_url, load_nas_config
+
+    ok_acc, _jb, err = _verify_jukebox_guest_access()
+    if not ok_acc:
+        return jsonify({"ok": False, "error": err}), 401
+
+    if not session.get("jukebox_guest_id"):
+        session["jukebox_guest_id"] = f"g_{secrets.token_hex(6)}"
+    guest_id = "host" if is_admin_authenticated() else str(session["jukebox_guest_id"])
+
+    body = request.get_json(silent=True) or {}
+    kind = str(body.get("kind") or "library").strip().lower()
+    guest_name = str(body.get("guest_name") or "").strip()[:28]
+
+    item_payload: dict[str, Any] = {
+        "kind": kind,
+        "title": str(body.get("title") or "")[:180],
+        "artist": str(body.get("artist") or "")[:140],
+        "album": str(body.get("album") or "")[:140],
+        "duration_sec": max(0, int(body.get("duration_sec") or 0)),
+        "cover_url": str(body.get("cover_url") or "")[:300],
+    }
+
+    if kind == "nas":
+        nas_tid = str(body.get("nas_track_id") or body.get("id") or "").strip()[:160]
+        with get_db_conn() as conn:
+            nas_cfg = load_nas_config(conn)
+        try:
+            item_payload["stream_url"] = build_nas_stream_url(nas_cfg, nas_tid)
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    elif kind == "podcast":
+        au = str(body.get("audio_url") or "").strip()
+        if not au.startswith("https://"):
+            return jsonify({"ok": False, "error": "Ugyldig podkast-URL."}), 400
+        item_payload["audio_url"] = au
+        item_payload["episode_uid"] = str(body.get("episode_uid") or "")[:140]
+    else:
+        uri = str(body.get("uri") or "").strip()[:300]
+        path = str(body.get("path") or "").strip()[:500]
+        if path and (".." in path or not path.startswith(("/var/lib/midio/owntone-media/", "/app/hostd/assets/"))):
+            path = ""
+        if not uri and not path:
+            return jsonify({"ok": False, "error": "Ugyldig biblioteksspor."}), 400
+        item_payload["uri"] = uri
+        item_payload["path"] = path
+
+    resp = hostd_rpc(
+        {"cmd": "queue_add", "item": item_payload, "guest_token": guest_id, "guest_name": guest_name},
+        timeout=8.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke legge til i fest-køen.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/jukebox/guest-vote")
+def player_jukebox_guest_vote():
+    ok_acc, _jb, err = _verify_jukebox_guest_access()
+    if not ok_acc:
+        return jsonify({"ok": False, "error": err}), 401
+    if not session.get("jukebox_guest_id"):
+        session["jukebox_guest_id"] = f"g_{secrets.token_hex(6)}"
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc(
+        {
+            "cmd": "queue_vote",
+            "item_id": str(body.get("item_id") or "")[:64],
+            "guest_token": str(session["jukebox_guest_id"]),
+        },
+        timeout=5.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke stemme.")}), 400
+    return jsonify(resp)
+

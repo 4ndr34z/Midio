@@ -1,0 +1,605 @@
+"""USB CD-spiller («Sett inn CD -> Spill direkte til hele huset eller Rip automatisk til FLAC»)."""
+
+from __future__ import annotations
+
+import base64
+import fcntl
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("midio.usb_cd")
+
+# Linux CD-ROM ioctl-konstanter (<linux/cdrom.h>)
+_CDROMREADTOCHDR = 0x5305
+_CDROMREADTOCENTRY = 0x5306
+_CDROM_DRIVE_STATUS = 0x5326
+_CDROM_DISC_STATUS = 0x5327
+_CDROM_LBA = 0x01
+_CDROM_LEADOUT = 0xAA
+_CDS_DISC_OK = 4
+_CDS_AUDIO = 100
+_CDS_MIXED = 105
+
+_USER_AGENT = "Midio-HiFi/2.1 (+https://github.com/4ndr34z/Midio)"
+_SAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def _sanitize_fs_component(raw: str, fallback: str) -> str:
+    cleaned = _SAFE_FILENAME_RE.sub(" ", (raw or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")[:96]
+    return cleaned or fallback
+
+
+def compute_musicbrainz_discid(first_track: int, last_track: int, leadout_offset: int, track_offsets: list[int]) -> str:
+    """Beregner offisiell MusicBrainz DiscID (SHA-1 over hex-TOC med . _ - base64-alfabet).
+
+    Alle offsets er Red Book rammer (LBA + 150, 75 rammer/sek).
+    """
+    sha = hashlib.sha1()
+    sha.update(f"{first_track:02X}".encode("ascii"))
+    sha.update(f"{last_track:02X}".encode("ascii"))
+    sha.update(f"{leadout_offset:08X}".encode("ascii"))
+    for idx in range(99):
+        off = track_offsets[idx] if idx < len(track_offsets) else 0
+        sha.update(f"{off:08X}".encode("ascii"))
+    b64 = base64.b64encode(sha.digest()).decode("ascii")
+    return b64.replace("+", ".").replace("/", "_").replace("=", "-")
+
+
+def _is_safe_https(url: str) -> bool:
+    try:
+        sp = urllib.parse.urlsplit(url)
+        if sp.scheme != "https" or not sp.hostname:
+            return False
+        for info in socket.getaddrinfo(sp.hostname, sp.port or 443, type=socket.SOCK_STREAM):
+            ip_obj = ipaddress.ip_address(info[4][0])
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+class UsbCdController:
+    """Overvåker USB CD-drev (/dev/sr0), slår opp MusicBrainz + Cover Art og støtter avspilling og tapsfri FLAC-ripping."""
+
+    def __init__(
+        self,
+        *,
+        run_dir: Path,
+        state_dir: Path,
+        library_root: Path | None = None,
+        is_simulator: bool = False,
+        on_disc_inserted_cb: Callable[[dict[str, Any], str], None] | None = None,
+        on_rip_finished_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.run_dir = run_dir
+        self.state_dir = state_dir
+        self.library_root = library_root or Path("/var/lib/midio/owntone-media")
+        self.is_simulator = is_simulator
+        self._on_disc_inserted_cb = on_disc_inserted_cb
+        self._on_rip_finished_cb = on_rip_finished_cb
+
+        self.config_path = self.state_dir / "usb_cd_config.json"
+        self.cover_path = self.run_dir / "cd_cover.jpg"
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._cancel_rip_event = threading.Event()
+
+        self._cfg: dict[str, Any] = {
+            "device": "/dev/sr0",
+            "auto_action": "ask",  # ask | play | rip
+            "auto_eject_after_rip": True,
+        }
+        self._load_config()
+
+        self._drive_present = False
+        self._disc_present = False
+        self._current_disc: dict[str, Any] | None = None
+        self._cover_bytes: bytes | None = None
+        self._rip_state: dict[str, Any] = {
+            "active": False,
+            "track_num": 0,
+            "total_tracks": 0,
+            "percent": 0,
+            "current_title": "",
+            "dest_dir": "",
+            "error": "",
+            "completed_at": 0.0,
+        }
+
+        self._thread = threading.Thread(target=self._poll_loop, name="midio-usb-cd", daemon=True)
+        self._thread.start()
+
+    def _load_config(self) -> None:
+        if not self.config_path.is_file():
+            return
+        try:
+            data = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                act = str(data.get("auto_action") or "ask").strip().lower()
+                if act in {"ask", "play", "rip"}:
+                    self._cfg["auto_action"] = act
+                self._cfg["auto_eject_after_rip"] = bool(data.get("auto_eject_after_rip", True))
+                dev = str(data.get("device") or "/dev/sr0").strip()
+                if re.fullmatch(r"/dev/(?:sr[0-3]|cdrom)", dev):
+                    self._cfg["device"] = dev
+        except (OSError, ValueError):
+            pass
+
+    def _save_config_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.config_path)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre usb_cd_config.json: %s", exc)
+
+    def configure(self, raw: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "auto_action" in raw:
+                act = str(raw.get("auto_action") or "ask").strip().lower()
+                if act in {"ask", "play", "rip"}:
+                    self._cfg["auto_action"] = act
+            if "auto_eject_after_rip" in raw and raw["auto_eject_after_rip"] is not None:
+                self._cfg["auto_eject_after_rip"] = bool(raw["auto_eject_after_rip"])
+            if "device" in raw:
+                dev = str(raw.get("device") or "/dev/sr0").strip()
+                if re.fullmatch(r"/dev/(?:sr[0-3]|cdrom)", dev):
+                    self._cfg["device"] = dev
+            self._save_config_locked()
+        return self.status()
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "drive_present": bool(self._drive_present or self.is_simulator),
+                "disc_present": bool(self._disc_present),
+                "device": str(self._cfg["device"]),
+                "config": dict(self._cfg),
+                "disc": json.loads(json.dumps(self._current_disc)) if self._current_disc else None,
+                "rip": dict(self._rip_state),
+                "tools": {
+                    "cdparanoia": bool(shutil.which("cdparanoia") or self.is_simulator),
+                    "ffmpeg": bool(shutil.which("ffmpeg") or self.is_simulator),
+                    "eject": bool(shutil.which("eject") or self.is_simulator),
+                },
+            }
+
+    def get_current_disc(self) -> dict[str, Any] | None:
+        with self._lock:
+            return json.loads(json.dumps(self._current_disc)) if self._current_disc else None
+
+    def eject_disc(self) -> bool:
+        self._cancel_rip_event.set()
+        if self.is_simulator:
+            with self._lock:
+                self._disc_present = False
+                self._current_disc = None
+            return True
+        ej = shutil.which("eject")
+        if not ej:
+            return False
+        with self._lock:
+            dev = str(self._cfg["device"])
+        try:
+            res = subprocess.run([ej, dev], capture_output=True, timeout=6.0, check=False)
+            if res.returncode == 0:
+                with self._lock:
+                    self._disc_present = False
+                    self._current_disc = None
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return False
+
+    def simulate_insert_disc(self) -> dict[str, Any]:
+        """Simulerer innsetting av en klassisk lyd-CD for automatisert testing og dev-modus."""
+        disc = {
+            "discid": "sim_radka_toneff_fairytales",
+            "artist": "Radka Toneff & Steve Dobrogosz",
+            "album": "Fairytales",
+            "year": "1982",
+            "artwork_file": "",
+            "track_count": 3,
+            "total_duration_sec": 742,
+            "tracks": [
+                {"num": 1, "title": "The Moon Is a Harsh Mistress", "artist": "Radka Toneff & Steve Dobrogosz", "duration_sec": 192},
+                {"num": 2, "title": "Nature Boy", "artist": "Radka Toneff & Steve Dobrogosz", "duration_sec": 248},
+                {"num": 3, "title": "Lost in the Stars", "artist": "Radka Toneff & Steve Dobrogosz", "duration_sec": 302},
+            ],
+        }
+        with self._lock:
+            self._drive_present = True
+            self._disc_present = True
+            self._current_disc = disc
+            auto_act = str(self._cfg["auto_action"])
+        if self._on_disc_inserted_cb is not None and auto_act in {"play", "rip"}:
+            self._on_disc_inserted_cb(dict(disc), auto_act)
+        return self.status()
+
+    def start_rip_to_flac(self) -> tuple[bool, str]:
+        with self._lock:
+            if self._rip_state.get("active"):
+                return False, "CD-ripping pågår allerede."
+            if not self._disc_present or not self._current_disc:
+                return False, "Ingen lyd-CD er satt inn i CD-spilleren."
+            disc = json.loads(json.dumps(self._current_disc))
+            dev = str(self._cfg["device"])
+            auto_eject = bool(self._cfg["auto_eject_after_rip"])
+            cover_bytes = self._cover_bytes
+            self._cancel_rip_event.clear()
+            self._rip_state = {
+                "active": True,
+                "track_num": 1,
+                "total_tracks": len(disc.get("tracks") or []),
+                "percent": 2,
+                "current_title": str((disc.get("tracks") or [{}])[0].get("title") or "Spor 1"),
+                "dest_dir": "",
+                "error": "",
+                "completed_at": 0.0,
+            }
+
+        t = threading.Thread(
+            target=self._rip_worker,
+            args=(disc, dev, auto_eject, cover_bytes),
+            name="midio-cd-ripper",
+            daemon=True,
+        )
+        t.start()
+        return True, "Ripper lyd-CD tapsfritt til FLAC i bakgrunnen..."
+
+    def cancel_rip(self) -> dict[str, Any]:
+        self._cancel_rip_event.set()
+        return self.status()
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        self._cancel_rip_event.set()
+
+    def _rip_worker(self, disc: dict[str, Any], dev: str, auto_eject: bool, cover_bytes: bytes | None) -> None:
+        artist_dir = _sanitize_fs_component(str(disc.get("artist") or ""), "Ukjent Artist")
+        album_dir = _sanitize_fs_component(str(disc.get("album") or ""), "Lyd-CD")
+        dest_folder = self.library_root / "CD" / artist_dir / album_dir
+        tracks = list(disc.get("tracks") or [])
+        total = max(1, len(tracks))
+
+        try:
+            dest_folder.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                self._rip_state["dest_dir"] = str(dest_folder)
+            if cover_bytes:
+                try:
+                    (dest_folder / "cover.jpg").write_bytes(cover_bytes)
+                except OSError:
+                    pass
+
+            if self.is_simulator:
+                for idx, tr in enumerate(tracks, start=1):
+                    if self._cancel_rip_event.is_set():
+                        raise RuntimeError("Avbrutt av bruker.")
+                    with self._lock:
+                        self._rip_state["track_num"] = idx
+                        self._rip_state["current_title"] = str(tr.get("title") or f"Spor {idx}")
+                        self._rip_state["percent"] = int(round(((idx - 0.3) / total) * 100))
+                    time.sleep(0.15)
+            else:
+                cdparanoia = shutil.which("cdparanoia")
+                ffmpeg = shutil.which("ffmpeg")
+                if not cdparanoia or not ffmpeg:
+                    raise RuntimeError("Mangler cdparanoia eller ffmpeg på verten.")
+
+                for idx, tr in enumerate(tracks, start=1):
+                    if self._cancel_rip_event.is_set() or self._stop_event.is_set():
+                        raise RuntimeError("CD-ripping ble avbrutt.")
+                    t_num = int(tr.get("num") or idx)
+                    t_title = str(tr.get("title") or f"Spor {t_num:02d}")
+                    t_artist = str(tr.get("artist") or disc.get("artist") or "Ukjent Artist")
+                    with self._lock:
+                        self._rip_state["track_num"] = idx
+                        self._rip_state["current_title"] = t_title
+                        self._rip_state["percent"] = max(3, int(round(((idx - 1) / total) * 100)))
+
+                    safe_track_fn = f"{t_num:02d} - {_sanitize_fs_component(t_title, f'Spor {t_num:02d}')}.flac"
+                    out_flac = dest_folder / safe_track_fn
+                    tmp_flac = dest_folder / f".{safe_track_fn}.tmp.flac"
+
+                    p_cd = subprocess.Popen(
+                        [cdparanoia, "-q", "-z", "-d", dev, str(t_num), "-"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    ff_cmd = [
+                        ffmpeg,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-f",
+                        "wav",
+                        "-i",
+                        "pipe:0",
+                        "-c:a",
+                        "flac",
+                        "-compression_level",
+                        "8",
+                        "-metadata",
+                        f"TITLE={t_title}",
+                        "-metadata",
+                        f"ARTIST={t_artist}",
+                        "-metadata",
+                        f"ALBUM={disc.get('album') or 'Lyd-CD'}",
+                        "-metadata",
+                        f"ALBUMARTIST={disc.get('artist') or t_artist}",
+                        "-metadata",
+                        f"TRACK={t_num}/{total}",
+                    ]
+                    if disc.get("year"):
+                        ff_cmd.extend(["-metadata", f"DATE={disc['year']}"])
+                    ff_cmd.append(str(tmp_flac))
+
+                    p_ff = subprocess.Popen(
+                        ff_cmd,
+                        stdin=p_cd.stdout,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                    )
+                    if p_cd.stdout:
+                        p_cd.stdout.close()
+
+                    while p_ff.poll() is None:
+                        if self._cancel_rip_event.is_set() or self._stop_event.is_set():
+                            p_cd.terminate()
+                            p_ff.terminate()
+                            tmp_flac.unlink(missing_ok=True)
+                            raise RuntimeError("CD-ripping ble avbrutt.")
+                        time.sleep(0.3)
+
+                    p_cd.wait(timeout=3.0)
+                    if p_ff.returncode != 0 or not tmp_flac.is_file():
+                        tmp_flac.unlink(missing_ok=True)
+                        raise RuntimeError(f"Feil ved FLAC-koding av spor {t_num}.")
+                    tmp_flac.replace(out_flac)
+
+            with self._lock:
+                self._rip_state["active"] = False
+                self._rip_state["percent"] = 100
+                self._rip_state["completed_at"] = time.time()
+                self._rip_state["error"] = ""
+
+            if self._on_rip_finished_cb is not None:
+                self._on_rip_finished_cb({"dest_dir": str(dest_folder), "disc": disc})
+            if auto_eject:
+                self.eject_disc()
+        except Exception as exc:
+            logger.warning("CD-ripping feilet: %s", exc)
+            with self._lock:
+                self._rip_state["active"] = False
+                self._rip_state["error"] = str(exc)[:180]
+
+    def _read_disc_toc(self, dev: str) -> dict[str, Any] | None:
+        """Leser Red Book lyd-CD TOC via Linux ioctl uten å kreve eksterne Python-pakker."""
+        fd: int | None = None
+        try:
+            fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+            drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+            if drv_status != _CDS_DISC_OK:
+                return None
+            disc_type = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
+            if disc_type not in {_CDS_AUDIO, _CDS_MIXED}:
+                return None
+
+            hdr_buf = bytearray(2)
+            fcntl.ioctl(fd, _CDROMREADTOCHDR, hdr_buf)
+            first_trk, last_trk = struct.unpack("BB", hdr_buf)
+            if first_trk < 1 or last_trk < first_trk or last_trk > 99:
+                return None
+
+            def _read_lba(trk_num: int) -> int:
+                # struct cdrom_tocentry: u8 cdte_track, u8 adr_ctrl, u8 cdte_format, [pad], i32 lba, u8 datamode
+                buf = bytearray(struct.pack("BBBiB", trk_num, 0, _CDROM_LBA, 0, 0))
+                fcntl.ioctl(fd, _CDROMREADTOCENTRY, buf)
+                _t, _ac, _fmt, lba, _dm = struct.unpack("BBBiB", buf)
+                return int(lba)
+
+            track_lbas: list[int] = []
+            for t in range(first_trk, last_trk + 1):
+                track_lbas.append(_read_lba(t))
+            leadout_lba = _read_lba(_CDROM_LEADOUT)
+
+            # MusicBrainz bruker Red Book-rammeoffset = LBA + 150 (2 sek lead-in)
+            mb_offsets = [0] * 99
+            for idx, lba in enumerate(track_lbas):
+                tr_no = first_trk + idx
+                if 1 <= tr_no <= 99:
+                    mb_offsets[tr_no - 1] = lba + 150
+            leadout_offset = leadout_lba + 150
+            discid = compute_musicbrainz_discid(first_trk, last_trk, leadout_offset, mb_offsets)
+
+            tracks: list[dict[str, Any]] = []
+            total_sec = 0
+            for idx, lba in enumerate(track_lbas):
+                next_lba = track_lbas[idx + 1] if idx + 1 < len(track_lbas) else leadout_lba
+                dur_sec = max(1, int(round(max(0, next_lba - lba) / 75.0)))
+                total_sec += dur_sec
+                tr_no = first_trk + idx
+                tracks.append(
+                    {
+                        "num": tr_no,
+                        "title": f"Spor {tr_no:02d}",
+                        "artist": "Lyd-CD",
+                        "duration_sec": dur_sec,
+                    }
+                )
+            return {
+                "discid": discid,
+                "artist": "Lyd-CD",
+                "album": f"Lyd-CD ({len(tracks)} spor)",
+                "year": "",
+                "artwork_file": "",
+                "track_count": len(tracks),
+                "total_duration_sec": total_sec,
+                "tracks": tracks,
+            }
+        except OSError:
+            return None
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _enrich_from_musicbrainz(self, disc: dict[str, Any]) -> dict[str, Any]:
+        discid = str(disc.get("discid") or "").strip()
+        if not discid:
+            return disc
+        url = f"https://musicbrainz.org/ws/2/discid/{urllib.parse.quote(discid)}?fmt=json&inc=artists+recordings+release-groups"
+        if not _is_safe_https(url):
+            return disc
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=6.5) as resp:
+                data = json.loads(resp.read(450_000).decode("utf-8", errors="replace"))
+        except Exception:
+            return disc
+
+        releases = data.get("releases") if isinstance(data, dict) else None
+        if not isinstance(releases, list) or not releases:
+            return disc
+        rel = releases[0]
+        if not isinstance(rel, dict):
+            return disc
+
+        ac = rel.get("artist-credit") or []
+        album_artist = "".join(
+            f"{a.get('name') or (a.get('artist') or {}).get('name', '')}{a.get('joinphrase', '')}"
+            for a in ac
+            if isinstance(a, dict)
+        ).strip()
+        if album_artist:
+            disc["artist"] = album_artist[:140]
+        if rel.get("title"):
+            disc["album"] = str(rel["title"]).strip()[:160]
+        date_raw = str(rel.get("date") or "").strip()
+        if len(date_raw) >= 4:
+            disc["year"] = date_raw[:4]
+
+        # Match medium som inneholder denne discid-en
+        for med in rel.get("media") or []:
+            if not isinstance(med, dict):
+                continue
+            med_discs = med.get("discs") or []
+            if med_discs and not any(isinstance(d, dict) and d.get("id") == discid for d in med_discs):
+                continue
+            mb_tracks = med.get("tracks") or []
+            for idx, mbt in enumerate(mb_tracks):
+                if idx >= len(disc["tracks"]) or not isinstance(mbt, dict):
+                    continue
+                rec = mbt.get("recording") if isinstance(mbt.get("recording"), dict) else {}
+                title = str(mbt.get("title") or rec.get("title") or "").strip()
+                if title:
+                    disc["tracks"][idx]["title"] = title[:160]
+                t_ac = mbt.get("artist-credit") or rec.get("artist-credit") or []
+                t_art = "".join(
+                    f"{a.get('name') or (a.get('artist') or {}).get('name', '')}{a.get('joinphrase', '')}"
+                    for a in t_ac
+                    if isinstance(a, dict)
+                ).strip()
+                disc["tracks"][idx]["artist"] = (t_art or disc["artist"])[:140]
+            break
+
+        # Hent CD-cover fra Cover Art Archive
+        rel_id = str(rel.get("id") or "").strip()
+        rg_id = str((rel.get("release-group") or {}).get("id") or "").strip()
+        for candidate_url in (
+            f"https://coverartarchive.org/release/{rel_id}/front-500" if rel_id else "",
+            f"https://coverartarchive.org/release-group/{rg_id}/front-500" if rg_id else "",
+        ):
+            if not candidate_url or not _is_safe_https(candidate_url):
+                continue
+            try:
+                creq = urllib.request.Request(candidate_url, headers={"User-Agent": _USER_AGENT, "Accept": "image/*"})
+                with urllib.request.urlopen(creq, timeout=6.5) as cresp:
+                    if str(cresp.headers.get("Content-Type") or "").lower().startswith("image/"):
+                        img = cresp.read(3_500_000)
+                        if img:
+                            self.run_dir.mkdir(parents=True, exist_ok=True)
+                            tmp = self.cover_path.with_suffix(".jpg.tmp")
+                            tmp.write_bytes(img)
+                            tmp.replace(self.cover_path)
+                            disc["artwork_file"] = str(self.cover_path)
+                            with self._lock:
+                                self._cover_bytes = img
+                            break
+            except Exception:
+                continue
+
+        return disc
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if not self.is_simulator:
+                with self._lock:
+                    dev = str(self._cfg["device"])
+                    was_disc = self._disc_present
+                    prev_discid = str((self._current_disc or {}).get("discid") or "")
+                    rip_busy = bool(self._rip_state.get("active"))
+
+                drive_exists = Path(dev).exists()
+                with self._lock:
+                    self._drive_present = drive_exists
+
+                if not drive_exists:
+                    with self._lock:
+                        self._disc_present = False
+                        self._current_disc = None
+                        self._cover_bytes = None
+                elif not rip_busy:
+                    toc = self._read_disc_toc(dev)
+                    if toc is None:
+                        if was_disc:
+                            with self._lock:
+                                self._disc_present = False
+                                self._current_disc = None
+                                self._cover_bytes = None
+                    else:
+                        if not was_disc or toc["discid"] != prev_discid:
+                            with self._lock:
+                                self._cover_bytes = None
+                            enriched = self._enrich_from_musicbrainz(toc)
+                            with self._lock:
+                                self._disc_present = True
+                                self._current_disc = enriched
+                                auto_act = str(self._cfg["auto_action"])
+                            logger.info(
+                                "USB CD oppdaget: %s – %s (%d spor, handling=%s)",
+                                enriched["artist"],
+                                enriched["album"],
+                                enriched["track_count"],
+                                auto_act,
+                            )
+                            if auto_act == "rip":
+                                self.start_rip_to_flac()
+                            elif auto_act == "play" and self._on_disc_inserted_cb is not None:
+                                self._on_disc_inserted_cb(dict(enriched), "play")
+
+            self._stop_event.wait(3.2)

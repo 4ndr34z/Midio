@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}{{ device_name }} · {{ t.jukebox_page_title }}{% endblock %}
+
+{% block content %}
+<main
+  id="jukebox-root"
+  data-enabled="{{ '1' if jukebox_enabled else '0' }}"
+  data-pin-ok="{{ '1' if jukebox_pin_ok else '0' }}"
+  class="mx-auto flex min-h-screen max-w-2xl flex-col gap-4 p-4 pb-12 sm:p-6"
+>
+  <header class="glass-panel flex items-center justify-between gap-3 rounded-3xl border border-amber-400/25 px-5 py-4">
+    <div class="flex items-center gap-3">
+      <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="Midio" class="h-10 w-10 rounded-xl" />
+      <div>
+        <p class="text-[11px] font-black uppercase tracking-widest text-amber-400" data-i18n="jukebox_eyebrow">{{ t.jukebox_eyebrow }}</p>
+        <h1 class="text-lg font-black text-white">{{ device_name }}</h1>
+      </div>
+    </div>
+    <span class="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-[11px] font-extrabold text-emerald-200" data-i18n="jukebox_no_interrupt_badge">
+      {{ t.jukebox_no_interrupt_badge }}
+    </span>
+  </header>
+
+  {% if not jukebox_enabled %}
+  <section class="glass-panel rounded-3xl border border-white/10 p-8 text-center">
+    <p class="text-base font-extrabold text-white" data-i18n="jukebox_inactive_title">{{ t.jukebox_inactive_title }}</p>
+    <p class="mt-2 text-xs text-zinc-400" data-i18n="jukebox_inactive_desc">{{ t.jukebox_inactive_desc }}</p>
+  </section>
+  {% else %}
+
+  <!-- PIN-boks dersom kveldens Fest-PIN kreves og ikke kom via QR-lenken -->
+  <section id="jukebox-pin-box" class="{% if jukebox_pin_ok %}hidden {% endif %}glass-panel rounded-3xl border border-amber-400/30 p-6">
+    <h2 class="text-base font-extrabold text-white" data-i18n="jukebox_pin_heading">{{ t.jukebox_pin_heading }}</h2>
+    <p class="mt-1 text-xs text-zinc-400" data-i18n="jukebox_pin_desc">{{ t.jukebox_pin_desc }}</p>
+    <form id="jukebox-pin-form" class="mt-4 flex items-center gap-2">
+      <input
+        id="jukebox-pin-input"
+        type="text"
+        inputmode="numeric"
+        maxlength="4"
+        placeholder="0000"
+        class="w-36 rounded-2xl border border-white/15 bg-zinc-950/90 px-4 py-3 text-center font-mono text-xl font-black tracking-widest text-amber-300 focus:border-amber-400 focus:outline-none"
+      />
+      <button
+        type="submit"
+        class="rounded-2xl bg-amber-500 px-5 py-3 text-sm font-black text-zinc-950 hover:bg-amber-400 active:scale-95"
+        data-i18n="jukebox_pin_btn"
+      >{{ t.jukebox_pin_btn }}</button>
+    </form>
+    <p id="jukebox-pin-err" class="mt-2 hidden text-xs font-bold text-rose-400"></p>
+  </section>
+
+  <!-- Hovedinnhold for gjester -->
+  <div id="jukebox-main-wrap" class="{% if not jukebox_pin_ok %}hidden {% endif %}flex flex-col gap-4">
+    <!-- Spilles akkurat nå -->
+    <section class="glass-panel flex items-center gap-4 rounded-3xl border border-white/10 p-4">
+      <img
+        id="jb-now-art"
+        src="{{ url_for('static', filename='icons/icon-192.png') }}"
+        alt=""
+        class="h-16 w-16 shrink-0 rounded-2xl border border-white/10 object-cover"
+      />
+      <div class="min-w-0 flex-1">
+        <p class="text-[10px] font-black uppercase tracking-widest text-amber-400" data-i18n="jukebox_now_playing">{{ t.jukebox_now_playing }}</p>
+        <p id="jb-now-title" class="truncate text-base font-extrabold text-white">—</p>
+        <p id="jb-now-artist" class="truncate text-xs font-semibold text-zinc-400">—</p>
+      </div>
+    </section>
+
+    <!-- Søk og legg til i fest-kø -->
+    <section class="glass-panel rounded-3xl border border-white/10 p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-extrabold text-white" data-i18n="jukebox_add_heading">{{ t.jukebox_add_heading }}</h2>
+        <input
+          id="jb-guest-name"
+          type="text"
+          maxlength="24"
+          placeholder="{{ t.jukebox_your_name_ph }}"
+          class="w-36 rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+        />
+      </div>
+      <form id="jb-search-form" class="mt-3 flex gap-2">
+        <input
+          id="jb-search-input"
+          type="search"
+          placeholder="{{ t.jukebox_search_ph }}"
+          class="min-w-0 flex-1 rounded-2xl border border-white/15 bg-zinc-950/90 px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+        />
+        <button
+          type="submit"
+          class="rounded-2xl bg-amber-500 px-4 py-2.5 text-xs font-black text-zinc-950 hover:bg-amber-400 active:scale-95"
+          data-i18n="jukebox_search_btn"
+        >{{ t.jukebox_search_btn }}</button>
+      </form>
+      <p id="jb-toast" class="mt-2 hidden rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200"></p>
+      <div id="jb-search-results" class="mt-3 max-h-72 space-y-2 overflow-y-auto"></div>
+    </section>
+
+    <!-- Kveldens felles kø (stem frem favoritter) -->
+    <section class="glass-panel rounded-3xl border border-white/10 p-4 sm:p-5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-extrabold text-white" data-i18n="jukebox_queue_heading">{{ t.jukebox_queue_heading }}</h2>
+        <span id="jb-queue-count" class="rounded-full bg-white/10 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-300">0</span>
+      </div>
+      <div id="jb-queue-list" class="mt-3 space-y-2"></div>
+    </section>
+  </div>
+  {% endif %}
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/jukebox.js', v='6.1') }}" defer></script>
+{% endblock %}

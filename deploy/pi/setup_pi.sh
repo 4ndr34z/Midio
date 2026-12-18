@@ -81,6 +81,11 @@ apt-get install "${APT_OPTS[@]}" \
 
 # Debian Trixie flyttet systemd.pc til en egen pakke 'systemd-dev'
 apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends \
+  libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite 2>/dev/null || true
+systemctl disable --now squeezelite.service 2>/dev/null || true
+printf "blacklist dvb_usb_rtl28xxu\nblacklist rtl2832\nblacklist rtl2830\n" >/etc/modprobe.d/midio-rtlsdr-blacklist.conf 2>/dev/null || true
+printf 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"\nSUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", MODE="0666"\n' >/etc/udev/rules.d/60-midio-rtlsdr.rules 2>/dev/null || true
 
 echo "==> Kontrollerer Docker Engine & Docker Compose (støtter både Debian Trixie og Bookworm)..."
 if ! command -v docker >/dev/null 2>&1; then
@@ -91,7 +96,7 @@ if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev
     || apt-get install "${APT_OPTS[@]}" docker-compose-plugin
 fi
 systemctl enable --now docker
-for grp in docker audio bluetooth input gpio video render tty; do
+for grp in docker audio bluetooth input gpio video render tty cdrom plugdev; do
   getent group "${grp}" >/dev/null 2>&1 && usermod -aG "${grp}" "${PI_USER}" || true
 done
 loginctl enable-linger "${PI_USER}" || true

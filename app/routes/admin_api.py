@@ -39,6 +39,13 @@ from app.services.acme_dns import (
     validate_acme_email,
 )
 from app.services.backup_sync import VALID_CATEGORIES, export_backup_bundle, import_backup_bundle
+from app.services.nas_music import (
+    encrypt_nas_secret,
+    load_nas_config,
+    public_nas_config_view,
+    test_nas_connection,
+    validate_nas_base_url,
+)
 from app.services.country_packs import (
     SUPPORTED_COUNTRIES,
     apply_country_pack,
@@ -272,6 +279,7 @@ def admin_overview():
                 """
             )
             podcast_feeds = cur.fetchall()
+        nas_cfg_pub = public_nas_config_view(load_nas_config(conn))
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
@@ -307,6 +315,12 @@ def admin_overview():
         "bluetooth": host_status.get("bluetooth", {"pairing_active": False, "pairing_remaining_sec": 0, "devices": []}),
         "homekit": host_status.get("homekit", {}),
         "line_in": host_status.get("line_in", {}),
+        "vinyl_id": host_status.get("vinyl_id", {}),
+        "usb_cd": host_status.get("usb_cd", {}),
+        "rtlsdr": host_status.get("rtlsdr", {}),
+        "squeezelite": host_status.get("squeezelite", {}),
+        "jukebox": host_status.get("jukebox", {}),
+        "nas_music": nas_cfg_pub,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -1365,3 +1379,131 @@ def admin_save_linein():
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre Line-In-oppsett.")}), 400
     log_audit_event("linein_config_updated", _client_ip(), cfg_in)
     return jsonify({"ok": True, "line_in": resp.get("line_in", {})})
+
+
+@admin_api_bp.post("/vinyl-id")
+@admin_required
+def admin_save_vinyl_id():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "vinyl_id_config", "config": cfg_in}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre Vinyl-ID-innstillinger.")}), 400
+    log_audit_event("vinyl_id_config_updated", _client_ip(), {"enabled": bool(cfg_in.get("enabled", True))})
+    return jsonify({"ok": True, "vinyl_id": resp.get("vinyl_id", {})})
+
+
+@admin_api_bp.get("/nas-music")
+@admin_required
+def admin_get_nas_music():
+    with get_db_conn() as conn:
+        cfg = load_nas_config(conn)
+    return jsonify({"ok": True, "nas_music": public_nas_config_view(cfg)})
+
+
+@admin_api_bp.post("/nas-music")
+@admin_required
+def admin_save_nas_music():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+
+    with get_db_conn() as conn:
+        existing = load_nas_config(conn)
+
+    enabled = bool(cfg_in.get("enabled", existing["enabled"]))
+    provider = str(cfg_in.get("provider") or existing["provider"] or "subsonic").strip().lower()
+    if provider not in {"subsonic", "jellyfin"}:
+        return jsonify({"ok": False, "error": "Ugyldig NAS-type (velg Subsonic/Navidrome eller Jellyfin)."}), 400
+
+    raw_base = str(cfg_in.get("base_url") if "base_url" in cfg_in else existing["base_url"]).strip()
+    clean_base = ""
+    if raw_base:
+        try:
+            clean_base = validate_nas_base_url(raw_base)
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    new_secret = str(cfg_in.get("password") or cfg_in.get("api_key") or "").strip()
+    secret_enc = encrypt_nas_secret(new_secret) if new_secret else existing.get("secret_enc", "")
+    new_cfg = {
+        "enabled": enabled,
+        "provider": provider,
+        "server_label": str(cfg_in.get("server_label") or existing["server_label"] or "NAS Musikk").strip()[:64],
+        "base_url": clean_base,
+        "username": str(cfg_in.get("username") if "username" in cfg_in else existing["username"]).strip()[:120],
+        "secret_enc": secret_enc,
+        "verify_tls": bool(cfg_in.get("verify_tls", existing.get("verify_tls", False))),
+        "jellyfin_user_id": "",
+        "jellyfin_token_enc": "",
+    }
+
+    test_msg = ""
+    if body.get("test_now") and clean_base:
+        try:
+            t_res = test_nas_connection(new_cfg)
+            test_msg = str(t_res.get("message") or "")
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('nas_music_config', %s::jsonb, NOW())
+                ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+                """,
+                (json.dumps(new_cfg, ensure_ascii=False),),
+            )
+        conn.commit()
+    log_audit_event("nas_music_updated", _client_ip(), {"enabled": enabled, "provider": provider, "base_url": clean_base})
+    return jsonify({"ok": True, "nas_music": public_nas_config_view(new_cfg), "message": test_msg})
+
+
+@admin_api_bp.post("/squeezelite")
+@admin_required
+def admin_save_squeezelite():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "squeezelite_config", "config": cfg_in}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere Squeezelite.")}), 400
+    log_audit_event("squeezelite_updated", _client_ip(), {"enabled": bool(cfg_in.get("enabled"))})
+    return jsonify({"ok": True, "squeezelite": resp.get("squeezelite", {})})
+
+
+@admin_api_bp.post("/cd")
+@admin_required
+def admin_save_usb_cd():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "cd_config", "config": cfg_in}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre CD-innstillinger.")}), 400
+    log_audit_event("usb_cd_config_updated", _client_ip(), cfg_in)
+    return jsonify({"ok": True, "usb_cd": resp.get("usb_cd", {})})
+
+
+@admin_api_bp.post("/rtlsdr")
+@admin_required
+def admin_save_rtlsdr():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "rtlsdr_config", "config": cfg_in}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre DAB+/FM-innstillinger.")}), 400
+    log_audit_event("rtlsdr_config_updated", _client_ip(), {"auto_fallback": bool(cfg_in.get("auto_fallback_enabled", True))})
+    return jsonify({"ok": True, "rtlsdr": resp.get("rtlsdr", {})})
+
+
+@admin_api_bp.post("/jukebox")
+@admin_required
+def admin_save_jukebox():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "jukebox_config", "config": cfg_in}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere Jukebox-innstillinger.")}), 400
+    log_audit_event("jukebox_config_updated", _client_ip(), {"enabled": bool(cfg_in.get("enabled"))})
+    return jsonify({"ok": True, "jukebox": resp.get("jukebox", {})})
+

@@ -26,6 +26,9 @@ _SOURCE_META: dict[str, tuple[str, str]] = {
     "spotify": ("SPOTIFY CONNECT", "#22c55e"),
     "bluetooth": ("BLUETOOTH AUDIO", "#3b82f6"),
     "line_in": ("PLATESPILLER • LINE-IN", "#f59e0b"),
+    "cd": ("CD-SPILLER • 16-BIT", "#38bdf8"),
+    "dab_fm": ("DAB+ / FM • OFFLINE", "#10b981"),
+    "nas": ("NAS HI-FI • FLAC", "#a78bfa"),
     "alarm": ("VEKKERKLOKKE", "#f97316"),
 }
 
@@ -540,6 +543,7 @@ def build_conference_hud_svg(
     calendar_info: dict[str, Any] | None = None,
     photo_data_uri: str = "",
     channel_strip: dict[str, Any] | None = None,
+    jukebox_info: dict[str, Any] | None = None,
 ) -> str:
     """Bygger «Nordisk Fokus» OLED-sikret 1080p/720p Møteroms-velkomstskjerm med Midio-logo på HDMI."""
     now = dt.datetime.now()
@@ -843,6 +847,7 @@ def build_conference_hud_svg(
         f'<text x="1384" y="288" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{url_fs}" font-weight="900">{safe_disp_url}</text>'
         f"{_embed_qr_card_svg(qr_cast_target, qr_x, qr_y, qr_outer, radius=26)}"
         f"{pin_section_svg}"
+        f"{_render_jukebox_qr_card_svg(jukebox_info, x=96, y=756) if (isinstance(jukebox_info, dict) and jukebox_info.get('enabled') and not hotspot_active) else ''}"
         f"{strip_svg}"
         "</g>"
         "</svg>"
@@ -1134,6 +1139,74 @@ def _render_tv_spectrum_card_svg(x: int, y: int, sz: int, viz_data: dict[str, An
     )
 
 
+def _render_tv_lyrics_card_svg(x: int, y: int, sz: int, lyrics_info: dict[str, Any] | None, accent: str) -> str:
+    li = lyrics_info or {}
+    prev_ln = str(li.get("prev") or "").strip()
+    cur_ln = str(li.get("current") or "").strip()
+    next1_ln = str(li.get("next1") or "").strip()
+    next2_ln = str(li.get("next2") or "").strip()
+
+    parts: list[str] = [
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="#0d111d" stroke="rgba(255,255,255,0.16)" stroke-width="2.5"/>',
+        f'<rect x="{x + 14}" y="{y + 14}" width="{sz - 28}" height="{sz - 28}" rx="28" fill="url(#cardAccentWash)"/>',
+        f'<text x="{x + 36}" y="{y + 52}" fill="{accent}" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="2.2">LIVE LYRICS • SYNKRONISERT</text>',
+    ]
+    if not cur_ln:
+        parts.append(
+            f'<text x="{x + sz // 2}" y="{y + sz // 2 + 10}" text-anchor="middle" fill="#71717a" '
+            f'font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="600">Søker etter sangtekst…</text>'
+        )
+        return "".join(parts)
+
+    cy = y + 140
+    if prev_ln:
+        for ln in _wrap_svg_lines(prev_ln, max_chars=34, max_lines=1):
+            parts.append(
+                f'<text x="{x + 38}" y="{cy}" fill="#64748b" font-family="DejaVu Sans, sans-serif" font-size="23" font-weight="500">{html.escape(ln)}</text>'
+            )
+            cy += 44
+    cy += 18
+    cur_wrapped = _wrap_svg_lines(cur_ln, max_chars=26, max_lines=3)
+    for ln in cur_wrapped:
+        parts.append(
+            f'<text x="{x + 38}" y="{cy}" fill="#fef3c7" font-family="DejaVu Sans, sans-serif" font-size="32" font-weight="800">{html.escape(ln)}</text>'
+        )
+        cy += 46
+    cy += 22
+    for nxt, col in ((next1_ln, "#cbd5e1"), (next2_ln, "#64748b")):
+        if not nxt:
+            continue
+        for ln in _wrap_svg_lines(nxt, max_chars=32, max_lines=2):
+            if cy > y + sz - 38:
+                break
+            parts.append(
+                f'<text x="{x + 38}" y="{cy}" fill="{col}" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="600">{html.escape(ln)}</text>'
+            )
+            cy += 38
+    return "".join(parts)
+
+
+def _render_jukebox_qr_card_svg(jukebox_info: dict[str, Any] | None, x: int = 1364, y: int = 758) -> str:
+    if not isinstance(jukebox_info, dict) or not jukebox_info.get("enabled"):
+        return ""
+    jb_url = str(jukebox_info.get("url") or "").strip()
+    if not jb_url:
+        return ""
+    pin = str(jukebox_info.get("pin") or "").strip()[:8]
+    q_cnt = int(jukebox_info.get("queue_count") or 0)
+    nxt = str(jukebox_info.get("next_label") or "").strip()[:36]
+    sub_line = f"Neste ({q_cnt}): {nxt}" if (q_cnt > 0 and nxt) else ("Skann QR og legg ønskelåt i kø" if not pin else f"PIN {pin} · Legg låter i fest-kø")
+    return (
+        "<g>"
+        f'<rect x="{x}" y="{y}" width="436" height="142" rx="24" fill="#101524" fill-opacity="0.95" stroke="#f59e0b" stroke-opacity="0.48" stroke-width="1.8"/>'
+        f"{_embed_qr_card_svg(jb_url, x + 14, y + 14, 114, radius=12)}"
+        f'<text x="{x + 144}" y="{y + 44}" fill="#fbbf24" font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="800" letter-spacing="1.5">FEST-JUKEBOX AKTIV</text>'
+        f'<text x="{x + 144}" y="{y + 78}" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="21" font-weight="800">Ønsk neste låt på mobilen</text>'
+        f'<text x="{x + 144}" y="{y + 110}" fill="#cbd5e1" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="600">{html.escape(sub_line[:38])}</text>'
+        "</g>"
+    )
+
+
 def _format_mmss(seconds: int) -> str:
     sec = max(0, int(seconds))
     hrs, rem = divmod(sec, 3600)
@@ -1172,6 +1245,8 @@ def build_now_playing_hud_svg(
     channel_strip: dict[str, Any] | None = None,
     viz_mode: str = "cover",
     viz_data: dict[str, Any] | None = None,
+    lyrics_info: dict[str, Any] | None = None,
+    jukebox_info: dict[str, Any] | None = None,
 ) -> str:
     """Bygger fullskjerms OLED-sikret «Spiller nå»-visning med albumbilde og metadata for HDMI TV."""
     now = dt.datetime.now()
@@ -1266,6 +1341,8 @@ def build_now_playing_hud_svg(
         artwork_card = _render_tv_analog_vu_card_svg(art_x, art_y, art_sz, viz_data)
     elif clean_viz_mode == "spectrum":
         artwork_card = _render_tv_spectrum_card_svg(art_x, art_y, art_sz, viz_data, accent)
+    elif clean_viz_mode == "lyrics":
+        artwork_card = _render_tv_lyrics_card_svg(art_x, art_y, art_sz, lyrics_info, accent)
     elif hero_uri:
         if hero_is_raster:
             artwork_card = (
@@ -1358,10 +1435,26 @@ def build_now_playing_hud_svg(
     else:
         y_cursor += 20
 
-    # Fremdriftslinje (Podkast / Bibliotek) eller Direkte-indikator + Hi-Fi-merker
-    status_y = max(y_cursor + 12, 650)
+    # Rullende synkronisert sangtekst i høyre kolonne (når aktiv og venstre kort viser Cover / VU / Spekter)
+    inline_lyrics_svg = ""
+    if clean_viz_mode != "lyrics" and isinstance(lyrics_info, dict) and str(lyrics_info.get("current") or "").strip():
+        cur_lyr = str(lyrics_info.get("current") or "").strip()[:64]
+        nxt_lyr = str(lyrics_info.get("next1") or "").strip()[:64]
+        ly_y = min(y_cursor + 12, 608)
+        inline_lyrics_svg = (
+            f'<text x="{text_x}" y="{ly_y}" fill="#fef3c7" font-family="DejaVu Sans, sans-serif" font-size="27" font-weight="700">♪ {html.escape(cur_lyr)}</text>'
+            + (
+                f'<text x="{text_x + 28}" y="{ly_y + 34}" fill="#64748b" font-family="DejaVu Sans, sans-serif" font-size="21" font-weight="500">{html.escape(nxt_lyr)}</text>'
+                if nxt_lyr
+                else ""
+            )
+        )
+        y_cursor = ly_y + (52 if nxt_lyr else 26)
+
+    # Fremdriftslinje (Podkast / Bibliotek / NAS / CD) eller Direkte-indikator + Hi-Fi-merker
+    status_y = max(y_cursor + 12, 668)
     progress_or_live_svg = ""
-    if src_key in {"podcast", "library"} and duration_sec > 0:
+    if src_key in {"podcast", "library", "nas", "cd"} and duration_sec > 0:
         ratio = max(0.0, min(1.0, float(position_sec) / float(duration_sec)))
         bar_w = 1020
         fill_w = max(14, int(round(bar_w * ratio)))
@@ -1464,6 +1557,7 @@ def build_now_playing_hud_svg(
     {"".join(title_svg_parts)}
     {artist_svg}
     {"".join(album_svg_parts)}
+    {inline_lyrics_svg}
     {progress_or_live_svg}
 
     <!-- Bunnlinje: Volum og diskret delingshint -->
@@ -1474,6 +1568,7 @@ def build_now_playing_hud_svg(
       <rect x="152" y="1" width="{vol_bar_w}" height="10" rx="5" fill="{vol_col}"/>
       <text x="1680" y="14" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="600">{cast_hint_svg}</text>
     </g>
+    {_render_jukebox_qr_card_svg(jukebox_info, x=1364, y=754)}
     {_render_weather_pill_svg(weather_info, x=1160, y=79)}
     {_render_channel_strip_svg(channel_strip)}
   </g>

@@ -207,6 +207,9 @@
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
           line_in: "Turntable • Line-In",
+          cd: "USB CD Player",
+          dab_fm: "DAB+ / FM Offline",
+          nas: "NAS Hi-Fi FLAC",
           calibration: "TrueRoom Calibration",
           alarm: "Alarm Clock",
         }
@@ -222,6 +225,9 @@
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
           line_in: "Platespiller • Line-In",
+          cd: "USB CD-Spiller",
+          dab_fm: "DAB+ / FM Offline",
+          nas: "NAS Hi-Fi FLAC",
           calibration: "TrueRoom Kalibrering",
           alarm: "Vekkerklokke",
         };
@@ -577,7 +583,7 @@
 
     const station = status.station;
     const track = status.track || {};
-    const isSeekable = playing && (source === "podcast" || source === "library" || source === "video");
+    const isSeekable = playing && (source === "podcast" || source === "library" || source === "nas" || source === "cd" || source === "video");
 
     let activeSlug = "";
     let mediaArtUrl = "";
@@ -982,6 +988,7 @@
 
     // Synkroniser etiketter og lokal lyd i nettleseren på denne enheten (hvis aktivert)
     updateBrowserAudioUi();
+    syncEighthGenLiveStatus(status);
     syncBrowserAudioPlayback(status);
   }
 
@@ -5942,6 +5949,8 @@
     if (phInt && cfg.photos_interval_sec) phInt.value = String(cfg.photos_interval_sec);
     const npVizSel = document.getElementById("tv-np-viz-select");
     if (npVizSel && cfg.now_playing_viz) npVizSel.value = String(cfg.now_playing_viz);
+    const tvLyrCb = document.getElementById("tv-lyrics-enable-cb");
+    if (tvLyrCb && cfg.tv_lyrics_enabled != null) tvLyrCb.checked = Boolean(cfg.tv_lyrics_enabled);
 
     const phMeta = widgets.photos || {};
     if (phSummary) {
@@ -6547,6 +6556,7 @@
         photos_enabled: Boolean(document.getElementById("tv-photos-enabled-cb")?.checked),
         photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
         now_playing_viz: document.getElementById("tv-np-viz-select")?.value || "cover",
+        tv_lyrics_enabled: Boolean(document.getElementById("tv-lyrics-enable-cb")?.checked),
       };
       if (cityVal === "__custom__") {
         cfg.weather_location_id = "custom";
@@ -6781,6 +6791,7 @@
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
       renderAdminLineInAndMqtt(data.line_in, data.mqtt, data.room_presets);
+      renderAdminEighthGen(data);
       renderAdminAlarms(data.alarms, data.stations, data.room_presets);
       renderAdminPodcasts(data.podcast_feeds);
       renderAdminStations(data.stations);
@@ -6812,11 +6823,17 @@
 
   function syncFullscreenVizStageVisibility() {
     const cv = document.getElementById("fs-viz-canvas");
+    const lyrBox = document.getElementById("fs-lyrics-box");
     const fsImg = document.getElementById("fs-now-img");
     const fsPh = document.getElementById("fs-now-placeholder");
     const showCanvas = fsVizMode === "vu" || fsVizMode === "spectrum";
+    const showLyrics = fsVizMode === "lyrics";
     if (cv) cv.classList.toggle("hidden", !showCanvas);
-    if (showCanvas) {
+    if (lyrBox) {
+      lyrBox.classList.toggle("hidden", !showLyrics);
+      lyrBox.classList.toggle("flex", showLyrics);
+    }
+    if (showCanvas || showLyrics) {
       fsImg?.classList.add("hidden");
       fsPh?.classList.add("hidden");
     }
@@ -6829,9 +6846,11 @@
   }
 
   function setFullscreenVizMode(nextMode) {
-    fsVizMode = ["cover", "vu", "spectrum"].includes(nextMode) ? nextMode : "cover";
+    fsVizMode = ["cover", "vu", "spectrum", "lyrics"].includes(nextMode) ? nextMode : "cover";
     syncFullscreenVizStageVisibility();
-    if (fsVizMode === "cover" && lastKnownStatus) {
+    if (fsVizMode === "lyrics") {
+      fetchAndRenderLiveLyrics(true);
+    } else if (fsVizMode === "cover" && lastKnownStatus) {
       renderStatus(lastKnownStatus);
     }
   }
@@ -7132,8 +7151,9 @@
         setFullscreenVizMode(btn.getAttribute("data-fs-viz") || "cover");
       });
     });
-    document.getElementById("fs-artwork-frame")?.addEventListener("click", () => {
-      const order = ["cover", "vu", "spectrum"];
+    document.getElementById("fs-artwork-frame")?.addEventListener("click", (ev) => {
+      if (ev.target.closest("#fs-lyr-minus-btn, #fs-lyr-plus-btn")) return;
+      const order = ["cover", "vu", "spectrum", "lyrics"];
       const next = order[(order.indexOf(fsVizMode) + 1) % order.length];
       setFullscreenVizMode(next);
     });
@@ -7229,7 +7249,7 @@
             output_key: outKey,
             correction_bands: analysis.correctionDb,
           });
-          if (finRes.dsp) renderDspStatus(finRes.dsp);
+          if (finRes.dsp) renderEqAndDspState(finRes.dsp);
           if (finRes.status) renderStatus(finRes.status);
           if (trBar) trBar.value = 100;
           if (trTxt) {
@@ -7349,6 +7369,746 @@
           if (res.status) renderStatus(res.status);
         } catch (_e) {}
       }, 140);
+    });
+  }
+
+  // --- 8. Generasjon: Vinyl-ID, Live Lyrics, 2.1 Subwoofer-delefilter, NAS, USB CD, RTL-SDR DAB+/FM & Fest-Jukebox ---
+  let activeLibSubtab = "local";
+  let activeNasSection = "recent";
+  let activeNasDetail = null; // { kind: 'album' | 'playlist', id: string }
+  let liveLyricsState = { sig: "", lines: [], plainLines: [], synced: false, offsetSec: 0, baseElapsedSec: 0, baseClientTs: 0, activeIdx: -1 };
+
+  async function fetchAndRenderLiveLyrics(force = false) {
+    const st = lastKnownStatus;
+    const box = document.getElementById("fs-lyrics-lines");
+    if (!box) return;
+    if (!st || !st.playing || ["idle", "podcast", "calibration", "screencast", "video", "miracast"].includes(st.source)) {
+      clearChildren(box);
+      box.appendChild(el("p", "py-8 text-center text-xs text-zinc-400", tx("Start en låt for å vise synkronisert sangtekst.", "Play a song to view synchronized lyrics.")));
+      liveLyricsState.sig = "";
+      return;
+    }
+    const tr = st.track || {};
+    const artist = String(tr.artist || "").trim();
+    const title = String(tr.title || "").trim();
+    const sig = `${st.source}::${artist.toLowerCase()}::${title.toLowerCase()}`;
+    if (!force && sig === liveLyricsState.sig) return;
+    liveLyricsState.sig = sig;
+    liveLyricsState.activeIdx = -1;
+    clearChildren(box);
+    box.appendChild(el("p", "py-8 text-center text-xs text-zinc-400", tx("Søker etter sangtekst...", "Looking up lyrics...")));
+
+    try {
+      const qs = new URLSearchParams({
+        artist,
+        title,
+        album: String(tr.album || ""),
+        source: String(st.source || ""),
+        duration_sec: String(st.media_duration_sec || 0),
+      });
+      const res = await apiRequest(`/api/player/lyrics?${qs.toString()}`);
+      if (sig !== liveLyricsState.sig) return;
+      const lyr = res.lyrics || {};
+      liveLyricsState.lines = Array.isArray(lyr.lines) ? lyr.lines : [];
+      liveLyricsState.plainLines = Array.isArray(lyr.plain_lines) ? lyr.plain_lines : [];
+      liveLyricsState.synced = Boolean(lyr.synced && liveLyricsState.lines.length);
+      liveLyricsState.offsetSec = Number(res.lyrics_offset_sec ?? 0);
+      liveLyricsState.baseElapsedSec = Number(res.track_elapsed_sec ?? st.track_elapsed_sec ?? 0);
+      liveLyricsState.baseClientTs = Date.now();
+      const offLbl = document.getElementById("fs-lyr-offset-lbl");
+      if (offLbl) offLbl.textContent = `${liveLyricsState.offsetSec >= 0 ? "+" : ""}${liveLyricsState.offsetSec.toFixed(1)}s`;
+
+      clearChildren(box);
+      if (!lyr.found || (!liveLyricsState.lines.length && !liveLyricsState.plainLines.length)) {
+        box.appendChild(el("p", "py-8 text-center text-xs text-zinc-400", tx("Fant ingen sangtekst for dette sporet.", "No lyrics found for this track.")));
+        return;
+      }
+      if (liveLyricsState.synced) {
+        liveLyricsState.lines.forEach((ln, idx) => {
+          const p = el("p", "fs-lyric-line cursor-pointer rounded-lg px-2 py-1 text-sm font-semibold text-zinc-500 transition", ln.text);
+          p.dataset.lyrIdx = String(idx);
+          p.addEventListener("click", async () => {
+            if (["library", "nas", "cd", "podcast"].includes(lastKnownStatus?.source)) {
+              const curPos = Number(lastKnownStatus?.media_position_sec || 0);
+              const delta = Math.round(Number(ln.t) - curPos);
+              if (Math.abs(delta) >= 1) {
+                const sRes = await apiRequest("/api/player/seek", "POST", { delta_sec: delta }).catch(() => null);
+                if (sRes?.status) renderStatus(sRes.status);
+              }
+            }
+          });
+          box.appendChild(p);
+        });
+        tickLiveLyricsHighlight();
+      } else {
+        liveLyricsState.plainLines.forEach((txt) => {
+          box.appendChild(el("p", "px-2 py-0.5 text-sm font-medium text-zinc-200", txt));
+        });
+      }
+    } catch (_e) {}
+  }
+
+  function tickLiveLyricsHighlight() {
+    if (fsVizMode !== "lyrics" || !liveLyricsState.synced || !liveLyricsState.lines.length) return;
+    const modal = document.getElementById("fullscreen-player-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    const elapsed = liveLyricsState.baseElapsedSec + Math.max(0, (Date.now() - liveLyricsState.baseClientTs) / 1000) + liveLyricsState.offsetSec;
+    let idx = 0;
+    for (let i = 0; i < liveLyricsState.lines.length; i++) {
+      if (Number(liveLyricsState.lines[i].t) <= elapsed + 0.18) idx = i;
+      else break;
+    }
+    if (idx === liveLyricsState.activeIdx) return;
+    liveLyricsState.activeIdx = idx;
+    const box = document.getElementById("fs-lyrics-lines");
+    if (!box) return;
+    box.querySelectorAll(".fs-lyric-line").forEach((node) => {
+      const i = Number(node.dataset.lyrIdx);
+      const isCur = i === idx;
+      node.className = isCur
+        ? "fs-lyric-line cursor-pointer rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-base font-black text-amber-200 transition"
+        : "fs-lyric-line cursor-pointer rounded-lg px-2 py-1 text-sm font-semibold text-zinc-500 transition hover:text-zinc-300";
+      if (isCur) node.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }
+
+  function renderCrossoverControls(dsp) {
+    const xo = dsp?.crossover;
+    if (!xo || typeof xo !== "object") return;
+    const enCb = document.getElementById("xover-enable-cb");
+    const subSel = document.getElementById("xover-sub-sink-select");
+    const freqInp = document.getElementById("xover-freq-input");
+    const freqVal = document.getElementById("xover-freq-val");
+    const lvlInp = document.getElementById("xover-level-input");
+    const lvlVal = document.getElementById("xover-level-val");
+    const hpCb = document.getElementById("xover-hp-mains-cb");
+    const phBtn = document.getElementById("xover-phase-btn");
+    if (enCb) enCb.checked = Boolean(xo.enabled);
+    if (subSel && xo.sub_sink_name) {
+      if (![...subSel.options].some((o) => o.value === xo.sub_sink_name)) {
+        const opt = el("option", "", xo.sub_sink_name);
+        opt.value = xo.sub_sink_name;
+        subSel.appendChild(opt);
+      }
+      subSel.value = xo.sub_sink_name;
+    }
+    if (freqInp && xo.freq_hz != null) freqInp.value = String(xo.freq_hz);
+    if (freqVal && xo.freq_hz != null) freqVal.textContent = `${xo.freq_hz} Hz`;
+    if (lvlInp && xo.sub_level_db != null) lvlInp.value = String(xo.sub_level_db);
+    if (lvlVal && xo.sub_level_db != null) lvlVal.textContent = `${Number(xo.sub_level_db) > 0 ? "+" : ""}${Number(xo.sub_level_db).toFixed(1)} dB`;
+    if (hpCb && xo.highpass_mains != null) hpCb.checked = Boolean(xo.highpass_mains);
+    if (phBtn) {
+      const inv = Boolean(xo.sub_phase_invert);
+      phBtn.dataset.invert = inv ? "1" : "0";
+      phBtn.textContent = inv ? "180°" : "0°";
+    }
+  }
+
+  function renderUsbCdView(usbCd) {
+    if (!usbCd || typeof usbCd !== "object") return;
+    const emptyBox = document.getElementById("cd-empty-box");
+    const discBox = document.getElementById("cd-disc-box");
+    const hasDisc = Boolean(usbCd.disc_present && usbCd.disc);
+    if (emptyBox) emptyBox.classList.toggle("hidden", hasDisc);
+    if (discBox) discBox.classList.toggle("hidden", !hasDisc);
+    if (!hasDisc) return;
+
+    const disc = usbCd.disc;
+    const titleEl = document.getElementById("cd-album-title");
+    const artEl = document.getElementById("cd-album-artist");
+    const covImg = document.getElementById("cd-cover-img");
+    if (titleEl) titleEl.textContent = disc.album || "Lyd-CD";
+    if (artEl) artEl.textContent = [disc.artist, disc.year, `${disc.track_count || 0} ${tx("spor", "tracks")}`].filter(Boolean).join(" • ");
+    if (covImg) {
+      covImg.src = disc.artwork_file ? `/artwork/current?v=${encodeURIComponent(disc.artwork_file)}` : "/static/icons/icon-192.png";
+    }
+
+    const rip = usbCd.rip || {};
+    const ripBox = document.getElementById("cd-rip-progress-box");
+    const ripTxt = document.getElementById("cd-rip-status-txt");
+    const ripBar = document.getElementById("cd-rip-progress-bar");
+    if (ripBox) ripBox.classList.toggle("hidden", !rip.active);
+    if (rip.active) {
+      if (ripTxt) ripTxt.textContent = `${tx("Ripper spor", "Ripping track")} ${rip.track_num}/${rip.total_tracks}: ${rip.current_title || ""} (${rip.percent || 0}%)`;
+      if (ripBar) ripBar.value = Number(rip.percent || 0);
+    }
+
+    const list = document.getElementById("cd-tracks-list");
+    if (list && Array.isArray(disc.tracks)) {
+      const sig = `${disc.discid}:${disc.tracks.length}`;
+      if (list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        clearChildren(list);
+        disc.tracks.forEach((tr) => {
+          const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3 py-2");
+          const left = el("div", "flex min-w-0 items-center gap-3");
+          left.appendChild(el("span", "w-6 shrink-0 font-mono text-xs font-bold text-sky-300", String(tr.num).padStart(2, "0")));
+          left.appendChild(el("span", "truncate text-xs font-bold text-white", tr.title));
+          const mins = Math.floor((tr.duration_sec || 0) / 60);
+          const secs = String((tr.duration_sec || 0) % 60).padStart(2, "0");
+          const right = el("div", "flex shrink-0 items-center gap-2");
+          right.appendChild(el("span", "font-mono text-[11px] text-zinc-400", `${mins}:${secs}`));
+          const pBtn = el("button", "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶");
+          pBtn.type = "button";
+          pBtn.addEventListener("click", async () => {
+            try {
+              const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.num });
+              if (res.status) renderStatus(res.status);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          right.appendChild(pBtn);
+          row.appendChild(left);
+          row.appendChild(right);
+          list.appendChild(row);
+        });
+      }
+    }
+  }
+
+  function renderRtlSdrView(rtlsdr) {
+    if (!rtlsdr || typeof rtlsdr !== "object") return;
+    const dot = document.getElementById("rtlsdr-dongle-dot");
+    const stTxt = document.getElementById("rtlsdr-status-text");
+    if (dot) {
+      dot.className = rtlsdr.dongle_present ? "h-2 w-2 rounded-full bg-emerald-400" : "h-2 w-2 rounded-full bg-zinc-500";
+    }
+    if (stTxt) {
+      stTxt.textContent = rtlsdr.scanning
+        ? rtlsdr.scan_progress
+        : (rtlsdr.dongle_present ? (rtlsdr.dongle_name || "RTL2832U klar") : tx("Ingen USB RTL-SDR tilkoblet", "No USB RTL-SDR connected"));
+    }
+
+    const cfg = rtlsdr.config || {};
+    const fmWrap = document.getElementById("rtlsdr-fm-presets");
+    if (fmWrap && Array.isArray(cfg.fm_presets)) {
+      const fSig = JSON.stringify(cfg.fm_presets);
+      if (fmWrap.dataset.sig !== fSig) {
+        fmWrap.dataset.sig = fSig;
+        clearChildren(fmWrap);
+        cfg.fm_presets.forEach((p) => {
+          const btn = el("button", "rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:border-emerald-400/50", `${p.label} (${p.mhz})`);
+          btn.type = "button";
+          btn.addEventListener("click", async () => {
+            try {
+              const res = await apiRequest("/api/player/rtlsdr/fm", "POST", { mhz: p.mhz, label: p.label });
+              if (res.status) renderStatus(res.status);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          fmWrap.appendChild(btn);
+        });
+      }
+    }
+
+    const dabWrap = document.getElementById("rtlsdr-dab-list");
+    if (dabWrap && Array.isArray(cfg.dab_channels)) {
+      const dSig = JSON.stringify(cfg.dab_channels.map((c) => `${c.block}:${c.sid}`));
+      if (dabWrap.dataset.sig !== dSig) {
+        dabWrap.dataset.sig = dSig;
+        clearChildren(dabWrap);
+        cfg.dab_channels.forEach((ch) => {
+          const btn = el(
+            "button",
+            "rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/20",
+            `DAB+ ${ch.label} (${ch.block})`
+          );
+          btn.type = "button";
+          btn.addEventListener("click", async () => {
+            try {
+              showProgressToast(tx(`Tuner DAB+ ${ch.label}...`, `Tuning DAB+ ${ch.label}...`));
+              const res = await apiRequest("/api/player/rtlsdr/dab", "POST", ch);
+              if (res.status) renderStatus(res.status);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          dabWrap.appendChild(btn);
+        });
+      }
+    }
+  }
+
+  function renderJukeboxHostView(jb) {
+    if (!jb || typeof jb !== "object") return;
+    const cb = document.getElementById("jukebox-enable-cb");
+    const pinBadge = document.getElementById("jukebox-pin-badge");
+    const qrWrap = document.getElementById("jukebox-qr-wrap");
+    const qrImg = document.getElementById("jukebox-qr-img");
+    const qSum = document.getElementById("jukebox-queue-summary");
+    const qList = document.getElementById("jukebox-host-queue-list");
+
+    if (cb) cb.checked = Boolean(jb.enabled);
+    if (pinBadge) pinBadge.textContent = jb.pin_code ? `PIN ${jb.pin_code}` : tx("Åpen kø", "Open queue");
+    if (qrWrap) qrWrap.classList.toggle("hidden", !jb.enabled);
+    if (qrImg && jb.enabled && qrImg.dataset.pin !== String(jb.pin_code || "")) {
+      qrImg.dataset.pin = String(jb.pin_code || "");
+      qrImg.src = `/artwork/jukebox-qr.svg?t=${Date.now()}`;
+    }
+    const queue = Array.isArray(jb.queue) ? jb.queue : [];
+    if (qSum) qSum.textContent = `${queue.length} ${tx("i kø", "queued")}`;
+    if (qList) {
+      const qSig = JSON.stringify(queue.map((i) => `${i.id}:${i.votes}`));
+      if (qList.dataset.sig !== qSig) {
+        qList.dataset.sig = qSig;
+        clearChildren(qList);
+        queue.forEach((it, idx) => {
+          const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-900/75 px-3 py-1.5 text-xs");
+          row.appendChild(el("span", "truncate font-bold text-zinc-200", `${idx + 1}. ${it.artist ? `${it.artist} – ` : ""}${it.title} (▲${it.votes || 1})`));
+          const rmBtn = el("button", "shrink-0 font-bold text-rose-300 hover:underline", "✕");
+          rmBtn.type = "button";
+          rmBtn.addEventListener("click", async () => {
+            const res = await apiRequest("/api/player/queue/remove", "POST", { item_id: it.id }).catch(() => null);
+            if (res?.jukebox) renderJukeboxHostView(res.jukebox);
+          });
+          row.appendChild(rmBtn);
+          qList.appendChild(row);
+        });
+      }
+    }
+  }
+
+  async function loadNasLibrary(query = "") {
+    const grid = document.getElementById("nas-grid");
+    const tracksWrap = document.getElementById("nas-tracks-results");
+    const detailBox = document.getElementById("nas-album-detail");
+    const detailTracks = document.getElementById("nas-detail-tracks");
+    const badge = document.getElementById("nas-server-badge");
+    if (!grid || !tracksWrap) return;
+
+    try {
+      const qs = new URLSearchParams({ section: activeNasSection });
+      if (query) qs.set("q", query);
+      if (activeNasDetail?.kind === "album") qs.set("album_id", activeNasDetail.id);
+      if (activeNasDetail?.kind === "playlist") qs.set("playlist_id", activeNasDetail.id);
+
+      const res = await apiRequest(`/api/player/nas/browse?${qs.toString()}`);
+      if (badge && res.nas) badge.textContent = res.nas.server_label || "NAS";
+      clearChildren(grid);
+      clearChildren(tracksWrap);
+
+      if (!res.configured) {
+        grid.className = "block";
+        grid.appendChild(
+          el(
+            "p",
+            "rounded-2xl border border-dashed border-white/15 p-6 text-center text-xs text-zinc-400",
+            tx(
+              "Koble til Navidrome, Subsonic eller Jellyfin under Innstillinger → Maskinvare → NAS-musikkbibliotek.",
+              "Connect Navidrome, Subsonic, or Jellyfin under Settings → Hardware → NAS Music Library."
+            )
+          )
+        );
+        detailBox?.classList.add("hidden");
+        return;
+      }
+
+      if (activeNasDetail) {
+        detailBox?.classList.remove("hidden");
+        grid.classList.add("hidden");
+        const dTitle = document.getElementById("nas-detail-title");
+        const dSub = document.getElementById("nas-detail-sub");
+        if (dTitle) dTitle.textContent = res.album_title || res.playlist_name || activeNasDetail.title || "Album";
+        if (dSub) dSub.textContent = res.album_artist || activeNasDetail.sub || "";
+        if (detailTracks) {
+          clearChildren(detailTracks);
+          (res.tracks || []).forEach((tr, idx) => {
+            const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/65 px-3 py-2");
+            row.appendChild(el("span", "truncate text-xs font-bold text-white", `${tr.track_num || idx + 1}. ${tr.title}`));
+            const pBtn = el("button", "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶");
+            pBtn.type = "button";
+            pBtn.addEventListener("click", async () => {
+              const payload = activeNasDetail.kind === "album"
+                ? { album_id: activeNasDetail.id, start_index: idx }
+                : { playlist_id: activeNasDetail.id, start_index: idx };
+              const pRes = await apiRequest("/api/player/nas/play", "POST", payload);
+              if (pRes.status) renderStatus(pRes.status);
+            });
+            row.appendChild(pBtn);
+            detailTracks.appendChild(row);
+          });
+        }
+        return;
+      }
+
+      detailBox?.classList.add("hidden");
+      grid.className = "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6";
+      const cards = activeNasSection === "playlists" ? (res.playlists || []) : (res.albums || []);
+      cards.forEach((c) => {
+        const card = el("button", "group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/70 p-2.5 text-left transition hover:border-amber-400/50");
+        card.type = "button";
+        const img = document.createElement("img");
+        img.src = c.cover_url || "/static/icons/icon-192.png";
+        img.alt = c.name || "";
+        img.loading = "lazy";
+        img.className = "aspect-square w-full rounded-xl border border-white/10 object-cover";
+        card.appendChild(img);
+        card.appendChild(el("p", "mt-2 w-full truncate text-xs font-extrabold text-white", c.name || "Album"));
+        card.appendChild(el("p", "w-full truncate text-[11px] text-zinc-400", c.artist || `${c.song_count || 0} spor`));
+        card.addEventListener("click", () => {
+          activeNasDetail = {
+            kind: activeNasSection === "playlists" ? "playlist" : "album",
+            id: c.id,
+            title: c.name,
+            sub: c.artist || "",
+          };
+          loadNasLibrary("");
+        });
+        grid.appendChild(card);
+      });
+
+      (res.tracks || []).forEach((tr) => {
+        const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/65 px-3 py-2");
+        row.appendChild(el("span", "truncate text-xs font-bold text-white", `${tr.artist} – ${tr.title}`));
+        const pBtn = el("button", "rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶");
+        pBtn.type = "button";
+        pBtn.addEventListener("click", async () => {
+          const pRes = await apiRequest("/api/player/nas/play", "POST", tr);
+          if (pRes.status) renderStatus(pRes.status);
+        });
+        row.appendChild(pBtn);
+        tracksWrap.appendChild(row);
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderAdminEighthGen(data) {
+    if (!data || typeof data !== "object") return;
+    const vidCb = document.getElementById("vinyl-id-enable-cb");
+    if (vidCb && data.vinyl_id) vidCb.checked = Boolean(data.vinyl_id.enabled);
+
+    if (data.nas_music) {
+      const n = data.nas_music;
+      const nCb = document.getElementById("nas-enable-cb");
+      const nProv = document.getElementById("nas-provider-select");
+      const nUrl = document.getElementById("nas-url-input");
+      const nUser = document.getElementById("nas-user-input");
+      const nBadge = document.getElementById("nas-admin-status-badge");
+      if (nCb) nCb.checked = Boolean(n.enabled);
+      if (nProv && n.provider) nProv.value = n.provider;
+      if (nUrl && n.base_url != null) nUrl.value = n.base_url;
+      if (nUser && n.username != null) nUser.value = n.username;
+      if (nBadge) nBadge.textContent = n.enabled && n.base_url ? tx("Aktiv", "Active") : tx("Av", "Off");
+    }
+    if (data.squeezelite) {
+      const sqCb = document.getElementById("sq-enable-cb");
+      const sqSrv = document.getElementById("sq-server-input");
+      if (sqCb) sqCb.checked = Boolean(data.squeezelite.enabled);
+      if (sqSrv && data.squeezelite.server_host != null) sqSrv.value = data.squeezelite.server_host;
+    }
+    if (data.usb_cd?.config) {
+      const cSel = document.getElementById("cd-auto-action-select");
+      const cEj = document.getElementById("cd-auto-eject-cb");
+      if (cSel && data.usb_cd.config.auto_action) cSel.value = data.usb_cd.config.auto_action;
+      if (cEj && data.usb_cd.config.auto_eject_after_rip != null) cEj.checked = Boolean(data.usb_cd.config.auto_eject_after_rip);
+    }
+    if (data.rtlsdr?.config) {
+      const rc = data.rtlsdr.config;
+      const fbCb = document.getElementById("rtlsdr-fallback-cb");
+      const fbMode = document.getElementById("rtlsdr-fb-mode-select");
+      const fbBlk = document.getElementById("rtlsdr-fb-dab-block");
+      const fbMhz = document.getElementById("rtlsdr-fb-fm-mhz");
+      if (fbCb && rc.auto_fallback_enabled != null) fbCb.checked = Boolean(rc.auto_fallback_enabled);
+      if (fbMode && rc.fallback_mode) fbMode.value = rc.fallback_mode;
+      if (fbBlk && rc.fallback_dab_block) fbBlk.value = rc.fallback_dab_block;
+      if (fbMhz && rc.fallback_fm_mhz != null) fbMhz.value = String(rc.fallback_fm_mhz);
+    }
+  }
+
+  function syncEighthGenLiveStatus(status) {
+    if (!status || typeof status !== "object") return;
+    const vidBtn = document.getElementById("fs-vinyl-id-btn");
+    if (vidBtn) vidBtn.classList.toggle("hidden", !(status.playing && status.source === "line_in"));
+
+    if (status.dsp) renderCrossoverControls(status.dsp);
+    if (status.usb_cd) renderUsbCdView(status.usb_cd);
+    if (status.rtlsdr) renderRtlSdrView(status.rtlsdr);
+    if (status.jukebox) renderJukeboxHostView(status.jukebox);
+
+    if (status.track_elapsed_sec != null) {
+      liveLyricsState.baseElapsedSec = Number(status.track_elapsed_sec);
+      liveLyricsState.baseClientTs = Date.now();
+    }
+    if (fsVizMode === "lyrics") {
+      fetchAndRenderLiveLyrics(false);
+    }
+  }
+
+  function switchLibrarySubtab(tab) {
+    activeLibSubtab = ["local", "nas", "cd"].includes(tab) ? tab : "local";
+    document.querySelectorAll(".lib-subtab-btn").forEach((b) => {
+      const act = b.getAttribute("data-lib-subtab") === activeLibSubtab;
+      b.className = act
+        ? "lib-subtab-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950"
+        : "lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+    });
+    document.getElementById("lib-pane-local")?.classList.toggle("hidden", activeLibSubtab !== "local");
+    document.getElementById("lib-pane-nas")?.classList.toggle("hidden", activeLibSubtab !== "nas");
+    document.getElementById("lib-pane-cd")?.classList.toggle("hidden", activeLibSubtab !== "cd");
+    document.getElementById("lib-search-wrap")?.classList.toggle("hidden", activeLibSubtab === "cd");
+    if (activeLibSubtab === "nas") loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+  }
+
+  function bindEighthGenerationControls() {
+    setInterval(tickLiveLyricsHighlight, 450);
+
+    // 1. Vinyl-ID
+    document.getElementById("fs-vinyl-id-btn")?.addEventListener("click", async () => {
+      try {
+        showProgressToast(tx("Lytter til vinylplaten i 8 sek (Chromaprint)...", "Listening to vinyl record for 8s (Chromaprint)..."));
+        const res = await apiRequest("/api/player/vinyl-id/identify", "POST", {});
+        if (res.status) renderStatus(res.status);
+        showToast(tx("Vinyl-ID gjenkjenning startet!", "Vinyl-ID recognition started!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("vinyl-id-enable-cb")?.addEventListener("change", async (ev) => {
+      try {
+        await apiRequest("/api/admin/vinyl-id", "POST", { enabled: Boolean(ev.target.checked) });
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 2. Live Lyrics tidsjustering (-0.5s / +0.5s)
+    const adjustLyricsOffset = async (delta) => {
+      const next = Math.round((liveLyricsState.offsetSec + delta) * 10) / 10;
+      liveLyricsState.offsetSec = next;
+      const offLbl = document.getElementById("fs-lyr-offset-lbl");
+      if (offLbl) offLbl.textContent = `${next >= 0 ? "+" : ""}${next.toFixed(1)}s`;
+      await apiRequest("/api/player/lyrics/offset", "POST", { offset_sec: next }).catch(() => {});
+    };
+    document.getElementById("fs-lyr-minus-btn")?.addEventListener("click", () => adjustLyricsOffset(-0.5));
+    document.getElementById("fs-lyr-plus-btn")?.addEventListener("click", () => adjustLyricsOffset(0.5));
+
+    // 3. 2.1 Aktivt Subwoofer-delefilter (24 dB/okt Linkwitz-Riley)
+    document.getElementById("xover-freq-input")?.addEventListener("input", (ev) => {
+      const lbl = document.getElementById("xover-freq-val");
+      if (lbl) lbl.textContent = `${ev.target.value} Hz`;
+    });
+    document.getElementById("xover-level-input")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value);
+      const lbl = document.getElementById("xover-level-val");
+      if (lbl) lbl.textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`;
+    });
+    document.getElementById("xover-phase-btn")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      const inv = btn.dataset.invert !== "1";
+      btn.dataset.invert = inv ? "1" : "0";
+      btn.textContent = inv ? "180°" : "0°";
+    });
+    const saveCrossover = async () => {
+      const cfg = {
+        enabled: Boolean(document.getElementById("xover-enable-cb")?.checked),
+        sub_sink_name: document.getElementById("xover-sub-sink-select")?.value || "minijack",
+        freq_hz: Number(document.getElementById("xover-freq-input")?.value || "80"),
+        sub_level_db: Number(document.getElementById("xover-level-input")?.value || "0"),
+        sub_phase_invert: document.getElementById("xover-phase-btn")?.dataset.invert === "1",
+        highpass_mains: Boolean(document.getElementById("xover-hp-mains-cb")?.checked),
+      };
+      try {
+        const res = await apiRequest("/api/player/eq/crossover", "POST", { config: cfg });
+        if (res.dsp) renderEqAndDspState(res.dsp);
+        if (res.status) renderStatus(res.status);
+        showToast(tx("2.1 Linkwitz-Riley Subwoofer-delefilter oppdatert!", "2.1 Linkwitz-Riley Subwoofer Crossover updated!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("xover-apply-btn")?.addEventListener("click", saveCrossover);
+    document.getElementById("xover-enable-cb")?.addEventListener("change", saveCrossover);
+
+    // 4. Bibliotek underfaner (Lokalt FLAC / NAS / USB CD)
+    document.querySelectorAll(".lib-subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchLibrarySubtab(btn.getAttribute("data-lib-subtab") || "local"));
+    });
+    document.querySelectorAll(".nas-sec-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeNasSection = btn.getAttribute("data-nas-sec") || "recent";
+        activeNasDetail = null;
+        document.querySelectorAll(".nas-sec-btn").forEach((b) => {
+          const act = b.getAttribute("data-nas-sec") === activeNasSection;
+          b.className = act
+            ? "nas-sec-btn rounded-lg bg-purple-500 px-3 py-1 text-xs font-extrabold text-zinc-950"
+            : "nas-sec-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white";
+        });
+        loadNasLibrary("");
+      });
+    });
+    document.getElementById("nas-back-btn")?.addEventListener("click", () => {
+      activeNasDetail = null;
+      loadNasLibrary("");
+    });
+    document.getElementById("nas-play-all-btn")?.addEventListener("click", async () => {
+      if (!activeNasDetail) return;
+      const payload = activeNasDetail.kind === "album" ? { album_id: activeNasDetail.id } : { playlist_id: activeNasDetail.id };
+      try {
+        const res = await apiRequest("/api/player/nas/play", "POST", payload);
+        if (res.status) renderStatus(res.status);
+        showToast(tx("Spiller hele albumet / spillelisten i kø!", "Playing full album / playlist!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("library-search")?.addEventListener("input", (ev) => {
+      if (activeLibSubtab === "nas") {
+        activeNasDetail = null;
+        clearTimeout(bindEighthGenerationControls._nasT);
+        bindEighthGenerationControls._nasT = setTimeout(() => loadNasLibrary(ev.target.value.trim()), 260);
+      }
+    });
+
+    // 5. USB CD-Spiller & FLAC-Ripper
+    document.getElementById("cd-play-all-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/cd/play", "POST", { track_num: 1 });
+        if (res.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cd-rip-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/cd/rip", "POST", {});
+        if (res.usb_cd) renderUsbCdView(res.usb_cd);
+        showToast(res.message || tx("Starter tapsfri FLAC-ripping...", "Starting lossless FLAC rip..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cd-cancel-rip-btn")?.addEventListener("click", async () => {
+      const res = await apiRequest("/api/player/cd/cancel-rip", "POST", {}).catch(() => null);
+      if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+    });
+    document.getElementById("cd-eject-btn")?.addEventListener("click", async () => {
+      const res = await apiRequest("/api/player/cd/eject", "POST", {}).catch(() => null);
+      if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+      if (res?.status) renderStatus(res.status);
+    });
+
+    // 6. RTL-SDR Offline DAB+ & FM
+    document.getElementById("rtlsdr-toggle-panel-btn")?.addEventListener("click", () => {
+      document.getElementById("rtlsdr-radio-panel")?.classList.toggle("hidden");
+    });
+    document.getElementById("rtlsdr-fm-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const mhz = Number(document.getElementById("rtlsdr-fm-mhz-input")?.value || "91.8");
+      try {
+        const res = await apiRequest("/api/player/rtlsdr/fm", "POST", { mhz });
+        if (res.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("rtlsdr-scan-dab-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/rtlsdr/scan", "POST", {});
+        if (res.rtlsdr) renderRtlSdrView(res.rtlsdr);
+        showToast(tx("Skanner Band III DAB+-blokker...", "Scanning Band III DAB+ blocks..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 7. Sosial «Jukebox / Fest-kø»
+    document.getElementById("jukebox-enable-cb")?.addEventListener("change", async (ev) => {
+      try {
+        const res = await apiRequest("/api/player/jukebox/config", "POST", { enabled: Boolean(ev.target.checked) });
+        if (res.jukebox) renderJukeboxHostView(res.jukebox);
+        showToast(
+          ev.target.checked
+            ? tx("Fest-Jukebox aktiv – QR-kode vises nå på TV-en!", "Party Jukebox active — QR code shown on TV!")
+            : tx("Fest-Jukebox deaktivert.", "Party Jukebox disabled.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("jukebox-rotate-pin-btn")?.addEventListener("click", async () => {
+      const res = await apiRequest("/api/player/jukebox/config", "POST", { rotate_pin: true }).catch(() => null);
+      if (res?.jukebox) renderJukeboxHostView(res.jukebox);
+    });
+    document.getElementById("jukebox-next-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/queue/next", "POST", {});
+        if (res.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("jukebox-clear-btn")?.addEventListener("click", async () => {
+      const res = await apiRequest("/api/player/queue/clear", "POST", {}).catch(() => null);
+      if (res?.jukebox) renderJukeboxHostView(res.jukebox);
+    });
+
+    // 8. Admin-skjemaer (NAS, Squeezelite, CD, RTL-SDR)
+    document.getElementById("nas-music-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cfg = {
+        enabled: Boolean(document.getElementById("nas-enable-cb")?.checked),
+        provider: document.getElementById("nas-provider-select")?.value || "subsonic",
+        base_url: (document.getElementById("nas-url-input")?.value || "").trim(),
+        username: (document.getElementById("nas-user-input")?.value || "").trim(),
+        password: document.getElementById("nas-pass-input")?.value || "",
+      };
+      try {
+        const res = await apiRequest("/api/admin/nas-music", "POST", { config: cfg, test_now: cfg.enabled });
+        const msgEl = document.getElementById("nas-test-msg");
+        if (msgEl) msgEl.textContent = res.message || tx("Lagret!", "Saved!");
+        if (document.getElementById("nas-pass-input")) document.getElementById("nas-pass-input").value = "";
+        showToast(res.message || tx("NAS-innstillinger lagret!", "NAS settings saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("squeezelite-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest("/api/admin/squeezelite", "POST", {
+          config: {
+            enabled: Boolean(document.getElementById("sq-enable-cb")?.checked),
+            server_host: (document.getElementById("sq-server-input")?.value || "").trim(),
+          },
+        });
+        showToast(tx("Squeezelite oppdatert!", "Squeezelite updated!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cd-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest("/api/admin/cd", "POST", {
+          config: {
+            auto_action: document.getElementById("cd-auto-action-select")?.value || "ask",
+            auto_eject_after_rip: Boolean(document.getElementById("cd-auto-eject-cb")?.checked),
+          },
+        });
+        showToast(tx("CD-innstillinger lagret!", "CD settings saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("rtlsdr-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await apiRequest("/api/admin/rtlsdr", "POST", {
+          config: {
+            auto_fallback_enabled: Boolean(document.getElementById("rtlsdr-fallback-cb")?.checked),
+            fallback_mode: document.getElementById("rtlsdr-fb-mode-select")?.value || "dab",
+            fallback_dab_block: (document.getElementById("rtlsdr-fb-dab-block")?.value || "12D").trim(),
+            fallback_fm_mhz: Number(document.getElementById("rtlsdr-fb-fm-mhz")?.value || "91.8"),
+          },
+        });
+        showToast(tx("DAB+/FM-beredskap lagret!", "DAB+/FM emergency config saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
   }
 
@@ -8666,6 +9426,7 @@
     bindMicSyncControls();
     bindExpansionPackageControls();
     bindSeventhGenerationControls();
+    bindEighthGenerationControls();
     setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android

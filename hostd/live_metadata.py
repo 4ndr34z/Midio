@@ -756,8 +756,8 @@ def enrich_live_playback_metadata(status: dict[str, Any]) -> None:
         except OSError:
             pass
 
-    # 1. Lokalt bibliotek / Bluetooth / Spotify / AirPlay uten innebygd coverfil -> hent albumcover via iTunes/Deezer
-    if source in {"library", "bluetooth", "spotify", "airplay"} and not track.get("artwork_file"):
+    # 1. Lokalt bibliotek / Vinyl-ID / CD / NAS / Bluetooth / Spotify / AirPlay -> hent albumcover via iTunes/Deezer hvis ikke allerede satt
+    if source in {"library", "line_in", "cd", "nas", "dab_fm", "bluetooth", "spotify", "airplay"} and not track.get("artwork_file") and not track.get("live_artwork_url"):
         ext_artist = str(track.get("artist") or "").strip()
         ext_title = str(track.get("title") or "").strip()
         if ext_artist and ext_title and ext_artist.lower() not in {
@@ -767,6 +767,10 @@ def enrich_live_playback_metadata(status: dict[str, Any]) -> None:
             "spotify",
             "spotify connect",
             "airplay 2",
+            "usb audio in",
+            "platespiller / line-in",
+            "lyd-cd",
+            "dab+ / fm",
         }:
             lk = lookup_song_artwork_and_album(ext_artist, ext_title)
             if lk.get("image_url"):

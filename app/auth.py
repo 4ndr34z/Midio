@@ -696,6 +696,7 @@ def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, 
 _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/healthz",
     "/cast",
+    "/jukebox",
     "/favicon.ico",
     "/apple-touch-icon.png",
     "/apple-touch-icon-precomposed.png",
@@ -715,6 +716,11 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/player/fleet/pair-accept",
     "/api/player/fleet/remote-exec",
     "/api/player/fleet/clone-receive",
+    "/api/player/jukebox/guest-state",
+    "/api/player/jukebox/guest-auth",
+    "/api/player/jukebox/guest-search",
+    "/api/player/jukebox/guest-add",
+    "/api/player/jukebox/guest-vote",
 })
 
 
@@ -722,6 +728,12 @@ def enforce_network_access_lock():
     """Global Zero Trust before_request-vakt som håndhever nettverkslåsen på alle ikke-unntatte ruter."""
     path = request.path or "/"
     if path.startswith("/static/") or path in _LOCK_EXEMPT_EXACT_PATHS:
+        return None
+    # Tillat lesing av albumcover/kanallogoer på /jukebox når gjesten har gyldig Fest-PIN
+    if session.get("jukebox_guest_ok") and request.method in {"GET", "HEAD"} and (
+        path in {"/artwork/current", "/api/player/podcasts/artwork"}
+        or path.startswith(("/artwork/live/", "/logos/", "/api/player/nas/cover/"))
+    ):
         return None
     # Tillat «Frys bilde på TV» fra /cast kun dersom nettleseren eier en aktiv cast-økt
     if path == "/api/player/tv/control" and extract_verified_cast_token():

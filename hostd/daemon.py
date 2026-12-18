@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -36,12 +37,17 @@ from hostd.backends.hardware_controls import HardwareControlsManager
 from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
+from hostd.backends.lyrics_client import SHARED_LYRICS_CACHE, get_active_lyric_window
 from hostd.backends.mqtt_bridge import MidioMqttBridge
+from hostd.backends.rtlsdr_radio import RtlSdrRadioController
 from hostd.backends.simulator import SimulatorBackend
+from hostd.backends.squeezelite_receiver import SqueezeliteController
 from hostd.backends.sync_calibrator import CalibrationAudioServer, get_chirp_spec, get_trueroom_spec
 from hostd.backends.system_updater import SystemUpdateManager
+from hostd.backends.usb_cd import UsbCdController
 from hostd.backends.usb_linein import UsbLineInController
 from hostd.backends.video_player import VideoController
+from hostd.backends.vinyl_id import VinylIdRecognizer
 from hostd.icy_watcher import IcyStreamWatcher
 from hostd.live_metadata import enrich_live_playback_metadata, resolve_live_art_file
 
@@ -194,6 +200,49 @@ class MidioStateEngine:
             on_auto_trigger=self._on_linein_auto_trigger,
             on_auto_silence_stop=self._on_linein_auto_stop,
         )
+        self.vinyl_id = VinylIdRecognizer(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            is_linein_playing_cb=lambda: bool(self.playing and self.source == "line_in"),
+            on_match_cb=self._on_vinyl_id_match,
+        )
+        self.usb_cd = UsbCdController(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            library_root=(self.state_dir / "owntone-media") if self.backend.is_simulator else Path("/var/lib/midio/owntone-media"),
+            is_simulator=self.backend.is_simulator,
+            on_disc_inserted_cb=self._on_cd_inserted,
+            on_rip_finished_cb=self._on_cd_rip_finished,
+        )
+        self.rtlsdr = RtlSdrRadioController(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+        )
+        self.squeezelite = SqueezeliteController(
+            state_dir=self.state_dir,
+            device_name=self.device_name,
+            is_simulator=self.backend.is_simulator,
+        )
+
+        # Sangtekst-klokke (Live Lyrics) + Sosial Jukebox / Fest-kø
+        self.track_started_ts = time.time()
+        self._last_timed_track_sig = ""
+        self.lyrics_offset_sec = 0.0
+        self._last_play_start_ts = 0.0
+        self._radio_dead_ticks = 0
+        self._jukebox_cfg_file = self.state_dir / "jukebox_config.json"
+        self._jukebox_cfg: dict[str, Any] = {
+            "enabled": False,
+            "require_pin": True,
+            "pin_code": f"{secrets.randbelow(9000) + 1000:04d}",
+            "max_per_guest": 5,
+            "allow_podcasts": True,
+        }
+        self._load_jukebox_config()
+        self._play_queue: list[dict[str, Any]] = []
+        self._queue_seq = 0
         host_short_init = socket.gethostname().split(".")[0].strip().lower() or "midio"
         self.mqtt = MidioMqttBridge(
             state_dir=self.state_dir,
@@ -790,13 +839,19 @@ class MidioStateEngine:
     # --- Kildebytte («Sist startet vinner») ---
     def _interrupt_previous_locked(self, next_source: str) -> None:
         self._fade_generation += 1
+        self._radio_dead_ticks = 0
         prev = self.source
         inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+        internal_sources = {"radio", "podcast", "library", "nas", "cd", "dab_fm", "alarm"}
         if prev == "line_in" and next_source != "line_in":
             self.line_in.stop_routing()
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
-        if prev in {"radio", "podcast", "library", "alarm"} and next_source not in {"radio", "podcast", "library", "alarm"}:
+        if prev == "dab_fm" and next_source != "dab_fm":
+            self.rtlsdr.stop()
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
+        if prev in internal_sources and next_source not in internal_sources:
             self.backend.stop_radio()
             if self.using_airplay_sender and next_source not in inbound_sources:
                 self.airplay_sender.stop()
@@ -806,14 +861,14 @@ class MidioStateEngine:
             self.inbound_airplay_bridge_active = False
             if next_source not in {"miracast", "webrtc"}:
                 self.video.stop()
-            if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
+            if next_source not in internal_sources | inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         elif prev in {"airplay", "spotify", "bluetooth"} and prev != next_source:
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
             self.backend.interrupt_external_source(prev)
-            if next_source not in {"radio", "podcast", "library", "alarm"} | inbound_sources:
+            if next_source not in internal_sources | inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         self.alarm_fallback_active = False
@@ -907,6 +962,7 @@ class MidioStateEngine:
         active_src: str = "radio",
     ) -> tuple[bool, bool]:
         """Starter intern avspilling. Når både AirPlay 2 og HDMI/BT er aktive brukes én felles PCM-klokke (midio_input_bus)."""
+        self._last_play_start_ts = time.time()
         # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth): én lokal mpv -> midio_input_bus -> pw-loopback (--delay) + OwnTone PCM FIFO
         if want_airplay and want_local and loc_target:
             ok_loc = self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=start_sec)
@@ -940,15 +996,23 @@ class MidioStateEngine:
     def _reconcile_live_output_engines(self) -> None:
         """Starter/stopper AirPlay 2 (OwnTone), synkron multirom PCM-bro og lokal PipeWire/HDMI/BT sømløst midt i avspilling."""
         want_airplay, want_local = self._active_engine_targets()
+        sdr_mode = self.rtlsdr.status().get("active_mode")
         with self._lock:
             active_src = self.source
             is_playing = self.playing
-            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+            is_fm_bus = active_src == "dab_fm" and sdr_mode == "fm"
+            is_inbound_ext = is_playing and (
+                active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+                or is_fm_bus
+            )
             is_live_internal = (
                 is_playing
-                and active_src in {"radio", "podcast", "library", "alarm"}
+                and (active_src in {"radio", "podcast", "library", "nas", "cd", "alarm"} or (active_src == "dab_fm" and not is_fm_bus))
                 and not self.alarm_fallback_active
             )
+            if active_src == "cd" and want_airplay:
+                # CD (cdda://) spilles via lokal mpv -> midio_input_bus -> OwnTone PCM FIFO-bro til alle AirPlay 2-rom
+                want_local = True
             was_bridge = self.inbound_airplay_bridge_active
             vol, muted = self.volume, self.muted
 
@@ -959,13 +1023,16 @@ class MidioStateEngine:
                 if not was_bridge:
                     return
 
-        # 1. Innkommende strømming (AirPlay 2, Spotify, Bluetooth, /cast Skjermdeling, Miracast/MICE eller HDMI-video):
+        # 1. Innkommende strømming (AirPlay 2, Spotify, Bluetooth, Line-In, FM SDR, /cast, Miracast eller HDMI-video):
         #    PipeWire (midio_input_bus) ruter allerede synkront til HDMI/Bluetooth; her videresendes
         #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
         if is_inbound_ext:
             with self._playback_io_lock:
                 with self._lock:
-                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+                    still_ext = self.playing and (
+                        self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+                        or (self.source == "dab_fm" and self.rtlsdr.status().get("active_mode") == "fm")
+                    )
                     vol, muted = self.volume, self.muted
                 if not still_ext:
                     self.backend.stop_inbound_pipe_feeder()
@@ -1013,10 +1080,10 @@ class MidioStateEngine:
             was_airplay = self.using_airplay_sender
             was_local = self.using_local_backend
             vol, muted = self.volume, self.muted
-            pos = self.media_position_sec if active_src in {"podcast", "library"} else 0
+            pos = self.media_position_sec if active_src in {"podcast", "library", "nas", "cd"} else 0
 
-        ap_target = lib_uri if active_src == "library" else url
-        loc_target = (lib_path or url) if active_src == "library" else url
+        ap_target = lib_uri if active_src in {"library", "nas"} else url
+        loc_target = (lib_path or url) if active_src in {"library", "nas"} else url
         want_unified_bridge = bool(want_airplay and want_local and loc_target)
 
         with self._playback_io_lock:
@@ -1353,7 +1420,7 @@ class MidioStateEngine:
         """Returnerer komplett «Spiller nå»-datagrunnlag (inkl. albumbilde og kanallogo) for HDMI-skjermen."""
         with self._lock:
             if not self.playing or self.source in {"idle", "video", "screencast", "webrtc", "miracast"}:
-                return {"active": False}
+                return {"active": False, "jukebox_info": self._get_jukebox_hud_info()}
 
             src = self.source
             st = dict(self.current_station) if isinstance(self.current_station, dict) else {}
@@ -1386,14 +1453,24 @@ class MidioStateEngine:
         artwork_path = ""
         artwork_sig = ""
         if art_token:
-            ap_cover = self.run_dir / "artwork" / "airplay_cover.bin"
-            try:
-                st_info = ap_cover.stat()
-                if st_info.st_size >= 128:
-                    artwork_path = str(ap_cover)
-                    artwork_sig = f"ap:{st_info.st_mtime_ns}:{st_info.st_size}"
-            except OSError:
-                pass
+            tok_path = Path(art_token)
+            if str(tok_path).startswith(str(self.run_dir)) and tok_path.is_file():
+                try:
+                    st_info = tok_path.stat()
+                    if st_info.st_size >= 128:
+                        artwork_path = str(tok_path)
+                        artwork_sig = f"run:{tok_path.name}:{st_info.st_mtime_ns}:{st_info.st_size}"
+                except OSError:
+                    pass
+            if not artwork_path:
+                ap_cover = self.run_dir / "artwork" / "airplay_cover.bin"
+                try:
+                    st_info = ap_cover.stat()
+                    if st_info.st_size >= 128:
+                        artwork_path = str(ap_cover)
+                        artwork_sig = f"ap:{st_info.st_mtime_ns}:{st_info.st_size}"
+                except OSError:
+                    pass
         if not artwork_path and live_art_path and Path(live_art_path).is_file():
             try:
                 st_info = Path(live_art_path).stat()
@@ -1401,6 +1478,39 @@ class MidioStateEngine:
                 artwork_sig = f"live:{live_art_path}:{st_info.st_mtime_ns}:{st_info.st_size}"
             except OSError:
                 pass
+
+        # Oppdater låtens tidsklokke og hent synkronisert sangtekst (ikke-blokkerende for TV HUD)
+        t_sig = f"{src}::{artist.lower()}::{title.lower()}"
+        with self._lock:
+            if t_sig != self._last_timed_track_sig:
+                self._last_timed_track_sig = t_sig
+                self.track_started_ts = time.time()
+            elapsed_est = float(pos_sec) if (pos_sec > 0 and src in {"library", "nas", "cd", "podcast"}) else max(0.0, time.time() - self.track_started_ts)
+            lyr_off = float(self.lyrics_offset_sec)
+            lib_p = self.current_library_path
+
+        lyrics_info: dict[str, Any] | None = None
+        lyr_res = SHARED_LYRICS_CACHE.lookup(
+            artist=artist,
+            title=title,
+            album=album,
+            duration_sec=dur_sec,
+            source=src,
+            library_path=lib_p,
+            non_blocking=True,
+        )
+        if lyr_res.get("found") and lyr_res.get("synced") and lyr_res.get("lines"):
+            lyrics_info = get_active_lyric_window(lyr_res["lines"], elapsed_est, lyr_off)
+        elif lyr_res.get("found") and lyr_res.get("plain_lines"):
+            pl = lyr_res["plain_lines"]
+            idx_est = min(len(pl) - 1, max(0, int(elapsed_est // 5.5)))
+            lyrics_info = {
+                "index": idx_est,
+                "prev": pl[idx_est - 1] if idx_est > 0 else "",
+                "current": pl[idx_est],
+                "next1": pl[idx_est + 1] if idx_est + 1 < len(pl) else "",
+                "next2": pl[idx_est + 2] if idx_est + 2 < len(pl) else "",
+            }
 
         station_logo_path = self._resolve_station_logo_path(str(st.get("logo_filename") or ""))
         out_tags: list[str] = []
@@ -1431,6 +1541,8 @@ class MidioStateEngine:
             "volume": vol,
             "muted": muted,
             "multiroom_label": multi_label,
+            "lyrics_info": lyrics_info,
+            "jukebox_info": self._get_jukebox_hud_info(),
         }
 
     def _on_miracast_start(self, client_name: str) -> None:
@@ -1843,6 +1955,7 @@ class MidioStateEngine:
 
         self.icy_watcher.set_target("")
         self.line_in.stop_routing()
+        self.rtlsdr.stop()
         self._cancel_trueroom_resources()
 
         with self._playback_io_lock:
@@ -2058,15 +2171,20 @@ class MidioStateEngine:
                 self._tick_icy_metadata()
                 with self._lock:
                     playing_now = bool(self.playing)
-                np_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
+                np_viz = str(w_bundle.get("now_playing_viz") or "cover")
+                tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
                 tv_viz_on = playing_now and np_viz in {"vu", "spectrum"}
                 self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on)
                 if tv_viz_on:
                     with self.video._lock:
                         self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
                     self.video._refresh_standby_hud_if_idle(force=False)
+                elif playing_now and (tv_lyr_on or np_viz == "lyrics") and tick_count % 2 == 0:
+                    self.video._refresh_standby_hud_if_idle(force=False)
                 if tick_count % 2 == 0:
                     self._tick_media_progress()
+                    self._tick_dab_and_radio_fallback()
                     if self.mqtt.status().get("connected"):
                         self.mqtt.publish_state(self.get_status())
                 if tick_count % 4 == 0:
@@ -2125,9 +2243,15 @@ class MidioStateEngine:
 
     def _tick_media_progress(self) -> None:
         with self._lock:
-            if self.source not in {"podcast", "library"} or not self.playing:
+            if self.source not in {"podcast", "library", "nas", "cd"} or not self.playing:
                 return
+            cur_src = self.source
             use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
+            since_start = time.time() - self._last_play_start_ts
+            has_queue = len(self._play_queue) > 0
+            cur_pos = self.media_position_sec
+            cur_dur = self.media_duration_sec
+
         pos, dur = (
             self.airplay_sender.get_player_progress()
             if use_multi
@@ -2135,11 +2259,52 @@ class MidioStateEngine:
         )
         if pos > 0 or dur > 0:
             with self._lock:
-                if self.source in {"podcast", "library"} and self.playing:
+                if self.source == cur_src and self.playing:
                     if pos > 0:
                         self.media_position_sec = pos
                     if dur > 0:
                         self.media_duration_sec = dur
+            return
+
+        # Automatisk neste låt i køen (Fest-Jukebox / NAS-album / CD-spor) når aktivt spor er ferdigspilt
+        if has_queue and since_start >= 4.5 and not self.backend.is_simulator:
+            still_alive = (
+                self.airplay_sender.get_player_progress()[1] > 0
+                if use_multi
+                else self.backend.is_stream_healthy()
+            )
+            near_end = (cur_dur > 10 and cur_pos >= max(3, cur_dur - 4)) or cur_pos >= 5
+            if not still_alive and near_end:
+                self.queue_play_next()
+
+    def _tick_dab_and_radio_fallback(self) -> None:
+        with self._lock:
+            cur_src = self.source
+            is_playing = self.playing
+            use_loc = self.using_local_backend
+            since_start = time.time() - self._last_play_start_ts
+
+        if is_playing and cur_src == "dab_fm":
+            dls = self.rtlsdr.get_live_dab_dls()
+            if dls:
+                with self._lock:
+                    if self.source == "dab_fm" and dls != self.track_album:
+                        self.track_album = dls
+                        self._bump_rev_locked()
+            return
+
+        # Automatisk offline DAB+ / FM nød-beredskap dersom nettradiostrømmen faller ut og RTL-SDR står i Pi-en
+        if is_playing and cur_src == "radio" and not self.backend.is_simulator and since_start >= 10.0 and use_loc:
+            if not self.backend.is_stream_healthy():
+                with self._lock:
+                    self._radio_dead_ticks += 1
+                    dead_cnt = self._radio_dead_ticks
+                if dead_cnt >= 6 and self.rtlsdr.is_emergency_ready():
+                    logger.warning("Nettradiostrøm utilgjengelig i 12+ sek – svitsjer automatisk til offline DAB+/FM-beredskap!")
+                    self.trigger_rtlsdr_emergency_fallback()
+            else:
+                with self._lock:
+                    self._radio_dead_ticks = 0
 
     def _tick_sleep_timer(self) -> None:
         fade_apply: tuple[int, bool] | None = None
@@ -2297,6 +2462,17 @@ class MidioStateEngine:
                 "bluetooth": aux["bluetooth"],
                 "homekit": self.homekit.status(),
                 "line_in": self.line_in.status(),
+                "vinyl_id": self.vinyl_id.status(),
+                "usb_cd": self.usb_cd.status(),
+                "rtlsdr": self.rtlsdr.status(),
+                "squeezelite": self.squeezelite.status(),
+                "jukebox": self.jukebox_status(),
+                "track_elapsed_sec": (
+                    int(self.media_position_sec)
+                    if (self.media_position_sec > 0 and self.source in {"library", "nas", "cd", "podcast"})
+                    else (max(0, int(time.time() - self.track_started_ts)) if self.playing else 0)
+                ),
+                "lyrics_offset_sec": round(float(self.lyrics_offset_sec), 2),
                 "mqtt": self.mqtt.status(),
             }
 
@@ -2359,8 +2535,509 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             return {"ok": False, "error": "Kunne ikke åpne USB-lydinngangen."}
 
+        self.vinyl_id.notify_needle_drop()
         threading.Thread(target=self._reconcile_live_output_engines, name="linein-bridge", daemon=True).start()
         return {"ok": True, "line_in": self.line_in.status(), "status": self.get_status()}
+
+    # --- Vinyl-ID, Live Lyrics, NAS FLAC, Sosial Jukebox / Fest-kø, USB CD & RTL-SDR DAB+/FM ---
+    def _on_vinyl_id_match(self, match: dict[str, Any]) -> None:
+        with self._lock:
+            if not self.playing or self.source != "line_in":
+                return
+            self.track_artist = str(match.get("artist") or self.track_artist)[:140]
+            self.track_title = str(match.get("title") or self.track_title)[:160]
+            if match.get("album"):
+                self.track_album = f"{match['album']} • Vinyl-ID"[:160]
+            if match.get("artwork_file"):
+                self.artwork_file = str(match["artwork_file"])
+            self.track_started_ts = time.time()
+            self._last_timed_track_sig = f"line_in::{self.track_artist.lower()}::{self.track_title.lower()}"
+            self._bump_rev_locked()
+        if hasattr(self, "video"):
+            self.video.notify_media_state_changed()
+
+    def _load_jukebox_config(self) -> None:
+        if not self._jukebox_cfg_file.is_file():
+            return
+        try:
+            data = json.loads(self._jukebox_cfg_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._jukebox_cfg["enabled"] = bool(data.get("enabled", False))
+                self._jukebox_cfg["require_pin"] = bool(data.get("require_pin", True))
+                pin = "".join(ch for ch in str(data.get("pin_code") or "") if ch.isdigit())[:4]
+                if len(pin) == 4:
+                    self._jukebox_cfg["pin_code"] = pin
+                self._jukebox_cfg["max_per_guest"] = max(1, min(25, int(data.get("max_per_guest", 5))))
+                self._jukebox_cfg["allow_podcasts"] = bool(data.get("allow_podcasts", True))
+        except (OSError, ValueError):
+            pass
+
+    def _save_jukebox_config_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._jukebox_cfg_file.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._jukebox_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self._jukebox_cfg_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre jukebox_config.json: %s", exc)
+
+    def _get_jukebox_hud_info(self) -> dict[str, Any]:
+        host_short = socket.gethostname().split(".")[0].strip().lower() or "midio"
+        with self._lock:
+            en = bool(self._jukebox_cfg.get("enabled"))
+            req_pin = bool(self._jukebox_cfg.get("require_pin", True))
+            pin = str(self._jukebox_cfg.get("pin_code") or "") if req_pin else ""
+            q_len = len(self._play_queue)
+            nxt_lbl = ""
+            if self._play_queue:
+                top = self._play_queue[0]
+                nxt_lbl = f"{top.get('artist','')} – {top.get('title','')}".strip(" –")[:42]
+        jb_url = f"https://{host_short}.local/jukebox" + (f"?pin={pin}" if pin else "")
+        return {
+            "enabled": en,
+            "url": jb_url,
+            "pin": pin,
+            "queue_count": q_len,
+            "next_label": nxt_lbl,
+        }
+
+    def jukebox_status(self, include_pin: bool = True) -> dict[str, Any]:
+        host_short = socket.gethostname().split(".")[0].strip().lower() or "midio"
+        with self._lock:
+            cfg = dict(self._jukebox_cfg)
+            q_copy = [
+                {
+                    "id": it["id"],
+                    "kind": it["kind"],
+                    "title": it["title"],
+                    "artist": it["artist"],
+                    "album": it.get("album", ""),
+                    "duration_sec": it.get("duration_sec", 0),
+                    "cover_url": it.get("cover_url", ""),
+                    "votes": len(it.get("voters", [])),
+                    "added_by": it.get("added_by", "Gjest"),
+                }
+                for it in self._play_queue
+            ]
+        pin_val = str(cfg.get("pin_code") or "") if cfg.get("require_pin") else ""
+        return {
+            "enabled": bool(cfg["enabled"]),
+            "require_pin": bool(cfg["require_pin"]),
+            "pin_code": pin_val if include_pin else "",
+            "max_per_guest": int(cfg["max_per_guest"]),
+            "allow_podcasts": bool(cfg["allow_podcasts"]),
+            "guest_url": f"https://{host_short}.local/jukebox" + (f"?pin={pin_val}" if (include_pin and pin_val) else ""),
+            "queue_count": len(q_copy),
+            "queue": q_copy,
+        }
+
+    def jukebox_configure(self, raw: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "enabled" in raw and raw["enabled"] is not None:
+                self._jukebox_cfg["enabled"] = bool(raw["enabled"])
+            if "require_pin" in raw and raw["require_pin"] is not None:
+                self._jukebox_cfg["require_pin"] = bool(raw["require_pin"])
+            if raw.get("rotate_pin"):
+                self._jukebox_cfg["pin_code"] = f"{secrets.randbelow(9000) + 1000:04d}"
+            elif "pin_code" in raw and raw["pin_code"]:
+                p = "".join(ch for ch in str(raw["pin_code"]) if ch.isdigit())[:4]
+                if len(p) == 4:
+                    self._jukebox_cfg["pin_code"] = p
+            if "max_per_guest" in raw and raw["max_per_guest"] is not None:
+                try:
+                    self._jukebox_cfg["max_per_guest"] = max(1, min(25, int(raw["max_per_guest"])))
+                except (TypeError, ValueError):
+                    pass
+            if "allow_podcasts" in raw and raw["allow_podcasts"] is not None:
+                self._jukebox_cfg["allow_podcasts"] = bool(raw["allow_podcasts"])
+            self._save_jukebox_config_locked()
+            self._bump_rev_locked()
+        if hasattr(self, "video"):
+            self.video._refresh_standby_hud_if_idle(force=True)
+        return {"ok": True, "jukebox": self.jukebox_status()}
+
+    def _sort_queue_locked(self) -> None:
+        # Sorter fest-kø etter antall stemmer synkende, deretter opprinnelig rekkefølge (seq)
+        self._play_queue.sort(key=lambda it: (-len(it.get("voters", [])), int(it.get("seq", 0))))
+
+    def queue_add(self, item: dict[str, Any], guest_token: str = "", guest_name: str = "") -> dict[str, Any]:
+        kind = str(item.get("kind") or "library").strip().lower()
+        if kind not in {"library", "nas", "podcast", "cd"}:
+            return {"ok": False, "error": "Ugyldig medietype for kø."}
+        title = str(item.get("title") or "").strip()[:180]
+        if not title:
+            return {"ok": False, "error": "Mangler tittel."}
+
+        g_tok = (guest_token or "host").strip()[:64]
+        should_start_now = False
+        with self._lock:
+            if g_tok != "host":
+                if kind == "podcast" and not self._jukebox_cfg.get("allow_podcasts", True):
+                    return {"ok": False, "error": "Verten har deaktivert podkaster i fest-køen."}
+                active_by_guest = sum(1 for q in self._play_queue if q.get("guest_token") == g_tok)
+                max_g = int(self._jukebox_cfg.get("max_per_guest", 5))
+                if active_by_guest >= max_g:
+                    return {"ok": False, "error": f"Du har allerede {max_g} ønsker i køen."}
+
+            # Hvis nøyaktig samme URI allerede ligger i køen, gi den en stemme i stedet for duplikat!
+            dedup_key = str(item.get("uri") or item.get("stream_url") or item.get("audio_url") or item.get("path") or "")
+            if dedup_key:
+                for existing in self._play_queue:
+                    if existing.get("dedup_key") == dedup_key:
+                        if g_tok not in existing["voters"]:
+                            existing["voters"].append(g_tok)
+                            self._sort_queue_locked()
+                            self._bump_rev_locked()
+                        return {"ok": True, "upvoted_existing": True, "jukebox": self.jukebox_status()}
+
+            self._queue_seq += 1
+            q_id = f"q_{self._queue_seq}_{secrets.token_hex(3)}"
+            entry = {
+                "id": q_id,
+                "seq": self._queue_seq,
+                "kind": kind,
+                "title": title,
+                "artist": str(item.get("artist") or "")[:140],
+                "album": str(item.get("album") or "")[:140],
+                "duration_sec": max(0, int(item.get("duration_sec") or 0)),
+                "cover_url": str(item.get("cover_url") or "")[:300],
+                "uri": str(item.get("uri") or "")[:600],
+                "path": str(item.get("path") or "")[:500],
+                "stream_url": str(item.get("stream_url") or "")[:900],
+                "audio_url": str(item.get("audio_url") or "")[:900],
+                "episode_uid": str(item.get("episode_uid") or "")[:160],
+                "track_num": int(item.get("track_num") or 0),
+                "dedup_key": dedup_key[:600],
+                "guest_token": g_tok,
+                "added_by": (guest_name or ("Vert" if g_tok == "host" else "Gjest")).strip()[:32],
+                "voters": [g_tok],
+            }
+            self._play_queue.append(entry)
+            self._sort_queue_locked()
+            # Start avspilling umiddelbart kun hvis anlegget er helt ledig (avbryt ALDRI pågående sang!)
+            if not self.playing and self.source == "idle":
+                should_start_now = True
+            self._bump_rev_locked()
+
+        if should_start_now:
+            return self.queue_play_next()
+        if hasattr(self, "video"):
+            self.video._refresh_standby_hud_if_idle(force=False)
+        return {"ok": True, "jukebox": self.jukebox_status()}
+
+    def queue_vote(self, item_id: str, guest_token: str) -> dict[str, Any]:
+        g_tok = (guest_token or "guest").strip()[:64]
+        with self._lock:
+            hit = next((q for q in self._play_queue if q["id"] == item_id), None)
+            if not hit:
+                return {"ok": False, "error": "Fant ikke låten i køen."}
+            if g_tok not in hit["voters"]:
+                hit["voters"].append(g_tok)
+                self._sort_queue_locked()
+                self._bump_rev_locked()
+        return {"ok": True, "jukebox": self.jukebox_status()}
+
+    def queue_remove(self, item_id: str) -> dict[str, Any]:
+        with self._lock:
+            before = len(self._play_queue)
+            self._play_queue = [q for q in self._play_queue if q["id"] != item_id]
+            if len(self._play_queue) != before:
+                self._bump_rev_locked()
+        return {"ok": True, "jukebox": self.jukebox_status()}
+
+    def queue_clear(self) -> dict[str, Any]:
+        with self._lock:
+            self._play_queue.clear()
+            self._bump_rev_locked()
+        return {"ok": True, "jukebox": self.jukebox_status()}
+
+    def queue_play_next(self) -> dict[str, Any]:
+        with self._lock:
+            if not self._play_queue:
+                return {"ok": False, "error": "Køen er tom.", "jukebox": self.jukebox_status()}
+            nxt = self._play_queue.pop(0)
+            self._bump_rev_locked()
+
+        kind = nxt.get("kind")
+        if kind == "nas":
+            res = self.play_nas_track(nxt)
+        elif kind == "podcast":
+            res = self.play_podcast_episode(
+                {
+                    "episode_uid": nxt.get("episode_uid") or nxt["id"],
+                    "feed_title": nxt.get("artist") or "Podkast",
+                    "title": nxt["title"],
+                    "subtitle": nxt.get("album") or "",
+                    "audio_url": nxt.get("audio_url") or nxt.get("stream_url") or nxt.get("uri"),
+                    "duration_sec": nxt.get("duration_sec", 0),
+                    "start_sec": 0,
+                }
+            )
+        elif kind == "cd":
+            res = self.play_cd_disc(track_num=max(1, int(nxt.get("track_num") or 1)), populate_queue=False)
+        else:
+            res = self.play_library_track(nxt)
+        res["jukebox"] = self.jukebox_status()
+        return res
+
+    def play_nas_track(self, track: dict[str, Any], queue_rest: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Spiller tapsfri FLAC/ALAC/MP3-strøm direkte fra Navidrome / OpenSubsonic / Jellyfin NAS."""
+        stream_url = str(track.get("stream_url") or track.get("uri") or "").strip()
+        if not stream_url or not stream_url.startswith(("http://", "https://")):
+            return {"ok": False, "error": "Mangler gyldig NAS-strømme-URL."}
+
+        want_airplay, want_local = self._active_engine_targets()
+        with self._lock:
+            self._interrupt_previous_locked("nas")
+            self.source = "nas"
+            self.playing = True
+            self.active_stream_url = stream_url
+            self.current_library_uri = stream_url
+            self.current_library_path = ""
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
+            self.current_station = {
+                "name": str(track.get("server_label") or "NAS Musikkbibliotek")[:64],
+                "codec": str(track.get("codec") or "FLAC")[:16],
+                "bitrate": int(track.get("bitrate") or 0),
+                "accent_color": "#a78bfa",
+            }
+            self.media_position_sec = 0
+            self.media_duration_sec = max(0, int(track.get("duration_sec") or 0))
+            self.track_artist = str(track.get("artist") or "NAS Bibliotek")[:140]
+            self.track_title = str(track.get("title") or "Lydspor")[:180]
+            self.track_album = str(track.get("album") or "FLAC")[:160]
+            self.artwork_file = ""
+            self.track_started_ts = time.time()
+            if isinstance(queue_rest, list):
+                # Legg resten av albumet/spillelisten etter nåværende spor (uten å slette evt. gjeste-stemmer med >1 stemme)
+                self._play_queue = [q for q in self._play_queue if q.get("guest_token") != "host"]
+                for qt in queue_rest[:150]:
+                    if not isinstance(qt, dict) or not qt.get("stream_url"):
+                        continue
+                    self._queue_seq += 1
+                    self._play_queue.append(
+                        {
+                            "id": f"q_{self._queue_seq}_{secrets.token_hex(2)}",
+                            "seq": self._queue_seq,
+                            "kind": "nas",
+                            "title": str(qt.get("title") or "Spor")[:180],
+                            "artist": str(qt.get("artist") or self.track_artist)[:140],
+                            "album": str(qt.get("album") or self.track_album)[:140],
+                            "duration_sec": max(0, int(qt.get("duration_sec") or 0)),
+                            "cover_url": str(qt.get("cover_url") or "")[:300],
+                            "uri": "",
+                            "path": "",
+                            "stream_url": str(qt.get("stream_url"))[:900],
+                            "audio_url": "",
+                            "episode_uid": "",
+                            "track_num": 0,
+                            "dedup_key": str(qt.get("stream_url"))[:600],
+                            "guest_token": "host",
+                            "added_by": "Album",
+                            "voters": [],
+                        }
+                    )
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        with self._playback_io_lock:
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=stream_url,
+                loc_target=stream_url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=0,
+                active_src="nas",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
+        return {"ok": ok, "status": self.get_status()}
+
+    def _on_cd_inserted(self, disc: dict[str, Any], action: str) -> None:
+        if action == "play":
+            self.play_cd_disc(track_num=1, populate_queue=True)
+
+    def _on_cd_rip_finished(self, info: dict[str, Any]) -> None:
+        logger.info("CD-ripping til FLAC fullført: %s", info.get("dest_dir"))
+        # Be OwnTone oppdatere lokalt FLAC-bibliotek slik at den rippede CD-en er spillbar med det samme
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request("http://127.0.0.1:3689/api/update", method="PUT"),
+                timeout=3.0,
+            ).close()
+        except Exception:
+            pass
+        with self._lock:
+            self._bump_rev_locked()
+
+    def play_cd_disc(self, track_num: int = 1, populate_queue: bool = True) -> dict[str, Any]:
+        disc = self.usb_cd.get_current_disc()
+        if not disc:
+            return {"ok": False, "error": "Ingen lyd-CD er satt inn i USB CD-spilleren."}
+        tracks = list(disc.get("tracks") or [])
+        t_idx = max(0, min(len(tracks) - 1, int(track_num) - 1)) if tracks else 0
+        tr = tracks[t_idx] if tracks else {"num": 1, "title": "Spor 01", "artist": "Lyd-CD", "duration_sec": 0}
+        t_no = int(tr.get("num") or (t_idx + 1))
+
+        want_airplay, want_local = self._active_engine_targets()
+        if want_airplay:
+            # cdda:// dekodes av lokal mpv inn på midio_input_bus -> PCM FIFO-bro til alle AirPlay 2-rom
+            want_local = True
+        cdda_target = str(self.fallback_wav) if self.backend.is_simulator else f"cdda://{t_no}"
+
+        with self._lock:
+            self._interrupt_previous_locked("cd")
+            self.source = "cd"
+            self.playing = True
+            self.active_stream_url = cdda_target
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
+            self.current_station = {
+                "name": "USB CD-Spiller",
+                "codec": "PCM 16-BIT",
+                "bitrate": 1411,
+                "accent_color": "#38bdf8",
+            }
+            self.media_position_sec = 0
+            self.media_duration_sec = int(tr.get("duration_sec") or 0)
+            self.track_artist = str(tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140]
+            self.track_title = str(tr.get("title") or f"Spor {t_no:02d}")[:160]
+            self.track_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{max(1, len(tracks))})"[:160]
+            self.artwork_file = str(disc.get("artwork_file") or "")
+            self.track_started_ts = time.time()
+            if populate_queue and len(tracks) > t_idx + 1:
+                self._play_queue = [q for q in self._play_queue if q.get("kind") != "cd"]
+                for rem_tr in tracks[t_idx + 1 :]:
+                    r_no = int(rem_tr.get("num") or 1)
+                    self._queue_seq += 1
+                    self._play_queue.append(
+                        {
+                            "id": f"q_cd_{r_no}_{self._queue_seq}",
+                            "seq": self._queue_seq,
+                            "kind": "cd",
+                            "title": str(rem_tr.get("title") or f"Spor {r_no:02d}")[:160],
+                            "artist": str(rem_tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140],
+                            "album": str(disc.get("album") or "Lyd-CD")[:140],
+                            "duration_sec": int(rem_tr.get("duration_sec") or 0),
+                            "cover_url": "",
+                            "uri": f"cdda://{r_no}",
+                            "path": "",
+                            "stream_url": "",
+                            "audio_url": "",
+                            "episode_uid": "",
+                            "track_num": r_no,
+                            "dedup_key": f"cdda://{r_no}",
+                            "guest_token": "host",
+                            "added_by": "CD",
+                            "voters": [],
+                        }
+                    )
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        with self._playback_io_lock:
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=cdda_target,
+                loc_target=cdda_target,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=0,
+                active_src="cd",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
+        return {"ok": ok, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
+
+    def play_rtlsdr_fm(self, mhz: float, label: str = "", emergency: bool = False) -> dict[str, Any]:
+        with self._lock:
+            self._interrupt_previous_locked("dab_fm")
+        ok, msg_or_lbl = self.rtlsdr.start_fm(mhz, label=label)
+        if not ok:
+            return {"ok": False, "error": msg_or_lbl}
+        with self._lock:
+            self.source = "dab_fm"
+            self.playing = True
+            self.active_stream_url = ""
+            self.current_station = {
+                "name": "FM Antenne (Offline)",
+                "codec": "WBFM SDR",
+                "bitrate": 0,
+                "accent_color": "#10b981",
+            }
+            self.track_title = msg_or_lbl
+            self.track_artist = "Offline Nød-beredskap (RTL-SDR)" if emergency else "Luftbåren FM-radio (RTL-SDR)"
+            self.track_album = f"{float(mhz):.1f} MHz • 100 % uten internett"
+            self.artwork_file = ""
+            self._bump_rev_locked()
+        threading.Thread(target=self._reconcile_live_output_engines, name="fm-sdr-bridge", daemon=True).start()
+        return {"ok": True, "rtlsdr": self.rtlsdr.status(), "status": self.get_status()}
+
+    def play_rtlsdr_dab(self, block: str, sid: str = "", label: str = "", emergency: bool = False) -> dict[str, Any]:
+        with self._lock:
+            self._interrupt_previous_locked("dab_fm")
+        ok, stream_url, disp_lbl = self.rtlsdr.start_dab_stream(block, sid=sid, label=label)
+        if not ok:
+            return {"ok": False, "error": disp_lbl}
+
+        if self.backend.is_simulator:
+            stream_url = str(self.fallback_wav)
+        want_airplay, want_local = self._active_engine_targets()
+        with self._lock:
+            self.source = "dab_fm"
+            self.playing = True
+            self.active_stream_url = stream_url
+            self.using_airplay_sender = want_airplay
+            self.using_local_backend = want_local
+            self.current_station = {
+                "name": f"DAB+ Blokk {block.upper()}",
+                "codec": "DAB+ AAC",
+                "bitrate": 96,
+                "accent_color": "#10b981",
+            }
+            self.track_title = disp_lbl
+            self.track_artist = "Offline DAB+ Beredskap" if emergency else f"Luftbåren DAB+ ({block.upper()})"
+            self.track_album = "Direkte fra eteren via RTL-SDR (uten internett)"
+            self.artwork_file = ""
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        with self._playback_io_lock:
+            ok_io, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=stream_url,
+                loc_target=stream_url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=muted,
+                start_sec=0,
+                active_src="dab_fm",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
+        return {"ok": ok_io, "rtlsdr": self.rtlsdr.status(), "status": self.get_status()}
+
+    def trigger_rtlsdr_emergency_fallback(self) -> dict[str, Any]:
+        cfg = self.rtlsdr.status().get("config") or {}
+        if str(cfg.get("fallback_mode") or "dab") == "dab":
+            res = self.play_rtlsdr_dab(
+                block=str(cfg.get("fallback_dab_block") or "12D"),
+                sid=str(cfg.get("fallback_dab_sid") or ""),
+                label=str(cfg.get("fallback_dab_label") or "NRK P1"),
+                emergency=True,
+            )
+            if res.get("ok"):
+                return res
+        return self.play_rtlsdr_fm(
+            mhz=float(cfg.get("fallback_fm_mhz") or 91.8),
+            label=f"FM Beredskap ({cfg.get('fallback_fm_mhz', 91.8)} MHz)",
+            emergency=True,
+        )
 
     def _cancel_trueroom_resources(self) -> None:
         with self._trueroom_lock:
@@ -3431,6 +4108,145 @@ class MidioStateEngine:
             return self.start_line_in(preset_speakers=presets_in)
         if cmd == "linein_simulate":
             return {"ok": True, "line_in": self.line_in.simulate_needle_drop(float(req.get("duration_sec", 18.0))), "status": self.get_status()}
+        if cmd == "vinyl_id_status":
+            return {"ok": True, "vinyl_id": self.vinyl_id.status()}
+        if cmd == "vinyl_id_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return {"ok": True, "vinyl_id": self.vinyl_id.configure(cfg_in)}
+        if cmd == "vinyl_id_identify":
+            return {"ok": True, "vinyl_id": self.vinyl_id.trigger_manual_identify(), "status": self.get_status()}
+        if cmd == "vinyl_id_simulate":
+            return {
+                "ok": True,
+                "vinyl_id": self.vinyl_id.simulate_match(
+                    artist=str(req.get("artist") or "Miles Davis"),
+                    title=str(req.get("title") or "So What"),
+                    album=str(req.get("album") or "Kind of Blue"),
+                ),
+                "status": self.get_status(),
+            }
+        if cmd == "set_crossover":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            dsp_st = self.backend.set_crossover_config(cfg_in)
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "dsp": dsp_st, "status": self.get_status()}
+        if cmd == "lyrics_lookup":
+            with self._lock:
+                a_cur = str(req.get("artist") if req.get("artist") is not None else self.track_artist)
+                t_cur = str(req.get("title") if req.get("title") is not None else self.track_title)
+                al_cur = str(req.get("album") if req.get("album") is not None else self.track_album)
+                dur_cur = int(req.get("duration_sec") if req.get("duration_sec") is not None else self.media_duration_sec)
+                src_cur = str(req.get("source") or self.source)
+                lib_cur = self.current_library_path
+                el_cur = (
+                    int(self.media_position_sec)
+                    if (self.media_position_sec > 0 and self.source in {"library", "nas", "cd", "podcast"})
+                    else (max(0, int(time.time() - self.track_started_ts)) if self.playing else 0)
+                )
+                off_cur = float(self.lyrics_offset_sec)
+            lyr = SHARED_LYRICS_CACHE.lookup(
+                artist=a_cur,
+                title=t_cur,
+                album=al_cur,
+                duration_sec=dur_cur,
+                source=src_cur,
+                library_path=lib_cur,
+                non_blocking=False,
+            )
+            return {
+                "ok": True,
+                "lyrics": lyr,
+                "track_elapsed_sec": el_cur,
+                "lyrics_offset_sec": round(off_cur, 2),
+            }
+        if cmd == "lyrics_offset":
+            try:
+                off = max(-15.0, min(15.0, float(req.get("offset_sec", 0.0))))
+            except (TypeError, ValueError):
+                off = 0.0
+            with self._lock:
+                self.lyrics_offset_sec = round(off, 2)
+                self._bump_rev_locked()
+            return {"ok": True, "lyrics_offset_sec": self.lyrics_offset_sec}
+        if cmd == "play_nas_track":
+            tr_in = req.get("track") if isinstance(req.get("track"), dict) else {}
+            q_rest = req.get("queue_rest") if isinstance(req.get("queue_rest"), list) else None
+            return self.play_nas_track(tr_in, queue_rest=q_rest)
+        if cmd == "jukebox_status":
+            return {"ok": True, "jukebox": self.jukebox_status(include_pin=bool(req.get("include_pin", True)))}
+        if cmd == "jukebox_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return self.jukebox_configure(cfg_in)
+        if cmd == "queue_add":
+            item_in = req.get("item") if isinstance(req.get("item"), dict) else {}
+            return self.queue_add(
+                item_in,
+                guest_token=str(req.get("guest_token") or ""),
+                guest_name=str(req.get("guest_name") or ""),
+            )
+        if cmd == "queue_vote":
+            return self.queue_vote(
+                item_id=str(req.get("item_id") or ""),
+                guest_token=str(req.get("guest_token") or ""),
+            )
+        if cmd == "queue_remove":
+            return self.queue_remove(str(req.get("item_id") or ""))
+        if cmd == "queue_clear":
+            return self.queue_clear()
+        if cmd == "queue_next":
+            return self.queue_play_next()
+        if cmd == "cd_status":
+            return {"ok": True, "usb_cd": self.usb_cd.status()}
+        if cmd == "cd_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return {"ok": True, "usb_cd": self.usb_cd.configure(cfg_in)}
+        if cmd == "cd_play":
+            return self.play_cd_disc(
+                track_num=max(1, int(req.get("track_num") or 1)),
+                populate_queue=bool(req.get("populate_queue", True)),
+            )
+        if cmd == "cd_rip":
+            ok_rip, msg_rip = self.usb_cd.start_rip_to_flac()
+            return {"ok": ok_rip, "message": msg_rip, "usb_cd": self.usb_cd.status()}
+        if cmd == "cd_cancel_rip":
+            return {"ok": True, "usb_cd": self.usb_cd.cancel_rip()}
+        if cmd == "cd_eject":
+            with self._lock:
+                was_cd = self.source == "cd" and self.playing
+            if was_cd:
+                self.stop_all()
+            ok_ej = self.usb_cd.eject_disc()
+            return {"ok": ok_ej, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
+        if cmd == "cd_simulate":
+            return {"ok": True, "usb_cd": self.usb_cd.simulate_insert_disc(), "status": self.get_status()}
+        if cmd == "rtlsdr_status":
+            return {"ok": True, "rtlsdr": self.rtlsdr.status()}
+        if cmd == "rtlsdr_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return {"ok": True, "rtlsdr": self.rtlsdr.configure(cfg_in)}
+        if cmd == "rtlsdr_play_fm":
+            return self.play_rtlsdr_fm(
+                mhz=float(req.get("mhz") or 91.8),
+                label=str(req.get("label") or ""),
+            )
+        if cmd == "rtlsdr_play_dab":
+            return self.play_rtlsdr_dab(
+                block=str(req.get("block") or "12D"),
+                sid=str(req.get("sid") or ""),
+                label=str(req.get("label") or ""),
+            )
+        if cmd == "rtlsdr_scan_dab":
+            blks = req.get("blocks") if isinstance(req.get("blocks"), list) else None
+            return {"ok": True, "rtlsdr": self.rtlsdr.scan_dab_channels(blocks=blks)}
+        if cmd == "squeezelite_status":
+            return {"ok": True, "squeezelite": self.squeezelite.status()}
+        if cmd == "squeezelite_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            try:
+                return {"ok": True, "squeezelite": self.squeezelite.configure(cfg_in)}
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         if cmd == "mqtt_status":
             return {"ok": True, "mqtt": self.mqtt.status()}
         if cmd == "mqtt_config":
@@ -3563,6 +4379,10 @@ class MidioStateEngine:
             self._live_meta_thread.join(timeout=1.5)
         self._stop_avahi_fleet_publisher()
         self.audio_meter.shutdown()
+        self.vinyl_id.shutdown()
+        self.usb_cd.shutdown()
+        self.rtlsdr.stop()
+        self.squeezelite.shutdown()
         self.line_in.shutdown()
         self.mqtt.shutdown()
         self.cec_remote.stop()

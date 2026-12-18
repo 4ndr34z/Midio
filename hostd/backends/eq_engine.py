@@ -109,16 +109,54 @@ def build_pipewire_filter_chain_conf(
     target_sink_name: str,
     eff_bands: list[float],
     preamp_db: float,
+    *,
+    crossover_role: str = "full",
+    crossover_hz: int = 80,
+    sub_level_db: float = 0.0,
+    sub_phase_invert: bool = False,
 ) -> str:
-    """Genererer PipeWire filter-chain konfig med innebygde C-biquads (0 eksterne LADSPA-pakker)."""
+    """Genererer PipeWire filter-chain konfig med innebygde C-biquads + valgfritt 24 dB/okt Linkwitz-Riley 2.1 delefilter."""
     safe_node = re.sub(r"[^a-zA-Z0-9_.-]", "_", node_name)
     safe_desc = node_desc.replace('"', "").replace("\n", " ").strip()[:64] or "Midio EQ"
     safe_target = target_sink_name.replace('"', "").replace("\n", "").strip()
+    xo_freq = float(max(40, min(120, int(crossover_hz))))
 
-    nodes_txt: list[str] = [
-        f'{{ type = builtin name = eq_pre label = bq_highshelf control = {{ "Freq" = 10.0 "Q" = 0.707 "Gain" = {preamp_db:.2f} }} }}'
-    ]
+    nodes_txt: list[str] = []
     links_txt: list[str] = []
+    first_input = "eq_pre:In"
+
+    if crossover_role == "main_hp":
+        # Ekte 24 dB/okt Linkwitz-Riley (LR4) høypass = 2 kaskadekoblede 2.-ordens Butterworth (Q=0.7071)
+        nodes_txt.append(
+            f'{{ type = builtin name = xover_1 label = bq_highpass control = {{ "Freq" = {xo_freq:.1f} "Q" = 0.7071 }} }}'
+        )
+        nodes_txt.append(
+            f'{{ type = builtin name = xover_2 label = bq_highpass control = {{ "Freq" = {xo_freq:.1f} "Q" = 0.7071 }} }}'
+        )
+        links_txt.append('{ output = "xover_1:Out" input = "xover_2:In" }')
+        links_txt.append('{ output = "xover_2:Out" input = "eq_pre:In" }')
+        first_input = "xover_1:In"
+    elif crossover_role == "sub_lp":
+        # Ekte 24 dB/okt Linkwitz-Riley (LR4) lavpass + 0°/180° fasevender + separat sub-nivå
+        pol_sign = -1.0 if sub_phase_invert else 1.0
+        lin_mult = pol_sign * (10.0 ** (max(-15.0, min(12.0, float(sub_level_db))) / 20.0))
+        nodes_txt.append(
+            f'{{ type = builtin name = sub_pol label = linear control = {{ "Mult" = {lin_mult:.5f} "Add" = 0.0 }} }}'
+        )
+        nodes_txt.append(
+            f'{{ type = builtin name = xover_1 label = bq_lowpass control = {{ "Freq" = {xo_freq:.1f} "Q" = 0.7071 }} }}'
+        )
+        nodes_txt.append(
+            f'{{ type = builtin name = xover_2 label = bq_lowpass control = {{ "Freq" = {xo_freq:.1f} "Q" = 0.7071 }} }}'
+        )
+        links_txt.append('{ output = "sub_pol:Out" input = "xover_1:In" }')
+        links_txt.append('{ output = "xover_1:Out" input = "xover_2:In" }')
+        links_txt.append('{ output = "xover_2:Out" input = "eq_pre:In" }')
+        first_input = "sub_pol:In"
+
+    nodes_txt.append(
+        f'{{ type = builtin name = eq_pre label = bq_highshelf control = {{ "Freq" = 10.0 "Q" = 0.707 "Gain" = {preamp_db:.2f} }} }}'
+    )
     prev_name = "eq_pre"
 
     for idx, (freq, gain) in enumerate(zip(EQ_BANDS_HZ, eff_bands)):
@@ -162,7 +200,7 @@ context.modules = [
                 links = [
                     {links_joined}
                 ]
-                inputs  = [ "eq_pre:In" ]
+                inputs  = [ "{first_input}" ]
                 outputs = [ "{prev_name}:Out" ]
             }}
             capture.props = {{
@@ -203,8 +241,19 @@ class EqualizerManager:
                 "custom_bands": [0.0] * 10,
             }
         }
-        # Kjørende PipeWire filter-chain prosesser per fysisk sink: slot_key -> (Popen, virt_sink_name, target_sink_name)
-        self._pw_procs: dict[str, tuple[subprocess.Popen[bytes], str, str]] = {}
+        # Aktivt 2.1 Linkwitz-Riley 24 dB/okt Subwoofer-delefilter (PipeWire LR4)
+        self._crossover: dict[str, Any] = {
+            "enabled": False,
+            "freq_hz": 80,
+            "slope_db_oct": 24,
+            "sub_sink_name": "",
+            "sub_level_db": 0.0,
+            "sub_phase_invert": False,
+            "sub_delay_ms": 0,
+            "highpass_mains": True,
+        }
+        # Kjørende PipeWire filter-chain prosesser per fysisk sink: slot_key -> (Popen, virt_sink_name, target_sink_name, crossover_role)
+        self._pw_procs: dict[str, tuple[subprocess.Popen[bytes], str, str, str]] = {}
         self._pw_module_available = self._detect_pw_filter_module()
         self._load()
 
@@ -258,8 +307,48 @@ class EqualizerManager:
                             "bands": bands,
                             "custom_bands": custom_b,
                         }
+                raw_xo = data.get("crossover")
+                if isinstance(raw_xo, dict):
+                    self._apply_crossover_dict_locked(raw_xo)
         except (OSError, ValueError) as exc:
             logger.warning("Kunne ikke lese eq_profiles.json: %s", exc)
+
+    def _apply_crossover_dict_locked(self, raw: dict[str, Any]) -> None:
+        if "enabled" in raw and raw["enabled"] is not None:
+            self._crossover["enabled"] = bool(raw["enabled"])
+        if "freq_hz" in raw and raw["freq_hz"] is not None:
+            try:
+                self._crossover["freq_hz"] = max(40, min(120, int(round(float(raw["freq_hz"])))))
+            except (TypeError, ValueError):
+                pass
+        if "sub_sink_name" in raw and raw["sub_sink_name"] is not None:
+            s_name = re.sub(r'["\r\n]', "", str(raw["sub_sink_name"]).strip())[:120]
+            self._crossover["sub_sink_name"] = s_name
+        if "sub_level_db" in raw and raw["sub_level_db"] is not None:
+            try:
+                self._crossover["sub_level_db"] = round(max(-15.0, min(12.0, float(raw["sub_level_db"]))), 1)
+            except (TypeError, ValueError):
+                pass
+        if "sub_phase_invert" in raw and raw["sub_phase_invert"] is not None:
+            self._crossover["sub_phase_invert"] = bool(raw["sub_phase_invert"])
+        if "sub_delay_ms" in raw and raw["sub_delay_ms"] is not None:
+            try:
+                self._crossover["sub_delay_ms"] = max(0, min(50, int(round(float(raw["sub_delay_ms"])))))
+            except (TypeError, ValueError):
+                pass
+        if "highpass_mains" in raw and raw["highpass_mains"] is not None:
+            self._crossover["highpass_mains"] = bool(raw["highpass_mains"])
+
+    def get_crossover_config(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._crossover)
+
+    def set_crossover_config(self, raw: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._apply_crossover_dict_locked(raw)
+            self._ensure_entry_locked("subwoofer")
+            self._save_locked()
+            return dict(self._crossover)
 
     def _save_locked(self) -> None:
         try:
@@ -267,6 +356,7 @@ class EqualizerManager:
             payload = {
                 "loudness_enabled": self._loudness_enabled,
                 "outputs": self._profiles_by_output,
+                "crossover": self._crossover,
             }
             tmp = self.config_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -379,7 +469,7 @@ class EqualizerManager:
         with self._lock:
             procs = list(self._pw_procs.values())
             self._pw_procs.clear()
-        for proc, _virt, _dst in procs:
+        for proc, _virt, _dst, _role in procs:
             if proc.poll() is None:
                 try:
                     proc.terminate()
@@ -392,7 +482,7 @@ class EqualizerManager:
 
     def has_active_pipewire_filters(self) -> bool:
         with self._lock:
-            return any(proc.poll() is None for proc, _v, _t in self._pw_procs.values())
+            return any(proc.poll() is None for proc, _v, _t, _r in self._pw_procs.values())
 
     def prune_unused_pipewire_slots(self, active_slots: set[str]) -> None:
         safe_keep = {re.sub(r"[^a-z0-9_]", "_", s.lower())[:24] or "main" for s in active_slots}
@@ -400,7 +490,7 @@ class EqualizerManager:
         with self._lock:
             for slot_key in list(self._pw_procs.keys()):
                 if slot_key not in safe_keep:
-                    proc, _v, _t = self._pw_procs.pop(slot_key)
+                    proc, _v, _t, _r = self._pw_procs.pop(slot_key)
                     to_stop.append(proc)
         for proc in to_stop:
             if proc.poll() is None:
@@ -420,27 +510,27 @@ class EqualizerManager:
         target_sink_name: str,
         volume_pct: int,
         available_sink_names: set[str] | None = None,
+        crossover_role: str = "full",
     ) -> str:
-        """Oppretter (eller oppdaterer sømløst) en PipeWire biquad-sink foran target_sink_name.
-
-        Returnerer navnet på EQ-sinken (f.eks. 'midio_eq_hdmi') hvis aktiv, ellers target_sink_name direkte.
-        """
+        """Oppretter (eller oppdaterer sømløst) en PipeWire biquad-sink (+ 2.1 LR4 delefilter) foran target_sink_name."""
         if not self.pipewire_eq_available:
             return target_sink_name
 
+        role = crossover_role if crossover_role in {"full", "main_hp", "sub_lp"} else "full"
         safe_slot = re.sub(r"[^a-z0-9_]", "_", slot_id.lower())[:24] or "main"
         virt_sink = f"midio_eq_{safe_slot}"
         _preset, base_bands, loud_en = self.get_curve_for_output(output_key)
         eff_bands, preamp_db = compute_effective_bands_and_preamp(base_bands, volume_pct, loud_en)
 
         with self._lock:
+            xo_cfg = dict(self._crossover)
             existing = self._pw_procs.get(safe_slot)
             if existing is not None:
-                proc, prev_virt, prev_target = existing
-                if proc.poll() is None and prev_target == target_sink_name:
-                    self._apply_live_pw_params(prev_virt, eff_bands, preamp_db)
+                proc, prev_virt, prev_target, prev_role = existing
+                if proc.poll() is None and prev_target == target_sink_name and prev_role == role:
+                    self._apply_live_pw_params(prev_virt, eff_bands, preamp_db, role=role, xo_cfg=xo_cfg)
                     return prev_virt
-                # Mål-sink endret eller prosess døde -> avslutt gammel
+                # Mål-sink, delefilter-rolle endret eller prosess døde -> avslutt gammel
                 if proc.poll() is None:
                     try:
                         proc.terminate()
@@ -452,8 +542,6 @@ class EqualizerManager:
                             pass
                 self._pw_procs.pop(safe_slot, None)
 
-            # Hold filter-noden klar med 0 dB unity-gain selv ved flat profil, slik at sanntids
-            # justering av 10-bånds EQ og Auto-Loudness skjer 100 % klikkfritt uten å restarte pw-loopback!
             try:
                 self.run_dir.mkdir(parents=True, exist_ok=True)
                 conf_path = self.run_dir / f"pw-eq-{safe_slot}.conf"
@@ -463,6 +551,10 @@ class EqualizerManager:
                     target_sink_name=target_sink_name,
                     eff_bands=eff_bands,
                     preamp_db=preamp_db,
+                    crossover_role=role,
+                    crossover_hz=int(xo_cfg["freq_hz"]),
+                    sub_level_db=float(xo_cfg["sub_level_db"]),
+                    sub_phase_invert=bool(xo_cfg["sub_phase_invert"]),
                 )
                 conf_path.write_text(conf_text, encoding="utf-8")
                 proc = subprocess.Popen(
@@ -471,7 +563,7 @@ class EqualizerManager:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                self._pw_procs[safe_slot] = (proc, virt_sink, target_sink_name)
+                self._pw_procs[safe_slot] = (proc, virt_sink, target_sink_name, role)
             except OSError as exc:
                 logger.warning("Kunne ikke starte PipeWire filter-chain for %s: %s", target_sink_name, exc)
                 return target_sink_name
@@ -502,11 +594,28 @@ class EqualizerManager:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _apply_live_pw_params(self, virt_sink_name: str, eff_bands: list[float], preamp_db: float) -> bool:
-        """Oppdaterer biquad-forsterkning i sanntid via pw-cli set-param uten klikk eller omstart av lydstrøm."""
+    def _apply_live_pw_params(
+        self,
+        virt_sink_name: str,
+        eff_bands: list[float],
+        preamp_db: float,
+        *,
+        role: str = "full",
+        xo_cfg: dict[str, Any] | None = None,
+    ) -> bool:
+        """Oppdaterer biquad-forsterkning og 2.1 LR4 delefilter-parametere klikkfritt i sanntid via pw-cli."""
         if not shutil.which("pw-cli"):
             return False
-        param_pairs = [f'"eq_pre:Gain" {preamp_db:.2f}']
+        param_pairs: list[str] = []
+        if xo_cfg and role in {"main_hp", "sub_lp"}:
+            xo_freq = float(max(40, min(120, int(xo_cfg.get("freq_hz", 80)))))
+            param_pairs.append(f'"xover_1:Freq" {xo_freq:.1f}')
+            param_pairs.append(f'"xover_2:Freq" {xo_freq:.1f}')
+            if role == "sub_lp":
+                pol_sign = -1.0 if xo_cfg.get("sub_phase_invert") else 1.0
+                lin_mult = pol_sign * (10.0 ** (max(-15.0, min(12.0, float(xo_cfg.get("sub_level_db", 0.0)))) / 20.0))
+                param_pairs.append(f'"sub_pol:Mult" {lin_mult:.5f}')
+        param_pairs.append(f'"eq_pre:Gain" {preamp_db:.2f}')
         for idx, gain in enumerate(eff_bands):
             param_pairs.append(f'"eq_b{idx}:Gain" {gain:.2f}')
         props_arg = "{ params = [ " + " ".join(param_pairs) + " ] }"
@@ -522,22 +631,24 @@ class EqualizerManager:
             return False
 
     def refresh_live_filters(self, volume_pct: int, slot_to_output_key: dict[str, str] | None = None) -> None:
-        """Kalles når EQ-slidere eller mastervolum (Loudness) endres under aktiv avspilling."""
+        """Kalles når EQ-slidere, 2.1 delefilter eller mastervolum (Loudness) endres under aktiv avspilling."""
         with self._lock:
             active_slots = list(self._pw_procs.items())
-        for slot_id, (proc, virt_sink, _target) in active_slots:
+            xo_cfg = dict(self._crossover)
+        for slot_id, (proc, virt_sink, _target, role) in active_slots:
             if proc.poll() is not None:
                 continue
-            out_key = (slot_to_output_key or {}).get(slot_id) or self._active_output_key
+            out_key = (slot_to_output_key or {}).get(slot_id) or ("subwoofer" if role == "sub_lp" else self._active_output_key)
             _preset, base_bands, loud_en = self.get_curve_for_output(out_key)
             eff_bands, preamp_db = compute_effective_bands_and_preamp(base_bands, volume_pct, loud_en)
-            self._apply_live_pw_params(virt_sink, eff_bands, preamp_db)
+            self._apply_live_pw_params(virt_sink, eff_bands, preamp_db, role=role, xo_cfg=xo_cfg)
 
     def export_all(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "loudness_enabled": self._loudness_enabled,
                 "outputs": json.loads(json.dumps(self._profiles_by_output)),
+                "crossover": dict(self._crossover),
             }
 
     def import_all(self, data: dict[str, Any]) -> None:
@@ -562,6 +673,8 @@ class EqualizerManager:
                         "bands": bands,
                         "custom_bands": custom_b,
                     }
+            if isinstance(data.get("crossover"), dict):
+                self._apply_crossover_dict_locked(data["crossover"])
             self._save_locked()
 
     def get_status(
@@ -579,6 +692,11 @@ class EqualizerManager:
             eff_bands, preamp_db = compute_effective_bands_and_preamp(base_bands, volume_pct, loud_en)
             loud_offsets = compute_loudness_offsets_db(volume_pct, loud_en)
             saved_keys = sorted(self._profiles_by_output.keys())
+            xo_cfg = dict(self._crossover)
+
+        out_list = list(known_outputs or [])
+        if xo_cfg.get("enabled") and not any(o.get("key") == "subwoofer" for o in out_list):
+            out_list.append({"key": "subwoofer", "label": "Subwoofer (2.1 Lavpass + TrueRoom)", "active": sk == "subwoofer"})
 
         return {
             "profile": preset,
@@ -592,9 +710,10 @@ class EqualizerManager:
             "loudness_active_now": bool(loud_en and int(volume_pct) < 46),
             "loudness_offsets_db": loud_offsets,
             "preamp_db": preamp_db,
+            "crossover": xo_cfg,
             "engine": "pipewire_biquad" if self.pipewire_eq_available else "mpv_lavfi",
             "saved_output_keys": saved_keys,
-            "known_outputs": known_outputs or [],
+            "known_outputs": out_list,
             "profiles": [
                 {"id": k, "label": v}
                 for k, v in PRESET_LABELS.items()

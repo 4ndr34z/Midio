@@ -313,6 +313,76 @@ def wall_panel_page():
     )
 
 
+@web_bp.get("/jukebox")
+def party_jukebox_page():
+    """Sosial «Jukebox / Fest-kø» for gjester som skanner QR-koden på TV-en."""
+    import secrets
+
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
+    if not session.get("jukebox_guest_id"):
+        session["jukebox_guest_id"] = f"g_{secrets.token_hex(6)}"
+
+    jb_resp = hostd_rpc({"cmd": "jukebox_status", "include_pin": True})
+    jb = jb_resp.get("jukebox") if jb_resp.get("ok") else {}
+    enabled = bool((jb or {}).get("enabled"))
+    req_pin = bool((jb or {}).get("require_pin", True))
+    expected_pin = str((jb or {}).get("pin_code") or "")
+
+    q_pin = "".join(ch for ch in str(request.args.get("pin") or "") if ch.isdigit())[:4]
+    if enabled and (not req_pin or (q_pin and expected_pin and secrets.compare_digest(q_pin, expected_pin))):
+        session["jukebox_guest_ok"] = True
+        session["jukebox_verified_pin"] = expected_pin
+
+    pin_ok = bool(
+        is_admin_authenticated()
+        or (
+            enabled
+            and (
+                not req_pin
+                or (
+                    session.get("jukebox_guest_ok")
+                    and str(session.get("jukebox_verified_pin") or "") == expected_pin
+                )
+            )
+        )
+    )
+
+    host_resp = hostd_rpc({"cmd": "status"})
+    st = host_resp.get("status") if host_resp.get("ok") else {}
+    resp = make_response(
+        render_template(
+            "jukebox.html",
+            lang=lang,
+            t=t,
+            jukebox_enabled=enabled,
+            jukebox_require_pin=req_pin,
+            jukebox_pin_ok=pin_ok,
+            device_name=(st or {}).get("device_name") or current_app.config.get("DEVICE_NAME", "Midio"),
+            csrf_token=get_csrf_token(),
+        ),
+        200,
+    )
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
+
+
+@web_bp.get("/artwork/jukebox-qr.svg")
+def serve_jukebox_qr_svg():
+    """Genererer skarp 100 % lokal SVG QR-kode for kveldens Fest-Jukebox."""
+    from hostd.backends.hdmi_hud import render_qr_svg
+
+    jb_resp = hostd_rpc({"cmd": "jukebox_status", "include_pin": True})
+    jb = jb_resp.get("jukebox") if jb_resp.get("ok") else {}
+    guest_url = str((jb or {}).get("guest_url") or "")
+    if not guest_url:
+        abort(404)
+    svg_text = render_qr_svg(guest_url, size_px=240, quiet_zone=3)
+    resp = Response(svg_text, mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
+
+
 @web_bp.get("/manifest.webmanifest")
 def pwa_manifest():
     lang = detect_language(request)
@@ -441,9 +511,14 @@ def serve_logo(filename: str):
 @web_bp.get("/artwork/current")
 def serve_current_artwork():
     run_dir: Path = current_app.config["RUN_DIR"]
-    art_dir = run_dir / "artwork"
+    v_hint = str(request.args.get("v") or "").strip()
     try:
-        art_path = resolve_contained_path(art_dir, "airplay_cover.bin")
+        if "vinyl_cover.jpg" in v_hint:
+            art_path = resolve_contained_path(run_dir, "vinyl_cover.jpg")
+        elif "cd_cover.jpg" in v_hint:
+            art_path = resolve_contained_path(run_dir, "cd_cover.jpg")
+        else:
+            art_path = resolve_contained_path(run_dir / "artwork", "airplay_cover.bin")
     except ValidationError:
         abort(404)
 

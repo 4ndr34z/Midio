@@ -1685,6 +1685,17 @@ class VideoController:
             else ""
         )
 
+        tv_lyrics_on = bool(widgets_bundle.get("tv_lyrics_enabled", True))
+        raw_lyrics = np_display.get("lyrics_info") if (tv_lyrics_on or np_viz_mode == "lyrics") else None
+        lyrics_info = dict(raw_lyrics) if isinstance(raw_lyrics, dict) else None
+        jukebox_info = dict(np_display["jukebox_info"]) if isinstance(np_display.get("jukebox_info"), dict) else None
+        lyr_sig = f"{lyrics_info.get('index',-1)}:{lyrics_info.get('current','')[:24]}" if lyrics_info else ""
+        jb_sig = (
+            f"{jukebox_info.get('enabled')}:{jukebox_info.get('pin','')}:{jukebox_info.get('queue_count',0)}:{jukebox_info.get('next_label','')[:20]}"
+            if jukebox_info
+            else ""
+        )
+
         show_now_playing = bool(np_display.get("active"))
         if show_now_playing:
             # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
@@ -1697,13 +1708,13 @@ class VideoController:
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
                 f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
                 f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
-                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{fb_target_w}x{fb_target_h}"
+                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{lyr_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
             )
         else:
             sig = (
                 f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|{cast_disp_url}|"
                 f"{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|"
-                f"{w_sig}|{c_sig}|{p_sig}|{strip_sig}|{fb_target_w}x{fb_target_h}"
+                f"{w_sig}|{c_sig}|{p_sig}|{strip_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
             )
 
         with self._lock:
@@ -1741,6 +1752,8 @@ class VideoController:
                     channel_strip=active_strip,
                     viz_mode=np_viz_mode,
                     viz_data=viz_snap,
+                    lyrics_info=lyrics_info,
+                    jukebox_info=jukebox_info,
                 )
             else:
                 ok_svg = write_conference_hud_atomic(
@@ -1770,6 +1783,7 @@ class VideoController:
                     calendar_info=c_info,
                     photo_data_uri=photo_uri,
                     channel_strip=active_strip,
+                    jukebox_info=jukebox_info,
                 )
             if not ok_svg:
                 return

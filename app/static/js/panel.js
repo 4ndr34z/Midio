@@ -171,7 +171,12 @@
 
     const artImg = document.getElementById("panel-artwork-img");
     if (artImg) {
-      const nextSrc = tr.live_artwork_url || tr.artwork_file || (station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "/static/icons/icon-512.png");
+      const artFileUrl = tr.artwork_file
+        ? (String(tr.artwork_file).startsWith("/") && !String(tr.artwork_file).startsWith("/run/")
+            ? tr.artwork_file
+            : `/artwork/current?v=${encodeURIComponent(String(tr.artwork_file))}`)
+        : "";
+      const nextSrc = tr.live_artwork_url || artFileUrl || (station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "/static/icons/icon-512.png");
       if (artImg.getAttribute("src") !== nextSrc) artImg.setAttribute("src", nextSrc);
     }
 

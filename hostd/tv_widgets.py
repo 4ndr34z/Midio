@@ -352,6 +352,7 @@ class TvWidgetsManager:
             "photos_interval_sec": 60,
             "photos_usb_enabled": True,
             "now_playing_viz": "cover",
+            "tv_lyrics_enabled": True,
         }
         self._weather_data: dict[str, Any] | None = None
         self._weather_fetched_ts = 0.0
@@ -444,8 +445,10 @@ class TvWidgetsManager:
                 pass
         if "now_playing_viz" in raw:
             vm = str(raw.get("now_playing_viz") or "cover").strip().lower()
-            if vm in {"cover", "vu", "spectrum"}:
+            if vm in {"cover", "vu", "spectrum", "lyrics"}:
                 self._cfg["now_playing_viz"] = vm
+        if "tv_lyrics_enabled" in raw and raw["tv_lyrics_enabled"] is not None:
+            self._cfg["tv_lyrics_enabled"] = bool(raw["tv_lyrics_enabled"])
 
     def _save_locked(self) -> None:
         try:
@@ -937,11 +940,13 @@ class TvWidgetsManager:
         """Samlet, ikke-blokkerende pakke som sendes rett inn i hdmi_hud.build_conference_hud_svg."""
         with self._lock:
             np_viz = str(self._cfg.get("now_playing_viz") or "cover")
+            tv_lyr = bool(self._cfg.get("tv_lyrics_enabled", True))
         return {
             "weather": self.get_weather_snapshot(force=False),
             "calendar": self.get_calendar_snapshot(force=False),
             "photo_data_uri": self.get_active_photo_data_uri(),
             "now_playing_viz": np_viz,
+            "tv_lyrics_enabled": tv_lyr,
         }
 
     def status(self, include_locations: bool = False, refresh_network: bool = False) -> dict[str, Any]:
