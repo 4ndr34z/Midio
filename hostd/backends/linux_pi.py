@@ -645,11 +645,11 @@ class LinuxPiBackend:
 
     @staticmethod
     def _hdmi_pct_to_wpctl(pct: int) -> str:
-        """Mapper 0..100 % til PipeWire wpctl-skala med naturlig TV/HDMI-volumkurve (gain ≈ (pct/100)^1.5)."""
+        """Mapper 0..100 % til PipeWire wpctl-skala (0.00..1.00, PipeWire bruker allerede perseptuell kubisk kurve)."""
         p = max(0, min(100, int(pct)))
         if p <= 0:
             return "0.00"
-        return f"{(p / 100.0) ** 0.5:.3f}"
+        return f"{p / 100.0:.2f}"
 
     def _is_pipewire_bus_active(self) -> bool:
         if not shutil.which("wpctl") or not shutil.which("pw-loopback"):
@@ -888,11 +888,30 @@ class LinuxPiBackend:
                             self._save_hdmi_audio_state_locked()
                     self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), self._hdmi_pct_to_wpctl(new_hdmi_vol)])
 
+                bt_changed = False
                 for entry in sel_bt:
+                    cur_bt_vol = max(0, min(100, int(entry.get("volume", 60))))
+                    if len(sel_bt) == 1 and not hdmi_sel and not self._has_remote_airplay:
+                        new_bt_vol = vol
+                    elif delta != 0:
+                        new_bt_vol = max(0, min(100, cur_bt_vol + delta))
+                    else:
+                        new_bt_vol = cur_bt_vol
+                    if new_bt_vol != cur_bt_vol:
+                        with self._bt_lock:
+                            mac_u = str(entry["mac"]).upper()
+                            if mac_u in self._bt_speakers:
+                                self._bt_speakers[mac_u]["volume"] = new_bt_vol
+                                bt_changed = True
                     bt_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
                     if bt_sink is not None:
+                        self._run_quiet(["wpctl", "set-volume", str(bt_sink["id"]), f"{new_bt_vol / 100.0:.2f}"])
                         self._run_quiet(["wpctl", "set-mute", str(bt_sink["id"]), "1" if muted else "0"])
-                self._refresh_eq_runtime()
+                if bt_changed:
+                    with self._bt_lock:
+                        self._save_bt_speakers_locked()
+                if delta != 0 and (self.eq.is_loudness_enabled() or not self.eq.has_active_pipewire_filters()):
+                    self._refresh_eq_runtime()
                 return
 
             if self.is_inbound_pipe_feeder_active():
@@ -1804,6 +1823,12 @@ class LinuxPiBackend:
         want = bool(active)
         if want != self._has_remote_airplay:
             self._has_remote_airplay = want
+            if not want:
+                with self._bt_lock:
+                    has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
+                    if self._hdmi_selected and not has_bt and self._hdmi_volume != self._master_volume:
+                        self._hdmi_volume = self._master_volume
+                        self._save_hdmi_audio_state_locked()
             self._sync_pipewire_output_routing()
 
     def _sync_pipewire_output_routing(self) -> None:

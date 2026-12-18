@@ -7452,7 +7452,8 @@
     if (fsVizMode !== "lyrics" || !liveLyricsState.synced || !liveLyricsState.lines.length) return;
     const modal = document.getElementById("fullscreen-player-modal");
     if (!modal || modal.classList.contains("hidden")) return;
-    const elapsed = liveLyricsState.baseElapsedSec + Math.max(0, (Date.now() - liveLyricsState.baseClientTs) / 1000) + liveLyricsState.offsetSec;
+    const runDelta = lastKnownStatus?.playing ? Math.max(0, (Date.now() - liveLyricsState.baseClientTs) / 1000) : 0;
+    const elapsed = liveLyricsState.baseElapsedSec + runDelta + liveLyricsState.offsetSec;
     let idx = 0;
     for (let i = 0; i < liveLyricsState.lines.length; i++) {
       if (Number(liveLyricsState.lines[i].t) <= elapsed + 0.18) idx = i;

@@ -580,11 +580,16 @@ class EqualizerManager:
                     return virt_sink
         return virt_sink if proc.poll() is None else target_sink_name
 
+    def is_loudness_enabled(self) -> bool:
+        with self._lock:
+            return bool(self._loudness_enabled)
+
     @staticmethod
     def _pw_node_exists(node_name: str) -> bool:
         try:
             res = subprocess.run(
                 ["pw-cli", "info", node_name],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=0.8,
@@ -622,8 +627,9 @@ class EqualizerManager:
         try:
             res = subprocess.run(
                 ["pw-cli", "set-param", virt_sink_name, "Props", props_arg],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=1.2,
+                timeout=0.6,
                 check=False,
             )
             return res.returncode == 0

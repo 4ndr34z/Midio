@@ -583,6 +583,10 @@ class OwnToneMultiroomController:
             self._bridge_pipe_uri_cache = uri
         return uri
 
+    def sync_master_baseline(self, volume: int) -> None:
+        """Holder master-referansen i synk selv når ingen AirPlay 2-høyttalere er aktive."""
+        self._last_master_volume = max(0, min(100, int(volume)))
+
     def set_master_volume(self, volume: int, muted: bool = False) -> None:
         vol = max(0, min(100, int(volume)))
         if self._is_sim:
@@ -593,6 +597,9 @@ class OwnToneMultiroomController:
         # OwnTone sin master-volumskalering bruker maks(outputs)=100 som nevner og halverer ellers
         # AirPlay 2-høyttalerne gang på gang ned mot 0–5 %. Juster i stedet valgte AirPlay-rom individuelt.
         selected_ap = [sp for sp in self.list_speakers() if sp["selected"] and sp["type"] == "AirPlay 2"]
+        if not selected_ap:
+            self._last_master_volume = vol
+            return
         sync_out = self.get_local_sync_output()
         sync_oid = str(sync_out.get("id") or "").strip() if (sync_out is not None and sync_out.get("selected")) else ""
 
@@ -618,7 +625,11 @@ class OwnToneMultiroomController:
 
         restored_vols = self._pre_mute_volumes
         self._pre_mute_volumes = {}
-        delta = (vol - self._last_master_volume) if self._last_master_volume is not None else 0
+        if self._last_master_volume is not None:
+            delta = vol - self._last_master_volume
+        else:
+            avg_ap = int(round(sum(int(sp["volume"]) for sp in selected_ap) / len(selected_ap)))
+            delta = vol - avg_ap
         self._last_master_volume = vol
 
         for sp in selected_ap:

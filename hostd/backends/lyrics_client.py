@@ -107,8 +107,14 @@ class LiveLyricsCache:
         self._inflight: set[str] = set()
 
     @staticmethod
-    def _make_key(artist: str, title: str) -> str:
-        return f"{artist.strip().lower()}::{title.strip().lower()}"
+    def _make_key(artist: str, title: str, duration_sec: int = 0) -> str:
+        dur_bucket = str(int(round(duration_sec / 5.0) * 5)) if duration_sec >= 25 else "0"
+        return f"{artist.strip().lower()}::{title.strip().lower()}::{dur_bucket}"
+
+    @staticmethod
+    def _clean_album_name(album: str) -> str:
+        cleaned = re.sub(r"\s*\((?:spor|track)\s*\d+\s*/\s*\d+\)\s*$", "", (album or "").strip(), flags=re.IGNORECASE)
+        return cleaned.strip()
 
     def _read_local_sidecar(self, library_path: str) -> dict[str, Any] | None:
         if not library_path or ".." in library_path:
@@ -158,7 +164,8 @@ class LiveLyricsCache:
         if local_hit is not None:
             return {**local_hit, "artist": norm_artist, "title": norm_title}
 
-        key = self._make_key(norm_artist, norm_title)
+        clean_album = self._clean_album_name(album)
+        key = self._make_key(norm_artist, norm_title, duration_sec)
         with self._lock:
             cached = self._cache.get(key)
             if cached is not None:
@@ -169,12 +176,12 @@ class LiveLyricsCache:
                     self._inflight.add(key)
                     threading.Thread(
                         target=self._bg_fetch,
-                        args=(key, norm_artist, norm_title, album, duration_sec),
+                        args=(key, norm_artist, norm_title, clean_album, duration_sec),
                         daemon=True,
                     ).start()
                 return {"found": False, "loading": True, "synced": False, "lines": [], "plain_lines": []}
 
-        return self._fetch_and_store(key, norm_artist, norm_title, album, duration_sec)
+        return self._fetch_and_store(key, norm_artist, norm_title, clean_album, duration_sec)
 
     def _bg_fetch(self, key: str, artist: str, title: str, album: str, duration_sec: int) -> None:
         try:
@@ -208,23 +215,31 @@ class LiveLyricsCache:
         if parsed is not None:
             return parsed
 
-        # 2. Fallback /api/search for radio/remaster-varianter
+        # 2. Fallback /api/search for radio/remaster-varianter (velg synkronisert LRC med nærmeste varighetsmatch)
         search_qs = urllib.parse.urlencode({"artist_name": artist, "track_name": title})
         candidates = self._http_json(f"{_LRCLIB_BASE}/search?{search_qs}")
         if isinstance(candidates, list) and candidates:
-            # Foretrekk synkronisert LRC med best varighetsmatch
+            target_dur = int(duration_sec) if (duration_sec and 25 <= int(duration_sec) <= 3600) else 0
+            clean_alb_low = self._clean_album_name(album).lower()
             best_synced: dict[str, Any] | None = None
+            best_synced_score = 10**9
             best_plain: dict[str, Any] | None = None
-            for cand in candidates[:8]:
+            for cand in candidates[:15]:
                 if not isinstance(cand, dict) or cand.get("instrumental"):
                     continue
                 rec = self._extract_lrclib_record(cand)
                 if not rec:
                     continue
                 if rec.get("synced"):
-                    best_synced = rec
-                    break
-                if best_plain is None:
+                    c_dur = int(rec.get("duration_sec") or 0)
+                    dur_diff = abs(c_dur - target_dur) if (target_dur > 0 and c_dur > 0) else 30
+                    c_alb = str(cand.get("albumName") or "").strip().lower()
+                    alb_bonus = -4 if (clean_alb_low and c_alb and (clean_alb_low in c_alb or c_alb in clean_alb_low)) else 0
+                    score = dur_diff + alb_bonus
+                    if score < best_synced_score:
+                        best_synced_score = score
+                        best_synced = rec
+                elif best_plain is None:
                     best_plain = rec
             if best_synced:
                 return best_synced

@@ -131,6 +131,7 @@ class MidioStateEngine:
             env_mode=env_mode,
             own_device_name=self.device_name,
         )
+        self.airplay_sender.sync_master_baseline(self.volume)
         self.backend.set_remote_airplay_active(
             self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
         )
@@ -1487,7 +1488,7 @@ class MidioStateEngine:
             if t_sig != self._last_timed_track_sig:
                 self._last_timed_track_sig = t_sig
                 self.track_started_ts = time.time()
-            elapsed_est = float(pos_sec) if (pos_sec > 0 and src in {"library", "nas", "cd", "podcast"}) else max(0.0, time.time() - self.track_started_ts)
+            elapsed_est = self._current_lyrics_elapsed_sec_locked()
             lyr_off = float(self.lyrics_offset_sec)
             lib_p = self.current_library_path
 
@@ -1995,13 +1996,28 @@ class MidioStateEngine:
         self._apply_live_volume_targets(vol, is_muted)
         return {"ok": True, "volume": vol, "muted": is_muted}
 
+    def _current_lyrics_elapsed_sec_locked(self) -> float:
+        """Returnerer nøyaktig avspilt tid (sekunder) justert for CD spin-up og AirPlay 2 PCM-bro-latens."""
+        if not self.playing:
+            return float(self.media_position_sec) if self.source in {"library", "nas", "cd", "podcast"} else 0.0
+        if self.source in {"library", "nas", "cd", "podcast"}:
+            raw = float(max(0, int(self.media_position_sec)))
+        else:
+            raw = max(0.0, time.time() - self.track_started_ts)
+        # Når lokal PCM rutes via pw-record -> OwnTone FIFO -> AirPlay 2-rom, har høyttalerne ~2.2 s buffer-latens
+        if self.inbound_airplay_bridge_active and raw > 0.0:
+            raw = max(0.0, raw - 2.2)
+        return round(raw, 2)
+
     def _apply_live_volume_targets(self, vol: int, is_muted: bool) -> None:
         self.backend.set_master_volume(vol, is_muted)
         self.video.set_volume(vol, is_muted)
         with self._lock:
             use_multi = bool(self.using_airplay_sender)
-        if use_multi:
+        if use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()):
             self.airplay_sender.set_master_volume(vol, is_muted)
+        else:
+            self.airplay_sender.sync_master_baseline(vol)
 
     def set_sleep_timer(self, minutes: int) -> dict[str, Any]:
         mins = max(0, min(240, int(minutes)))
@@ -2493,11 +2509,7 @@ class MidioStateEngine:
                 "rtlsdr": self.rtlsdr.status(),
                 "squeezelite": self.squeezelite.status(),
                 "jukebox": self.jukebox_status(),
-                "track_elapsed_sec": (
-                    int(self.media_position_sec)
-                    if (self.media_position_sec > 0 and self.source in {"library", "nas", "cd", "podcast"})
-                    else (max(0, int(time.time() - self.track_started_ts)) if self.playing else 0)
-                ),
+                "track_elapsed_sec": self._current_lyrics_elapsed_sec_locked(),
                 "lyrics_offset_sec": round(float(self.lyrics_offset_sec), 2),
                 "mqtt": self.mqtt.status(),
             }
@@ -4184,11 +4196,7 @@ class MidioStateEngine:
                 dur_cur = int(req.get("duration_sec") if req.get("duration_sec") is not None else self.media_duration_sec)
                 src_cur = str(req.get("source") or self.source)
                 lib_cur = self.current_library_path
-                el_cur = (
-                    int(self.media_position_sec)
-                    if (self.media_position_sec > 0 and self.source in {"library", "nas", "cd", "podcast"})
-                    else (max(0, int(time.time() - self.track_started_ts)) if self.playing else 0)
-                )
+                el_cur = self._current_lyrics_elapsed_sec_locked()
                 off_cur = float(self.lyrics_offset_sec)
             lyr = SHARED_LYRICS_CACHE.lookup(
                 artist=a_cur,
