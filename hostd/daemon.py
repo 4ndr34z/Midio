@@ -3021,7 +3021,7 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         self.backend.set_master_volume(vol, muted)
-        self._reconcile_live_output_engines()
+        threading.Thread(target=self._reconcile_live_output_engines, name="cd-output-bridge", daemon=True).start()
         return {"ok": True, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
 
     def play_rtlsdr_fm(self, mhz: float, label: str = "", emergency: bool = False) -> dict[str, Any]:
