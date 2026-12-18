@@ -28,6 +28,7 @@ logger = logging.getLogger("midio.usb_cd")
 # Linux CD-ROM ioctl-konstanter (<linux/cdrom.h>)
 _CDROMREADTOCHDR = 0x5305
 _CDROMREADTOCENTRY = 0x5306
+_CDROM_MEDIA_CHANGED = 0x5325
 _CDROM_DRIVE_STATUS = 0x5326
 _CDROM_DISC_STATUS = 0x5327
 _CDROM_LBA = 0x01
@@ -122,6 +123,8 @@ class UsbCdController:
         self._power_warning = False
         self._power_stall_until = 0.0
         self._probe_inflight = False
+        self._force_reprobe = False
+        self._idle_toc_verify_ticks = 0
         self._current_disc: dict[str, Any] | None = None
         self._cover_bytes: bytes | None = None
         self._rip_state: dict[str, Any] = {
@@ -201,8 +204,9 @@ class UsbCdController:
     def rescan_now(self) -> dict[str, Any]:
         with self._lock:
             self._power_stall_until = 0.0
+            self._force_reprobe = True
         self._wake_event.set()
-        time.sleep(0.35)
+        time.sleep(0.6)
         return self.status()
 
     def get_current_disc(self) -> dict[str, Any] | None:
@@ -725,22 +729,38 @@ class UsbCdController:
             return None, True
         return box["toc"], False
 
-    @staticmethod
-    def _is_disc_still_loaded(dev: str) -> bool:
-        """Lettvekts 1-ioctl statussjekk uten å lese TOC på nytt når en plate allerede er gjenkjent."""
+    def _check_loaded_disc_state(self, dev: str, prev_discid: str, verify_toc: bool = False) -> str:
+        """Sjekker om platen fortsatt sitter i ('same'), er tatt ut ('ejected') eller er byttet ('changed')."""
         fd: int | None = None
         try:
             fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
             drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-            return drv_status == _CDS_DISC_OK
+            if drv_status != _CDS_DISC_OK:
+                return "ejected"
+            try:
+                if fcntl.ioctl(fd, _CDROM_MEDIA_CHANGED, 0) == 1:
+                    return "changed"
+            except OSError:
+                pass
         except OSError:
-            return False
+            return "ejected"
         finally:
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
+
+        # udevd (cdrom_id) kan lese og tømme CDROM_MEDIA_CHANGED-flagget når skuffen lukkes;
+        # verifiser derfor også TOC-discid fra drevets SRAM i hvile så raske platebytter alltid fanges
+        if verify_toc and prev_discid:
+            toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=3.0)
+            if not timed_out:
+                if toc is None:
+                    return "ejected"
+                if str(toc.get("discid") or "") != prev_discid:
+                    return "changed"
+        return "same"
 
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -755,6 +775,9 @@ class UsbCdController:
                     prev_discid = str((self._current_disc or {}).get("discid") or "")
                     rip_busy = bool(self._rip_state.get("active"))
                     stalled = time.monotonic() < self._power_stall_until
+                    force_reprobe = self._force_reprobe
+                    if force_reprobe and not play_busy and not rip_busy:
+                        self._force_reprobe = False
 
                 drive_exists = Path(dev).exists()
                 model_str = self._read_sysfs_drive_model(dev) if drive_exists else ""
@@ -790,14 +813,23 @@ class UsbCdController:
                                 if self._current_disc and self._current_disc.get("discid") == enriched_bg.get("discid"):
                                     self._current_disc = enriched_bg
                                     changed = True
-                elif was_disc and not stalled:
-                    if not self._is_disc_still_loaded(dev):
+                elif was_disc and not stalled and not force_reprobe:
+                    self._idle_toc_verify_ticks = (self._idle_toc_verify_ticks + 1) % 2
+                    disc_state = self._check_loaded_disc_state(
+                        dev,
+                        prev_discid,
+                        verify_toc=(self._idle_toc_verify_ticks == 0),
+                    )
+                    if disc_state == "ejected":
                         with self._lock:
                             self._disc_present = False
                             self._current_disc = None
                             self._cover_bytes = None
                             changed = True
-                elif not stalled:
+                    elif disc_state == "changed":
+                        force_reprobe = True
+
+                if drive_exists and not (play_busy or rip_busy) and not stalled and (not was_disc or force_reprobe):
                     t0 = time.monotonic()
                     toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=9.0)
                     dt_probe = time.monotonic() - t0

@@ -2318,6 +2318,10 @@ class MidioStateEngine:
                                 self.track_started_ts = max(0.0, now_ts - rel_pos_f)
                             if meta_changed or was_unstarted or drift >= 1.2 or (rel_pos_i % 4 == 0):
                                 self._bump_rev_locked()
+            elif since_start >= 10.5 and not self.backend.is_simulator and not self.backend.is_stream_healthy():
+                # CD-platen er ferdigspilt eller skuffen ble løst ut fysisk på spilleren
+                self.stop_all()
+                self.usb_cd.rescan_now()
             # Returner alltid for CD slik at full 78-minutters plate-posisjon aldri overskriver spor-posisjonen
             return
 
