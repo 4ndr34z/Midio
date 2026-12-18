@@ -7506,10 +7506,77 @@
 
   function renderUsbCdView(usbCd) {
     if (!usbCd || typeof usbCd !== "object") return;
+    const hasDrive = Boolean(usbCd.drive_present);
+    const hasDisc = Boolean(usbCd.disc_present && usbCd.disc);
+    const hasPwrWarn = Boolean(usbCd.power_warning);
+    const modelLabel = [usbCd.drive_model, usbCd.device].filter(Boolean).join(" • ") || "/dev/sr0";
+    const pwrMsg = tx(
+      "USB-strømvarsel: CD-drevet trekker mer strøm ved spinn-opp enn Pi USB-porten leverer (over-current / USB-reset). Koble CD-spilleren via en USB-hub med egen strøm eller 5V Y-kabel, og trykk «Les CD».",
+      "USB power warning: The CD drive draws more spin-up current than the Pi USB port supplies (over-current / USB reset). Connect via a powered USB hub or 5V Y-cable, then click 'Read CD'."
+    );
+
+    // 1. Automatisk hurtigkort på hovedskjermen så snart et USB CD-drev står tilkoblet
+    const homeCard = document.getElementById("usb-cd-home-card");
+    if (homeCard) {
+      homeCard.classList.toggle("hidden", !hasDrive);
+      if (hasDrive) {
+        const dot = document.getElementById("usb-cd-home-dot");
+        const modEl = document.getElementById("usb-cd-home-model");
+        const stEl = document.getElementById("usb-cd-home-status");
+        const pwEl = document.getElementById("usb-cd-home-power-warn");
+        if (dot) {
+          dot.className = hasPwrWarn
+            ? "h-2.5 w-2.5 rounded-full bg-amber-400"
+            : (hasDisc ? "h-2.5 w-2.5 rounded-full bg-emerald-400" : "h-2.5 w-2.5 rounded-full bg-sky-400");
+        }
+        if (modEl) modEl.textContent = modelLabel;
+        if (stEl) {
+          if (hasDisc) {
+            const d = usbCd.disc;
+            stEl.textContent = `${d.artist || "Lyd-CD"} – ${d.album || "Lyd-CD"} (${d.track_count || 0} ${tx("spor", "tracks")})`;
+          } else if (usbCd.probing) {
+            stEl.textContent = tx("Leser CD-plate...", "Reading audio CD...");
+          } else {
+            stEl.textContent = tx("Tilkoblet og klar – sett inn en lyd-CD (eller trykk Les CD)", "Connected & ready – insert an audio CD (or click Read CD)");
+          }
+        }
+        if (pwEl) {
+          pwEl.textContent = pwrMsg;
+          pwEl.classList.toggle("hidden", !hasPwrWarn);
+        }
+        document.getElementById("usb-cd-home-play-btn")?.classList.toggle("hidden", !hasDisc);
+        document.getElementById("usb-cd-home-rip-btn")?.classList.toggle("hidden", !hasDisc);
+      }
+    }
+
+    // 2. Detaljvisning under Bibliotek -> CD-spiller
     const emptyBox = document.getElementById("cd-empty-box");
     const discBox = document.getElementById("cd-disc-box");
-    const hasDisc = Boolean(usbCd.disc_present && usbCd.disc);
-    if (emptyBox) emptyBox.classList.toggle("hidden", hasDisc);
+    if (emptyBox) {
+      emptyBox.classList.toggle("hidden", hasDisc);
+      const eTitle = document.getElementById("cd-empty-title");
+      const eSub = document.getElementById("cd-empty-sub");
+      const ePwr = document.getElementById("cd-empty-power-warn");
+      const eAct = document.getElementById("cd-empty-actions");
+      if (eTitle) {
+        eTitle.textContent = hasDrive
+          ? `${tx("USB CD-spiller tilkoblet", "USB CD drive connected")}: ${modelLabel}`
+          : tx("USB CD-spiller", "USB CD Player");
+      }
+      if (eSub) {
+        eSub.textContent = hasDrive
+          ? tx("Sett inn en lyd-CD i skuffen – Midio slår automatisk opp platen i MusicBrainz.", "Insert an audio CD into the tray – Midio automatically looks up the disc in MusicBrainz.")
+          : tx("Koble et USB CD-drev til Raspberry Pi-en og sett inn en lyd-CD.", "Connect a USB CD drive to the Raspberry Pi and insert an audio CD.");
+      }
+      if (ePwr) {
+        ePwr.textContent = pwrMsg;
+        ePwr.classList.toggle("hidden", !(hasDrive && hasPwrWarn));
+      }
+      if (eAct) {
+        eAct.classList.toggle("hidden", !hasDrive);
+        eAct.classList.toggle("flex", hasDrive);
+      }
+    }
     if (discBox) discBox.classList.toggle("hidden", !hasDisc);
     if (!hasDisc) return;
 
@@ -7964,15 +8031,15 @@
     });
 
     // 5. USB CD-Spiller & FLAC-Ripper
-    document.getElementById("cd-play-all-btn")?.addEventListener("click", async () => {
+    const playCdFromStart = async () => {
       try {
         const res = await apiRequest("/api/player/cd/play", "POST", { track_num: 1 });
         if (res.status) renderStatus(res.status);
       } catch (err) {
         showToast(err.message, true);
       }
-    });
-    document.getElementById("cd-rip-btn")?.addEventListener("click", async () => {
+    };
+    const startCdRip = async () => {
       try {
         const res = await apiRequest("/api/player/cd/rip", "POST", {});
         if (res.usb_cd) renderUsbCdView(res.usb_cd);
@@ -7980,15 +8047,36 @@
       } catch (err) {
         showToast(err.message, true);
       }
-    });
+    };
+    const ejectCdTray = async () => {
+      const res = await apiRequest("/api/player/cd/eject", "POST", {}).catch(() => null);
+      if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+      if (res?.status) renderStatus(res.status);
+      showToast(res?.ok ? tx("Løser ut CD-skuff...", "Ejecting CD tray...") : tx("Kunne ikke løse ut CD-skuffen (sjekk USB-strøm).", "Could not eject CD tray (check USB power)."), !res?.ok);
+    };
+    const rescanCdDrive = async () => {
+      showToast(tx("Leser USB CD-spiller...", "Scanning USB CD drive..."));
+      const res = await apiRequest("/api/player/cd/rescan", "POST", {}).catch(() => null);
+      if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+      if (res?.status) renderStatus(res.status);
+    };
+
+    document.getElementById("cd-play-all-btn")?.addEventListener("click", playCdFromStart);
+    document.getElementById("usb-cd-home-play-btn")?.addEventListener("click", playCdFromStart);
+    document.getElementById("cd-rip-btn")?.addEventListener("click", startCdRip);
+    document.getElementById("usb-cd-home-rip-btn")?.addEventListener("click", startCdRip);
     document.getElementById("cd-cancel-rip-btn")?.addEventListener("click", async () => {
       const res = await apiRequest("/api/player/cd/cancel-rip", "POST", {}).catch(() => null);
       if (res?.usb_cd) renderUsbCdView(res.usb_cd);
     });
-    document.getElementById("cd-eject-btn")?.addEventListener("click", async () => {
-      const res = await apiRequest("/api/player/cd/eject", "POST", {}).catch(() => null);
-      if (res?.usb_cd) renderUsbCdView(res.usb_cd);
-      if (res?.status) renderStatus(res.status);
+    document.getElementById("cd-eject-btn")?.addEventListener("click", ejectCdTray);
+    document.getElementById("cd-empty-eject-btn")?.addEventListener("click", ejectCdTray);
+    document.getElementById("usb-cd-home-eject-btn")?.addEventListener("click", ejectCdTray);
+    document.getElementById("cd-empty-rescan-btn")?.addEventListener("click", rescanCdDrive);
+    document.getElementById("usb-cd-home-rescan-btn")?.addEventListener("click", rescanCdDrive);
+    document.getElementById("usb-cd-home-open-btn")?.addEventListener("click", () => {
+      switchMainView("library");
+      switchLibrarySubtab("cd");
     });
 
     // 6. RTL-SDR Offline DAB+ & FM

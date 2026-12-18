@@ -2987,6 +2987,15 @@ def player_cd_status():
     return jsonify({"ok": bool(resp.get("ok")), "usb_cd": resp.get("usb_cd", {})})
 
 
+@player_api_bp.post("/cd/rescan")
+@lan_session_required
+def player_cd_rescan():
+    resp = hostd_rpc({"cmd": "cd_rescan"}, timeout=8.0)
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
 @player_api_bp.post("/cd/play")
 @lan_session_required
 def player_cd_play():

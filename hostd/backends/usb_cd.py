@@ -87,6 +87,7 @@ class UsbCdController:
         is_simulator: bool = False,
         on_disc_inserted_cb: Callable[[dict[str, Any], str], None] | None = None,
         on_rip_finished_cb: Callable[[dict[str, Any]], None] | None = None,
+        on_state_change_cb: Callable[[], None] | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
@@ -94,11 +95,13 @@ class UsbCdController:
         self.is_simulator = is_simulator
         self._on_disc_inserted_cb = on_disc_inserted_cb
         self._on_rip_finished_cb = on_rip_finished_cb
+        self._on_state_change_cb = on_state_change_cb
 
         self.config_path = self.state_dir / "usb_cd_config.json"
         self.cover_path = self.run_dir / "cd_cover.jpg"
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._cancel_rip_event = threading.Event()
 
         self._cfg: dict[str, Any] = {
@@ -109,7 +112,11 @@ class UsbCdController:
         self._load_config()
 
         self._drive_present = False
+        self._drive_model = "Simulator CD-ROM" if is_simulator else ""
         self._disc_present = False
+        self._power_warning = False
+        self._power_stall_until = 0.0
+        self._probe_inflight = False
         self._current_disc: dict[str, Any] | None = None
         self._cover_bytes: bytes | None = None
         self._rip_state: dict[str, Any] = {
@@ -171,7 +178,10 @@ class UsbCdController:
         with self._lock:
             return {
                 "drive_present": bool(self._drive_present or self.is_simulator),
+                "drive_model": str(self._drive_model or ("USB CD-ROM" if self._drive_present else "")),
                 "disc_present": bool(self._disc_present),
+                "power_warning": bool(self._power_warning),
+                "probing": bool(self._probe_inflight),
                 "device": str(self._cfg["device"]),
                 "config": dict(self._cfg),
                 "disc": json.loads(json.dumps(self._current_disc)) if self._current_disc else None,
@@ -182,6 +192,13 @@ class UsbCdController:
                     "eject": bool(shutil.which("eject") or self.is_simulator),
                 },
             }
+
+    def rescan_now(self) -> dict[str, Any]:
+        with self._lock:
+            self._power_stall_until = 0.0
+        self._wake_event.set()
+        time.sleep(0.35)
+        return self.status()
 
     def get_current_disc(self) -> dict[str, Any] | None:
         with self._lock:
@@ -272,7 +289,43 @@ class UsbCdController:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         self._cancel_rip_event.set()
+
+    @staticmethod
+    def _read_sysfs_drive_model(dev: str) -> str:
+        try:
+            real_name = Path(dev).resolve().name
+            sys_dev = Path("/sys/class/block") / real_name / "device"
+            vendor = (sys_dev / "vendor").read_text(encoding="utf-8", errors="ignore").strip() if (sys_dev / "vendor").is_file() else ""
+            model = (sys_dev / "model").read_text(encoding="utf-8", errors="ignore").strip() if (sys_dev / "model").is_file() else ""
+            label = re.sub(r"\s+", " ", f"{vendor} {model}").strip()
+            return label[:72] or "USB CD/DVD-drev"
+        except OSError:
+            return "USB CD/DVD-drev"
+
+    @staticmethod
+    def _check_recent_usb_overcurrent() -> bool:
+        """Sjekker om Linux-kjernen nettopp rapporterte USB over-current eller gjentatt USB-reset på bussen."""
+        try:
+            up_txt = Path("/proc/uptime").read_text(encoding="utf-8").split()[0]
+            uptime_sec = float(up_txt)
+        except (OSError, ValueError, IndexError):
+            return False
+        try:
+            res = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=1.8, check=False)
+            if res.returncode != 0 or not res.stdout:
+                return False
+            cutoff = max(0.0, uptime_sec - 120.0)
+            for line in res.stdout.splitlines()[-80:]:
+                if "over-current change" not in line and "reset high-speed USB device" not in line:
+                    continue
+                m = re.match(r"^\[\s*([0-9]+(?:\.[0-9]+)?)\]", line)
+                if m and float(m.group(1)) >= cutoff:
+                    return True
+        except Exception:
+            return False
+        return False
 
     def _rip_worker(self, disc: dict[str, Any], dev: str, auto_eject: bool, cover_bytes: bytes | None) -> None:
         artist_dir = _sanitize_fs_component(str(disc.get("artist") or ""), "Ukjent Artist")
@@ -555,33 +608,102 @@ class UsbCdController:
 
         return disc
 
+    def _notify_state_changed(self) -> None:
+        if self._on_state_change_cb is not None:
+            try:
+                self._on_state_change_cb()
+            except Exception:
+                pass
+
+    def _probe_toc_with_timeout(self, dev: str, timeout_sec: float = 5.5) -> tuple[dict[str, Any] | None, bool]:
+        """Leser CD-TOC uten å låse poll-tråden dersom USB-drevet får strømfall (31 s xhci_hcd reset)."""
+        with self._lock:
+            if self._probe_inflight:
+                return None, True
+            self._probe_inflight = True
+
+        box: dict[str, Any] = {"toc": None, "done": False}
+
+        def _runner() -> None:
+            try:
+                box["toc"] = self._read_disc_toc(dev)
+            finally:
+                box["done"] = True
+                with self._lock:
+                    self._probe_inflight = False
+
+        t = threading.Thread(target=_runner, name="midio-cd-toc-probe", daemon=True)
+        t.start()
+        t.join(timeout=timeout_sec)
+        if not box["done"]:
+            return None, True
+        return box["toc"], False
+
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
             if not self.is_simulator:
+                changed = False
                 with self._lock:
                     dev = str(self._cfg["device"])
+                    was_drive = self._drive_present
                     was_disc = self._disc_present
+                    was_pwr = self._power_warning
                     prev_discid = str((self._current_disc or {}).get("discid") or "")
                     rip_busy = bool(self._rip_state.get("active"))
+                    stalled = time.monotonic() < self._power_stall_until
 
                 drive_exists = Path(dev).exists()
+                model_str = self._read_sysfs_drive_model(dev) if drive_exists else ""
                 with self._lock:
                     self._drive_present = drive_exists
+                    self._drive_model = model_str
+                    if drive_exists != was_drive:
+                        changed = True
+                        if not drive_exists:
+                            self._power_warning = False
+                            self._power_stall_until = 0.0
 
                 if not drive_exists:
                     with self._lock:
+                        if self._disc_present:
+                            changed = True
                         self._disc_present = False
                         self._current_disc = None
                         self._cover_bytes = None
-                elif not rip_busy:
-                    toc = self._read_disc_toc(dev)
-                    if toc is None:
-                        if was_disc:
-                            with self._lock:
+                elif not rip_busy and not stalled:
+                    t0 = time.monotonic()
+                    toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=5.5)
+                    dt_probe = time.monotonic() - t0
+                    usb_brownout = timed_out or dt_probe >= 4.8 or (toc is None and self._check_recent_usb_overcurrent())
+
+                    if usb_brownout and toc is None:
+                        with self._lock:
+                            self._power_warning = True
+                            # Beskytt Pi 4 USB-bussen (og f.eks. USB Wi-Fi) mot kontinuerlig strømkutt ved spin-up
+                            self._power_stall_until = time.monotonic() + 60.0
+                            if not was_pwr:
+                                changed = True
+                                logger.warning(
+                                    "USB CD-drev (%s på %s) opplever USB over-current / reset – pauser automatisk spin-up i 60s.",
+                                    model_str,
+                                    dev,
+                                )
+                    elif toc is None:
+                        with self._lock:
+                            if self._power_warning:
+                                self._power_warning = False
+                                changed = True
+                            if was_disc:
                                 self._disc_present = False
                                 self._current_disc = None
                                 self._cover_bytes = None
+                                changed = True
                     else:
+                        with self._lock:
+                            if self._power_warning:
+                                self._power_warning = False
+                                changed = True
+                            self._power_stall_until = 0.0
                         if not was_disc or toc["discid"] != prev_discid:
                             with self._lock:
                                 self._cover_bytes = None
@@ -590,6 +712,7 @@ class UsbCdController:
                                 self._disc_present = True
                                 self._current_disc = enriched
                                 auto_act = str(self._cfg["auto_action"])
+                            changed = True
                             logger.info(
                                 "USB CD oppdaget: %s – %s (%d spor, handling=%s)",
                                 enriched["artist"],
@@ -602,4 +725,8 @@ class UsbCdController:
                             elif auto_act == "play" and self._on_disc_inserted_cb is not None:
                                 self._on_disc_inserted_cb(dict(enriched), "play")
 
-            self._stop_event.wait(3.2)
+                if changed:
+                    self._notify_state_changed()
+
+            self._wake_event.wait(3.5)
+            self._wake_event.clear()

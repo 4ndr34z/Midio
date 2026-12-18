@@ -208,6 +208,28 @@
       </div>
 
       <section aria-labelledby="favorites-heading">
+        <!-- Automatisk USB CD-spiller hurtigkort (vises automatisk så snart et USB CD-drev plugges inn) -->
+        <div id="usb-cd-home-card" class="glass-inset mb-4 hidden rounded-2xl border border-sky-400/30 p-3.5 sm:p-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="usb-cd-home-dot" class="h-2.5 w-2.5 rounded-full bg-sky-400"></span>
+                <span class="font-mono text-[11px] font-black uppercase tracking-wider text-sky-300">USB CD-SPILLER</span>
+                <span id="usb-cd-home-model" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-200">/dev/sr0</span>
+              </div>
+              <p id="usb-cd-home-status" class="mt-1 text-xs font-bold text-zinc-100"></p>
+              <p id="usb-cd-home-power-warn" class="mt-1.5 hidden rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200"></p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="usb-cd-home-play-btn" class="hidden rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">▶ Spill CD</button>
+              <button type="button" id="usb-cd-home-rip-btn" class="hidden rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">Rip FLAC</button>
+              <button type="button" id="usb-cd-home-rescan-btn" class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">↻ Les CD</button>
+              <button type="button" id="usb-cd-home-eject-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/10">⏏ Løs ut</button>
+              <button type="button" id="usb-cd-home-open-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/10 hover:text-white">CD-visning &rarr;</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Luftbåren DAB+ / FM Offline-radio via USB RTL-SDR -->
         <div class="mb-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -514,8 +536,13 @@
           <!-- 3C. USB CD-Spiller & Automatisk Tapsfri FLAC-Ripper -->
           <div id="lib-pane-cd" class="mt-4 hidden space-y-4">
             <div id="cd-empty-box" class="glass-inset rounded-2xl p-6 text-center">
-              <p class="text-sm font-bold text-zinc-200" data-i18n="lib_tab_cd">{{ t.lib_tab_cd }}</p>
-              <p class="mt-1 text-xs text-zinc-400" data-i18n="cd_empty_hint">{{ t.cd_empty_hint }}</p>
+              <p id="cd-empty-title" class="text-sm font-bold text-zinc-200" data-i18n="lib_tab_cd">{{ t.lib_tab_cd }}</p>
+              <p id="cd-empty-sub" class="mt-1 text-xs text-zinc-400" data-i18n="cd_empty_hint">{{ t.cd_empty_hint }}</p>
+              <p id="cd-empty-power-warn" class="mx-auto mt-3 hidden max-w-xl rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2.5 text-xs font-semibold text-amber-200"></p>
+              <div id="cd-empty-actions" class="mt-4 hidden items-center justify-center gap-2">
+                <button type="button" id="cd-empty-rescan-btn" class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">↻ Les CD på nytt</button>
+                <button type="button" id="cd-empty-eject-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">⏏ Løs ut skuff</button>
+              </div>
             </div>
             <div id="cd-disc-box" class="glass-inset hidden rounded-2xl border border-sky-400/25 p-4 sm:p-5">
               <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

@@ -214,6 +214,7 @@ class MidioStateEngine:
             is_simulator=self.backend.is_simulator,
             on_disc_inserted_cb=self._on_cd_inserted,
             on_rip_finished_cb=self._on_cd_rip_finished,
+            on_state_change_cb=self._on_cd_state_changed,
         )
         self.rtlsdr = RtlSdrRadioController(
             run_dir=self.run_dir,
@@ -2861,6 +2862,10 @@ class MidioStateEngine:
         if action == "play":
             self.play_cd_disc(track_num=1, populate_queue=True)
 
+    def _on_cd_state_changed(self) -> None:
+        with self._lock:
+            self._bump_rev_locked()
+
     def _on_cd_rip_finished(self, info: dict[str, Any]) -> None:
         logger.info("CD-ripping til FLAC fullført: %s", info.get("dest_dir"))
         # Be OwnTone oppdatere lokalt FLAC-bibliotek slik at den rippede CD-en er spillbar med det samme
@@ -4204,6 +4209,11 @@ class MidioStateEngine:
             return self.queue_play_next()
         if cmd == "cd_status":
             return {"ok": True, "usb_cd": self.usb_cd.status()}
+        if cmd == "cd_rescan":
+            st_cd = self.usb_cd.rescan_now()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "usb_cd": st_cd, "status": self.get_status()}
         if cmd == "cd_config":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
             return {"ok": True, "usb_cd": self.usb_cd.configure(cfg_in)}
