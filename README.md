@@ -71,7 +71,7 @@ Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromec
   - **`Play / Pause / Stop / Tilbake`** styrer radio, podkast og video – og avslutter aktiv skjermdeling ved *Stop*.
   - Valgfri **CEC-volumsynkronisering** (`Vol+ / Vol− / Mute`) som kan skrus av/på i *Innstillinger &rarr; Maskinvare* dersom du foretrekker at TV-fjernkontrollen kun styrer forsterkeren/TV-høyttaleren lokalt.
 - **Tre levende TV-hvileskjerm-kort (fungerer i både Hjemmemodus og Møteromsmodus):**
-  - **Været fra Yr / MET Norway:** Temperatur, vind og skarpe vektor-værikoner for 36 innebygde norske byer/kommuner eller valgfrie koordinater (45 min skånsom mellomlagring).
+  - **Været fra Yr / MET Norway (med fullt stedssøk og Namsos som standard):** Fritekstsøk i hele Norges offisielle stedsnavnregister (Kartverket / samme kildedata som Yr.no – byer, tettsteder, bygder, øyer og fjell) + internasjonale byer, med **Namsos** som forhåndsvalgt standard, skarpe vektor-værikoner og 45 min skånsom mellomlagring.
   - **iCal-kalender (`.ics`):** Koble til en privat `https://`-kalenderlenke (Google, Outlook/M365, Nextcloud, Apple iCloud) for sanntids møteroms- eller familiestatus (*`LEDIG`*, *`LEDIG TIL 14:00 · Neste: ...`* eller *`OPPTATT NÅ`*).
   - **1080p Fotokarusell + USB `MidioPhotos` Plug-and-Play:** Last opp bilder rett fra mobilen/PC-en (skaleres automatisk til knivskarpe 1920×1080 JPEG lokalt med 16:9-forhåndsvisning i Admin), eller stikk inn en vanlig USB-minnepenn med en mappe kalt **`MidioPhotos`** for øyeblikkelig bildevisning med myk tekstkontrast og OLED-pikselshift.
 - **Sanntids LAN WebRTC (`/cast`), AirPlay TV & Miracast / MS-MICE:** Maskinvareakselerert/flertrådet `H.264` WebRTC direkte til DRM/KMS (`kmssink`) med automatisk HTTP-fallback og *Frys bilde*, AirPlay TV med kjernebasert BLE-nærhetsfyr (`0x004C`) og Windows/Linux Miracast (`Win + K`).
@@ -167,7 +167,7 @@ Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bi
    - Under **`Innstillinger &rarr; Maskinvare &rarr; HDMI-CEC`** kan du slå fjernkontrollstyring og **CEC-volumsynk** av/på etter ønske.
 2. **Aktiver Vær fra Yr, Kalender og Fotokarusell på TV-en:**
    - Gå til **`TV`**-fanen (som Admin) og finn kortet **TV-hvileskjerm: Vær, Kalender & Fotokarusell**:
-     - **Yr-vær:** Slå på og velg sted fra listen over norske byer (eller legg inn egne koordinater).
+     - **Yr-vær:** Slå på (**Namsos** er forhåndsvalgt som standard) og søk fritt etter ethvert norsk by-, bygde- eller stedsnavn direkte i søkefeltet (eller velg fra hurtiglisten).
      - **iCal-kalender:** Lim inn en privat `https://...ics`-adresse for å vise live *LEDIG / OPPTATT NÅ*-status og neste avtale på skjermen.
      - **Fotokarusell:** Last opp bilder rett fra telefonen/PC-en, eller sett inn en USB-minnepenn med en mappe kalt **`MidioPhotos`** i Raspberry Pi-en – bildene vises automatisk i full 1080p med diskret kontrastslør bak klokke og tekst.
 3. **Trådløs skjermdeling & 5 GHz Møteroms-Wi-Fi:**

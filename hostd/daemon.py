@@ -176,6 +176,7 @@ class MidioStateEngine:
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
+            osd_name=self.device_name,
         )
         self._load_cec_config()
 
@@ -436,6 +437,16 @@ class MidioStateEngine:
                 return
             if key == "stop" or cur_src in {"video", "screencast", "webrtc", "miracast"}:
                 self.stop_all()
+            return
+
+        if key in {"next", "prev", "forward", "rewind"}:
+            if cur_src in {"podcast", "library", "video"} and is_playing:
+                delta = 30 if key in {"next", "forward"} else -15
+                with self._lock:
+                    target_pos = max(0, int(self.media_position_sec) + delta)
+                self.seek_media(target_pos)
+            elif chans:
+                self._handle_cec_remote_key("channel_up" if key in {"next", "forward"} else "channel_down")
             return
 
         if key == "volume_up":
@@ -2897,6 +2908,14 @@ class MidioStateEngine:
                     refresh_network=bool(req.get("refresh", True)),
                 ),
             }
+        if cmd == "tv_weather_search":
+            return {
+                "ok": True,
+                "results": self.video.tv_widgets.search_weather_locations(
+                    str(req.get("query") or ""),
+                    limit=int(req.get("limit") or 12),
+                ),
+            }
         if cmd == "tv_widgets_config":
             cfg_in = req.get("config")
             if not isinstance(cfg_in, dict):
@@ -3025,10 +3044,12 @@ class MidioStateEngine:
                 self._save_cec_config()
             action = str(req.get("action", ""))
             ok = True
-            if action == "wake":
-                ok = self.backend.cec_power(True)
+            if action in {"wake", "claim"}:
+                ok = self.cec_remote.claim_active_source(wake_tv=(action == "wake"))
+                if not ok:
+                    ok = self.backend.cec_power(True)
             elif action == "standby":
-                ok = self.backend.cec_power(False)
+                ok = self.cec_remote.standby_tv() or self.backend.cec_power(False)
             elif action == "simulate_key":
                 ok = self.cec_remote.simulate_key(str(req.get("key") or ""))
             with self._lock:

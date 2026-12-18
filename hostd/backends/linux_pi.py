@@ -729,11 +729,21 @@ class LinuxPiBackend:
         return st
 
     def cec_power(self, turn_on: bool) -> bool:
-        if shutil.which("cec-ctl"):
-            if turn_on:
-                return self._run_quiet(["cec-ctl", "--playback", "--image-view-on"])
-            return self._run_quiet(["cec-ctl", "--playback", "--standby", "--to", "0"])
-        return False
+        from hostd.backends.cec_remote import probe_active_cec_adapter
+
+        cec_bin = shutil.which("cec-ctl")
+        if not cec_bin:
+            return False
+        cec_dev, pa = probe_active_cec_adapter()
+        dev_args = ["-d", cec_dev] if cec_dev else []
+        if turn_on:
+            cmd = [cec_bin, *dev_args, "-s", "--image-view-on"]
+            if pa and pa != "f.f.f.f":
+                cmd.extend(["--active-source", f"phys-addr={pa}"])
+            ok = self._run_quiet(cmd)
+            self._run_quiet([cec_bin, *dev_args, "-s", "--to", "0", "--menu-status", "menu-state=activated"])
+            return ok
+        return self._run_quiet([cec_bin, *dev_args, "-s", "--standby", "--to", "0"])
 
     def get_cec_status(self) -> dict[str, Any]:
         return {

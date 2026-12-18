@@ -877,7 +877,7 @@ def admin_library_rescan():
 def admin_cec_control():
     body = request.get_json(silent=True) or {}
     action = str(body.get("action") or "").strip().lower()
-    if action and action not in {"wake", "standby", "simulate_key"}:
+    if action and action not in {"wake", "standby", "claim", "simulate_key"}:
         return jsonify({"ok": False, "error": "Ugyldig HDMI-CEC-kommando."}), 400
 
     payload: dict[str, Any] = {"cmd": "cec_control", "action": action}
@@ -1235,6 +1235,19 @@ def admin_get_tv_widgets():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente TV-hvileskjermkort.")}), 502
     return jsonify({"ok": True, "widgets": resp.get("widgets", {})})
+
+
+@admin_api_bp.get("/tv-widgets/weather-search")
+@admin_required
+def admin_search_tv_weather_locations():
+    """Søker etter norske steder via Kartverket Stedsnavn (samme kilde som Yr.no) + internasjonale byer."""
+    q = str(request.args.get("q") or "").strip()[:80]
+    if len(q) < 2:
+        return jsonify({"ok": True, "results": []})
+    resp = hostd_rpc({"cmd": "tv_weather_search", "query": q, "limit": 12}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Stedssøk feilet.")}), 502
+    return jsonify({"ok": True, "results": resp.get("results", [])})
 
 
 @admin_api_bp.post("/tv-widgets")

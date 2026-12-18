@@ -4946,6 +4946,7 @@
 
   function renderAdminCecAndKnob(cec, knob) {
     const cecBadge = document.getElementById("cec-status-badge");
+    const cecInfo = document.getElementById("cec-last-key-info");
     const cecAutoCb = document.getElementById("cec-autowake-cb");
     const cecRemoteCb = document.getElementById("cec-remote-cb");
     const cecVolCb = document.getElementById("cec-volsync-cb");
@@ -4958,6 +4959,13 @@
         cecBadge.textContent = cec.available ? tx("CEC klar", "CEC ready") : tx("CEC (ingen adapter)", "CEC (no adapter)");
         cecBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
       }
+    }
+    if (cecInfo && cec) {
+      const devTxt = cec.device || "/dev/cec0";
+      const paTxt = cec.physical_address && cec.physical_address !== "f.f.f.f" ? ` · HDMI PA ${cec.physical_address}` : "";
+      const cntTxt = cec.events_received ? ` · ${cec.events_received} ${tx("trykk", "presses")} (${cec.last_key})` : "";
+      cecInfo.textContent = `${devTxt}${paTxt}${cntTxt}`;
+      cecInfo.classList.toggle("hidden", !cec.available && !cec.supported);
     }
     if (cecAutoCb && cec && cec.auto_wake != null) {
       cecAutoCb.checked = Boolean(cec.auto_wake);
@@ -5842,6 +5850,8 @@
     const cfg = widgets.config || {};
     const yrCb = document.getElementById("tv-yr-enabled-cb");
     const yrSel = document.getElementById("tv-yr-city-select");
+    const yrSelectedBadge = document.getElementById("tv-yr-selected-badge");
+    const yrCoordsBadge = document.getElementById("tv-yr-coords-badge");
     const yrCustomBox = document.getElementById("tv-yr-custom-coords");
     const yrPlace = document.getElementById("tv-yr-place-name");
     const yrLat = document.getElementById("tv-yr-lat");
@@ -5854,32 +5864,47 @@
     const phSummary = document.getElementById("tv-photos-count-summary");
     const phGrid = document.getElementById("tv-photos-grid");
 
-    if (Array.isArray(widgets.locations) && yrSel && yrSel.options.length < 32) {
+    if (Array.isArray(widgets.locations) && yrSel && yrSel.dataset.loaded !== "1") {
       clearChildren(yrSel);
       widgets.locations.forEach((loc) => {
         const opt = document.createElement("option");
         opt.value = loc.name;
+        opt.dataset.locId = loc.id || "";
+        opt.dataset.lat = String(loc.lat ?? "");
+        opt.dataset.lon = String(loc.lon ?? "");
         opt.textContent = loc.name;
         yrSel.appendChild(opt);
       });
       const custOpt = document.createElement("option");
       custOpt.value = "__custom__";
-      custOpt.textContent = tx("Egendefinerte koordinater...", "Custom coordinates...");
+      custOpt.textContent = tx("Egendefinert sted / søkevalg", "Custom place / search selection");
       yrSel.appendChild(custOpt);
+      yrSel.dataset.loaded = "1";
+    }
+
+    const activePlaceName = cfg.weather_name || cfg.weather_place || "Namsos";
+    const activeLat = cfg.weather_lat != null ? Number(cfg.weather_lat) : 64.4656;
+    const activeLon = cfg.weather_lon != null ? Number(cfg.weather_lon) : 11.4978;
+
+    if (yrSelectedBadge) yrSelectedBadge.textContent = activePlaceName;
+    if (yrCoordsBadge && Number.isFinite(activeLat) && Number.isFinite(activeLon)) {
+      const ns = activeLat >= 0 ? "N" : "S";
+      const ew = activeLon >= 0 ? (currentLang() === "en" ? "E" : "Ø") : "V";
+      yrCoordsBadge.textContent = `${Math.abs(activeLat).toFixed(2)}°${ns}, ${Math.abs(activeLon).toFixed(2)}°${ew}`;
     }
 
     if (yrCb && cfg.weather_enabled != null) yrCb.checked = Boolean(cfg.weather_enabled);
-    if (yrSel && cfg.weather_place) {
-      const hasPreset = Array.from(yrSel.options).some((o) => o.value === cfg.weather_place);
-      yrSel.value = hasPreset ? cfg.weather_place : "__custom__";
+    if (yrSel) {
+      const hasPreset = Array.from(yrSel.options).some((o) => o.value === activePlaceName);
+      yrSel.value = hasPreset && cfg.weather_location_id !== "custom" ? activePlaceName : "__custom__";
       if (yrCustomBox) {
         yrCustomBox.classList.toggle("hidden", yrSel.value !== "__custom__");
         yrCustomBox.classList.toggle("grid", yrSel.value === "__custom__");
       }
     }
-    if (yrPlace && cfg.weather_place) yrPlace.value = cfg.weather_place;
-    if (yrLat && cfg.weather_lat != null) yrLat.value = String(cfg.weather_lat);
-    if (yrLon && cfg.weather_lon != null) yrLon.value = String(cfg.weather_lon);
+    if (yrPlace) yrPlace.value = activePlaceName;
+    if (yrLat && Number.isFinite(activeLat)) yrLat.value = String(activeLat);
+    if (yrLon && Number.isFinite(activeLon)) yrLon.value = String(activeLon);
 
     if (calCb && cfg.calendar_enabled != null) calCb.checked = Boolean(cfg.calendar_enabled);
     if (calUrl && document.activeElement !== calUrl && cfg.calendar_ical_url != null) {
@@ -6357,21 +6382,117 @@
 
     document.getElementById("tv-yr-city-select")?.addEventListener("change", (ev) => {
       tvWidgetsFormDirty = true;
-      const isCustom = ev.target.value === "__custom__";
+      const selEl = ev.target;
+      const isCustom = selEl.value === "__custom__";
       const box = document.getElementById("tv-yr-custom-coords");
       if (box) {
         box.classList.toggle("hidden", !isCustom);
         box.classList.toggle("grid", isCustom);
       }
+      if (!isCustom) {
+        const chosenOpt = selEl.selectedOptions && selEl.selectedOptions[0];
+        const badge = document.getElementById("tv-yr-selected-badge");
+        if (badge) badge.textContent = selEl.value;
+        if (chosenOpt && chosenOpt.dataset.lat && chosenOpt.dataset.lon) {
+          const plEl = document.getElementById("tv-yr-place-name");
+          const latEl = document.getElementById("tv-yr-lat");
+          const lonEl = document.getElementById("tv-yr-lon");
+          if (plEl) plEl.value = selEl.value;
+          if (latEl) latEl.value = chosenOpt.dataset.lat;
+          if (lonEl) lonEl.value = chosenOpt.dataset.lon;
+        }
+      }
     });
 
-    document.getElementById("tv-widgets-form")?.addEventListener("input", () => {
+    let yrSearchTimer = null;
+    const yrSearchInput = document.getElementById("tv-yr-search-input");
+    const yrSearchBox = document.getElementById("tv-yr-search-results");
+    yrSearchInput?.addEventListener("input", () => {
+      if (yrSearchTimer) clearTimeout(yrSearchTimer);
+      const q = (yrSearchInput.value || "").trim();
+      if (q.length < 2) {
+        if (yrSearchBox) {
+          clearChildren(yrSearchBox);
+          yrSearchBox.classList.add("hidden");
+        }
+        return;
+      }
+      yrSearchTimer = setTimeout(async () => {
+        try {
+          const res = await apiRequest(`/api/admin/tv-widgets/weather-search?q=${encodeURIComponent(q)}`);
+          if (!yrSearchBox) return;
+          clearChildren(yrSearchBox);
+          const hits = Array.isArray(res.results) ? res.results : [];
+          if (!hits.length) {
+            const emptyEl = el("div", "px-3 py-2 text-[11px] text-zinc-400", tx("Ingen steder funnet.", "No places found."));
+            yrSearchBox.appendChild(emptyEl);
+            yrSearchBox.classList.remove("hidden");
+            return;
+          }
+          hits.forEach((hit) => {
+            const btn = el("button", "flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-sky-500/15");
+            btn.type = "button";
+            const left = el("div", "min-w-0");
+            left.appendChild(el("p", "truncate text-xs font-extrabold text-white", hit.name));
+            left.appendChild(el("p", "truncate text-[10px] text-zinc-400", hit.subtitle || "Norge"));
+            const right = el("span", "shrink-0 font-mono text-[10px] text-sky-300", `${Number(hit.lat).toFixed(2)}, ${Number(hit.lon).toFixed(2)}`);
+            btn.appendChild(left);
+            btn.appendChild(right);
+            btn.addEventListener("click", async () => {
+              const yrCbEl = document.getElementById("tv-yr-enabled-cb");
+              const selEl = document.getElementById("tv-yr-city-select");
+              const plEl = document.getElementById("tv-yr-place-name");
+              const latEl = document.getElementById("tv-yr-lat");
+              const lonEl = document.getElementById("tv-yr-lon");
+              if (yrCbEl) yrCbEl.checked = true;
+              if (plEl) plEl.value = hit.name;
+              if (latEl) latEl.value = String(hit.lat);
+              if (lonEl) lonEl.value = String(hit.lon);
+              if (selEl) {
+                const matchOpt = Array.from(selEl.options).find((o) => o.value.toLowerCase() === String(hit.name).toLowerCase());
+                selEl.value = matchOpt && hit.id !== "custom" ? matchOpt.value : "__custom__";
+              }
+              yrSearchInput.value = "";
+              clearChildren(yrSearchBox);
+              yrSearchBox.classList.add("hidden");
+              try {
+                const saveRes = await apiRequest("/api/admin/tv-widgets", "POST", {
+                  config: {
+                    weather_enabled: true,
+                    weather_location_id: hit.id || "custom",
+                    weather_name: hit.name,
+                    weather_lat: Number(hit.lat),
+                    weather_lon: Number(hit.lon),
+                  },
+                });
+                tvWidgetsFormDirty = false;
+                if (saveRes.widgets) {
+                  renderTvWidgetsSummary(saveRes.widgets);
+                  renderTvWidgetsAdminForm(saveRes.widgets);
+                }
+                showToast(tx(`Yr-værvarsel satt til ${hit.name}!`, `Yr weather set to ${hit.name}!`));
+              } catch (saveErr) {
+                showToast(saveErr.message, true);
+              }
+            });
+            yrSearchBox.appendChild(btn);
+          });
+          yrSearchBox.classList.remove("hidden");
+        } catch (_err) {
+          // Stille ved midlertidig avbrutt søk
+        }
+      }, 260);
+    });
+
+    document.getElementById("tv-widgets-form")?.addEventListener("input", (ev) => {
+      if (ev.target && ev.target.id === "tv-yr-search-input") return;
       tvWidgetsFormDirty = true;
     });
 
     document.getElementById("tv-widgets-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const cityVal = document.getElementById("tv-yr-city-select")?.value || "Oslo";
+      const selEl = document.getElementById("tv-yr-city-select");
+      const cityVal = selEl?.value || "Namsos";
       const cfg = {
         weather_enabled: Boolean(document.getElementById("tv-yr-enabled-cb")?.checked),
         calendar_enabled: Boolean(document.getElementById("tv-cal-enabled-cb")?.checked),
@@ -6380,11 +6501,16 @@
         photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
       };
       if (cityVal === "__custom__") {
-        cfg.weather_place = (document.getElementById("tv-yr-place-name")?.value || "Egendefinert").trim();
-        cfg.weather_lat = Number(document.getElementById("tv-yr-lat")?.value || "59.9139");
-        cfg.weather_lon = Number(document.getElementById("tv-yr-lon")?.value || "10.7522");
+        cfg.weather_location_id = "custom";
+        cfg.weather_name = (document.getElementById("tv-yr-place-name")?.value || "Namsos").trim();
+        cfg.weather_lat = Number(document.getElementById("tv-yr-lat")?.value || "64.4656");
+        cfg.weather_lon = Number(document.getElementById("tv-yr-lon")?.value || "11.4978");
       } else {
-        cfg.weather_place = cityVal;
+        const chosenOpt = selEl?.selectedOptions && selEl.selectedOptions[0];
+        cfg.weather_name = cityVal;
+        if (chosenOpt && chosenOpt.dataset.locId) {
+          cfg.weather_location_id = chosenOpt.dataset.locId;
+        }
       }
 
       try {
@@ -6429,6 +6555,16 @@
     });
 
     // 5. HDMI-CEC TV-fjernkontroll inn & Volum-synk
+    document.getElementById("cec-claim-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { action: "claim" });
+        renderAdminCecAndKnob(res.cec, null);
+        showToast(tx("Midio er nå aktiv HDMI-CEC-kilde – TV-fjernkontrollen er klar!", "Midio is now active HDMI-CEC source – TV remote ready!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     document.getElementById("cec-remote-cb")?.addEventListener("change", async (ev) => {
       try {
         const res = await apiRequest("/api/admin/cec", "POST", { remote_enabled: Boolean(ev.target.checked) });

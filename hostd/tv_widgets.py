@@ -17,16 +17,25 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("midio.tv_widgets")
 
-# Offline oppslagstabell med norske byer og kommuner (null eksterne geokodingstjenester / fullt personvern)
+# Innebygd hurtigliste med norske byer og kommuner (Namsos som standard) + fullt søk via Kartverket / Yr-stedsnavn
 NORWEGIAN_LOCATIONS: tuple[dict[str, Any], ...] = (
+    {"id": "namsos", "name": "Namsos", "lat": 64.4656, "lon": 11.4978},
+    {"id": "steinkjer", "name": "Steinkjer", "lat": 64.0149, "lon": 11.4954},
+    {"id": "levanger", "name": "Levanger", "lat": 63.7464, "lon": 11.2999},
+    {"id": "stjordal", "name": "Stjørdal", "lat": 63.4689, "lon": 10.9262},
+    {"id": "rorvik", "name": "Rørvik", "lat": 64.8621, "lon": 11.2373},
+    {"id": "overhalla", "name": "Overhalla", "lat": 64.4936, "lon": 11.9483},
+    {"id": "grong", "name": "Grong", "lat": 64.4654, "lon": 12.3149},
+    {"id": "bronnoysund", "name": "Brønnøysund", "lat": 65.4749, "lon": 12.2124},
+    {"id": "mo_i_rana", "name": "Mo i Rana", "lat": 66.3128, "lon": 14.1428},
+    {"id": "trondheim", "name": "Trondheim", "lat": 63.4305, "lon": 10.3951},
     {"id": "oslo", "name": "Oslo", "lat": 59.9139, "lon": 10.7522},
     {"id": "bergen", "name": "Bergen", "lat": 60.3913, "lon": 5.3221},
-    {"id": "trondheim", "name": "Trondheim", "lat": 63.4305, "lon": 10.3951},
     {"id": "stavanger", "name": "Stavanger", "lat": 58.9700, "lon": 5.7331},
     {"id": "kristiansand", "name": "Kristiansand", "lat": 58.1599, "lon": 8.0182},
     {"id": "tromso", "name": "Tromsø", "lat": 69.6492, "lon": 18.9553},
@@ -63,6 +72,7 @@ NORWEGIAN_LOCATIONS: tuple[dict[str, Any], ...] = (
 )
 
 _LOCATION_BY_ID: dict[str, dict[str, Any]] = {loc["id"]: loc for loc in NORWEGIAN_LOCATIONS}
+_LOCATION_BY_NAME: dict[str, dict[str, Any]] = {loc["name"].lower(): loc for loc in NORWEGIAN_LOCATIONS}
 _MAX_UPLOADED_PHOTOS = 100
 _PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 _SAFE_PHOTO_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,90}\.jpg$")
@@ -332,10 +342,10 @@ class TvWidgetsManager:
         self._lock = threading.RLock()
         self._cfg: dict[str, Any] = {
             "weather_enabled": False,
-            "weather_location_id": "oslo",
-            "weather_name": "Oslo",
-            "weather_lat": 59.9139,
-            "weather_lon": 10.7522,
+            "weather_location_id": "namsos",
+            "weather_name": "Namsos",
+            "weather_lat": 64.4656,
+            "weather_lon": 11.4978,
             "calendar_enabled": False,
             "calendar_ical_url": "",
             "photos_enabled": False,
@@ -371,22 +381,43 @@ class TvWidgetsManager:
     def _apply_dict_locked(self, raw: dict[str, Any]) -> None:
         if "weather_enabled" in raw:
             self._cfg["weather_enabled"] = bool(raw["weather_enabled"])
-        loc_id = str(raw.get("weather_location_id") or self._cfg["weather_location_id"]).strip().lower()
-        if loc_id in _LOCATION_BY_ID and loc_id != "custom":
-            preset = _LOCATION_BY_ID[loc_id]
-            self._cfg["weather_location_id"] = loc_id
-            self._cfg["weather_name"] = preset["name"]
-            self._cfg["weather_lat"] = float(preset["lat"])
-            self._cfg["weather_lon"] = float(preset["lon"])
-        elif loc_id == "custom" or ("weather_lat" in raw and "weather_lon" in raw):
+        raw_name_hint = str(raw.get("weather_name") or raw.get("weather_place") or "").strip()
+        raw_loc_id = str(raw.get("weather_location_id") or "").strip().lower()
+        has_explicit_coords = "weather_lat" in raw and "weather_lon" in raw and raw.get("weather_lat") is not None and raw.get("weather_lon") is not None
+
+        matched_preset: dict[str, Any] | None = None
+        if raw_loc_id and raw_loc_id != "custom" and raw_loc_id in _LOCATION_BY_ID and not has_explicit_coords:
+            matched_preset = _LOCATION_BY_ID[raw_loc_id]
+        elif not has_explicit_coords and raw_name_hint:
+            matched_preset = _LOCATION_BY_NAME.get(raw_name_hint.lower()) or _LOCATION_BY_ID.get(raw_name_hint.lower())
+        elif not has_explicit_coords and raw_loc_id in _LOCATION_BY_ID and raw_loc_id != "custom":
+            matched_preset = _LOCATION_BY_ID[raw_loc_id]
+
+        if matched_preset is not None:
+            self._cfg["weather_location_id"] = str(matched_preset["id"])
+            self._cfg["weather_name"] = str(matched_preset["name"])
+            self._cfg["weather_lat"] = float(matched_preset["lat"])
+            self._cfg["weather_lon"] = float(matched_preset["lon"])
+        elif raw_loc_id == "custom" or has_explicit_coords:
             try:
                 lat = round(max(-89.9, min(89.9, float(raw.get("weather_lat", self._cfg["weather_lat"])))), 4)
                 lon = round(max(-180.0, min(180.0, float(raw.get("weather_lon", self._cfg["weather_lon"])))), 4)
-                self._cfg["weather_location_id"] = "custom"
+                cname = (raw_name_hint or str(self._cfg["weather_name"]) or "Valgt sted").strip()[:48]
+                preset_by_coords = next(
+                    (
+                        p for p in NORWEGIAN_LOCATIONS
+                        if abs(float(p["lat"]) - lat) < 0.015 and abs(float(p["lon"]) - lon) < 0.015 and p["name"].lower() == cname.lower()
+                    ),
+                    None,
+                )
+                if preset_by_coords:
+                    self._cfg["weather_location_id"] = str(preset_by_coords["id"])
+                    self._cfg["weather_name"] = str(preset_by_coords["name"])
+                else:
+                    self._cfg["weather_location_id"] = "custom"
+                    self._cfg["weather_name"] = cname or "Valgt sted"
                 self._cfg["weather_lat"] = lat
                 self._cfg["weather_lon"] = lon
-                cname = str(raw.get("weather_name") or self._cfg["weather_name"] or "Valgt sted").strip()[:40]
-                self._cfg["weather_name"] = cname or "Valgt sted"
             except (TypeError, ValueError):
                 pass
 
@@ -430,6 +461,10 @@ class TvWidgetsManager:
             new_loc = (self._cfg["weather_lat"], self._cfg["weather_lon"], self._cfg["weather_enabled"])
             new_cal = (self._cfg["calendar_ical_url"], self._cfg["calendar_enabled"])
 
+        if (new_loc[0], new_loc[1]) != (prev_loc[0], prev_loc[1]):
+            with self._lock:
+                self._weather_data = None
+                self._weather_fetched_ts = 0.0
         if new_loc != prev_loc and new_loc[2]:
             self._weather_fetched_ts = 0.0
             self.get_weather_snapshot(force=True)
@@ -437,6 +472,150 @@ class TvWidgetsManager:
             self._calendar_fetched_ts = 0.0
             self.get_calendar_snapshot(force=True)
         return self.status()
+
+    def search_weather_locations(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        """Søker etter norske steder via Kartverket Stedsnavn (samme kildedata som Yr.no) + internasjonalt fallback."""
+        q = (query or "").strip()[:80]
+        if len(q) < 2:
+            return []
+        safe_limit = max(1, min(20, int(limit)))
+        q_low = q.lower()
+        results: list[dict[str, Any]] = []
+        seen_grid: set[tuple[str, int, int]] = set()
+
+        def _clean_bilingual(label: str) -> str:
+            txt = (label or "").strip()
+            if " - " in txt:
+                txt = txt.split(" - ", 1)[0].strip()
+            return txt
+
+        def _type_rank(obj_type: str, exact_name: bool) -> int:
+            t = (obj_type or "").strip().lower()
+            base = 40
+            if t in {"by", "administrasjonssenter"}:
+                base = 0
+            elif t in {"tettsted", "kommune", "bydel"}:
+                base = 5
+            elif "bygd" in t or t in {"tettbebyggelse", "fiskevær"}:
+                base = 10
+            elif t in {"øy", "halvøy", "fjell", "flyplass", "turisthytte"}:
+                base = 18
+            elif t in {"bruk", "gard", "gård", "adressenavn", "veg", "gate"}:
+                base = 55
+            return base - (8 if exact_name else 0)
+
+        # 1. Kartverket Stedsnavn API (offisielt norsk stedsnavnregister brukt av Yr.no)
+        try:
+            params = urlencode({
+                "sok": f"{q}*",
+                "fuzzy": "true",
+                "treffPerSide": "22",
+                "utkoordsys": "4258",
+            })
+            raw = _fetch_https_bytes(f"https://ws.geonorge.no/stedsnavn/v1/navn?{params}", timeout=4.5, max_bytes=262_144)
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            scored_no: list[tuple[int, dict[str, Any]]] = []
+            for item in data.get("navn", []) if isinstance(data.get("navn"), list) else []:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("skrivemåte") or "").strip()
+                pt = item.get("representasjonspunkt") or {}
+                if not name or pt.get("nord") is None or pt.get("øst") is None:
+                    continue
+                try:
+                    lat = round(float(pt["nord"]), 4)
+                    lon = round(float(pt["øst"]), 4)
+                except (TypeError, ValueError):
+                    continue
+                obj_type = str(item.get("navneobjekttype") or "").strip()
+                kommuner = [_clean_bilingual(str(k.get("kommunenavn") or "")) for k in (item.get("kommuner") or []) if isinstance(k, dict)]
+                fylker = [_clean_bilingual(str(f.get("fylkesnavn") or "")) for f in (item.get("fylker") or []) if isinstance(f, dict)]
+                kom = next((x for x in kommuner if x), "")
+                fyl = next((x for x in fylker if x), "")
+                loc_parts = [p for p in (obj_type, kom if kom.lower() != name.lower() else "", fyl) if p]
+                subtitle = " · ".join(loc_parts[:3]) or "Norge"
+                display_name = name
+                if display_name.lower().endswith(" kommune") and len(display_name) > 9:
+                    display_name = display_name[:-8].strip()
+                grid_key = (display_name.lower(), int(round(lat * 25)), int(round(lon * 25)))
+                if grid_key in seen_grid:
+                    continue
+                seen_grid.add(grid_key)
+                rank = _type_rank(obj_type, display_name.lower() == q_low)
+                preset = _LOCATION_BY_NAME.get(display_name.lower())
+                scored_no.append((
+                    rank,
+                    {
+                        "id": str(preset["id"]) if preset else "custom",
+                        "name": display_name[:48],
+                        "subtitle": subtitle[:80],
+                        "country": "NO",
+                        "lat": lat,
+                        "lon": lon,
+                    },
+                ))
+            scored_no.sort(key=lambda pair: pair[0])
+            for _r, entry in scored_no[:safe_limit]:
+                results.append(entry)
+        except Exception as exc:
+            logger.debug("Kartverket stedsnavnsøk feilet for '%s': %s", q, exc)
+
+        # 2. Internasjonalt stedsnavnsøk (Open-Meteo Geocoding -> koordinater til MET Locationforecast 2.0)
+        if len(results) < safe_limit:
+            try:
+                intl_params = urlencode({
+                    "name": q,
+                    "count": "8",
+                    "language": "no",
+                    "format": "json",
+                })
+                raw_i = _fetch_https_bytes(
+                    f"https://geocoding-api.open-meteo.com/v1/search?{intl_params}",
+                    timeout=4.0,
+                    max_bytes=131_072,
+                )
+                data_i = json.loads(raw_i.decode("utf-8", errors="replace"))
+                for item in data_i.get("results", []) if isinstance(data_i.get("results"), list) else []:
+                    if not isinstance(item, dict) or len(results) >= safe_limit:
+                        break
+                    cc = str(item.get("country_code") or "").upper()
+                    if cc == "NO" and results:
+                        continue
+                    name = str(item.get("name") or "").strip()
+                    if not name or item.get("latitude") is None or item.get("longitude") is None:
+                        continue
+                    lat = round(float(item["latitude"]), 4)
+                    lon = round(float(item["longitude"]), 4)
+                    grid_key = (name.lower(), int(round(lat * 25)), int(round(lon * 25)))
+                    if grid_key in seen_grid:
+                        continue
+                    seen_grid.add(grid_key)
+                    sub_parts = [str(item.get("admin1") or "").strip(), str(item.get("country") or "").strip()]
+                    subtitle = ", ".join(p for p in sub_parts if p) or cc
+                    results.append({
+                        "id": "custom",
+                        "name": name[:48],
+                        "subtitle": subtitle[:80],
+                        "country": cc,
+                        "lat": lat,
+                        "lon": lon,
+                    })
+            except Exception as exc:
+                logger.debug("Internasjonalt stedsnavnsøk feilet for '%s': %s", q, exc)
+
+        # 3. Offline fallback mot innebygd hurtigliste
+        if not results:
+            for loc in NORWEGIAN_LOCATIONS:
+                if q_low in str(loc["name"]).lower():
+                    results.append({
+                        "id": str(loc["id"]),
+                        "name": str(loc["name"]),
+                        "subtitle": "Norge (innebygd)",
+                        "country": "NO",
+                        "lat": float(loc["lat"]),
+                        "lon": float(loc["lon"]),
+                    })
+        return results[:safe_limit]
 
     def get_weather_snapshot(self, force: bool = False) -> dict[str, Any] | None:
         with self._lock:
