@@ -137,6 +137,7 @@ class MidioStateEngine:
             on_miracast_start=self._on_miracast_start,
             on_miracast_stop=self._on_miracast_stop,
             on_webrtc_stop=self._on_webrtc_stop,
+            on_video_stop=self._on_video_stop,
             get_now_playing_summary=self._get_now_playing_summary,
             get_now_playing_display=self._get_now_playing_display,
         )
@@ -290,7 +291,7 @@ class MidioStateEngine:
             if self.using_airplay_sender and next_source not in inbound_sources:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
-        elif prev in {"video", "screencast", "miracast"} and next_source != prev:
+        elif prev in {"video", "screencast", "webrtc", "miracast"} and next_source != prev:
             self.backend.stop_inbound_pipe_feeder()
             self.inbound_airplay_bridge_active = False
             if next_source not in {"miracast", "webrtc"}:
@@ -432,7 +433,7 @@ class MidioStateEngine:
         with self._lock:
             active_src = self.source
             is_playing = self.playing
-            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
+            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
             is_live_internal = (
                 is_playing
                 and active_src in {"radio", "podcast", "library", "alarm"}
@@ -454,7 +455,7 @@ class MidioStateEngine:
         if is_inbound_ext:
             with self._playback_io_lock:
                 with self._lock:
-                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "miracast", "video"}
+                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
                     vol, muted = self.volume, self.muted
                 if not still_ext:
                     self.backend.stop_inbound_pipe_feeder()
@@ -642,12 +643,13 @@ class MidioStateEngine:
                 "codec": "PODKAST",
                 "bitrate": 192,
             }
+            persistent_url = str(episode.get("persistent_url") or url).strip() or url
             self.current_podcast = {
                 "episode_uid": str(episode.get("episode_uid") or ""),
                 "feed_id": episode.get("feed_id"),
                 "feed_title": str(episode.get("feed_title") or "Podkast"),
                 "episode_title": str(episode.get("title") or "Episode"),
-                "audio_url": url,
+                "audio_url": persistent_url,
             }
             self.media_position_sec = start_sec
             self.media_duration_sec = dur_sec
@@ -740,7 +742,7 @@ class MidioStateEngine:
 
     def _get_now_playing_summary(self) -> str:
         with self._lock:
-            if not self.playing or self.source in {"idle", "video", "screencast", "miracast"}:
+            if not self.playing or self.source in {"idle", "video", "screencast", "webrtc", "miracast"}:
                 return ""
             artist = (self.track_artist or "").strip()
             title = (self.track_title or "").strip()
@@ -840,7 +842,7 @@ class MidioStateEngine:
     def _get_now_playing_display(self) -> dict[str, Any]:
         """Returnerer komplett «Spiller nå»-datagrunnlag (inkl. albumbilde og kanallogo) for HDMI-skjermen."""
         with self._lock:
-            if not self.playing or self.source in {"idle", "video", "screencast", "miracast"}:
+            if not self.playing or self.source in {"idle", "video", "screencast", "webrtc", "miracast"}:
                 return {"active": False}
 
             src = self.source
@@ -991,7 +993,7 @@ class MidioStateEngine:
     def _on_webrtc_stop(self) -> None:
         need_reconcile = False
         with self._lock:
-            if self.source == "screencast":
+            if self.source in {"screencast", "webrtc"}:
                 self.source = "idle"
                 self.playing = False
                 self.track_artist = ""
@@ -1003,6 +1005,22 @@ class MidioStateEngine:
                 need_reconcile = True
         if need_reconcile:
             threading.Thread(target=self._reconcile_live_output_engines, name="webrtc-stop-bridge", daemon=True).start()
+
+    def _on_video_stop(self) -> None:
+        need_reconcile = False
+        with self._lock:
+            if self.source == "video":
+                self.source = "idle"
+                self.playing = False
+                self.track_artist = ""
+                self.track_title = ""
+                self.track_album = ""
+                self.artwork_file = ""
+                self._invalidate_aux_cache()
+                self._bump_rev_locked()
+                need_reconcile = True
+        if need_reconcile:
+            threading.Thread(target=self._reconcile_live_output_engines, name="video-stop-bridge", daemon=True).start()
 
     def start_tv_webrtc(
         self,
@@ -1016,17 +1034,8 @@ class MidioStateEngine:
 
         if self.backend.cec_auto_wake:
             self.backend.cec_power(True)
-        with self._lock:
-            vol, muted = self.volume, self.muted
 
-        res = self.video.start_webrtc_receiver(offer_sdp=offer_sdp, volume=vol, muted=muted)
-        if not res.get("ok"):
-            return {
-                "ok": False,
-                "unavailable": bool(res.get("unavailable", False)),
-                "error": str(res.get("error") or "WebRTC-mottaker utilgjengelig."),
-            }
-
+        # Avbryt eventuell pågående radio/podkast/video/AirPlay FØR GStreamer webrtcbin tar DRM og lyd
         with self._lock:
             self._interrupt_previous_locked("webrtc")
             self.source = "screencast"
@@ -1038,8 +1047,26 @@ class MidioStateEngine:
             self.track_title = label[:160]
             self.track_album = "Sanntids WebRTC (UDP) til HDMI-TV"
             self.artwork_file = ""
+            vol, muted = self.volume, self.muted
             self._invalidate_aux_cache()
             self._bump_rev_locked()
+
+        res = self.video.start_webrtc_receiver(offer_sdp=offer_sdp, volume=vol, muted=muted)
+        if not res.get("ok"):
+            with self._lock:
+                if self.source == "screencast" and self.track_artist == "WebRTC Skjermdeling":
+                    self.source = "idle"
+                    self.playing = False
+                    self.track_artist = ""
+                    self.track_title = ""
+                    self.track_album = ""
+                    self._invalidate_aux_cache()
+                    self._bump_rev_locked()
+            return {
+                "ok": False,
+                "unavailable": bool(res.get("unavailable", False)),
+                "error": str(res.get("error") or "WebRTC-mottaker utilgjengelig."),
+            }
 
         threading.Thread(target=self._reconcile_live_output_engines, name="webrtc-audio-bridge", daemon=True).start()
         return {
@@ -1338,25 +1365,33 @@ class MidioStateEngine:
             vol, is_muted, use_multi = self.volume, self.muted, self.using_airplay_sender
             self._bump_rev_locked()
 
+        self._apply_live_volume_targets(vol, is_muted)
+        return {"ok": True, "volume": vol, "muted": is_muted}
+
+    def _apply_live_volume_targets(self, vol: int, is_muted: bool) -> None:
         self.backend.set_master_volume(vol, is_muted)
         self.video.set_volume(vol, is_muted)
+        with self._lock:
+            use_multi = bool(self.using_airplay_sender)
         if use_multi:
             self.airplay_sender.set_master_volume(vol, is_muted)
-        return {"ok": True, "volume": vol, "muted": is_muted}
 
     def set_sleep_timer(self, minutes: int) -> dict[str, Any]:
         mins = max(0, min(240, int(minutes)))
+        restore_apply: tuple[int, bool] | None = None
         with self._lock:
             if mins == 0:
                 self.sleep_until_ts = 0.0
                 if self.sleep_fade_active:
                     self.volume = self.pre_fade_volume
                     self.sleep_fade_active = False
-                    self.backend.set_master_volume(self.volume, self.muted)
+                    restore_apply = (self.volume, self.muted)
             else:
                 self.sleep_until_ts = time.time() + (mins * 60)
                 self.pre_fade_volume = self.volume
                 self.sleep_fade_active = False
+        if restore_apply is not None:
+            self._apply_live_volume_targets(restore_apply[0], restore_apply[1])
         return {"ok": True, "sleep_remaining_sec": self._sleep_remaining_sec()}
 
     def _sleep_remaining_sec(self) -> int:
@@ -1434,7 +1469,7 @@ class MidioStateEngine:
 
         threading.Thread(
             target=self._run_alarm_fade_and_watchdog,
-            args=(gen, start_vol, target_vol, fade_sec, force_fallback or (want_airplay and not want_local)),
+            args=(gen, start_vol, target_vol, fade_sec, force_fallback or not station),
             name="alarm-fade-watchdog",
             daemon=True,
         ).start()
@@ -1457,21 +1492,33 @@ class MidioStateEngine:
             with self._lock:
                 if self._fade_generation != generation or self.source != "alarm" or not self.playing:
                     return
+                use_ap = bool(self.using_airplay_sender)
+                use_loc = bool(self.using_local_backend)
             elapsed = time.time() - started
 
-            # Offline-sikring etter 10 sekunder hvis radiostrømmen feiler
+            # Offline-sikring etter 10 sekunder hvis radiostrømmen feiler (både lokalt og på AirPlay 2)
             if not checked_fallback and elapsed >= 10.0:
                 checked_fallback = True
-                if not self.backend.is_stream_healthy():
+                stream_ok = self.airplay_sender.is_player_healthy() if (use_ap and not use_loc) else self.backend.is_stream_healthy()
+                if not stream_ok:
                     logger.warning("Radiostrøm svarte ikke innen 10s under alarm – bytter til lokal vekketone!")
                     with self._lock:
                         if self._fade_generation == generation and self.source == "alarm":
                             self.alarm_fallback_active = True
+                            self.using_local_backend = True
                             self.track_title = "Lokal fallback-vekketone (strøm utilgjengelig)"
                             cur_vol = self.volume
+                            self._bump_rev_locked()
                         else:
                             return
                     self.backend.play_fallback_alarm(cur_vol)
+                    if use_ap:
+                        pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                        if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                            ok_fb_ap = self.airplay_sender.play_stream(pipe_uri, volume=cur_vol)
+                            with self._lock:
+                                self.inbound_airplay_bridge_active = ok_fb_ap
+                                self.using_airplay_sender = ok_fb_ap
 
             if fade_sec > 0 and elapsed <= fade_sec:
                 ratio = min(1.0, elapsed / float(steps))
@@ -1479,13 +1526,13 @@ class MidioStateEngine:
                 with self._lock:
                     if self._fade_generation == generation and self.source == "alarm":
                         self.volume = new_vol
-                self.backend.set_master_volume(new_vol, False)
+                self._apply_live_volume_targets(new_vol, False)
             elif elapsed > max(fade_sec, 11.0):
                 with self._lock:
                     if self._fade_generation == generation and self.source == "alarm":
                         self.volume = target_vol
                         self.track_album = ""
-                self.backend.set_master_volume(target_vol, False)
+                self._apply_live_volume_targets(target_vol, False)
                 return
 
     def _background_loop(self) -> None:
@@ -1572,6 +1619,7 @@ class MidioStateEngine:
                         self.media_duration_sec = dur
 
     def _tick_sleep_timer(self) -> None:
+        fade_apply: tuple[int, bool] | None = None
         with self._lock:
             if self.sleep_until_ts <= 0:
                 return
@@ -1584,10 +1632,13 @@ class MidioStateEngine:
                 self.sleep_fade_active = True
                 faded = max(3, int(round(self.pre_fade_volume * (rem / 15.0))))
                 self.volume = faded
-                self.backend.set_master_volume(faded, self.muted)
-                return
+                fade_apply = (faded, self.muted)
             else:
                 return
+
+        if fade_apply is not None:
+            self._apply_live_volume_targets(fade_apply[0], fade_apply[1])
+            return
 
         self.stop_all()
         self.set_volume(volume=restore_vol)
@@ -1988,7 +2039,7 @@ class MidioStateEngine:
         hs_iface = ""
         hs_active = False
         try:
-            hs_st = self.video.hotspot.status(include_secret=False)
+            hs_st = self.video.usb_hotspot.status(include_secret=False)
             hs_iface = str(hs_st.get("iface") or "").strip()
             hs_active = bool(hs_st.get("active"))
         except Exception:
@@ -2229,11 +2280,19 @@ class MidioStateEngine:
                 rotate_pin_now=bool(req.get("rotate_pin_now", False)),
                 texts=req.get("texts") if isinstance(req.get("texts"), dict) else None,
                 reset_texts=bool(req.get("reset_texts", False)),
+                cast_url=req.get("cast_url"),
+                cast_display_url=req.get("cast_display_url"),
             )
             self._invalidate_aux_cache()
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "tv": tv_st, "status": self.get_status()}
+        if cmd == "tv_rotate_pin":
+            new_pin = self.video.rotate_pin(restart_uxplay=bool(req.get("restart_uxplay", True)))
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "pin_code": new_pin}
         if cmd == "tv_hotspot_config":
             ok_hs, err_hs, tv_st = self.video.configure_hotspot(
                 enabled=req.get("enabled"),
@@ -2241,6 +2300,7 @@ class MidioStateEngine:
                 password=req.get("password"),
                 isolate_lan=req.get("isolate_lan"),
                 regenerate_password=bool(req.get("regenerate_password", False)),
+                security_type=req.get("security_type"),
             )
             self._invalidate_aux_cache()
             with self._lock:

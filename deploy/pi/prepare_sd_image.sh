@@ -631,7 +631,7 @@ EOF
 #cloud-config
 hostname: ${PI_HOSTNAME}
 manage_etc_hosts: true
-timezone: Europe/Oslo
+timezone: ${PI_TIMEZONE}
 enable_ssh: true
 ssh_pwauth: true
 chpasswd:
@@ -684,7 +684,7 @@ network:
   wifis:
     wlan0:
       dhcp4: false
-      regulatory-domain: "NO"
+      regulatory-domain: "${MIDIO_COUNTRY}"
       addresses:
         - ${STATIC_IP_CIDR}
       routes:
@@ -708,7 +708,7 @@ network:
   wifis:
     wlan0:
       dhcp4: true
-      regulatory-domain: "NO"
+      regulatory-domain: "${MIDIO_COUNTRY}"
       access-points:
         ${ssid_escaped}:
           password: "${WIFI_PSK_HEX}"
@@ -886,6 +886,7 @@ cat >"${MNT_ROOT}/usr/local/sbin/midio-firstboot-run.sh" <<EOF
 set -euo pipefail
 exec >/var/log/midio-firstboot.log 2>&1
 echo "[\$(date -Is)] Starter Midio automatisk førstegangs-installasjon..."
+/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=firstboot --title="${DISPLAY_DEVICE_NAME}" 2>/dev/null || true
 
 # Vent til Wi-Fi har internett-tilkobling (opptil 3 minutter)
 for i in {1..90}; do
@@ -925,9 +926,56 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
 
-mkdir -p "${MNT_ROOT}/etc/systemd/system/multi-user.target.wants"
+chmod +x "${MNT_ROOT}/opt/midio/deploy/pi/"*.sh "${MNT_ROOT}/opt/midio/hostd/hooks/"*.py 2>/dev/null || true
+
+cat >"${MNT_ROOT}/etc/systemd/system/midio-bootsplash.service" <<EOF
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot --title="${DISPLAY_DEVICE_NAME}"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
+EOF
+
+mkdir -p "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants" "${MNT_ROOT}/etc/systemd/system/multi-user.target.wants"
+ln -sf /etc/systemd/system/midio-bootsplash.service \
+  "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants/midio-bootsplash.service"
 ln -sf /etc/systemd/system/midio-firstboot.service \
   "${MNT_ROOT}/etc/systemd/system/multi-user.target.wants/midio-firstboot.service"
+
+# Stille kjerneoppstart (skjul firmware-regnbue og konsolltekst på TV-en så Midio-logo vises rent fra sekund 1)
+python3 - "${MNT_BOOT}" <<'PY' || true
+import sys
+from pathlib import Path
+
+boot = Path(sys.argv[1])
+cfg = boot / "config.txt"
+if cfg.is_file():
+    txt = cfg.read_text(encoding="utf-8", errors="replace")
+    if "disable_splash=1" not in txt:
+        sep = "" if txt.endswith("\n") else "\n"
+        cfg.write_text(f"{txt}{sep}\n# Midio stille oppstart\ndisable_splash=1\n", encoding="utf-8")
+
+cmd = boot / "cmdline.txt"
+if cmd.is_file():
+    raw = " ".join(cmd.read_text(encoding="utf-8", errors="replace").split())
+    if raw and "root=" in raw:
+        tokens = [("console=tty3" if t == "console=tty1" else t) for t in raw.split(" ")]
+        for flag in ("quiet", "loglevel=3", "systemd.show_status=false", "logo.nologo", "vt.global_cursor_default=0"):
+            key = flag.split("=", 1)[0]
+            if not any(t == flag or t.startswith(key + "=") for t in tokens):
+                tokens.append(flag)
+        cmd.write_text(" ".join(tokens) + "\n", encoding="utf-8")
+PY
 
 # Tving SSH-tjenesten aktiv fra aller første sekund ved oppstart (uavhengig av OS-versjon)
 if [[ -f "${MNT_ROOT}/usr/lib/systemd/system/ssh.service" ]]; then
@@ -952,7 +1000,7 @@ echo "  FERDIG! Oppstartsklar bildefil er bygget:"
 echo "  -> ${OUTPUT_IMAGE}"
 echo "=============================================================================="
 echo "  Innbakt konfigurasjon:"
-echo "    - Wi-Fi SSID:       ${WIFI_SSID} (256-bit WPA-PSK, landskode NO)"
+echo "    - Wi-Fi SSID:       ${WIFI_SSID} (256-bit WPA-PSK, landskode ${MIDIO_COUNTRY})"
 echo "    - IP-modus:         $( [[ "${USE_STATIC_IP}" == "true" ]] && echo "Statisk (${STATIC_IP_CIDR})" || echo "DHCP" )"
 echo "    - Adresse på LAN:   http://${PI_HOSTNAME}.local"
 echo "    - SSH-innlogging:   ssh ${PI_USERNAME}@${PI_HOSTNAME}.local"

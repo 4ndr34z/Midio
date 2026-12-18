@@ -45,6 +45,9 @@
   let screencastRecorder = null;
   let screencastPeer = null;
   let screencastActive = false;
+  let screencastFrozen = false;
+  let screencastSessionToken = "";
+  let screencastDisconnectGrace = null;
   let activeRadioCountry = (document.body.dataset.radioCountry || "NO").toUpperCase();
   let pendingCountrySwitch = "";
   let pendingConferencePayload = null;
@@ -180,6 +183,10 @@
 
   function tx(nbText, enText) {
     return window.MidioI18n && window.MidioI18n.isEn() ? enText : nbText;
+  }
+
+  function tr(key) {
+    return window.MidioI18n && window.MidioI18n.t ? window.MidioI18n.t(key) : String(key || "");
   }
 
   function trB(rawText) {
@@ -563,8 +570,6 @@
     const nowAlbum = document.getElementById("now-album");
     const nowImg = document.getElementById("now-playing-img");
     const nowPh = document.getElementById("now-playing-placeholder");
-    const mobArtist = document.getElementById("mobile-now-artist");
-    const mobTitle = document.getElementById("mobile-now-title");
 
     const station = status.station;
     const track = status.track || {};
@@ -620,8 +625,6 @@
         setMarqueeText(nowArtist, barArtist);
         setMarqueeText(nowTitle, barTitle);
         if (nowAlbum) nowAlbum.textContent = barAlbum;
-        if (mobArtist) mobArtist.textContent = barArtist;
-        if (mobTitle) mobTitle.textContent = barTitle;
         if (techBadge) techBadge.textContent = `${station.codec || "AAC"} • ${station.bitrate || 192} kbps`;
 
         fallbackLogoUrl = station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "";
@@ -645,8 +648,6 @@
         setMarqueeText(nowArtist, podSeries);
         setMarqueeText(nowTitle, epTitle);
         if (nowAlbum) nowAlbum.textContent = epDesc;
-        if (mobArtist) mobArtist.textContent = podSeries;
-        if (mobTitle) mobTitle.textContent = epTitle;
         if (techBadge) techBadge.textContent = tx("PODKAST", "PODCAST");
 
         fallbackLogoUrl = station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "";
@@ -666,8 +667,6 @@
         setMarqueeText(nowArtist, extArtist);
         setMarqueeText(nowTitle, extTitle);
         if (nowAlbum) nowAlbum.textContent = extAlbum;
-        if (mobArtist) mobArtist.textContent = extArtist;
-        if (mobTitle) mobTitle.textContent = extTitle;
         if (techBadge) {
           techBadge.textContent =
             source === "library" && station && station.codec
@@ -694,8 +693,6 @@
       setMarqueeText(nowArtist, idleArtist);
       setMarqueeText(nowTitle, idleTitle);
       if (nowAlbum) nowAlbum.textContent = idleSub;
-      if (mobArtist) mobArtist.textContent = tx("Midio Klar", "Midio Ready");
-      if (mobTitle) mobTitle.textContent = tx("Trykk for spiller & multi-rom", "Tap for player & multi-room");
       if (techBadge) techBadge.textContent = tx("Klar", "Ready");
       applySafeArtwork(nowImg, nowPh, "", "");
     }
@@ -1371,7 +1368,6 @@
 
   function renderMultiroomSpeakers(speakers, multiroomActive) {
     const badge = document.getElementById("multiroom-count-badge");
-    const mobRoomsBtn = document.getElementById("open-mobile-rooms-btn");
     const wrap = document.getElementById("airplay-speakers-list");
     if (!wrap) return;
 
@@ -1395,10 +1391,6 @@
         badge.textContent = multiroomActive ? tx("Multi-rom", "Multi-room") : tx("Kun Pi", "Pi Only");
         badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
       }
-    }
-    if (mobRoomsBtn) {
-      const roomsWord = tx("Rom", "Rooms");
-      mobRoomsBtn.textContent = isBusy ? `${roomsWord}...` : selectedRemote > 0 ? `${roomsWord} (${selectedRemote})` : roomsWord;
     }
     updateBottomSpeakersButton();
 
@@ -2360,6 +2352,8 @@
       const hsBtn = document.getElementById("tv-toggle-hotspot");
       const hsForm = document.getElementById("tv-hotspot-form");
       const hsSsid = document.getElementById("tv-hotspot-ssid");
+      const hsSec = document.getElementById("tv-hotspot-security");
+      const hsPwGroup = document.getElementById("tv-hotspot-pw-group");
       const hsPw = document.getElementById("tv-hotspot-password");
       const hsIso = document.getElementById("tv-hotspot-isolate-cb");
       const hsQr = document.getElementById("tv-hotspot-qr-img");
@@ -2370,8 +2364,9 @@
           hsBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-400";
         } else if (hs.active) {
           const bandStr = hs.band ? `${hs.band}${hs.channel ? ` ch ${hs.channel}` : ""}` : "AP";
+          const secTag = hs.security_type === "open" ? ` • ${tx("Åpent", "Open")}` : "";
           const cliStr = `${hs.clients || 0} ${tx("tilkoblet", "connected")}`;
-          hsBadge.textContent = `${hs.iface || "wlan1"} • ${bandStr} • ${cliStr}`;
+          hsBadge.textContent = `${hs.iface || "wlan1"} • ${bandStr}${secTag} • ${cliStr}`;
           hsBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-emerald-300";
         } else {
           hsBadge.textContent = hs.last_error
@@ -2396,6 +2391,13 @@
       if (hsSsid && document.activeElement !== hsSsid && hs.ssid) {
         hsSsid.value = hs.ssid;
       }
+      const secVal = hs.security_type === "open" ? "open" : "wpa_psk";
+      if (hsSec && document.activeElement !== hsSec) {
+        hsSec.value = secVal;
+      }
+      if (hsPwGroup) {
+        hsPwGroup.classList.toggle("hidden", secVal === "open");
+      }
       if (hsPw && document.activeElement !== hsPw && hs.password) {
         hsPw.value = hs.password;
       }
@@ -2403,9 +2405,9 @@
         hsIso.checked = hs.isolate_lan !== false;
       }
       if (hsQr) {
-        const showQr = Boolean(isAdmin && hs.ssid && hs.password);
+        const showQr = Boolean(isAdmin && hs.ssid && (secVal === "open" || hs.password));
         hsQr.classList.toggle("hidden", !showQr);
-        const nextSig = `${hs.ssid}|${hs.password}|${isAdmin ? "1" : "0"}`;
+        const nextSig = `${hs.ssid}|${secVal}|${hs.password}|${isAdmin ? "1" : "0"}`;
         if (showQr && nextSig !== lastHotspotQrSig) {
           lastHotspotQrSig = nextSig;
           hsQr.src = `/artwork/hotspot-qr.svg?t=${Date.now()}`;
@@ -2415,7 +2417,7 @@
 
     if (httpsHelper) {
       const canCapture = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function");
-      httpsHelper.classList.toggle("hidden", canCapture);
+      httpsHelper.classList.toggle("hidden", canCapture || window.isSecureContext);
     }
   }
 
@@ -2563,10 +2565,67 @@
     }
   }
 
+  function isScreencastPeerConnected(pc) {
+    if (!pc) return false;
+    return (
+      pc.iceConnectionState === "connected" ||
+      pc.iceConnectionState === "completed" ||
+      pc.connectionState === "connected"
+    );
+  }
+
+  function syncScreencastUi() {
+    const startBtn = document.getElementById("tv-start-screencast-btn");
+    const freezeBtn = document.getElementById("tv-freeze-screencast-btn");
+    const stopBtn = document.getElementById("tv-stop-screencast-btn");
+    const statusTxt = document.getElementById("tv-screencast-status");
+
+    startBtn?.classList.toggle("hidden", screencastActive);
+    freezeBtn?.classList.toggle("hidden", !screencastActive);
+    stopBtn?.classList.toggle("hidden", !screencastActive);
+
+    if (freezeBtn) {
+      freezeBtn.textContent = screencastFrozen
+        ? tx("Fortsett visning", "Resume Live View")
+        : tx("Frys bilde på TV", "Freeze Frame on TV");
+    }
+    if (statusTxt) {
+      statusTxt.classList.toggle("hidden", !screencastActive);
+      if (screencastActive) {
+        statusTxt.textContent = screencastFrozen
+          ? tx(
+              "Bildet er fryst på TV-en – du kan jobbe privat på skjermen din.",
+              "Frame is frozen on TV – you can work privately on your screen."
+            )
+          : tx(
+              "WebRTC skjermdeling aktiv – sanntids bilde og lyd til HDMI-TV...",
+              "WebRTC screen sharing active – real-time video and audio to HDMI TV..."
+            );
+      }
+    }
+  }
+
   async function startBrowserScreencast() {
+    if (screencastActive) return;
+
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
-      document.getElementById("tv-https-helper")?.classList.remove("hidden");
-      showToast(tx("Åpne https-lenken for å gi nettleseren tilgang til skjermopptak.", "Open the https link to allow browser screen capture."), true);
+      if (!window.isSecureContext) {
+        document.getElementById("tv-https-helper")?.classList.remove("hidden");
+        showToast(tx("Åpne https-lenken for å gi nettleseren tilgang til skjermopptak.", "Open the https link to allow browser screen capture."), true);
+      } else {
+        showToast(
+          tx(
+            "På mobil/nettbrett deler du skjerm via AirPlay Skjermdublering (iOS) eller Cast (Android).",
+            "On phone/tablet, share your screen via AirPlay Screen Mirroring (iOS) or Cast (Android)."
+          ),
+          true
+        );
+      }
+      return;
+    }
+
+    if (typeof RTCPeerConnection !== "function") {
+      showToast(tx("Nettleseren støtter ikke sanntids WebRTC.", "Browser does not support real-time WebRTC."), true);
       return;
     }
 
@@ -2579,292 +2638,270 @@
       return;
     }
 
+    let stream = null;
+    const videoConstraints = {
+      width: { ideal: 1920, max: 1920 },
+      height: { ideal: 1080, max: 1080 },
+      frameRate: { ideal: 30, max: 30 },
+    };
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: videoConstraints,
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
         },
-        audio: true,
+      });
+    } catch (capErr) {
+      if (capErr && capErr.name !== "NotAllowedError" && capErr.name !== "AbortError") {
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } catch (_fallbackErr) {
+          showToast(tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
+          return;
+        }
+      } else {
+        showToast(tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
+        return;
+      }
+    }
+
+    const startBtn = document.getElementById("tv-start-screencast-btn");
+    if (startBtn) startBtn.disabled = true;
+
+    let pc = null;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [] });
+      stream.getVideoTracks().forEach((vt) => {
+        try {
+          if ("contentHint" in vt) vt.contentHint = "detail";
+        } catch (_e) {}
+      });
+      stream.getTracks().forEach((trackItem) => pc.addTrack(trackItem, stream));
+
+      try {
+        const caps = typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities
+          ? RTCRtpSender.getCapabilities("video")
+          : null;
+        if (caps && Array.isArray(caps.codecs)) {
+          const pref = [
+            ...caps.codecs.filter((c) => /video\/h264/i.test(c.mimeType)),
+            ...caps.codecs.filter((c) => /video\/vp8/i.test(c.mimeType)),
+            ...caps.codecs.filter((c) => /video\/rtx/i.test(c.mimeType)),
+          ];
+          if (pref.length) {
+            pc.getTransceivers().forEach((t) => {
+              if (t.sender?.track?.kind === "video" && typeof t.setCodecPreferences === "function") {
+                t.setCodecPreferences(pref);
+              }
+            });
+          }
+        }
+      } catch (_e) {}
+
+      try {
+        for (const sender of pc.getSenders()) {
+          if (sender.track && sender.track.kind === "video" && typeof sender.getParameters === "function") {
+            const params = sender.getParameters();
+            params.degradationPreference = "balanced";
+            if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+            params.encodings[0].maxBitrate = 4_000_000;
+            params.encodings[0].maxFramerate = 30;
+            await sender.setParameters(params);
+          }
+        }
+      } catch (_e) {}
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (pc.iceGatheringState !== "complete") {
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(t);
+            pc.removeEventListener("icegatheringstatechange", onG);
+            pc.removeEventListener("icecandidate", onCand);
+            resolve();
+          };
+          const onG = () => {
+            if (pc.iceGatheringState === "complete") finish();
+          };
+          const onCand = (ev) => {
+            if (!ev.candidate) finish();
+          };
+          const t = setTimeout(finish, 1800);
+          pc.addEventListener("icegatheringstatechange", onG);
+          pc.addEventListener("icecandidate", onCand);
+        });
+      }
+
+      const ans = await apiRequest("/api/player/tv/webrtc/offer", "POST", {
+        sdp: pc.localDescription?.sdp || offer.sdp,
+        type: "offer",
+        label: tx("Trådløs Skjermdeling (WebRTC)", "Wireless Screen Sharing (WebRTC)"),
+        pin: pinVal,
       });
 
-      // 1. Prøv sanntids LAN WebRTC først (~100–250 ms), med automatisk fallback til HTTP/MediaRecorder
-      if (typeof RTCPeerConnection === "function") {
-        let pc = null;
+      if (!ans || !ans.ok || !ans.sdp) {
+        throw new Error(tx("Mottok ugyldig WebRTC-svar fra TV-mottakeren.", "Received invalid WebRTC answer from TV receiver."));
+      }
+
+      screencastSessionToken = String(ans.cast_session_token || "");
+      await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
+
+      const okIce = await new Promise((resolve) => {
+        if (isScreencastPeerConnected(pc)) return resolve(true);
+        let done = false;
+        const finish = (ok) => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          pc.removeEventListener("iceconnectionstatechange", onC);
+          pc.removeEventListener("connectionstatechange", onC);
+          resolve(ok);
+        };
+        const onC = () => {
+          if (isScreencastPeerConnected(pc)) {
+            finish(true);
+          } else if (
+            pc.iceConnectionState === "failed" ||
+            pc.iceConnectionState === "closed" ||
+            pc.connectionState === "failed" ||
+            pc.connectionState === "closed"
+          ) {
+            finish(false);
+          }
+        };
+        const t = setTimeout(() => finish(isScreencastPeerConnected(pc)), 6500);
+        pc.addEventListener("iceconnectionstatechange", onC);
+        pc.addEventListener("connectionstatechange", onC);
+      });
+
+      if (!okIce) {
         try {
-          pc = new RTCPeerConnection({ iceServers: [] });
-          stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
-          try {
-            const caps = typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities
-              ? RTCRtpSender.getCapabilities("video")
-              : null;
-            if (caps && Array.isArray(caps.codecs)) {
-              const pref = [
-                ...caps.codecs.filter((c) => /h264/i.test(c.mimeType)),
-                ...caps.codecs.filter((c) => /vp8/i.test(c.mimeType)),
-                ...caps.codecs.filter((c) => /rtx/i.test(c.mimeType)),
-              ];
-              if (pref.length) {
-                pc.getTransceivers().forEach((t) => {
-                  if (t.sender?.track?.kind === "video" && typeof t.setCodecPreferences === "function") {
-                    t.setCodecPreferences(pref);
-                  }
-                });
-              }
-            }
-          } catch (_e) {}
-          try {
-            for (const sender of pc.getSenders()) {
-              if (sender.track && sender.track.kind === "video" && typeof sender.getParameters === "function") {
-                const params = sender.getParameters();
-                params.degradationPreference = "balanced";
-                if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-                params.encodings[0].maxBitrate = 4_000_000;
-                params.encodings[0].maxFramerate = 30;
-                await sender.setParameters(params);
-              }
-            }
-          } catch (_e) {}
-
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          if (pc.iceGatheringState !== "complete") {
-            await new Promise((resolve) => {
-              const t = setTimeout(resolve, 1200);
-              const onG = () => {
-                if (pc.iceGatheringState === "complete") {
-                  clearTimeout(t);
-                  pc.removeEventListener("icegatheringstatechange", onG);
-                  resolve();
-                }
-              };
-              pc.addEventListener("icegatheringstatechange", onG);
-            });
-          }
-
-          let ans = null;
-          try {
-            ans = await apiRequest("/api/player/tv/webrtc/offer", "POST", {
-              sdp: pc.localDescription?.sdp || offer.sdp,
-              type: "offer",
-              label: tx("Trådløs Skjermdeling (WebRTC)", "Wireless Screen Sharing (WebRTC)"),
-              pin: pinVal,
-            });
-          } catch (rtcApiErr) {
-            pc.close();
-            pc = null;
-            if (rtcApiErr && (rtcApiErr.status === 403 || rtcApiErr.status === 429 || rtcApiErr.status === 401)) {
-              stream.getTracks().forEach((t) => t.stop());
-              throw rtcApiErr;
-            }
-          }
-
-          if (pc && ans && ans.ok && ans.sdp) {
-            await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
-            const okIce = await new Promise((resolve) => {
-              const okS = new Set(["connected", "completed"]);
-              if (okS.has(pc.iceConnectionState)) return resolve(true);
-              const t = setTimeout(() => resolve(okS.has(pc.iceConnectionState)), 4500);
-              const onC = () => {
-                if (okS.has(pc.iceConnectionState)) {
-                  clearTimeout(t);
-                  pc.removeEventListener("iceconnectionstatechange", onC);
-                  resolve(true);
-                } else if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
-                  clearTimeout(t);
-                  pc.removeEventListener("iceconnectionstatechange", onC);
-                  resolve(false);
-                }
-              };
-              pc.addEventListener("iceconnectionstatechange", onC);
-            });
-
-            if (okIce) {
-              if (ans.status) renderStatus(ans.status);
-              screencastStream = stream;
-              screencastPeer = pc;
-              screencastRecorder = null;
-              screencastActive = true;
-              const startBtn = document.getElementById("tv-start-screencast-btn");
-              const stopBtn = document.getElementById("tv-stop-screencast-btn");
-              const statusTxt = document.getElementById("tv-screencast-status");
-              startBtn?.classList.add("hidden");
-              stopBtn?.classList.remove("hidden");
-              if (statusTxt) {
-                statusTxt.textContent = tx(
-                  "WebRTC skjermdeling aktiv – sanntids bilde og lyd til HDMI-TV...",
-                  "WebRTC screen sharing active – real-time video and audio to HDMI TV..."
-                );
-                statusTxt.classList.remove("hidden");
-              }
-              pc.addEventListener("iceconnectionstatechange", () => {
-                if (screencastActive && screencastPeer === pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed")) {
-                  stopBrowserScreencast(true);
-                }
-              });
-              stream.getVideoTracks().forEach((tr) => {
-                tr.addEventListener("ended", () => {
-                  if (screencastActive) stopBrowserScreencast(true);
-                });
-              });
-              showToast(tx("Sanntids WebRTC-skjermdeling startet!", "Real-time WebRTC screen sharing started!"));
-              return;
-            }
-            pc.close();
-            apiRequest("/api/player/tv/screencast/stop", "POST", {}).catch(() => {});
-          }
-        } catch (rtcErr) {
-          if (pc) {
-            try {
-              pc.close();
-            } catch (_e) {}
-          }
-          if (rtcErr && (rtcErr.status === 403 || rtcErr.status === 429 || rtcErr.status === 401)) {
-            throw rtcErr;
-          }
-        }
-      }
-
-      // 2. Fallback: strømmebar WebM (H.264 først, deretter VP8) og utelat opus dersom lydspor mangler
-      const hasCastAudio = stream.getAudioTracks().length > 0;
-      const mimeCandidates = hasCastAudio
-        ? [
-            "video/webm;codecs=h264,opus",
-            "video/webm;codecs=avc1,opus",
-            "video/webm;codecs=vp8,opus",
-            "video/webm",
-            "video/mp4;codecs=avc1",
-          ]
-        : [
-            "video/webm;codecs=h264",
-            "video/webm;codecs=avc1",
-            "video/webm;codecs=vp8",
-            "video/webm",
-            "video/mp4;codecs=avc1",
-          ];
-      let chosenMime = "";
-      if (typeof MediaRecorder !== "undefined") {
-        for (const cand of mimeCandidates) {
-          if (MediaRecorder.isTypeSupported(cand)) {
-            chosenMime = cand;
-            break;
-          }
-        }
-      }
-
-      let startRes = null;
-      try {
-        startRes = await apiRequest("/api/player/tv/screencast/start", "POST", {
-          label: tx("Trådløs Skjermdeling (Nettleser)", "Wireless Screen Sharing (Browser)"),
-          pin: pinVal,
-        });
-      } catch (startErr) {
-        stream.getTracks().forEach((t) => t.stop());
-        throw startErr;
-      }
-      if (startRes.status) renderStatus(startRes.status);
-
-      const recOpts = chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 2_200_000 } : { videoBitsPerSecond: 2_200_000 };
-      let recorder = null;
-      try {
-        recorder = new MediaRecorder(stream, recOpts);
-      } catch (_mimeErr) {
-        recorder = new MediaRecorder(stream);
-      }
-      screencastStream = stream;
-      screencastActive = true;
-      const startBtn = document.getElementById("tv-start-screencast-btn");
-      const stopBtn = document.getElementById("tv-stop-screencast-btn");
-      const statusTxt = document.getElementById("tv-screencast-status");
-      startBtn?.classList.add("hidden");
-      stopBtn?.classList.remove("hidden");
-      if (statusTxt) {
-        statusTxt.textContent = tx(
-          "Skjermdeling aktiv – sender bilde og lyd direkte til HDMI-TV...",
-          "Screen sharing active – streaming video and audio live to HDMI TV..."
+          pc.close();
+        } catch (_e) {}
+        pc = null;
+        apiRequest("/api/player/tv/screencast/stop", "POST", { cast_session_token: screencastSessionToken }).catch(() => {});
+        screencastSessionToken = "";
+        throw new Error(
+          tx(
+            "Kunne ikke opprette direkte UDP-videokanal til TV-en. Sjekk at enheten er på samme nettverk / Møteroms-Wi-Fi.",
+            "Could not establish direct LAN UDP video path to the TV. Ensure your device is on the same network / Room Wi-Fi."
+          )
         );
-        statusTxt.classList.remove("hidden");
       }
 
-      screencastRecorder = recorder;
+      if (startBtn) startBtn.disabled = false;
+      if (ans.status) renderStatus(ans.status);
+      screencastStream = stream;
+      screencastPeer = pc;
+      screencastRecorder = null;
+      screencastActive = true;
+      screencastFrozen = false;
+      syncScreencastUi();
 
-      const pendingBlobs = [];
-      let uploading = false;
-      const pumpUploads = async () => {
-        if (uploading) return;
-        uploading = true;
-        try {
-          while (screencastActive && pendingBlobs.length > 0) {
-            const batch = [];
-            let batchBytes = 0;
-            while (pendingBlobs.length > 0 && (batch.length === 0 || batchBytes + pendingBlobs[0].size <= 2_200_000)) {
-              const next = pendingBlobs.shift();
-              batch.push(next);
-              batchBytes += next.size;
-            }
-            const payload = batch.length === 1 ? batch[0] : new Blob(batch);
-            try {
-              const resp = await fetch("/api/player/tv/screencast/chunk", {
-                method: "POST",
-                headers: {
-                  "X-CSRF-Token": csrfToken,
-                  "Content-Type": "application/octet-stream",
-                },
-                body: payload,
-                credentials: "same-origin",
-              });
-              if (!resp.ok && (resp.status === 409 || resp.status === 403)) {
-                stopBrowserScreencast(false);
-                return;
-              }
-            } catch (_err) {
-              // Kort nettverksglipp
-            }
+      const onPeerChange = () => {
+        if (!screencastActive || screencastPeer !== pc) return;
+        if (isScreencastPeerConnected(pc)) {
+          if (screencastDisconnectGrace) {
+            clearTimeout(screencastDisconnectGrace);
+            screencastDisconnectGrace = null;
           }
-        } finally {
-          uploading = false;
-          if (screencastActive && pendingBlobs.length > 0) {
-            pumpUploads();
+          return;
+        }
+        if (
+          pc.iceConnectionState === "failed" ||
+          pc.iceConnectionState === "closed" ||
+          pc.connectionState === "failed" ||
+          pc.connectionState === "closed"
+        ) {
+          if (screencastDisconnectGrace) {
+            clearTimeout(screencastDisconnectGrace);
+            screencastDisconnectGrace = null;
           }
+          stopBrowserScreencast(true);
+          return;
+        }
+        if ((pc.iceConnectionState === "disconnected" || pc.connectionState === "disconnected") && !screencastDisconnectGrace) {
+          screencastDisconnectGrace = setTimeout(() => {
+            screencastDisconnectGrace = null;
+            if (screencastActive && screencastPeer === pc && !isScreencastPeerConnected(pc)) {
+              stopBrowserScreencast(true);
+            }
+          }, 3800);
         }
       };
+      pc.addEventListener("iceconnectionstatechange", onPeerChange);
+      pc.addEventListener("connectionstatechange", onPeerChange);
 
-      recorder.ondataavailable = (ev) => {
-        if (!screencastActive || !ev.data || ev.data.size === 0) return;
-        pendingBlobs.push(ev.data);
-        pumpUploads();
-      };
-
-      stream.getVideoTracks().forEach((tr) => {
-        tr.addEventListener("ended", () => {
+      stream.getVideoTracks().forEach((trackItem) => {
+        trackItem.addEventListener("ended", () => {
           if (screencastActive) stopBrowserScreencast(true);
         });
       });
-
-      recorder.start(80);
-      showToast(tx("Skjermdeling til TV startet!", "Screen sharing to TV started!"));
+      showToast(tx("Sanntids WebRTC-skjermdeling startet på TV!", "Real-time WebRTC screen sharing started on TV!"));
     } catch (err) {
+      if (startBtn) startBtn.disabled = false;
+      if (pc) {
+        try {
+          pc.close();
+        } catch (_e) {}
+      }
+      stream.getTracks().forEach((t) => t.stop());
+      if (err && (err.status === 403 || err.status === 429)) {
+        inlinePinEl?.classList.remove("hidden");
+        inlinePinEl?.focus();
+      }
       showToast(err.message || tx("Skjermdeling ble avbrutt.", "Screen sharing was cancelled."), true);
     }
   }
 
+  async function toggleBrowserScreencastFreeze() {
+    if (!screencastActive) return;
+    try {
+      const payload = { action: "toggle_pause" };
+      if (screencastSessionToken) payload.cast_session_token = screencastSessionToken;
+      const res = await apiRequest("/api/player/tv/control", "POST", payload);
+      screencastFrozen = Boolean(res.paused);
+      if (screencastStream) {
+        screencastStream.getVideoTracks().forEach((t) => {
+          t.enabled = !screencastFrozen;
+        });
+        screencastStream.getAudioTracks().forEach((t) => {
+          t.enabled = !screencastFrozen;
+        });
+      }
+      syncScreencastUi();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function stopBrowserScreencast(notifyServer = true) {
+    const wasActive = screencastActive;
     screencastActive = false;
+    screencastFrozen = false;
+    if (screencastDisconnectGrace) {
+      clearTimeout(screencastDisconnectGrace);
+      screencastDisconnectGrace = null;
+    }
     if (screencastPeer) {
       try {
         screencastPeer.close();
-      } catch (_e) {
-        // Stille
-      }
+      } catch (_e) {}
       screencastPeer = null;
     }
     if (screencastRecorder) {
       try {
         if (screencastRecorder.state !== "inactive") screencastRecorder.stop();
-      } catch (_e) {
-        // Stille
-      }
+      } catch (_e) {}
       screencastRecorder = null;
     }
     if (screencastStream) {
@@ -2872,20 +2909,43 @@
       screencastStream = null;
     }
 
-    document.getElementById("tv-start-screencast-btn")?.classList.remove("hidden");
-    document.getElementById("tv-stop-screencast-btn")?.classList.add("hidden");
-    document.getElementById("tv-screencast-status")?.classList.add("hidden");
+    syncScreencastUi();
 
-    if (notifyServer) {
+    if (notifyServer && (wasActive || screencastSessionToken)) {
+      const tok = screencastSessionToken;
+      screencastSessionToken = "";
       try {
-        const res = await apiRequest("/api/player/tv/screencast/stop", "POST", {});
+        const res = await apiRequest("/api/player/tv/screencast/stop", "POST", tok ? { cast_session_token: tok } : {});
         if (res.status) renderStatus(res.status);
         showToast(tx("Skjermdeling avsluttet.", "Screen sharing stopped."));
       } catch (_e) {
         // Stille
       }
+    } else {
+      screencastSessionToken = "";
     }
   }
+
+  window.addEventListener("pagehide", () => {
+    if (!screencastActive && !screencastSessionToken) return;
+    const tok = screencastSessionToken;
+    screencastSessionToken = "";
+    screencastActive = false;
+    try {
+      const headers = {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken,
+      };
+      if (tok) headers["X-Cast-Session-Token"] = tok;
+      fetch("/api/player/tv/screencast/stop", {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: true,
+        headers,
+        body: JSON.stringify(tok ? { cast_session_token: tok } : {}),
+      }).catch(() => {});
+    } catch (_e) {}
+  });
 
   // --- Podkast-oversikt, Apple Podcasts-søk og episoder ---
   function renderPodcastFeedsGrid(feeds) {
@@ -6439,13 +6499,19 @@
       applyHotspotConfig({ enabled: wantOn });
     });
 
+    document.getElementById("tv-hotspot-security")?.addEventListener("change", (ev) => {
+      const isOpen = ev.target.value === "open";
+      document.getElementById("tv-hotspot-pw-group")?.classList.toggle("hidden", isOpen);
+    });
+
     document.getElementById("tv-hotspot-form")?.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const ssid = (document.getElementById("tv-hotspot-ssid")?.value || "").trim();
+      const securityType = (document.getElementById("tv-hotspot-security")?.value || "wpa_psk").trim();
       const password = (document.getElementById("tv-hotspot-password")?.value || "").trim();
       const isolateLan = Boolean(document.getElementById("tv-hotspot-isolate-cb")?.checked);
-      const payload = { enabled: true, ssid, isolate_lan: isolateLan };
-      if (password) payload.password = password;
+      const payload = { enabled: true, ssid, isolate_lan: isolateLan, security_type: securityType };
+      if (securityType !== "open" && password) payload.password = password;
       applyHotspotConfig(payload);
     });
 
@@ -6543,6 +6609,7 @@
     });
 
     document.getElementById("tv-start-screencast-btn")?.addEventListener("click", () => startBrowserScreencast());
+    document.getElementById("tv-freeze-screencast-btn")?.addEventListener("click", () => toggleBrowserScreencastFreeze());
     document.getElementById("tv-stop-screencast-btn")?.addEventListener("click", () => stopBrowserScreencast(true));
     document.getElementById("tv-open-https-btn")?.addEventListener("click", () => {
       const httpsPort = window.location.port === "8080" ? ":8443" : "";
@@ -6569,6 +6636,7 @@
       if (lastKnownStatus) {
         renderStatus(lastKnownStatus);
       }
+      syncScreencastUi();
       if (activeMainView === "podcasts") {
         loadPodcastsOverview();
         const epPanel = document.getElementById("podcast-episodes-panel");
@@ -6598,7 +6666,17 @@
     }
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt
-    refreshPlayerStatus(true);
+    const hideBootSplash = () => {
+      if (window.MidioI18n?.dismissBootSplash) {
+        window.MidioI18n.dismissBootSplash();
+      } else {
+        document.getElementById("midio-boot-splash")?.classList.add("is-hidden");
+      }
+    };
+    Promise.resolve(refreshPlayerStatus(true)).finally(() => {
+      window.requestAnimationFrame(() => setTimeout(hideBootSplash, 80));
+    });
+    setTimeout(hideBootSplash, 480);
     connectRealtimeSSE();
     setInterval(() => refreshPlayerStatus(false), 3500);
     document.addEventListener("visibilitychange", () => {

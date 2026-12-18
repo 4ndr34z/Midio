@@ -78,24 +78,22 @@
     lockoutTimer = setInterval(renderTick, 1000);
   }
 
-  document.querySelectorAll("[data-lang-btn]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const code = btn.getAttribute("data-lang-btn");
-      if (!code || !window.MidioI18n) return;
-      window.MidioI18n.setLang(code);
-      document.querySelectorAll("[data-lang-btn]").forEach((b) => {
-        const active = b.getAttribute("data-lang-btn") === code;
-        b.className = active
-          ? "lang-btn rounded-lg px-2 py-1 transition bg-amber-500 text-zinc-950 shadow"
-          : "lang-btn rounded-lg px-2 py-1 transition text-zinc-400 hover:text-white";
-      });
-    });
-  });
-
   const initialRetry = Number(root?.dataset.retryAfter || 0);
   if (initialRetry > 0) {
     startLockoutCountdown(initialRetry, "");
   }
+
+  window.addEventListener("DOMContentLoaded", () => {
+    window.requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (window.MidioI18n?.dismissBootSplash) {
+          window.MidioI18n.dismissBootSplash();
+        } else {
+          document.getElementById("midio-boot-splash")?.classList.add("is-hidden");
+        }
+      }, 120);
+    });
+  });
 
   if (form && pinInput) {
     form.addEventListener("submit", async (ev) => {

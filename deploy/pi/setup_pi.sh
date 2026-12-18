@@ -19,8 +19,13 @@ MIDIO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DETECTED_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd || true)"
 PI_USER="${MIDIO_PI_USER:-${SUDO_USER:-${DETECTED_USER:-pi}}}"
 PI_UID="$(id -u "${PI_USER}")"
-RAW_HOST="${MIDIO_HOSTNAME:-midio}"
-DISPLAY_NAME="${MIDIO_DEVICE_NAME:-${RAW_HOST^}}"
+CURRENT_HOST="$(hostname -s 2>/dev/null | tr -d ' \r\n' || true)"
+if [[ -z "${CURRENT_HOST}" || "${CURRENT_HOST}" == "raspberrypi" || "${CURRENT_HOST}" == "localhost" ]]; then
+  CURRENT_HOST="midio"
+fi
+RAW_HOST="${MIDIO_HOSTNAME:-${CURRENT_HOST}}"
+ENV_DEV_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
+DISPLAY_NAME="${MIDIO_DEVICE_NAME:-${ENV_DEV_NAME:-${RAW_HOST^}}}"
 DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo arm64)"
 MEM_MB="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)"
 if [[ "${MEM_MB}" -lt 700 ]]; then
@@ -32,6 +37,8 @@ else
 fi
 
 echo "==> [0/7] Kjører maskinvaretest og aktiverer RPi 3 / 4 / 5 tilpasning..."
+chmod +x "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
+python3 "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" --mode=firstboot --title="${DISPLAY_NAME}" 2>/dev/null || true
 bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env"
 
 # Aktiver SSH umiddelbart og skru av Wi-Fi strømsparing så Pi-en aldri mister Wi-Fi
@@ -61,7 +68,7 @@ apt-get install "${APT_OPTS[@]}" \
   avahi-daemon avahi-utils \
   pipewire pipewire-audio-client-libraries pipewire-pulse wireplumber libspa-0.2-bluetooth \
   bluez bluez-tools \
-  mpv v4l-utils gpiod iw nftables dnsmasq-base python3-venv python3-dev \
+  mpv ffmpeg fonts-dejavu-core v4l-utils gpiod iw nftables dnsmasq-base python3-venv python3-dev \
   uxplay gmediarender \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-nice \
@@ -89,8 +96,8 @@ for grp in docker audio bluetooth input gpio video render tty; do
 done
 loginctl enable-linger "${PI_USER}" || true
 
-echo "==> [2/7] Konfigurerer Avahi mDNS (http://${MIDIO_HOSTNAME:-midio}.local), SSH og Bluetooth Zero-Trust..."
-hostnamectl set-hostname "${MIDIO_HOSTNAME:-midio}" || true
+echo "==> [2/7] Konfigurerer Avahi mDNS (http://${RAW_HOST}.local), SSH og Bluetooth Zero-Trust..."
+hostnamectl set-hostname "${RAW_HOST}" || true
 systemctl enable --now avahi-daemon
 systemctl enable --now ssh || true
 
@@ -275,7 +282,6 @@ RestartSec=4
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl enable midio-uxplay.service 2>/dev/null || true
 fi
 
 if command -v gmediarender >/dev/null 2>&1; then
@@ -310,12 +316,59 @@ User=root
 ExecStart=${MIDIO_ROOT}/deploy/pi/run_self_update.sh
 EOF
 
+# Tidlig HDMI /dev/fb0 Boot-Splash med Midio-logo + stille kjerneoppstart (uten regnbuefirkant og tekstskred)
+cat >/etc/systemd/system/midio-bootsplash.service <<EOF
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service eph0-boot-splash.service eph0-room-signage.service midio-hostd.service
+ConditionPathExists=/dev/fb0
+ConditionPathExists=!/etc/systemd/system/eph0-boot-splash.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py --mode=boot --title="${DISPLAY_NAME}"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target multi-user.target
+EOF
+systemctl enable midio-bootsplash.service 2>/dev/null || true
+
+python3 - <<'PY' || true
+from pathlib import Path
+
+for cfg in (Path("/boot/firmware/config.txt"), Path("/boot/config.txt")):
+    if cfg.is_file():
+        txt = cfg.read_text(encoding="utf-8", errors="replace")
+        if "disable_splash=1" not in txt:
+            sep = "" if txt.endswith("\n") else "\n"
+            cfg.write_text(f"{txt}{sep}\n# Midio stille oppstart (skjul firmware-regnbue)\ndisable_splash=1\n", encoding="utf-8")
+        break
+
+for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
+    if cmd.is_file():
+        raw = " ".join(cmd.read_text(encoding="utf-8", errors="replace").split())
+        if raw and "root=" in raw:
+            tokens = [("console=tty3" if t == "console=tty1" else t) for t in raw.split(" ")]
+            for flag in ("quiet", "loglevel=3", "systemd.show_status=false", "logo.nologo", "vt.global_cursor_default=0"):
+                key = flag.split("=", 1)[0]
+                if not any(t == flag or t.startswith(key + "=") for t in tokens):
+                    tokens.append(flag)
+            new_line = " ".join(tokens) + "\n"
+            if new_line != raw + "\n":
+                cmd.write_text(new_line, encoding="utf-8")
+        break
+PY
+
 # Smal sudoers-regel (med POSIX-ankret regex) og avgrenset D-Bus-policy for TV-mottakere, HDMI/EDID-probe, BLE-fyr, WFD/MICE og OTA
-chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" 2>/dev/null || true
-chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" 2>/dev/null || true
+chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" 2>/dev/null || true
+chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then
@@ -384,9 +437,9 @@ systemctl enable --now bluetooth.service 2>/dev/null || true
 systemctl restart bluetooth.service 2>/dev/null || true
 XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
 
-# Auto-aktiver TV-mottakerne ved oppstart KUN dersom en HDMI-skjerm faktisk er koblet til (0 MB ekstra RAM uten skjerm!)
+# Auto-aktiver TV-mottakerne ved oppstart KUN dersom en skjerm faktisk er koblet til (0 MB ekstra RAM uten skjerm!)
 HDMI_PRESENT="false"
-for st_f in /sys/class/drm/card*-HDMI-*/status; do
+for st_f in /sys/class/drm/card*-{HDMI,DP,eDP,DVI,VGA}-*/status; do
   if [[ -r "${st_f}" ]] && [[ "$(cat "${st_f}" 2>/dev/null)" == "connected" ]]; then
     HDMI_PRESENT="true"
     break
@@ -410,7 +463,7 @@ chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true
 cat >/etc/systemd/system/midio-hostd.service <<EOF
 [Unit]
 Description=Midio Host Audio, Bluetooth & HomeKit Daemon
-After=network-online.target bluetooth.service avahi-daemon.service
+After=network-online.target bluetooth.service avahi-daemon.service docker.service
 
 [Service]
 User=${PI_USER}
@@ -462,6 +515,9 @@ else
   docker-compose up -d --build
 fi
 popd
+# Rydd gamle byggefiler og ubrukte Docker-images så SD-kortet aldri fylles opp
+docker builder prune -af >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
 # Restart midio-hostd én gang etter første DB-seed slik at favorittkanaler lastes inn i HomeKit-broen
 systemctl restart midio-hostd.service || true
 

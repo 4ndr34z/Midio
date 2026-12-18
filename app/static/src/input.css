@@ -309,3 +309,94 @@ progress.midio-progress::-moz-progress-bar {
 .midio-marquee.is-scrolling:hover .midio-marquee-track {
   animation-play-state: paused;
 }
+
+/* Midio Boot-Splash (PWA / Nettleser-oppstart & Nginx 502/503/504 oppstartsskjerm – 100 % lokal, null inline style) */
+@keyframes midioLogoPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 22px rgba(245, 158, 11, 0.28));
+  }
+  50% {
+    transform: scale(1.035);
+    filter: drop-shadow(0 0 38px rgba(245, 158, 11, 0.52));
+  }
+}
+
+@keyframes midioHaloSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes midioSplashSafetyFade {
+  0%, 88% {
+    opacity: 1;
+    visibility: visible;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+.midio-boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background-color: #06070b;
+  background-image:
+    radial-gradient(ellipse 68% 48% at 50% 38%, rgba(245, 158, 11, 0.16), transparent 65%),
+    radial-gradient(ellipse 60% 45% at 50% 72%, rgba(16, 185, 129, 0.08), transparent 68%);
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.34s ease;
+}
+
+.midio-boot-splash--auto {
+  animation: midioSplashSafetyFade 3.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.midio-boot-splash.is-hidden {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  animation: none !important;
+}
+
+.midio-boot-logo-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 7.5rem;
+  height: 7.5rem;
+}
+
+.midio-boot-halo {
+  position: absolute;
+  inset: -0.65rem;
+  border-radius: 2rem;
+  border: 1.5px solid rgba(245, 158, 11, 0.28);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(245, 158, 11, 0.35) 90deg,
+    rgba(52, 211, 153, 0.22) 170deg,
+    transparent 250deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: midioHaloSpin 2.8s linear infinite;
+}
+
+.midio-boot-logo {
+  width: 6.25rem;
+  height: 6.25rem;
+  animation: midioLogoPulse 2.2s ease-in-out infinite;
+}

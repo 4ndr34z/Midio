@@ -74,7 +74,17 @@ def main() -> int:
 
     connectors = sorted(DRM_ROOT.glob("card*-HDMI-*"))
     if not connectors:
-        sys.stdout.write(json.dumps({"ok": True, "connected": False, "mask": 0}) + "\n")
+        other_conns = [
+            c
+            for c in sorted(DRM_ROOT.glob("card*-*"))
+            if c.is_dir() and "-" in c.name and c.name.split("-", 1)[1].startswith(("DP", "eDP", "DVI", "VGA"))
+        ]
+        for conn in other_conns:
+            _trigger_detect(conn)
+        connected_other = any(_read_status(c) == "connected" for c in other_conns)
+        if connected_other:
+            _unbind_framebuffer_vtconsole()
+        sys.stdout.write(json.dumps({"ok": True, "connected": connected_other, "mask": 0}) + "\n")
         return 0
 
     # Hurtigsjekk: hvis en port allerede står som connected med gyldig EDID, trenger vi ikke skrive til vc4

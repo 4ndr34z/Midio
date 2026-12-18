@@ -973,7 +973,7 @@ local-hostname: $PiHostname
 #cloud-config
 hostname: $PiHostname
 manage_etc_hosts: true
-timezone: Europe/Oslo
+timezone: $PiTimezone
 enable_ssh: true
 ssh_pwauth: true
 chpasswd:
@@ -1006,7 +1006,7 @@ network:
   wifis:
     wlan0:
       dhcp4: false
-      regulatory-domain: "NO"
+      regulatory-domain: "$MidioCountry"
       addresses:
         - $StaticIpCidr
       routes:
@@ -1030,7 +1030,7 @@ network:
   wifis:
     wlan0:
       dhcp4: true
-      regulatory-domain: "NO"
+      regulatory-domain: "$MidioCountry"
       access-points:
         ${ssidEsc}:
           password: "$WifiPskHex"
@@ -1149,6 +1149,7 @@ Write-LinuxUtf8File -Path (Join-Path $PayloadDir "midio-firstboot-run.sh") -Cont
 set -euo pipefail
 exec >/var/log/midio-firstboot.log 2>&1
 echo "[`$(date -Is)] Starter Midio automatisk forstegangs-installasjon..."
+/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=firstboot --title="$DisplayDeviceName" 2>/dev/null || true
 
 for i in {1..90}; do
   if getent hosts deb.debian.org >/dev/null 2>&1 || getent hosts github.com >/dev/null 2>&1; then
@@ -1215,11 +1216,30 @@ if [[ -n "`${BOOT_DIR}" && -f "`${BOOT_DIR}/midio-payload/midio-app.tar" ]]; the
   cp -f "`${BOOT_DIR}/midio-payload/midio-firstboot-run.sh" /usr/local/sbin/midio-firstboot-run.sh
   chmod 750 /usr/local/sbin/midio-firstboot-run.sh
   cp -f "`${BOOT_DIR}/midio-payload/midio-firstboot.service" /etc/systemd/system/midio-firstboot.service
+  cat >/etc/systemd/system/midio-bootsplash.service <<'BSEOF'
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot --title="$DisplayDeviceName"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
+BSEOF
   rm -rf "`${BOOT_DIR}/midio-payload"
   sync
 fi
 
 systemctl daemon-reload
+systemctl enable midio-bootsplash.service 2>/dev/null || true
+/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=firstboot --title="$DisplayDeviceName" 2>/dev/null || true
 systemctl enable ssh.service 2>/dev/null || systemctl enable ssh 2>/dev/null || true
 systemctl start ssh.service 2>/dev/null || systemctl start ssh 2>/dev/null || true
 systemctl enable midio-firstboot.service || true
@@ -1227,6 +1247,30 @@ systemctl start --no-block midio-firstboot.service || true
 "@
 
 Write-LinuxUtf8File -Path (Join-Path $BootRoot "ssh") -Content ""
+
+# Stille kjerneoppstart (skjul firmware-regnbue og konsolltekst pa HDMI-TV)
+$cfgTxtPath = Join-Path $BootRoot "config.txt"
+if (Test-Path -LiteralPath $cfgTxtPath) {
+    $cfgRaw = [System.IO.File]::ReadAllText($cfgTxtPath)
+    if ($cfgRaw -notmatch "disable_splash=1") {
+        $sep = if ($cfgRaw.EndsWith("`n")) { "" } else { "`n" }
+        Write-LinuxUtf8File -Path $cfgTxtPath -Content "$cfgRaw$sep`n# Midio stille oppstart`ndisable_splash=1`n"
+    }
+}
+$cmdTxtPath = Join-Path $BootRoot "cmdline.txt"
+if (Test-Path -LiteralPath $cmdTxtPath) {
+    $cmdRaw = ([System.IO.File]::ReadAllText($cmdTxtPath) -replace "[\r\n]+", " ").Trim()
+    if ($cmdRaw -match "root=") {
+        $cmdRaw = $cmdRaw -replace "\bconsole=tty1\b", "console=tty3"
+        foreach ($fl in @("quiet", "loglevel=3", "systemd.show_status=false", "logo.nologo", "vt.global_cursor_default=0")) {
+            $flKey = ($fl -split "=")[0]
+            if ($cmdRaw -notmatch "(^|\s)$([regex]::Escape($flKey))(=|\s|$)") {
+                $cmdRaw = "$cmdRaw $fl"
+            }
+        }
+        Write-LinuxUtf8File -Path $cmdTxtPath -Content "$cmdRaw`n"
+    }
+}
 
 if ($IsCloudInitImage) {
     Write-Host "  -> Detektert Raspberry Pi OS med cloud-init (Trixie/nyere). Skriver user-data & network-config..." -ForegroundColor Green
@@ -1253,7 +1297,7 @@ Write-Host "====================================================================
 Write-Host "  FERDIG! SD-kortet (Disk $($TargetSd.Number)) er 100 % klart til bruk!" -ForegroundColor Green
 Write-Host "==============================================================================" -ForegroundColor Green
 Write-Host "  Innbakt konfigurasjon:"
-Write-Host "    - Wi-Fi SSID:       $WifiSsid (256-bit WPA-PSK, landskode NO)"
+Write-Host "    - Wi-Fi SSID:       $WifiSsid (256-bit WPA-PSK, landskode $MidioCountry)"
 Write-Host "    - IP-modus:         $(if ($UseStaticIp) { "Statisk ($StaticIpCidr)" } else { "DHCP" })"
 Write-Host "    - Adresse p${aa} LAN:   http://$PiHostname.local  (og https://$PiHostname.local/#tv)"
 Write-Host "    - AirPlay/Spotify:  $DisplayDeviceName"

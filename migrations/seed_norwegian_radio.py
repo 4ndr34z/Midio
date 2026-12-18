@@ -991,6 +991,8 @@ def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None
                         """,
                         (key, json.dumps(val)),
                     )
+                # Hold audit_events kompakt ved å rydde hendelser eldre enn 90 dager ved oppstart
+                cur.execute("DELETE FROM audit_events WHERE created_at < NOW() - INTERVAL '90 days'")
                 conn.commit()
             finally:
                 cur.execute("SELECT pg_advisory_unlock(948271)")

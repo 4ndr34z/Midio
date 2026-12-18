@@ -11,6 +11,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 class Config:
     ENV_MODE = os.environ.get("MIDIO_ENV", "prod").strip().lower()
+    DEVICE_NAME = (os.environ.get("DEVICE_NAME") or "Midio").strip() or "Midio"
+    PUBLIC_CAST_URL = (os.environ.get("PUBLIC_CAST_URL") or "").strip()
     SECRET_KEY = os.environ.get("SECRET_KEY") or (
         secrets.token_hex(32) if ENV_MODE == "dev" else ""
     )

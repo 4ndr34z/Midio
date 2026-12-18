@@ -89,8 +89,18 @@ def _choose_safe_drm_mode(modes: list[str], low_mem: bool = False) -> tuple[str,
     return clean_modes[0], clean_modes[0]
 
 
+_PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
+
+
+def _drm_connector_priority(conn_name: str) -> int:
+    for idx, pfx in enumerate(_PHYSICAL_DRM_PREFIXES):
+        if conn_name.startswith(pfx):
+            return idx
+    return 99
+
+
 def detect_hdmi_displays(allow_probe: bool = False) -> dict[str, Any]:
-    """Leser tilkoblede HDMI-skjermer direkte fra Linux DRM sysfs (/sys/class/drm)."""
+    """Leser tilkoblede skjermer (HDMI, DP, eDP, DVI, VGA) direkte fra Linux DRM sysfs (/sys/class/drm)."""
     drm_root = Path("/sys/class/drm")
     connectors: list[dict[str, str]] = []
     connected_any = False
@@ -110,7 +120,16 @@ def detect_hdmi_displays(allow_probe: bool = False) -> dict[str, Any]:
         safe_drm_mode = ""
         if not drm_root.is_dir():
             return
-        for entry in sorted(drm_root.glob("card*-HDMI-*")):
+        candidates: list[Path] = []
+        for entry in drm_root.glob("card*-*"):
+            if not entry.is_dir() or "-" not in entry.name:
+                continue
+            _card, conn_p = entry.name.split("-", 1)
+            if conn_p.startswith(_PHYSICAL_DRM_PREFIXES):
+                candidates.append(entry)
+        candidates.sort(key=lambda p: (_drm_connector_priority(p.name.split("-", 1)[1]), p.name))
+
+        for entry in candidates:
             status_file = entry / "status"
             modes_file = entry / "modes"
             try:
@@ -217,6 +236,7 @@ class _ScreencastBridge:
         self._conn_lock = threading.Lock()
         self._path_token = secrets.token_hex(12)
         self._stream_url = ""
+        self.last_rx_mono = time.monotonic()
 
     def queued_chunks(self) -> int:
         return self._queue.qsize()
@@ -277,6 +297,7 @@ class _ScreencastBridge:
                     parts.append(data)
                     total += len(data)
                 if parts:
+                    self.last_rx_mono = time.monotonic()
                     payload = b"".join(parts)
                     with self._header_lock:
                         if not self._header_chunk:
@@ -409,6 +430,7 @@ class VideoController:
         on_miracast_start: Callable[[str], None] | None = None,
         on_miracast_stop: Callable[[], None] | None = None,
         on_webrtc_stop: Callable[[], None] | None = None,
+        on_video_stop: Callable[[], None] | None = None,
         get_now_playing_summary: Callable[[], str] | None = None,
         get_now_playing_display: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
@@ -420,6 +442,7 @@ class VideoController:
         self.on_miracast_start = on_miracast_start
         self.on_miracast_stop = on_miracast_stop
         self.on_webrtc_stop = on_webrtc_stop
+        self.on_video_stop = on_video_stop
         self.get_now_playing_summary = get_now_playing_summary
         self.get_now_playing_display = get_now_playing_display
 
@@ -465,6 +488,10 @@ class VideoController:
         self._uxplay_connected_since = 0.0
         self._uxplay_paused_for_mpv = False
         self._hdmi_was_connected = False
+        self._webrtc_started_mono = 0.0
+        self._video_started_mono = 0.0
+        self._public_cast_url = os.environ.get("MIDIO_PUBLIC_CAST_URL", "").strip()
+        self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
 
         if not self.is_simulator:
             probe_hdmi_hotplug(force=True)
@@ -533,6 +560,12 @@ class VideoController:
                 rname = str(raw.get("room_name") or "").strip()[:48]
                 if rname:
                     self._room_name = rname
+                cast_u = str(raw.get("cast_url") or "").strip()[:180]
+                if cast_u.startswith(("http://", "https://")):
+                    self._public_cast_url = cast_u
+                cast_disp = str(raw.get("cast_display_url") or "").strip()[:96]
+                if cast_disp:
+                    self._cast_display_url = cast_disp
                 if isinstance(raw.get("texts"), dict):
                     self._custom_texts = sanitize_conference_texts(raw.get("texts"))
         except (OSError, ValueError):
@@ -548,6 +581,8 @@ class VideoController:
                 "ble_proximity": self._ble_enabled,
                 "mice_enabled": self._mice_enabled,
                 "room_name": self._room_name,
+                "cast_url": self._public_cast_url,
+                "cast_display_url": self._cast_display_url,
                 "texts": self._custom_texts,
             }
             tmp = self.config_path.with_suffix(".json.tmp")
@@ -581,6 +616,14 @@ class VideoController:
     def _restart_uxplay_if_active(self) -> None:
         if self.is_simulator or not shutil.which("uxplay"):
             return
+        with self._lock:
+            if (
+                self._uxplay_paused_for_mpv
+                or self._uxplay_client_connected
+                or self._active_media_kind in {"webrtc", "screencast", "miracast", "video"}
+            ):
+                # Beskytt pågående presentasjon/video mot at UxPlay stjeler DRM Master midt under visning
+                return
         if self._service_active("midio-uxplay.service"):
             try:
                 subprocess.run(
@@ -668,6 +711,8 @@ class VideoController:
         rotate_pin_now: bool = False,
         texts: dict[str, Any] | None = None,
         reset_texts: bool = False,
+        cast_url: str | None = None,
+        cast_display_url: str | None = None,
     ) -> dict[str, Any]:
         uxplay_needs_reload = False
         auto_enable_uxplay = False
@@ -716,6 +761,15 @@ class VideoController:
                 merged = dict(self._custom_texts)
                 merged.update(texts)
                 self._custom_texts = sanitize_conference_texts(merged)
+            if cast_url is not None:
+                clean_cu = str(cast_url).strip()[:180]
+                if not clean_cu:
+                    self._public_cast_url = (os.environ.get("PUBLIC_CAST_URL") or "").strip()[:180]
+                elif clean_cu.startswith(("http://", "https://")):
+                    self._public_cast_url = clean_cu
+            if cast_display_url is not None:
+                clean_cd = str(cast_display_url).strip()[:96]
+                self._cast_display_url = clean_cd
 
             self._last_hud_signature = ""
             self._save_config_locked()
@@ -751,7 +805,8 @@ class VideoController:
             pin = self._pin_code
         target_url = (base_url or self._default_cast_url()).rstrip("/")
         if include_pin and require_pin and len(pin) == 4:
-            target_url = f"{target_url}?pin={pin}"
+            sep = "&" if "?" in target_url else "?"
+            target_url = f"{target_url}{sep}pin={pin}"
         return render_qr_svg(target_url, size_px=240)
 
     def get_hotspot_qr_svg(self) -> str:
@@ -759,9 +814,10 @@ class VideoController:
         st = self.usb_hotspot.status(include_secret=True)
         ssid = str(st.get("ssid") or "Midio Wi-Fi")
         pw = str(st.get("password") or "")
+        sec = str(st.get("security_type") or "wpa_psk")
         from hostd.backends.usb_hotspot import build_wifi_qr_payload
 
-        payload = hs_info.get("qr_payload") or build_wifi_qr_payload(ssid, pw)
+        payload = hs_info.get("qr_payload") or build_wifi_qr_payload(ssid, pw, security_type=sec)
         return render_qr_svg(str(payload), size_px=240)
 
     def configure_hotspot(
@@ -771,20 +827,31 @@ class VideoController:
         password: str | None = None,
         isolate_lan: bool | None = None,
         regenerate_password: bool = False,
+        security_type: str | None = None,
     ) -> tuple[bool, str, dict[str, Any]]:
-        ok, err_msg, _hs = self.usb_hotspot.configure(
-            enabled=enabled,
-            ssid=ssid,
-            password=password,
-            isolate_lan=isolate_lan,
-            regenerate_password=regenerate_password,
-        )
+        kw: dict[str, Any] = {
+            "enabled": enabled,
+            "ssid": ssid,
+            "password": password,
+            "isolate_lan": isolate_lan,
+            "regenerate_password": regenerate_password,
+        }
+        if security_type is not None:
+            kw["security_type"] = security_type
+        try:
+            ok, err_msg, _hs = self.usb_hotspot.configure(**kw)
+        except TypeError:
+            # Bakoverkompatibilitet når eph0-MDM runtime-overlay monkeypatcher configure() uten security_type
+            kw.pop("security_type", None)
+            ok, err_msg, _hs = self.usb_hotspot.configure(**kw)
         with self._lock:
             self._last_hud_signature = ""
         self._refresh_standby_hud_if_idle(force=True)
         return ok, err_msg, self.status(include_pin=True)
 
     def _default_cast_url(self) -> str:
+        if self._public_cast_url.startswith("https://"):
+            return self._public_cast_url
         host = socket.gethostname().split(".")[0].strip() or "midio"
         return f"https://{host}.local/cast"
 
@@ -1277,6 +1344,7 @@ class VideoController:
             if not self._ensure_mpv_video(low_latency=False):
                 return False
             self._active_media_kind = "video"
+            self._video_started_mono = time.monotonic()
         res = self._ipc_cmd(["loadfile", target, "replace"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
@@ -1417,6 +1485,7 @@ class VideoController:
                 if self._webrtc_proc is proc and proc.poll() is None:
                     self._active_media_kind = "webrtc"
                     self._active_cast_token = new_token
+                    self._webrtc_started_mono = time.monotonic()
                     logger.info("WebRTC /cast-mottaker aktivert (lav-latens GStreamer webrtcbin)")
                     return {
                         "ok": True,
@@ -1514,10 +1583,13 @@ class VideoController:
 
         ux_on = self._sim_uxplay if self.is_simulator else (shutil.which("uxplay") is not None and self._service_active("midio-uxplay.service"))
         hs_hud = self.usb_hotspot.hud_display_info()
+        hs_open = bool(hs_hud.get("security_type") == "open")
         lan_ip = detect_primary_lan_ipv4()
         host_short = socket.gethostname().split(".")[0].strip() or "midio"
         host_local = f"{host_short}.local"
-        cast_url = f"https://{host_local}/cast"
+        cast_url = self._default_cast_url()
+        with self._lock:
+            cast_disp_url = self._cast_display_url
 
         np_display: dict[str, Any] = {}
         if self.get_now_playing_display is not None:
@@ -1542,14 +1614,14 @@ class VideoController:
 
         minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         texts_sig = json.dumps(custom_texts, sort_keys=True, ensure_ascii=False)
-        hs_sig = f"{hs_hud.get('active')}|{hs_hud.get('ssid')}|{hs_hud.get('password')}|{hs_hud.get('band_label')}"
+        hs_sig = f"{hs_hud.get('active')}|{hs_hud.get('ssid')}|{hs_hud.get('password')}|{hs_hud.get('band_label')}|{hs_open}"
         show_now_playing = bool(np_display.get("active"))
         if show_now_playing:
             # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
             pos_bucket = (int(np_display.get("position_sec") or 0) // 5) * 5
             dur_val = int(np_display.get("duration_sec") or 0)
             sig = (
-                f"np|{minute_key}|{room_name}|{pin_code}|{require_pin}|"
+                f"np|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|"
                 f"{np_display.get('source','')}|{np_display.get('title','')}|{np_display.get('artist','')}|"
                 f"{np_display.get('album','')}|{np_display.get('program_title','')}|{np_display.get('station_name','')}|"
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
@@ -1558,7 +1630,7 @@ class VideoController:
                 f"{np_display.get('multiroom_label','')}|{fb_target_w}x{fb_target_h}"
             )
         else:
-            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|{fb_target_w}x{fb_target_h}"
+            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|{cast_disp_url}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|{fb_target_w}x{fb_target_h}"
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
@@ -1614,6 +1686,8 @@ class VideoController:
                     hotspot_password=str(hs_hud.get("password") or ""),
                     hotspot_qr_payload=str(hs_hud.get("qr_payload") or ""),
                     hotspot_band_label=str(hs_hud.get("band_label") or ""),
+                    hotspot_open=hs_open,
+                    cast_display_url=cast_disp_url,
                 )
             if not ok_svg:
                 return
@@ -1723,13 +1797,78 @@ class VideoController:
                 with self._lock:
                     if self._active_media_kind == "webrtc" and (self._webrtc_proc is None or self._webrtc_proc.poll() is not None):
                         webrtc_ended = True
+                        session_dur = (time.monotonic() - self._webrtc_started_mono) if self._webrtc_started_mono > 0.0 else 999.0
+                        self._webrtc_started_mono = 0.0
                         self._active_cast_token = ""
                         self._terminate_mpv_locked()
                         self._active_media_kind = "idle"
-                        need_pin_rotate = self._mode == "conference"
+                        # Ikke roter PIN dersom WebRTC-oppsettet (ICE/DTLS) feilet under 8.0 sek,
+                        # slik at brukeren kan prøve igjen med samme PIN uten å taste på nytt.
+                        need_pin_rotate = (self._mode == "conference") and (session_dur >= 8.0)
                 if webrtc_ended:
                     logger.info("WebRTC /cast-økt avsluttet – gjenoppretter HDMI-visning")
                     if need_pin_rotate:
+                        self.rotate_pin(restart_uxplay=False)
+                    self._resume_uxplay_after_drm()
+                    if self.on_webrtc_stop is not None:
+                        try:
+                            self.on_webrtc_stop()
+                        except Exception:
+                            pass
+                    self._refresh_standby_hud_if_idle(force=True)
+
+            # 1b-video. Oppdag når TV-video er ferdigspilt (EOF / mpv idle-active) og gjenopprett HUD + UxPlay
+            if not self.is_simulator and ticks % 8 == 0:
+                check_video_idle = False
+                video_finished = False
+                with self._lock:
+                    if self._active_media_kind == "video" and (time.monotonic() - self._video_started_mono) >= 4.5:
+                        if self._proc is None or self._proc.poll() is not None:
+                            video_finished = True
+                        else:
+                            check_video_idle = True
+                if check_video_idle:
+                    idle_res = self._ipc_cmd(["get_property", "idle-active"])
+                    if idle_res.get("error") == "success" and idle_res.get("data") is True:
+                        video_finished = True
+                if video_finished:
+                    cleaned_video = False
+                    with self._lock:
+                        if self._active_media_kind == "video":
+                            self._terminate_mpv_locked()
+                            self._active_media_kind = "idle"
+                            self._paused = False
+                            self._video_started_mono = 0.0
+                            cleaned_video = True
+                    if cleaned_video:
+                        logger.info("TV-video ferdigspilt – gjenoppretter møteromsvisning på HDMI")
+                        self._resume_uxplay_after_drm()
+                        if self.on_video_stop is not None:
+                            try:
+                                self.on_video_stop()
+                            except Exception:
+                                pass
+                        self._refresh_standby_hud_if_idle(force=True)
+
+            # 1b-screencast. Oppdag dødt HTTP-chunk screencast-fallback (> 16s uten data når ikke pauset)
+            if not self.is_simulator and ticks % 12 == 0:
+                sc_stale = False
+                need_sc_rotate = False
+                with self._lock:
+                    if (
+                        self._active_media_kind == "screencast"
+                        and not self._paused
+                        and self._screencast_bridge is not None
+                        and (time.monotonic() - self._screencast_bridge.last_rx_mono) > 16.0
+                    ):
+                        sc_stale = True
+                        self._active_cast_token = ""
+                        self._terminate_mpv_locked()
+                        self._active_media_kind = "idle"
+                        need_sc_rotate = self._mode == "conference"
+                if sc_stale:
+                    logger.info("Screencast uten pakker i >16s – avslutter økt og gjenoppretter HDMI")
+                    if need_sc_rotate:
                         self.rotate_pin(restart_uxplay=False)
                     self._resume_uxplay_after_drm()
                     if self.on_webrtc_stop is not None:
@@ -1827,7 +1966,12 @@ class VideoController:
         with self._lock:
             self._active_cast_token = ""
             prev_kind = self._active_media_kind
-            if prev_kind in {"screencast", "miracast", "webrtc"} and self._mode == "conference":
+            webrtc_dur = (time.monotonic() - self._webrtc_started_mono) if self._webrtc_started_mono > 0.0 else 999.0
+            self._webrtc_started_mono = 0.0
+            self._video_started_mono = 0.0
+            if prev_kind in {"screencast", "miracast"} and self._mode == "conference":
+                rotate_after_cast = True
+            elif prev_kind == "webrtc" and self._mode == "conference" and webrtc_dur >= 8.0:
                 rotate_after_cast = True
             self._terminate_mpv_locked()
             self._active_media_kind = "idle"
@@ -1920,6 +2064,20 @@ class VideoController:
 
         if rec == "uxplay":
             self._write_uxplayrc()
+            if enabled:
+                with self._lock:
+                    drm_busy = (
+                        self._uxplay_paused_for_mpv
+                        or self._uxplay_client_connected
+                        or self._active_media_kind in {"webrtc", "screencast", "miracast", "video"}
+                    )
+                    if drm_busy and self._active_media_kind in {"webrtc", "screencast", "miracast", "video"}:
+                        self._uxplay_paused_for_mpv = True
+                if drm_busy:
+                    # Ikke start UxPlay mens WebRTC/mpv eier DRM Master – den gjenopptas automatisk når økten slutter
+                    if self._ble_enabled:
+                        self.ble_beacon.start()
+                    return True
 
         if self.is_simulator:
             if rec == "uxplay":
@@ -2004,6 +2162,8 @@ class VideoController:
                 "hud_mode": hud_mode,
                 "room_name": room_name,
                 "cast_path": "/cast",
+                "cast_url": self._default_cast_url(),
+                "cast_display_url": self._cast_display_url,
                 "pin_code": pin_val,
                 "texts": custom_texts,
                 "default_texts": dict(DEFAULT_CONFERENCE_TEXTS),

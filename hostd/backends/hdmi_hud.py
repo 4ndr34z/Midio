@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ CONFERENCE_TEXT_MAX_LEN: dict[str, int] = {
     "hud_wifi_label": 32,
     "hud_cast_label": 32,
     "hud_pin_label": 28,
-    "hud_footer": 88,
+    "hud_footer": 280,
     "cast_heading": 56,
     "cast_sub": 120,
     "cast_pin_label": 40,
@@ -74,9 +75,47 @@ def sanitize_conference_texts(raw: dict[str, Any] | None) -> dict[str, str]:
         return merged
     for key, max_len in CONFERENCE_TEXT_MAX_LEN.items():
         if key in raw and raw[key] is not None:
-            val = " ".join(str(raw[key]).replace("\r", " ").replace("\n", " ").split())
-            merged[key] = val[:max_len]
+            if key == "hud_footer":
+                lines = [
+                    " ".join(ln.split())
+                    for ln in str(raw[key]).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                ]
+                val = "\n".join(ln for ln in lines if ln)[:max_len]
+            else:
+                val = " ".join(str(raw[key]).replace("\r", " ").replace("\n", " ").split())[:max_len]
+            merged[key] = val
     return merged
+
+
+_NO_WDAYS = ("Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag")
+_NO_MONTHS = ("", "jan", "feb", "mar", "apr", "mai", "jun", "jul", "aug", "sep", "okt", "nov", "des")
+
+
+def _midio_logo_defs_svg() -> str:
+    return (
+        '<linearGradient id="midioLogoBg" x1="0%" y1="0%" x2="100%" y2="100%">'
+        '<stop offset="0%" stop-color="#1a1d28"/>'
+        '<stop offset="100%" stop-color="#06070b"/>'
+        "</linearGradient>"
+        '<linearGradient id="midioLogoAcc" x1="0%" y1="0%" x2="100%" y2="100%">'
+        '<stop offset="0%" stop-color="#fcd34d"/>'
+        '<stop offset="50%" stop-color="#f59e0b"/>'
+        '<stop offset="100%" stop-color="#ea580c"/>'
+        "</linearGradient>"
+    )
+
+
+def _render_midio_logo_svg_group(x: int, y: int, size: int = 64) -> str:
+    """Tegner den offisielle vektoriserte Midio-logoen (fra midio-icon.svg) i ønsket pikselstørrelse."""
+    scale = float(size) / 512.0
+    return (
+        f'<g transform="translate({x},{y}) scale({scale:.6f})">'
+        '<rect width="512" height="512" rx="116" fill="url(#midioLogoBg)"/>'
+        '<rect x="8" y="8" width="496" height="496" rx="108" fill="none" stroke="#f59e0b" stroke-opacity="0.38" stroke-width="6"/>'
+        '<path d="M 88 264 H 142 L 194 136 L 274 376 L 342 192 L 386 264 H 424" '
+        'fill="none" stroke="url(#midioLogoAcc)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>'
+        "</g>"
+    )
 
 
 def _fmt_hud_text(template: str, room_raw: str, url_raw: str, max_len: int = 84) -> str:
@@ -352,6 +391,36 @@ def render_qr_svg_group(text: str, x: int, y: int, box_px: int = 248, quiet_zone
     )
 
 
+def _wrap_announcement_lines(raw_footer: str, room_raw: str, disp_url_raw: str, max_lines: int = 4) -> list[str]:
+    text = (raw_footer or "").replace("{room}", room_raw).replace("{url}", disp_url_raw).strip()
+    if not text:
+        return []
+    out: list[str] = []
+    for para in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cleaned = " ".join(para.split())
+        if not cleaned:
+            continue
+        wrapped = textwrap.wrap(cleaned, width=58) or [cleaned[:58]]
+        for w in wrapped:
+            out.append(w)
+            if len(out) >= max_lines:
+                return out
+    return out
+
+
+def _embed_qr_card_svg(payload: str, x: int, y: int, outer_px: int, radius: int = 24) -> str:
+    safe_p = html.escape(str(payload or ""))
+    pad = max(8, int(round(outer_px * 0.045)))
+    inner_px = max(40, outer_px - pad * 2)
+    qr_inner = render_qr_svg_group(str(payload or ""), x=x + pad, y=y + pad, box_px=inner_px, quiet_zone=2)
+    return (
+        f'<g data-qr="{safe_p}">'
+        f'<rect x="{x}" y="{y}" width="{outer_px}" height="{outer_px}" rx="{radius}" fill="#ffffff"/>'
+        f"{qr_inner}"
+        f"</g>"
+    )
+
+
 def build_conference_hud_svg(
     room_name: str,
     cast_url: str,
@@ -372,251 +441,299 @@ def build_conference_hud_svg(
     hotspot_password: str = "",
     hotspot_qr_payload: str = "",
     hotspot_band_label: str = "",
+    cast_display_url: str = "",
+    hotspot_open: bool = False,
 ) -> str:
-    """Bygger minimalistisk, OLED-sikret 1080p/720p Møteroms-velkomstskjerm for direkte visning på HDMI."""
+    """Bygger «Nordisk Fokus» OLED-sikret 1080p/720p Møteroms-velkomstskjerm med Midio-logo på HDMI."""
     now = dt.datetime.now()
-    clock_str = now.strftime("%H:%M")
-    date_str = now.strftime("%d.%m.%Y")
+    clock_date_str = f"{now.strftime('%H:%M')}  ·  {_NO_WDAYS[now.weekday()]} {now.day}. {_NO_MONTHS[now.month]}"
 
     # Subtil pikselforskyvning hvert minutt for å beskytte TV/OLED-paneler mot innbrenning
     minute_idx = now.hour * 60 + now.minute
     shift_x = ((minute_idx % 7) - 3) * 3
     shift_y = (((minute_idx // 7) % 5) - 2) * 3
 
+    host_clean = (hostname_local or "midio.local").strip()[:64] or "midio.local"
     room_raw = (room_name or "Midio TV").strip()[:48] or "Midio TV"
-    url_raw = (cast_url or f"https://{hostname_local}/cast").strip()[:96]
-    short_url_raw = url_raw.replace("https://", "").replace("http://", "")
+    url_raw = (cast_url or f"https://{host_clean}/cast").strip()[:96]
+    disp_url_raw = (cast_display_url or url_raw.replace("https://", "").replace("http://", "")).strip()[:44]
+
     safe_room = html.escape(room_raw)
-    safe_short_url = html.escape(short_url_raw[:42])
-    safe_host = html.escape((hostname_local or "midio.local").strip()[:64])
-    safe_ip = html.escape((lan_ip or "").strip()[:45])
+    safe_disp_url = html.escape(disp_url_raw)
+    safe_full_url = html.escape(url_raw)
     clean_pin = "".join(ch for ch in (pin_code or "") if ch.isdigit())[:4]
-    spaced_pin = " ".join(clean_pin) if len(clean_pin) == 4 else "----"
     safe_playing = html.escape((now_playing_text or "").strip()[:88])
 
-    txt = sanitize_conference_texts(custom_texts)
-    eyebrow_svg_txt = _fmt_hud_text(txt["hud_eyebrow"], room_raw, url_raw, 64)
-    heading_svg_txt = _fmt_hud_text(txt["hud_heading"], room_raw, url_raw, 56)
-    footer_svg_txt = _fmt_hud_text(txt["hud_footer"], room_raw, url_raw, 88)
-    wifi_lbl = _fmt_hud_text(txt["hud_wifi_label"], room_raw, url_raw, 32)
-    cast_lbl = _fmt_hud_text(txt["hud_cast_label"], room_raw, url_raw, 32)
-    pin_lbl = _fmt_hud_text(txt["hud_pin_label"], room_raw, url_raw, 28)
-
-    ble_dot = "#10b981" if (uxplay_active and ble_active) else ("#f59e0b" if uxplay_active else "#52525b")
-    mice_dot = "#10b981" if mice_active else "#52525b"
-
-    if hotspot_active and hotspot_ssid:
-        ip_hint = f"Wi-Fi: {html.escape(hotspot_ssid[:28])}  •  {safe_host}"
-    else:
-        ip_hint = safe_host
-
     if target_w > 0 and target_h > 0:
-        out_w = int(target_w)
-        out_h = int(target_h)
+        out_w, out_h = (1920, 1080) if (target_w > 1920 or target_h > 1080) else (int(target_w), int(target_h))
     else:
-        out_w = 1280 if low_res else 1920
-        out_h = 720 if low_res else 1080
+        out_w, out_h = (1280, 720) if low_res else (1920, 1080)
 
-    # Venstre kolonne: Kun ikke-tomme metodekort (stables automatisk med ren luft)
-    cards_spec = [
-        (
-            _fmt_hud_text(txt["hud_airplay_title"], room_raw, url_raw, 48),
-            _fmt_hud_text(txt["hud_airplay_line"], room_raw, url_raw, 76),
-            ble_dot,
-            "#23293a",
-            False,
-        ),
-        (
-            _fmt_hud_text(txt["hud_miracast_title"], room_raw, url_raw, 48),
-            _fmt_hud_text(txt["hud_miracast_line"], room_raw, url_raw, 76),
-            mice_dot,
-            "#23293a",
-            False,
-        ),
-        (
-            _fmt_hud_text(txt["hud_browser_title"], room_raw, url_raw, 48),
-            _fmt_hud_text(txt["hud_browser_line"], room_raw, url_raw, 76),
-            "#10b981",
-            "#25453a",
-            True,
-        ),
-    ]
+    txt = sanitize_conference_texts(custom_texts)
 
-    left_parts: list[str] = []
-    ly = 0
-    if eyebrow_svg_txt:
-        left_parts.append(
-            f'<text x="0" y="{ly + 22}" fill="#f59e0b" font-family="DejaVu Sans, sans-serif" '
-            f'font-size="19" font-weight="800" letter-spacing="2">{eyebrow_svg_txt}</text>'
-        )
-        ly += 44
-    if heading_svg_txt:
-        left_parts.append(
-            f'<text x="0" y="{ly + 44}" fill="#ffffff" font-family="DejaVu Sans, sans-serif" '
-            f'font-size="44" font-weight="800">{heading_svg_txt}</text>'
-        )
-        ly += 86
+    # Dynamisk fontstørrelse på romnavn og visnings-URL slik at lange navn aldri klippes
+    if len(room_raw) <= 14:
+        room_fs = 76
+    elif len(room_raw) <= 20:
+        room_fs = 62
+    elif len(room_raw) <= 28:
+        room_fs = 50
     else:
-        ly += 16
+        room_fs = 40
 
-    for c_title, c_line, dot_col, stroke_col, is_mono in cards_spec:
-        if not c_title and not c_line:
-            continue
-        line_font = "DejaVu Sans Mono, monospace" if is_mono else "DejaVu Sans, sans-serif"
-        line_col = "#34d399" if is_mono else "#d4d4d8"
-        if c_title and c_line:
-            card_h = 128
-            inner = (
-                f'<circle cx="42" cy="46" r="8" fill="{dot_col}"/>'
-                f'<text x="66" y="54" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="27" font-weight="800">{c_title}</text>'
-                f'<text x="66" y="96" fill="{line_col}" font-family="{line_font}" font-size="23" font-weight="600">{c_line}</text>'
+    if len(disp_url_raw) <= 16:
+        url_fs = 72
+    elif len(disp_url_raw) <= 24:
+        url_fs = 54
+    elif len(disp_url_raw) <= 32:
+        url_fs = 43
+    else:
+        url_fs = 34
+
+    sub_raw = txt["hud_eyebrow"].strip()
+    if not sub_raw:
+        cand_h = txt["hud_heading"].strip()
+        if cand_h and cand_h != "Del skjerm til TV":
+            sub_raw = cand_h
+        else:
+            sub_raw = "Del skjerm og lyd trådløst uten kabler eller app"
+    safe_sub = html.escape(sub_raw.replace("{room}", room_raw).replace("{url}", disp_url_raw)[:72])
+
+    # Venstre kolonne: Vis kun aktive innebygde mottakere (AirPlay & Windows/Linux Miracast)
+    quick_parts: list[str] = []
+    cur_y = 336
+    if uxplay_active or mice_active:
+        quick_parts.append(
+            f'<text x="96" y="{cur_y}" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" '
+            f'font-size="16" font-weight="800" letter-spacing="1.8">HURTIGDELING INNEBYGD I ENHETEN</text>'
+        )
+        cur_y += 22
+
+    if uxplay_active:
+        ap_title_raw = txt["hud_airplay_title"].strip() or "Mac, iPhone & iPad"
+        ap_line_raw = txt["hud_airplay_line"].strip()
+        if ap_line_raw and ap_line_raw != "AirPlay / Skjermdublering → «{room}»":
+            ap_line_svg = html.escape(ap_line_raw.replace("{room}", room_raw).replace("{url}", disp_url_raw)[:76])
+        else:
+            ap_line_svg = (
+                f'Åpne <tspan fill="#e2e8f0" font-weight="700">Skjermdublering</tspan> '
+                f'og velg <tspan fill="#fbbf24" font-weight="700">«{safe_room}»</tspan>'
+            )
+        ap_dot = "#34d399" if ble_active else "#fbbf24"
+        quick_parts.append(
+            f"<g>"
+            f'<rect x="96" y="{cur_y}" width="760" height="106" rx="24" fill="#121827" fill-opacity="0.92" stroke="#334155" stroke-opacity="0.6" stroke-width="1.4"/>'
+            f'<rect x="122" y="{cur_y + 21}" width="64" height="64" rx="18" fill="#1c2438"/>'
+            f'<rect x="137" y="{cur_y + 33}" width="34" height="22" rx="4" fill="none" stroke="#fbbf24" stroke-width="2.6"/>'
+            f'<path d="M142 {cur_y + 62} L154 {cur_y + 46} L166 {cur_y + 62} Z" fill="#fbbf24"/>'
+            f'<circle cx="177" cy="{cur_y + 30}" r="4.5" fill="{ap_dot}"/>'
+            f'<text x="208" y="{cur_y + 46}" fill="#f8fafc" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="25" font-weight="700">{html.escape(ap_title_raw[:44])}</text>'
+            f'<text x="208" y="{cur_y + 80}" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21" font-weight="500">{ap_line_svg}</text>'
+            f"</g>"
+        )
+        cur_y += 122
+
+    if mice_active:
+        mc_title_raw = txt["hud_miracast_title"].strip() or "Windows & Linux"
+        mc_line_raw = txt["hud_miracast_line"].strip()
+        if mc_line_raw and mc_line_raw != "Win + K / Trådløse skjermer → «{room}»":
+            mc_line_svg = html.escape(mc_line_raw.replace("{room}", room_raw).replace("{url}", disp_url_raw)[:76])
+        else:
+            mc_line_svg = (
+                f'Trykk <tspan fill="#e2e8f0" font-weight="700">Win + K</tspan> '
+                f'og velg <tspan fill="#38bdf8" font-weight="700">«{safe_room}»</tspan>'
+            )
+        quick_parts.append(
+            f"<g>"
+            f'<rect x="96" y="{cur_y}" width="760" height="106" rx="24" fill="#121827" fill-opacity="0.92" stroke="#334155" stroke-opacity="0.6" stroke-width="1.4"/>'
+            f'<rect x="122" y="{cur_y + 21}" width="64" height="64" rx="18" fill="#1c2438"/>'
+            f'<rect x="138" y="{cur_y + 37}" width="14" height="14" rx="2" fill="#38bdf8"/>'
+            f'<rect x="155" y="{cur_y + 37}" width="14" height="14" rx="2" fill="#38bdf8"/>'
+            f'<rect x="138" y="{cur_y + 54}" width="14" height="14" rx="2" fill="#38bdf8"/>'
+            f'<rect x="155" y="{cur_y + 54}" width="14" height="14" rx="2" fill="#38bdf8"/>'
+            f'<text x="208" y="{cur_y + 46}" fill="#f8fafc" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="25" font-weight="700">{html.escape(mc_title_raw[:44])}</text>'
+            f'<text x="208" y="{cur_y + 80}" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21" font-weight="500">{mc_line_svg}</text>'
+            f"</g>"
+        )
+        cur_y += 122
+
+    # Valgfri flerlinjers kunngjøring på venstre side
+    ann_lines = _wrap_announcement_lines(txt["hud_footer"], room_raw, disp_url_raw, max_lines=4)
+    ann_svg = ""
+    if ann_lines:
+        ann_y = max(cur_y + 6, 598)
+        line_h = 25
+        ann_h = max(72, 28 + len(ann_lines) * line_h)
+        if ann_y + ann_h > 760:
+            ann_y = max(cur_y + 4, 760 - ann_h)
+        ann_tspans: list[str] = []
+        for idx, ln in enumerate(ann_lines):
+            fill_c = "#fef3c7" if idx == 0 else "#d6d3d1"
+            fw_c = "700" if idx == 0 else "500"
+            fs_c = "19" if idx == 0 else "17"
+            ann_tspans.append(
+                f'<text x="160" y="{ann_y + 31 + idx * line_h}" fill="{fill_c}" '
+                f'font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{fs_c}" font-weight="{fw_c}">{html.escape(ln)}</text>'
+            )
+        ann_svg = (
+            f"<g>"
+            f'<rect x="96" y="{ann_y}" width="760" height="{ann_h}" rx="20" fill="#1e1b18" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.5"/>'
+            f'<circle cx="132" cy="{ann_y + 30}" r="13" fill="#f59e0b" fill-opacity="0.22"/>'
+            f'<text x="132" y="{ann_y + 36}" text-anchor="middle" fill="#fbbf24" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="18" font-weight="800">!</text>'
+            f'{"".join(ann_tspans)}'
+            f"</g>"
+        )
+
+    # Nederst til venstre: Adskilt Gjeste-Wi-Fi (unngår at brukere på vanlig Wi-Fi bytter nett unødvendig)
+    ssid_val = hotspot_ssid.strip()
+    pw_val = hotspot_password.strip()
+    wifi_qr_val = hotspot_qr_payload.strip()
+    is_open_hs = bool(hotspot_open or (hotspot_active and ssid_val and not pw_val and "T:nopass" in wifi_qr_val))
+    if is_open_hs and ssid_val and not wifi_qr_val:
+        escaped_s = "".join("\\" + ch if ch in ("\\", ";", ",", '"', ":") else ch for ch in ssid_val)
+        wifi_qr_val = f"WIFI:T:nopass;S:{escaped_s};;"
+
+    show_wifi_qr = bool(hotspot_active and ssid_val and wifi_qr_val)
+    if show_wifi_qr:
+        raw_w_lbl = txt["hud_wifi_label"].strip()
+        if raw_w_lbl in ("", "1. Wi-Fi + Internett", "GJESTE-WI-FI"):
+            wifi_eyebrow = "MANGLER DU NETT? GJESTE-WI-FI"
+        else:
+            wifi_eyebrow = raw_w_lbl[:36].upper()
+        if hotspot_band_label:
+            wifi_eyebrow = f"{wifi_eyebrow} • {hotspot_band_label[:16].upper()}"
+        if is_open_hs:
+            pw_badge = (
+                '<rect x="276" y="886" width="228" height="36" rx="18" fill="#064e3b"/>'
+                '<text x="390" y="910" text-anchor="middle" fill="#6ee7b7" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17" font-weight="700">Åpent – uten passord</text>'
             )
         else:
-            only_txt = c_title or c_line
-            card_h = 92
-            inner = (
-                f'<circle cx="42" cy="46" r="8" fill="{dot_col}"/>'
-                f'<text x="66" y="55" fill="#ffffff" font-family="{line_font}" font-size="26" font-weight="700">{only_txt}</text>'
+            pw_txt = html.escape(f"Passord: {pw_val}"[:30])
+            pw_w = max(210, min(460, 32 + len(pw_val) * 13 + 96))
+            pw_badge = (
+                f'<rect x="276" y="886" width="{pw_w}" height="36" rx="18" fill="#451a03"/>'
+                f'<text x="{276 + pw_w // 2}" y="910" text-anchor="middle" fill="#fcd34d" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="17" font-weight="700">{pw_txt}</text>'
             )
-        left_parts.append(
-            f'<g transform="translate(0, {ly})">'
-            f'<rect width="950" height="{card_h}" rx="26" fill="#10131d" stroke="{stroke_col}" stroke-width="1.8"/>'
-            f"{inner}"
-            f"</g>"
-        )
-        ly += card_h + 24
-
-    if footer_svg_txt:
-        left_parts.append(
-            f'<text x="6" y="{ly + 24}" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" '
-            f'font-size="20" font-weight="600">{footer_svg_txt}</text>'
-        )
-
-    # Høyre kolonne: QR-kode(r) + eventuell 4-sifret Rom-PIN
-    qr_cast_target = f"{url_raw}?pin={clean_pin}" if (require_pin and len(clean_pin) == 4) else url_raw
-    show_wifi_qr = bool(hotspot_active and hotspot_ssid and hotspot_qr_payload)
-
-    right_box_h = 660 if require_pin else 528
-    right_parts: list[str] = [
-        '<g transform="translate(1115, 214)">'
-        f'<rect width="695" height="{right_box_h}" rx="36" fill="#111521" stroke="#283044" stroke-width="2"/>'
-        "</g>"
-    ]
-
-    if show_wifi_qr:
-        safe_ssid = html.escape(hotspot_ssid[:24])
-        safe_pw = html.escape(hotspot_password[:24])
-        qr_y = 286 if require_pin else 320
-        lbl_y = qr_y - 22
-        if wifi_lbl:
-            right_parts.append(
-                f'<text x="1296" y="{lbl_y}" text-anchor="middle" fill="#38bdf8" font-family="DejaVu Sans, sans-serif" '
-                f'font-size="19" font-weight="800" letter-spacing="1.2">{wifi_lbl}</text>'
-            )
-        if cast_lbl:
-            right_parts.append(
-                f'<text x="1628" y="{lbl_y}" text-anchor="middle" fill="#34d399" font-family="DejaVu Sans, sans-serif" '
-                f'font-size="19" font-weight="800" letter-spacing="1.2">{cast_lbl}</text>'
-            )
-        right_parts.append(render_qr_svg_group(hotspot_qr_payload, x=1192, y=qr_y, box_px=208))
-        right_parts.append(render_qr_svg_group(qr_cast_target, x=1524, y=qr_y, box_px=208))
-
-        meta_y = qr_y + 244
-        right_parts.append(
-            f'<text x="1296" y="{meta_y}" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, sans-serif" '
-            f'font-size="22" font-weight="800">{safe_ssid}</text>'
-            f'<text x="1296" y="{meta_y + 32}" text-anchor="middle" fill="#fbbf24" font-family="DejaVu Sans Mono, monospace" '
-            f'font-size="22" font-weight="800">{safe_pw}</text>'
-            f'<text x="1628" y="{meta_y + 16}" text-anchor="middle" fill="#d4d4d8" font-family="DejaVu Sans Mono, monospace" '
-            f'font-size="19" font-weight="700">{safe_short_url}</text>'
+        wifi_svg = (
+            f'<g data-wifi-mode="{"open" if is_open_hs else "wpa"}">'
+            '<rect x="96" y="776" width="760" height="172" rx="26" fill="#111828" fill-opacity="0.88" stroke="#334155" stroke-opacity="0.55" stroke-width="1.5"/>'
+            f"{_embed_qr_card_svg(wifi_qr_val, 118, 794, 136, radius=14)}"
+            f'<text x="276" y="824" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="15" font-weight="800" letter-spacing="1.2">{html.escape(wifi_eyebrow[:48])}</text>'
+            f'<text x="276" y="866" fill="#f1f5f9" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="29" font-weight="800">{html.escape(ssid_val[:28])}</text>'
+            f"{pw_badge}"
+            "</g>"
         )
     else:
-        qr_sz = 252 if require_pin else 284
-        qr_x = 1462 - (qr_sz // 2)
-        qr_y = 286 if require_pin else 320
-        if cast_lbl:
-            right_parts.append(
-                f'<text x="1462" y="{qr_y - 22}" text-anchor="middle" fill="#34d399" font-family="DejaVu Sans, sans-serif" '
-                f'font-size="20" font-weight="800" letter-spacing="1.4">{cast_lbl}</text>'
-            )
-        right_parts.append(render_qr_svg_group(qr_cast_target, x=qr_x, y=qr_y, box_px=qr_sz))
-        right_parts.append(
-            f'<text x="1462" y="{qr_y + qr_sz + 38}" text-anchor="middle" fill="#d4d4d8" '
-            f'font-family="DejaVu Sans Mono, monospace" font-size="22" font-weight="700">{safe_short_url}</text>'
+        lan_hint = f"Lokalnett ({html.escape(lan_ip[:24])})" if lan_ip else "Koble til fra samme Wi-Fi / lokalnett"
+        wifi_svg = (
+            '<g data-wifi-mode="off">'
+            '<rect x="96" y="884" width="520" height="64" rx="20" fill="#111828" fill-opacity="0.7" stroke="#334155" stroke-opacity="0.45" stroke-width="1.2"/>'
+            '<circle cx="130" cy="916" r="7" fill="#34d399"/>'
+            f'<text x="150" y="923" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="20" font-weight="600">{lan_hint}</text>'
+            "</g>"
         )
 
-    if require_pin:
-        pin_box_y = 696 if show_wifi_qr else 670
-        if pin_lbl:
-            right_parts.append(
-                f'<text x="1462" y="{pin_box_y}" text-anchor="middle" fill="#f59e0b" font-family="DejaVu Sans, sans-serif" '
-                f'font-size="19" font-weight="800" letter-spacing="2.2">{pin_lbl}</text>'
-            )
-        right_parts.append(
-            f'<rect x="1252" y="{pin_box_y + 18}" width="420" height="106" rx="24" fill="#090b11" stroke="#f59e0b" stroke-width="2.2"/>'
-            f'<text x="1462" y="{pin_box_y + 94}" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans Mono, monospace" '
-            f'font-size="68" font-weight="900" letter-spacing="8">{spaced_pin}</text>'
-        )
-
-    playing_block = ""
+    playing_svg = ""
     if safe_playing:
-        playing_block = (
-            f'<g transform="translate(110, 938)">'
-            f'<rect width="950" height="54" rx="16" fill="#12151f" stroke="#252b3d" stroke-width="1.4"/>'
-            f'<circle cx="28" cy="27" r="5.5" fill="#f59e0b"/>'
-            f'<text x="48" y="34" fill="#d4d4d8" font-family="DejaVu Sans, Liberation Sans, sans-serif" '
-            f'font-size="20" font-weight="700">{safe_playing}</text>'
-            f"</g>"
+        playing_svg = (
+            "<g>"
+            '<rect x="96" y="966" width="760" height="46" rx="14" fill="#121829" stroke="#334155" stroke-opacity="0.5" stroke-width="1.2"/>'
+            '<circle cx="124" cy="989" r="5.5" fill="#f59e0b"/>'
+            f'<text x="144" y="996" fill="#cbd5e1" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="18" font-weight="600">{safe_playing}</text>'
+            "</g>"
         )
 
-    left_svg = "".join(left_parts)
-    right_svg = "".join(right_parts)
+    # Høyre hovedkort: Nettleserdeling (visnings-URL + stor hoved-QR + 4 opplyste PIN-bokser)
+    raw_c_lbl = txt["hud_cast_label"].strip()
+    if raw_c_lbl in ("", "2. Del i nettleser", "DEL I NETTLESER"):
+        cast_eyebrow = "DEL SKJERM I NETTLESER"
+    else:
+        cast_eyebrow = raw_c_lbl[:32].upper()
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
-  <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#06070b"/>
-      <stop offset="55%" stop-color="#0b0e17"/>
-      <stop offset="100%" stop-color="#07090f"/>
-    </linearGradient>
-    <radialGradient id="amberGlow" cx="0.18" cy="0.2" r="0.55">
-      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="emeraldGlow" cx="0.82" cy="0.78" r="0.5">
-      <stop offset="0%" stop-color="#10b981" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
+    raw_b_line = txt["hud_browser_line"].strip()
+    is_auto_b_line = (
+        not raw_b_line
+        or raw_b_line in ("{url}", url_raw, disp_url_raw)
+        or raw_b_line.startswith(("https://", "http://"))
+        or "/cast" in raw_b_line.lower()
+    )
+    if not is_auto_b_line:
+        cast_helper = html.escape(raw_b_line.replace("{url}", disp_url_raw).replace("{room}", room_raw)[:64])
+    else:
+        cast_helper = "Åpne adressen på PC/Mac eller skann QR-koden:"
 
-  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#bgGrad)"/>
-  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#amberGlow)"/>
-  <rect x="-320" y="-180" width="2560" height="1440" fill="url(#emeraldGlow)"/>
+    qr_sep = "&" if "?" in url_raw else "?"
+    qr_cast_target = f"{url_raw}{qr_sep}pin={clean_pin}" if (require_pin and len(clean_pin) == 4) else url_raw
+    qr_outer = 304 if require_pin else 348
+    qr_x = 1384 - (qr_outer // 2)
+    qr_y = 326 if require_pin else 346
 
-  <g transform="translate({shift_x}, {shift_y})">
-    <!-- Topplinje: Romnavn og klokke -->
-    <g transform="translate(110, 86)">
-      <rect x="0" y="0" width="64" height="64" rx="18" fill="#f59e0b"/>
-      <text x="32" y="45" text-anchor="middle" fill="#090a10" font-family="DejaVu Sans, sans-serif" font-size="36" font-weight="900">M</text>
-      <text x="86" y="35" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="38" font-weight="800">{safe_room}</text>
-      <text x="86" y="63" fill="#a1a1aa" font-family="DejaVu Sans Mono, monospace" font-size="19">{ip_hint}</text>
+    pin_section_svg = ""
+    if require_pin:
+        raw_p_lbl = txt["hud_pin_label"].strip()
+        pin_eyebrow = "TAST ROM-KODE" if raw_p_lbl in ("", "ROM-KODE") else raw_p_lbl[:28].upper()
+        digits = list(clean_pin) if len(clean_pin) == 4 else ["-", "-", "-", "-"]
+        boxes: list[str] = []
+        for idx, d_ch in enumerate(digits):
+            bx = 1157 + idx * 118
+            boxes.append(
+                f'<rect x="{bx}" y="756" width="100" height="118" rx="20" fill="#090c14" stroke="#f59e0b" stroke-opacity="0.58" stroke-width="2.2"/>'
+                f'<text x="{bx + 50}" y="838" text-anchor="middle" fill="#f8fafc" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="64" font-weight="800">{html.escape(d_ch)}</text>'
+            )
+        pin_section_svg = (
+            '<line x1="1044" y1="674" x2="1724" y2="674" stroke="#334155" stroke-opacity="0.55" stroke-width="1.5"/>'
+            f'<text x="1384" y="726" text-anchor="middle" fill="#fbbf24" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="18" font-weight="800" letter-spacing="2.4">{html.escape(pin_eyebrow)}</text>'
+            f'{"".join(boxes)}'
+        )
 
-      <text x="1700" y="42" text-anchor="end" fill="#ffffff" font-family="DejaVu Sans Mono, monospace" font-size="52" font-weight="800">{clock_str}</text>
-      <text x="1700" y="70" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="19" font-weight="600">{date_str}</text>
-    </g>
-
-    <!-- Venstre kolonne -->
-    <g transform="translate(110, 224)">
-      {left_svg}
-    </g>
-
-    <!-- Høyre kolonne -->
-    {right_svg}
-
-    {playing_block}
-  </g>
-</svg>
-"""
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" '
+        f'preserveAspectRatio="xMidYMid meet" data-hud-theme="midio-nordisk-fokus" data-cast-full="{safe_full_url}">'
+        "<defs>"
+        f"{_midio_logo_defs_svg()}"
+        '<linearGradient id="nfBg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#06070b"/>'
+        '<stop offset="55%" stop-color="#0b101d"/>'
+        '<stop offset="100%" stop-color="#070a12"/>'
+        "</linearGradient>"
+        '<radialGradient id="nfAmberGlow" cx="18%" cy="18%" r="52%">'
+        '<stop offset="0%" stop-color="#f59e0b" stop-opacity="0.14"/>'
+        '<stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>'
+        "</radialGradient>"
+        '<radialGradient id="nfGlow" cx="76%" cy="44%" r="55%">'
+        '<stop offset="0%" stop-color="#10b981" stop-opacity="0.12"/>'
+        '<stop offset="100%" stop-color="#10b981" stop-opacity="0"/>'
+        "</radialGradient>"
+        '<linearGradient id="nfCard" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0%" stop-color="#131b2e"/>'
+        '<stop offset="100%" stop-color="#0d1322"/>'
+        "</linearGradient>"
+        "</defs>"
+        '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfBg)"/>'
+        '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfAmberGlow)"/>'
+        '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfGlow)"/>'
+        f'<g transform="translate({shift_x}, {shift_y})">'
+        f"{_render_midio_logo_svg_group(96, 76, 58)}"
+        '<rect x="172" y="84" width="188" height="42" rx="21" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.4"/>'
+        '<circle cx="198" cy="105" r="6.5" fill="#34d399"/>'
+        '<text x="216" y="111" fill="#a7f3d0" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17" font-weight="700">Klar til visning</text>'
+        f'<text x="380" y="112" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="22" font-weight="600">{html.escape(clock_date_str)}</text>'
+        f'<text x="96" y="218" fill="#f8fafc" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{room_fs}" font-weight="800">{safe_room}</text>'
+        f'<text x="96" y="266" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="25" font-weight="500">{safe_sub}</text>'
+        f'{"".join(quick_parts)}'
+        f"{ann_svg}"
+        f"{wifi_svg}"
+        f"{playing_svg}"
+        '<rect x="944" y="84" width="880" height="864" rx="38" fill="url(#nfCard)" stroke="#f59e0b" stroke-opacity="0.36" stroke-width="2.2"/>'
+        '<rect x="1214" y="124" width="340" height="40" rx="20" fill="#f59e0b" fill-opacity="0.16"/>'
+        f'<text x="1384" y="151" text-anchor="middle" fill="#fcd34d" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17" font-weight="800" letter-spacing="1.6">{html.escape(cast_eyebrow)}</text>'
+        f'<text x="1384" y="208" text-anchor="middle" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="22" font-weight="500">{cast_helper}</text>'
+        f'<text x="1384" y="288" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{url_fs}" font-weight="900">{safe_disp_url}</text>'
+        f"{_embed_qr_card_svg(qr_cast_target, qr_x, qr_y, qr_outer, radius=26)}"
+        f"{pin_section_svg}"
+        "</g>"
+        "</svg>"
+    )
 
 
 def _low_prio_preexec() -> None:
@@ -807,7 +924,8 @@ def build_now_playing_hud_svg(
     accent = accent_color.strip() if _HEX_COLOR_RE.match((accent_color or "").strip()) else src_default_accent
 
     safe_room = html.escape((room_name or "Midio TV").strip()[:48])
-    safe_url = html.escape((cast_url or f"https://{hostname_local}/cast").strip()[:72])
+    raw_cast_target = (cast_url or f"https://{hostname_local}/cast").strip()
+    short_cast_url = html.escape(raw_cast_target.replace("https://", "").replace("http://", "")[:42])
     clean_pin = "".join(ch for ch in (pin_code or "") if ch.isdigit())[:4]
 
     art_uri, art_is_raster = _encode_image_as_data_uri(artwork_path)
@@ -1023,12 +1141,14 @@ def build_now_playing_hud_svg(
     vol_bar_w = 0 if muted else max(6, int(round(180 * (vol_clamped / 100.0))))
     vol_col = "#ef4444" if muted else accent
 
-    cast_hint = f"Del skjerm når som helst: AirPlay • Miracast • {safe_url}"
+    cast_prefix = "Del skjerm når som helst: AirPlay • Miracast"
     if require_pin and len(clean_pin) == 4:
-        cast_hint = f"{cast_hint}  •  PIN {clean_pin}"
+        cast_prefix = f"{cast_prefix}  •  PIN {clean_pin}"
+    cast_hint_svg = f"<tspan>{html.escape(cast_prefix)}  •  </tspan>{short_cast_url}"
 
     return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" preserveAspectRatio="xMidYMid meet">
   <defs>
+    {_midio_logo_defs_svg()}
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#05060b"/>
       <stop offset="55%" stop-color="#0b0e18"/>
@@ -1057,10 +1177,9 @@ def build_now_playing_hud_svg(
   <rect x="-320" y="-180" width="2560" height="1440" fill="url(#accentGlow)"/>
 
   <g transform="translate({shift_x}, {shift_y})">
-    <!-- Topplinje -->
+    <!-- Topplinje med offisiell Midio-logo -->
     <g transform="translate(120, 74)">
-      <rect x="0" y="0" width="58" height="58" rx="16" fill="{accent}"/>
-      <text x="29" y="41" text-anchor="middle" fill="#090a10" font-family="DejaVu Sans, sans-serif" font-size="34" font-weight="900">M</text>
+      {_render_midio_logo_svg_group(0, 0, 58)}
       <text x="78" y="34" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="32" font-weight="800">{safe_room}</text>
       <text x="78" y="58" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" letter-spacing="1.4">{html.escape(src_badge)}</text>
 
@@ -1084,7 +1203,7 @@ def build_now_playing_hud_svg(
       <text x="0" y="14" fill="#a1a1aa" font-family="DejaVu Sans Mono, monospace" font-size="19" font-weight="700">{vol_label}</text>
       <rect x="152" y="1" width="180" height="10" rx="5" fill="rgba(255,255,255,0.14)"/>
       <rect x="152" y="1" width="{vol_bar_w}" height="10" rx="5" fill="{vol_col}"/>
-      <text x="1680" y="14" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="600">{cast_hint}</text>
+      <text x="1680" y="14" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="600">{cast_hint_svg}</text>
     </g>
   </g>
 </svg>

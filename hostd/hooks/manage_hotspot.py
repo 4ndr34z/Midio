@@ -10,6 +10,8 @@ Kjøres som root:root (0755) via eksakt sudoers-regel fra midio-hostd:
 from __future__ import annotations
 
 import argparse
+import configparser
+import io
 import json
 import os
 import re
@@ -244,16 +246,61 @@ def _ensure_dnsmasq_local_alias() -> None:
         host_short = (os.uname().nodename or "midio").split(".", 1)[0].strip().lower() or "midio"
         if not re.match(r"^[a-z0-9-]{1,40}$", host_short):
             host_short = "midio"
+        # Bevar eventuelle ekstra split-DNS-oppføringer (f.eks. eph0-MDM cast-/MDM-domener)
+        extra_lines: list[str] = []
+        if DNSMASQ_SHARED_CONF.is_file():
+            for raw_ln in DNSMASQ_SHARED_CONF.read_text(encoding="utf-8", errors="ignore").splitlines():
+                ln = raw_ln.strip()
+                if ln.startswith("address=/") and ln.count("/") >= 2:
+                    parts = ln.split("/")
+                    dom = parts[1].strip().lower()
+                    if dom and not dom.endswith((".local", ".lan")):
+                        extra_lines.append(ln)
         lines = [
             f"address=/{host_short}.local/{HOTSPOT_IP}",
             f"address=/midio.local/{HOTSPOT_IP}",
             f"address=/midio.lan/{HOTSPOT_IP}",
+            *extra_lines,
+            # Deaktiver DoH-canary på gjeste-Wi-Fi så nettlesere løser midio.local lokalt
+            "server=/use-application-dns.net/",
         ]
         desired = "\n".join(dict.fromkeys(lines)) + "\n"
         if not DNSMASQ_SHARED_CONF.is_file() or DNSMASQ_SHARED_CONF.read_text(encoding="utf-8") != desired:
             DNSMASQ_SHARED_CONF.write_text(desired, encoding="utf-8")
     except OSError:
         pass
+
+
+def _pin_client_wifi_profiles_to_wlan0(usb_iface: str) -> None:
+    """Låser eksisterende klient-Wi-Fi-profiler til wlan0 så NM aldri stjeler USB-hotspot-adapteren."""
+    if not Path(NMCLI_BIN).is_file() or usb_iface == "wlan0" or not Path("/sys/class/net/wlan0").exists():
+        return
+    res = _run([NMCLI_BIN, "-t", "-f", "UUID,NAME,TYPE", "connection", "show"], timeout=4.0)
+    for ln in (res.stdout or "").splitlines():
+        parts = ln.split(":")
+        if len(parts) < 3:
+            continue
+        uuid_val, con_name, con_type = parts[0].strip(), parts[1].strip(), parts[-1].strip()
+        if con_type != "802-11-wireless" or con_name == NM_CON_NAME or not uuid_val:
+            continue
+        det = _run([NMCLI_BIN, "-g", "connection.interface-name,802-11-wireless.mode", "connection", "show", uuid_val], timeout=3.0)
+        det_lines = (det.stdout or "").splitlines()
+        cur_if = det_lines[0].strip() if len(det_lines) >= 1 else ""
+        cur_mode = det_lines[1].strip().lower() if len(det_lines) >= 2 else ""
+        if cur_mode == "ap":
+            continue
+        if not cur_if or cur_if == "--" or cur_if == usb_iface:
+            _run([NMCLI_BIN, "connection", "modify", uuid_val, "connection.interface-name", "wlan0"], timeout=4.0)
+
+
+def _ensure_docker_user_jump() -> None:
+    if not Path(NFT_BIN).is_file():
+        return
+    du_check = _run([NFT_BIN, "list", "chain", "ip", "filter", "DOCKER-USER"], timeout=2.5)
+    if du_check.returncode == 0 and "jump MIDIO-HOTSPOT" not in (du_check.stdout or ""):
+        mh_check = _run([NFT_BIN, "list", "chain", "ip", "filter", "MIDIO-HOTSPOT"], timeout=2.5)
+        if mh_check.returncode == 0:
+            _run([NFT_BIN, "insert", "rule", "ip", "filter", "DOCKER-USER", "jump", "MIDIO-HOTSPOT"], timeout=2.5)
 
 
 def _enable_ipv4_forwarding() -> None:
@@ -331,6 +378,24 @@ def apply_firewall_rules(iface: str, isolate_lan: bool = True) -> None:
             )
             _run([NFT_BIN, "-f", "-"], input_text=guard_script, timeout=4.0)
 
+    # 3. Beskytt vertens egne tjenester (f.eks. SSH :22) på gjeste-grensesnittet (Zero Trust INPUT)
+    input_script = (
+        "table ip midio_hotspot_input\n"
+        "delete table ip midio_hotspot_input\n"
+        "table ip midio_hotspot_input {\n"
+        "  chain input {\n"
+        "    type filter hook input priority filter - 5; policy accept;\n"
+        f'    iifname "{iface}" ct state established,related accept\n'
+        f'    iifname "{iface}" udp dport {{ 53, 67, 5353 }} accept\n'
+        f'    iifname "{iface}" tcp dport {{ 53, 80, 443, 7000, 7001, 7050, 7051, 7100, 7236, 7250 }} accept\n'
+        f'    iifname "{iface}" udp dport 1024-65535 accept\n'
+        f'    iifname "{iface}" icmp type echo-request accept\n'
+        f'    iifname "{iface}" drop\n'
+        "  }\n"
+        "}\n"
+    )
+    _run([NFT_BIN, "-f", "-"], input_text=input_script, timeout=4.0)
+
 
 def clear_firewall_rules() -> None:
     if not Path(NFT_BIN).is_file():
@@ -338,6 +403,7 @@ def clear_firewall_rules() -> None:
     _run([NFT_BIN, "flush", "chain", "ip", "filter", "MIDIO-HOTSPOT"], timeout=3.0)
     _run([NFT_BIN, "delete", "table", "ip", "midio_hotspot_nat"], timeout=3.0)
     _run([NFT_BIN, "delete", "table", "ip", "midio_hotspot_filter"], timeout=3.0)
+    _run([NFT_BIN, "delete", "table", "ip", "midio_hotspot_input"], timeout=3.0)
 
 
 def validate_ssid(raw: str) -> str:
@@ -379,6 +445,8 @@ def cmd_status() -> dict[str, Any]:
     iface = primary["iface"]
     ap_sup, best_band, best_ch = pick_best_ap_band_and_channel(primary["phy"], iface)
     live = _read_active_iface_status(iface)
+    if live["active"]:
+        _ensure_docker_user_jump()
     return {
         "ok": True,
         "dongle_present": True,
@@ -397,9 +465,69 @@ def cmd_status() -> dict[str, Any]:
     }
 
 
-def cmd_apply(ssid_raw: str, psk_raw: str, isolate_lan: bool) -> dict[str, Any]:
+def _patch_nm_keyfile_security(security_type: str, psk: str) -> bool:
+    """Skriver L2 ap-isolation=1 og (ved WPA2) PSK rett til 0600 NM-keyfile uten å eksponere passord i nmcli argv."""
+    fn_res = _run([NMCLI_BIN, "-g", "FILENAME", "connection", "show", NM_CON_NAME], timeout=4.0)
+    kf_str = ((fn_res.stdout or "").strip().splitlines() or [""])[0].strip()
+    kf_path = Path(kf_str) if kf_str else Path(f"/etc/NetworkManager/system-connections/{NM_CON_NAME}.nmconnection")
+    if not kf_path.is_file():
+        alt = Path(f"/etc/NetworkManager/system-connections/{NM_CON_NAME}.nmconnection")
+        if alt.is_file():
+            kf_path = alt
+        else:
+            return False
+
+    try:
+        cp = configparser.RawConfigParser(interpolation=None)
+        cp.optionxform = str  # type: ignore[assignment]
+        cp.read(kf_path, encoding="utf-8")
+        if not cp.has_section("wifi"):
+            cp.add_section("wifi")
+        # Aktiver L2 AP-isolasjon mellom trådløse gjesteklienter
+        cp.set("wifi", "ap-isolation", "1")
+
+        if security_type == "open":
+            if cp.has_section("wifi-security"):
+                cp.remove_section("wifi-security")
+        else:
+            if not cp.has_section("wifi-security"):
+                cp.add_section("wifi-security")
+            cp.set("wifi-security", "key-mgmt", "wpa-psk")
+            cp.set("wifi-security", "proto", "rsn;")
+            cp.set("wifi-security", "pairwise", "ccmp;")
+            cp.set("wifi-security", "group", "ccmp;")
+            cp.set("wifi-security", "pmf", "1")
+            # GKeyFile escaper backslash som \\
+            escaped_psk = psk.replace("\\", "\\\\")
+            if escaped_psk.startswith(" ") or escaped_psk.endswith(" "):
+                escaped_psk = (
+                    ("\\s" if escaped_psk.startswith(" ") else "")
+                    + escaped_psk[1 if escaped_psk.startswith(" ") else 0 : -1 if escaped_psk.endswith(" ") else len(escaped_psk)]
+                    + ("\\s" if escaped_psk.endswith(" ") else "")
+                )
+            cp.set("wifi-security", "psk", escaped_psk)
+
+        buf = io.StringIO()
+        cp.write(buf, space_around_delimiters=False)
+        tmp = kf_path.with_suffix(".nmconnection.tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, buf.getvalue().encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.chown(tmp, 0, 0)
+        os.chmod(tmp, 0o600)
+        tmp.replace(kf_path)
+        _run([NMCLI_BIN, "connection", "reload"], timeout=6.0)
+        return True
+    except OSError:
+        return False
+
+
+def cmd_apply(ssid_raw: str, psk_raw: str, isolate_lan: bool, security_type: str = "wpa_psk") -> dict[str, Any]:
+    sec_mode = "open" if (security_type or "").strip().lower() == "open" else "wpa_psk"
     ssid = validate_ssid(ssid_raw)
-    psk = validate_psk(psk_raw)
+    psk = "" if sec_mode == "open" else validate_psk(psk_raw)
 
     if not Path(NMCLI_BIN).is_file():
         return {"ok": False, "error": "NetworkManager (nmcli) er ikke tilgjengelig på verten."}
@@ -416,6 +544,7 @@ def cmd_apply(ssid_raw: str, psk_raw: str, isolate_lan: bool) -> dict[str, Any]:
         return {"ok": False, "dongle_present": True, "error": f"USB-adapteren ({primary['product']}) støtter ikke AP-modus."}
 
     _ensure_dnsmasq_local_alias()
+    _pin_client_wifi_profiles_to_wlan0(usb_iface=iface)
 
     # Fjern gammel profil for å sikre ren oppdatering av bånd/kanal/sikkerhet
     _run([NMCLI_BIN, "connection", "down", NM_CON_NAME], timeout=6.0)
@@ -452,23 +581,18 @@ def cmd_apply(ssid_raw: str, psk_raw: str, isolate_lan: bool) -> dict[str, Any]:
                 HOTSPOT_CIDR,
                 "ipv6.method",
                 "ignore",
-                "wifi-sec.key-mgmt",
-                "wpa-psk",
-                "wifi-sec.proto",
-                "rsn",
-                "wifi-sec.pairwise",
-                "ccmp",
-                "wifi-sec.group",
-                "ccmp",
-                "wifi-sec.pmf",
-                "1",
-                "wifi-sec.psk",
-                psk,
             ],
             timeout=10.0,
         )
         if add_res.returncode != 0:
             return add_res
+        if not _patch_nm_keyfile_security(sec_mode, psk):
+            return subprocess.CompletedProcess(
+                args=[NMCLI_BIN],
+                returncode=1,
+                stdout="",
+                stderr="Kunne ikke skrive 0600 NetworkManager keyfile.",
+            )
         return _run([NMCLI_BIN, "connection", "up", NM_CON_NAME, "ifname", iface], timeout=20.0)
 
     up_res = _create_and_up(nm_band, nm_chan)
@@ -483,6 +607,7 @@ def cmd_apply(ssid_raw: str, psk_raw: str, isolate_lan: bool) -> dict[str, Any]:
     apply_firewall_rules(iface=iface, isolate_lan=isolate_lan)
     st = cmd_status()
     st["isolate_lan"] = bool(isolate_lan)
+    st["security_type"] = sec_mode
     return st
 
 
@@ -504,6 +629,7 @@ def main() -> int:
     ap_apply = sub.add_parser("apply")
     ap_apply.add_argument("--ssid", required=True)
     ap_apply.add_argument("--isolate", choices=("0", "1"), default="1")
+    ap_apply.add_argument("--security", choices=("wpa_psk", "open"), default="wpa_psk")
 
     args = parser.parse_args()
     try:
@@ -512,8 +638,13 @@ def main() -> int:
         elif args.action == "stop":
             out = cmd_stop()
         elif args.action == "apply":
-            psk_stdin = sys.stdin.readline().rstrip("\r\n")
-            out = cmd_apply(ssid_raw=args.ssid, psk_raw=psk_stdin, isolate_lan=(args.isolate == "1"))
+            psk_stdin = "" if args.security == "open" else sys.stdin.readline().rstrip("\r\n")
+            out = cmd_apply(
+                ssid_raw=args.ssid,
+                psk_raw=psk_stdin,
+                isolate_lan=(args.isolate == "1"),
+                security_type=args.security,
+            )
         else:
             out = {"ok": False, "error": "Ukjent kommando."}
     except ValueError as exc:

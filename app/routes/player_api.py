@@ -18,9 +18,12 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file,
 
 from app.auth import (
     admin_required,
+    extract_verified_cast_token,
     format_wait_duration_nb,
+    get_ip_pin_stripe_lock,
     get_room_pin_lockout,
     is_admin_authenticated,
+    issue_cast_session_token,
     lan_session_required,
     log_audit_event,
 )
@@ -837,6 +840,13 @@ def player_play_podcast():
                 if prow and not raw_audio_url and prow.get("audio_url"):
                     raw_audio_url = str(prow["audio_url"])
 
+    # Gjenopprett NRK serie- og episode-ID fra episode_uid ('nrk:<serie>:<episode>') ved "Fortsett å lytte" når CDN-lenke har utløpt
+    if not (nrk_series_id and nrk_episode_id) and episode_uid.startswith("nrk:"):
+        uid_parts = episode_uid.split(":", 2)
+        if len(uid_parts) == 3 and uid_parts[1].strip() and uid_parts[2].strip():
+            nrk_series_id = uid_parts[1].strip()
+            nrk_episode_id = uid_parts[2].strip()
+
     try:
         if nrk_series_id and nrk_episode_id:
             playable_audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id)
@@ -1114,7 +1124,7 @@ _ALLOWED_TEXT_KEYS: dict[str, int] = {
     "hud_wifi_label": 32,
     "hud_cast_label": 32,
     "hud_pin_label": 28,
-    "hud_footer": 88,
+    "hud_footer": 280,
     "cast_heading": 56,
     "cast_sub": 120,
     "cast_pin_label": 40,
@@ -1148,6 +1158,13 @@ def player_tv_set_conference():
         if len(rname) < 2 or len(rname) > 48:
             return jsonify({"ok": False, "error": "Romnavn må være mellom 2 og 48 tegn."}), 400
         payload["room_name"] = rname
+    if "cast_url" in body and body["cast_url"] is not None:
+        cu = str(body["cast_url"]).strip()[:180]
+        if cu and not cu.startswith(("http://", "https://")):
+            return jsonify({"ok": False, "error": "Cast-URL må starte med https:// eller http://."}), 400
+        payload["cast_url"] = cu
+    if "cast_display_url" in body and body["cast_display_url"] is not None:
+        payload["cast_display_url"] = str(body["cast_display_url"]).strip()[:96]
     if body.get("rotate_pin_now"):
         payload["rotate_pin_now"] = True
     if body.get("reset_texts"):
@@ -1156,7 +1173,12 @@ def player_tv_set_conference():
         cleaned_texts: dict[str, str] = {}
         for k, max_len in _ALLOWED_TEXT_KEYS.items():
             if k in body["texts"] and body["texts"][k] is not None:
-                val = " ".join(str(body["texts"][k]).replace("\r", " ").replace("\n", " ").split())
+                raw_t = str(body["texts"][k]).replace("\r\n", "\n").replace("\r", "\n")
+                if k == "hud_footer":
+                    lines = [" ".join(ln.split()) for ln in raw_t.split("\n")]
+                    val = "\n".join(ln for ln in lines if ln)[:max_len]
+                else:
+                    val = " ".join(raw_t.replace("\n", " ").split())
                 if len(val) > max_len:
                     return jsonify({"ok": False, "error": f"Teksten for '{k}' kan ikke overstige {max_len} tegn."}), 400
                 cleaned_texts[k] = val
@@ -1182,6 +1204,11 @@ def player_tv_set_hotspot():
         payload["enabled"] = bool(body["enabled"])
     if "isolate_lan" in body and body["isolate_lan"] is not None:
         payload["isolate_lan"] = bool(body["isolate_lan"])
+    if "security_type" in body and body["security_type"] is not None:
+        sec_t = str(body["security_type"]).strip().lower()
+        if sec_t not in {"wpa_psk", "open"}:
+            return jsonify({"ok": False, "error": "Ugyldig sikkerhetstype (bruk 'wpa_psk' eller 'open')."}), 400
+        payload["security_type"] = sec_t
     if body.get("regenerate_password"):
         payload["regenerate_password"] = True
 
@@ -1206,6 +1233,7 @@ def player_tv_set_hotspot():
             "enabled": payload.get("enabled"),
             "ssid": payload.get("ssid"),
             "isolate_lan": payload.get("isolate_lan"),
+            "security_type": payload.get("security_type"),
             "password_changed": bool("password" in payload or payload.get("regenerate_password")),
             "ok": bool(resp.get("ok")),
         },
@@ -1242,6 +1270,11 @@ def _record_room_pin_failure(actor_ip: str, pin_provided: bool, default_msg: str
     if pin_provided:
         log_audit_event("room_pin_failed", actor_ip)
         lock = get_room_pin_lockout(actor_ip)
+        if int(lock.get("fail_count") or 0) >= 10:
+            # Roter Rom-PIN automatisk ved vedvarende angrep, men ALDRI midt i en aktiv presentasjon/avspilling
+            chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": ""}, timeout=2.0)
+            if chk.get("ok") and not chk.get("playing") and not chk.get("uxplay_streaming"):
+                hostd_rpc({"cmd": "tv_rotate_pin", "restart_uxplay": True}, timeout=3.0)
         if lock["locked"]:
             wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
             resp = jsonify({
@@ -1260,20 +1293,39 @@ def _record_room_pin_failure(actor_ip: str, pin_provided: bool, default_msg: str
     }), 403
 
 
+def _verify_room_pin_serialized(actor_ip: str, pin: str, is_adm: bool, require_input_recorded: bool, fail_msg: str):
+    """Serialiserer Rom-PIN-sjekk per klient-IP (64-stripet lås) uten å holde låsen under tunge medieoperasjoner."""
+    if is_adm:
+        return None
+    with get_ip_pin_stripe_lock(actor_ip):
+        locked_resp = _room_pin_lockout_response(actor_ip)
+        if locked_resp is not None:
+            return locked_resp
+        chk = hostd_rpc({"cmd": "tv_verify_pin", "pin": pin}, timeout=2.5)
+        if chk.get("ok") and not chk.get("valid"):
+            return _record_room_pin_failure(actor_ip, bool(pin) or require_input_recorded, fail_msg)
+    return None
+
+
 @player_api_bp.post("/tv/play-url")
 @lan_session_required
 def player_tv_play_url():
     """Sender nettvideo (YouTube, NRK åpne HLS-strømmer, Twitch, MP4/M3U8) til HDMI-TV via yt-dlp + mpv."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm:
-        locked_resp = _room_pin_lockout_response(actor_ip)
-        if locked_resp is not None:
-            return locked_resp
-
     body = request.get_json(silent=True) or {}
     raw_url = str(body.get("url") or "").strip()
     pin = str(body.get("pin") or "").strip()[:8]
+
+    pin_err = _verify_room_pin_serialized(
+        actor_ip,
+        pin,
+        is_adm,
+        False,
+        "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus.",
+    )
+    if pin_err is not None:
+        return pin_err
     try:
         validated_url = validate_public_stream_url(raw_url)
     except ValidationError as exc:
@@ -1310,14 +1362,19 @@ def player_tv_play_local():
     """Spiller av en lokal film (.mp4/.mkv/.mov/.webm) fra /var/lib/midio/owntone-media på HDMI-TV."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm:
-        locked_resp = _room_pin_lockout_response(actor_ip)
-        if locked_resp is not None:
-            return locked_resp
-
     body = request.get_json(silent=True) or {}
     raw_path = str(body.get("path") or "").strip()
     pin = str(body.get("pin") or "").strip()[:8]
+
+    pin_err = _verify_room_pin_serialized(
+        actor_ip,
+        pin,
+        is_adm,
+        False,
+        "Krever 4-sifret Rom-PIN fra TV-skjermen eller Admin i Møteromsmodus.",
+    )
+    if pin_err is not None:
+        return pin_err
     if not raw_path or ".." in raw_path:
         return jsonify({"ok": False, "error": "Ugyldig videofilsti."}), 400
 
@@ -1362,7 +1419,7 @@ def player_tv_control():
         return jsonify({"ok": False, "error": "Ugyldig TV-kontrollkommando."}), 400
 
     if not is_admin_authenticated():
-        tok = str(session.get("cast_token") or "")
+        tok = extract_verified_cast_token()
         chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
         if chk.get("ok"):
             src = str(chk.get("source") or "")
@@ -1418,18 +1475,30 @@ def player_tv_webrtc_offer():
     """Forhandler lav-latens LAN WebRTC-skjermdeling (SDP offer -> answer) mot hostd GStreamer webrtcbin."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm:
-        locked_resp = _room_pin_lockout_response(actor_ip)
-        if locked_resp is not None:
-            return locked_resp
 
     body = request.get_json(silent=True) or {}
     sdp = str(body.get("sdp") or "").strip()
     label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
     pin = str(body.get("pin") or "").strip()[:8]
 
-    if not sdp or len(sdp) > 65_536 or "m=video" not in sdp:
+    if (
+        not sdp
+        or len(sdp) > 65_536
+        or "v=0" not in sdp
+        or "m=video" not in sdp
+        or "a=fingerprint:" not in sdp
+    ):
         return jsonify({"ok": False, "error": "Ugyldig WebRTC SDP-tilbud."}), 400
+
+    pin_err = _verify_room_pin_serialized(
+        actor_ip,
+        pin,
+        is_adm,
+        True,
+        "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+    )
+    if pin_err is not None:
+        return pin_err
 
     resp = hostd_rpc(
         {
@@ -1443,11 +1512,12 @@ def player_tv_webrtc_offer():
     )
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            return _record_room_pin_failure(
-                actor_ip,
-                True,
-                "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
-            )
+            with get_ip_pin_stripe_lock(actor_ip):
+                return _record_room_pin_failure(
+                    actor_ip,
+                    True,
+                    "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+                )
         status_code = 503 if resp.get("unavailable") else 502
         return jsonify({
             "ok": False,
@@ -1457,11 +1527,13 @@ def player_tv_webrtc_offer():
 
     if not is_adm and pin:
         log_audit_event("room_pin_ok", actor_ip)
-    session["cast_token"] = str(resp.get("cast_token") or "")
+    raw_cast_tok = str(resp.get("cast_token") or "")
+    session["cast_token"] = raw_cast_tok
     return jsonify({
         "ok": True,
         "type": "answer",
         "sdp": str(resp.get("sdp") or ""),
+        "cast_session_token": issue_cast_session_token(raw_cast_tok),
         "status": _enrich_status(resp.get("status", {})),
     })
 
@@ -1472,14 +1544,20 @@ def player_tv_screencast_start():
     """Starter lav-latens mottaker på HDMI for trådløs PC/Mac/Linux skjermdeling fra nettleseren (med PIN-sjekk)."""
     actor_ip = (request.remote_addr or "unknown").strip()
     is_adm = is_admin_authenticated()
-    if not is_adm:
-        locked_resp = _room_pin_lockout_response(actor_ip)
-        if locked_resp is not None:
-            return locked_resp
 
     body = request.get_json(silent=True) or {}
     label = str(body.get("label") or "PC / Nettleser Skjermdeling").strip()[:120]
     pin = str(body.get("pin") or "").strip()[:8]
+
+    pin_err = _verify_room_pin_serialized(
+        actor_ip,
+        pin,
+        is_adm,
+        True,
+        "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+    )
+    if pin_err is not None:
+        return pin_err
 
     resp = hostd_rpc({
         "cmd": "tv_screencast_start",
@@ -1489,18 +1567,24 @@ def player_tv_screencast_start():
     }, timeout=15.0)
     if not resp.get("ok"):
         if resp.get("error_code") == "invalid_room_pin":
-            return _record_room_pin_failure(
-                actor_ip,
-                True,
-                "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
-            )
+            with get_ip_pin_stripe_lock(actor_ip):
+                return _record_room_pin_failure(
+                    actor_ip,
+                    True,
+                    "Feil 4-sifret Rom-PIN. Se koden på TV-skjermen i møterommet.",
+                )
         err_msg = str(resp.get("error") or "Kunne ikke klargjøre HDMI-skjermdeling.")
         return jsonify({"ok": False, "error": err_msg}), 502
 
     if not is_adm and pin:
         log_audit_event("room_pin_ok", actor_ip)
-    session["cast_token"] = str(resp.get("cast_token") or "")
-    return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
+    raw_cast_tok = str(resp.get("cast_token") or "")
+    session["cast_token"] = raw_cast_tok
+    return jsonify({
+        "ok": True,
+        "cast_session_token": issue_cast_session_token(raw_cast_tok),
+        "status": _enrich_status(resp.get("status", {})),
+    })
 
 
 @player_api_bp.post("/tv/screencast/chunk")
@@ -1508,7 +1592,7 @@ def player_tv_screencast_start():
 def player_tv_screencast_chunk():
     """Mottar 200–250ms binære WebM/fMP4-skjermdelingspakker og sender dem atomisk til hostd over UNIX-socket."""
     if not is_admin_authenticated():
-        tok = str(session.get("cast_token") or "")
+        tok = extract_verified_cast_token()
         if not tok:
             return jsonify({"ok": False, "error": "Ikke autorisert for aktiv skjermdelingsøkt."}), 403
         chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
@@ -1548,7 +1632,7 @@ def player_tv_screencast_chunk():
 @lan_session_required
 def player_tv_screencast_stop():
     if not is_admin_authenticated():
-        tok = str(session.get("cast_token") or "")
+        tok = extract_verified_cast_token()
         chk = hostd_rpc({"cmd": "tv_check_access", "cast_token": tok})
         if not chk.get("owns_cast"):
             return jsonify({"ok": False, "error": "Ikke autorisert til å stoppe pågående presentasjon."}), 403

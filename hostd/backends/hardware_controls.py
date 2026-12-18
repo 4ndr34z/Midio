@@ -30,6 +30,54 @@ KEY_STOPCD = 166
 EVENT_STRUCT = struct.Struct("llHHi")
 
 
+def parse_gpioget_active(raw_output: str) -> bool:
+    """Tolker gpioget-utskrift trygt for både libgpiod v1 ('0'/'1') og v2 ('\"17\"=inactive'/'\"17\"=active')."""
+    txt = (raw_output or "").strip().lower()
+    if not txt or "inactive" in txt:
+        return False
+    if txt == "1" or txt == "active" or "=active" in txt:
+        return True
+    tokens = txt.replace('"', " ").replace("=", " ").split()
+    if tokens and tokens[-1] in {"1", "active"}:
+        return True
+    return False
+
+
+def _detect_libgpiod_v2() -> bool:
+    gpioget_bin = shutil.which("gpioget")
+    if not gpioget_bin:
+        return False
+    try:
+        res = subprocess.run([gpioget_bin, "--version"], capture_output=True, text=True, timeout=1.5, check=False)
+        first = ((res.stdout or res.stderr or "").splitlines() or [""])[0]
+        # Eksempel: "gpioget (libgpiod) v2.1" eller "gpioget (libgpiod) v1.6.3"
+        if " v2." in first or first.strip().endswith("v2"):
+            return True
+        if " v1." in first:
+            return False
+        help_res = subprocess.run([gpioget_bin, "--help"], capture_output=True, text=True, timeout=1.5, check=False)
+        return "--chip" in (help_res.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _detect_primary_gpiochip() -> str:
+    """Velger riktig 40-pins GPIO-kontroller på RPi 3/4 (pinctrl-bcm*) og RPi 5 (pinctrl-rp1)."""
+    gpiodetect_bin = shutil.which("gpiodetect")
+    if gpiodetect_bin:
+        try:
+            res = subprocess.run([gpiodetect_bin], capture_output=True, text=True, timeout=1.5, check=False)
+            for ln in (res.stdout or "").splitlines():
+                low = ln.lower()
+                if any(tag in low for tag in ("pinctrl-rp1", "pinctrl-bcm2711", "pinctrl-bcm2835")):
+                    chip = ln.split()[0].strip()
+                    if chip.startswith("gpiochip"):
+                        return chip
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "gpiochip0"
+
+
 class HardwareControlsManager:
     """Lytter etter USB/Bluetooth-volumhjul (/dev/input/event*) og valgfri GPIO Rotary Encoder."""
 
@@ -184,18 +232,47 @@ class HardwareControlsManager:
             self.last_event_summary = "Forrige favorittkanal"
             self.on_cycle_favorite(-1)
 
+    def _stop_gpio_proc(self) -> None:
+        proc = self._gpio_proc
+        self._gpio_proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            try:
+                proc.wait(timeout=0.2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
     def _restart_gpio_watcher(self) -> None:
-        if self._gpio_proc is not None and self._gpio_proc.poll() is None:
-            self._gpio_proc.terminate()
-            self._gpio_proc = None
+        self._stop_gpio_proc()
 
         if not self.gpio_enabled or not shutil.which("gpiomon"):
             return
 
+        is_v2 = _detect_libgpiod_v2()
+        chip = _detect_primary_gpiochip()
+        cmd = (
+            ["gpiomon", "--chip", chip, str(self.pin_sw), str(self.pin_clk)]
+            if is_v2
+            else ["gpiomon", chip, str(self.pin_sw), str(self.pin_clk)]
+        )
+
         # Lytt på knappetrykk (SW) og rotasjonspulser (CLK) uten shell=True
         try:
             self._gpio_proc = subprocess.Popen(
-                ["gpiomon", "--chip", "gpiochip0", str(self.pin_sw), str(self.pin_clk)],
+                cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -203,37 +280,45 @@ class HardwareControlsManager:
             )
             threading.Thread(
                 target=self._read_gpiomon_stdout,
-                args=(self._gpio_proc,),
+                args=(self._gpio_proc, chip, is_v2),
                 name="midio-gpiomon",
                 daemon=True,
             ).start()
         except OSError as exc:
             logger.warning("Kunne ikke starte gpiomon: %s", exc)
 
-    def _read_gpiomon_stdout(self, proc: subprocess.Popen[str]) -> None:
+    def _read_gpiomon_stdout(self, proc: subprocess.Popen[str], chip: str, is_v2: bool) -> None:
         if proc.stdout is None:
             return
         last_sw = 0.0
+        sw_str = str(self.pin_sw)
         for line in proc.stdout:
             if self._stop_event.is_set() or not self.gpio_enabled:
                 break
-            if f" {self.pin_sw} " in line or line.strip().endswith(str(self.pin_sw)):
+            tokens = line.replace("\t", " ").strip().split()
+            is_sw_event = bool(tokens and (tokens[-1] == sw_str or f" {sw_str} " in f" {' '.join(tokens)} "))
+            if is_sw_event:
                 now = time.time()
                 if now - last_sw > 0.35:
                     last_sw = now
                     self.last_event_summary = f"GPIO {self.pin_sw} trykk"
                     self.on_toggle_play()
             elif shutil.which("gpioget"):
-                # Sjekk DT-pinnens tilstand for rotasjonsretning
+                # Sjekk DT-pinnens tilstand for rotasjonsretning (kompatibel med både libgpiod v1 og v2)
                 try:
+                    get_cmd = (
+                        ["gpioget", "--numeric", "--chip", chip, str(self.pin_dt)]
+                        if is_v2
+                        else ["gpioget", chip, str(self.pin_dt)]
+                    )
                     dt_out = subprocess.run(
-                        ["gpioget", "--chip", "gpiochip0", str(self.pin_dt)],
+                        get_cmd,
                         capture_output=True,
                         text=True,
                         timeout=0.5,
                         check=False,
                     ).stdout.strip()
-                    step = 3 if "1" in dt_out or "active" in dt_out else -3
+                    step = 3 if parse_gpioget_active(dt_out) else -3
                     self.last_event_summary = f"GPIO hjul ({'+' if step > 0 else ''}{step}%)"
                     self.on_volume_step(step)
                 except (OSError, subprocess.SubprocessError):
@@ -241,5 +326,4 @@ class HardwareControlsManager:
 
     def shutdown(self) -> None:
         self._stop_event.set()
-        if self._gpio_proc is not None and self._gpio_proc.poll() is None:
-            self._gpio_proc.terminate()
+        self._stop_gpio_proc()

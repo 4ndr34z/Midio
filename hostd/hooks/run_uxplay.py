@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from pathlib import Path
 CONFIG_PATH = Path("/run/midio/uxplay_config.json")
 STALE_RC_PATH = Path("/run/midio/uxplayrc")
 PIN_RE = re.compile(r"^[0-9]{4}$")
+_PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
 
 
 def _derive_distinct_airplay_mac() -> str:
@@ -46,13 +48,26 @@ def _is_hdmi_connected() -> bool:
     drm_root = Path("/sys/class/drm")
     if not drm_root.is_dir():
         return False
-    for status_file in drm_root.glob("card*-HDMI-*/status"):
+    for entry in sorted(drm_root.glob("card*-*")):
+        if not entry.is_dir() or "-" not in entry.name:
+            continue
+        _card, conn = entry.name.split("-", 1)
+        if not conn.startswith(_PHYSICAL_DRM_PREFIXES):
+            continue
+        status_file = entry / "status"
         try:
             if status_file.read_text(encoding="utf-8").strip() == "connected":
                 return True
         except OSError:
             continue
     return False
+
+
+def _has_gst_waylandsink() -> bool:
+    return bool(
+        glob.glob("/usr/lib/*/gstreamer-1.0/libgstwaylandsink.so")
+        or glob.glob("/usr/lib*/gstreamer-1.0/libgstwaylandsink.so")
+    )
 
 
 def main() -> int:
@@ -97,7 +112,12 @@ def main() -> int:
 
     vconv = ""
     use_avdec = False
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+    if os.environ.get("WAYLAND_DISPLAY") and _has_gst_waylandsink():
+        os.environ.setdefault("GST_PLUGIN_FEATURE_RANK", "kmssink:NONE,waylandsink:MAX")
+        use_avdec = True
+        vconv = "videoconvert ! video/x-raw,format=BGRx"
+        vsink = "waylandsink fullscreen=true"
+    elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         vsink = "autovideosink"
     elif _is_hdmi_connected():
         if Path("/sys/module/vc4").is_dir():
@@ -116,7 +136,7 @@ def main() -> int:
         else:
             vsink = "kmssink"
     else:
-        # Headless uten tilkoblet HDMI-kabel: bruk fakesink så AirPlay-økten ikke feiler på manglende DRM CRTC
+        # Headless uten tilkoblet skjerm: bruk fakesink så AirPlay-økten ikke feiler på manglende DRM CRTC
         vsink = "fakesink"
 
     argv = [

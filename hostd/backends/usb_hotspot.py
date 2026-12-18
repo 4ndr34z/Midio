@@ -38,7 +38,9 @@ def escape_wifi_qr_field(val: str) -> str:
     return "".join(out)
 
 
-def build_wifi_qr_payload(ssid: str, password: str) -> str:
+def build_wifi_qr_payload(ssid: str, password: str, security_type: str = "wpa_psk") -> str:
+    if (security_type or "").strip().lower() == "open":
+        return f"WIFI:T:nopass;S:{escape_wifi_qr_field(ssid)};;"
     return f"WIFI:T:WPA;S:{escape_wifi_qr_field(ssid)};P:{escape_wifi_qr_field(password)};;"
 
 
@@ -62,6 +64,7 @@ class UsbHotspotManager:
         self._stop_event = threading.Event()
         self._enabled = True
         self._isolate_lan = True
+        self._security_type = "wpa_psk"
         default_ssid = f"{self.device_name[:22].strip()} Wi-Fi"
         self._ssid = default_ssid
         self._password = generate_readable_wifi_password()
@@ -101,6 +104,8 @@ class UsbHotspotManager:
             if isinstance(raw, dict):
                 self._enabled = bool(raw.get("enabled", True))
                 self._isolate_lan = bool(raw.get("isolate_lan", True))
+                sec_raw = str(raw.get("security_type") or "wpa_psk").strip().lower()
+                self._security_type = "open" if sec_raw == "open" else "wpa_psk"
                 ssid = str(raw.get("ssid") or "").strip()
                 if 2 <= len(ssid.encode("utf-8")) <= 32 and not _SSID_CTRL_RE.search(ssid):
                     self._ssid = ssid
@@ -116,6 +121,7 @@ class UsbHotspotManager:
             payload = {
                 "enabled": self._enabled,
                 "isolate_lan": self._isolate_lan,
+                "security_type": self._security_type,
                 "ssid": self._ssid,
                 "password": self._password,
             }
@@ -183,6 +189,7 @@ class UsbHotspotManager:
             ssid = self._ssid
             password = self._password
             isolate = self._isolate_lan
+            sec_type = self._security_type
 
         if self.is_simulator:
             with self._lock:
@@ -210,10 +217,16 @@ class UsbHotspotManager:
         if cur.get("active") and not force_apply:
             return True, ""
 
-        logger.info("Aktiverer USB Møteroms-Wi-Fi «%s» på %s (Zero Trust=%s)...", ssid, cur.get("iface") or "USB", isolate)
+        logger.info(
+            "Aktiverer USB Møteroms-Wi-Fi «%s» på %s (sikkerhet=%s, Zero Trust=%s)...",
+            ssid,
+            cur.get("iface") or "USB",
+            sec_type,
+            isolate,
+        )
         apply_res = self._invoke_hook(
-            ["apply", "--ssid", ssid, "--isolate", "1" if isolate else "0"],
-            stdin_text=password + "\n",
+            ["apply", "--ssid", ssid, "--isolate", "1" if isolate else "0", "--security", sec_type],
+            stdin_text=("" if sec_type == "open" else password) + "\n",
             timeout=28.0,
         )
         ok = bool(apply_res.get("ok") and apply_res.get("active"))
@@ -279,6 +292,7 @@ class UsbHotspotManager:
         password: str | None = None,
         isolate_lan: bool | None = None,
         regenerate_password: bool = False,
+        security_type: str | None = None,
     ) -> tuple[bool, str, dict[str, Any]]:
         need_force = False
         with self._lock:
@@ -288,6 +302,13 @@ class UsbHotspotManager:
             if isolate_lan is not None and bool(isolate_lan) != self._isolate_lan:
                 self._isolate_lan = bool(isolate_lan)
                 need_force = True
+            if security_type is not None:
+                clean_sec = str(security_type).strip().lower()
+                if clean_sec not in {"wpa_psk", "open"}:
+                    return False, "Ugyldig sikkerhetstype (bruk 'wpa_psk' eller 'open').", self.status(include_secret=True)
+                if clean_sec != self._security_type:
+                    self._security_type = clean_sec
+                    need_force = True
             if ssid is not None:
                 clean_s = ssid.strip()
                 if _SSID_CTRL_RE.search(clean_s) or not (2 <= len(clean_s.encode("utf-8")) <= 32):
@@ -298,7 +319,7 @@ class UsbHotspotManager:
             if regenerate_password:
                 self._password = generate_readable_wifi_password()
                 need_force = True
-            elif password is not None:
+            elif password is not None and (self._security_type != "open" or password.strip()):
                 clean_p = password.strip()
                 if not (8 <= len(clean_p) <= 63) or any(ord(c) < 0x20 or ord(c) > 0x7E for c in clean_p):
                     return False, "WPA2-passord må være mellom 8 og 63 vanlige ASCII-tegn.", self.status(include_secret=True)
@@ -318,14 +339,17 @@ class UsbHotspotManager:
             active = bool(self._enabled and self._hw_state.get("active"))
             ssid = self._ssid
             pw = self._password
+            sec_type = self._security_type
             band = str(self._hw_state.get("band") or "5 GHz")
             chan = int(self._hw_state.get("channel") or 0)
             ipv4 = str(self._hw_state.get("ipv4") or "10.42.0.1")
+        is_open = sec_type == "open"
         return {
             "active": active,
+            "security_type": sec_type,
             "ssid": ssid,
-            "password": pw if active else "",
-            "qr_payload": build_wifi_qr_payload(ssid, pw) if active else "",
+            "password": "" if (not active or is_open) else pw,
+            "qr_payload": build_wifi_qr_payload(ssid, pw, sec_type) if active else "",
             "band_label": f"{band} (ch {chan})" if (active and chan) else band,
             "ipv4": ipv4,
         }
@@ -346,8 +370,9 @@ class UsbHotspotManager:
                 "ipv4": str(hw.get("ipv4") or ""),
                 "clients": int(hw.get("clients") or 0),
                 "isolate_lan": self._isolate_lan,
+                "security_type": self._security_type,
                 "ssid": self._ssid,
-                "password": self._password if include_secret else "",
+                "password": self._password if (include_secret and self._security_type != "open") else "",
                 "last_error": str(hw.get("last_error") or ""),
             }
 

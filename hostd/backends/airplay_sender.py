@@ -674,6 +674,14 @@ class OwnToneMultiroomController:
         dur_sec = int(data.get("item_length_ms") or 0) // 1000
         return max(0, pos_sec), max(0, dur_sec)
 
+    def is_player_healthy(self) -> bool:
+        if self._is_sim:
+            return True
+        code, data = self._api("/api/player", timeout=2.0)
+        if code != 200 or not isinstance(data, dict):
+            return False
+        return str(data.get("state") or "").strip().lower() == "play"
+
     def rescan_local_library(self) -> bool:
         if self._is_sim:
             return True

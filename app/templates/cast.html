@@ -49,9 +49,9 @@
     <section class="glass-panel rounded-[2rem] p-6 shadow-2xl sm:p-8">
       <div class="flex items-center gap-3.5">
         <img
-          src="{{ url_for('static', filename='icons/icon-192.png', v='4.0') }}"
+          src="{{ url_for('static', filename='icons/midio-icon.svg', v='5.16') }}"
           alt="Midio"
-          class="h-12 w-12 rounded-2xl border border-white/15 shadow-lg"
+          class="h-12 w-12 rounded-2xl border border-amber-400/25 shadow-lg"
         />
         <div>
           <p class="text-xs font-extrabold uppercase tracking-[0.18em] text-amber-400">
@@ -82,6 +82,25 @@
           data-i18n="tv_https_open_btn"
           class="mt-2.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-zinc-950 shadow hover:bg-amber-400"
         >{{ t.tv_https_open_btn }}</button>
+      </div>
+
+      <div
+        id="cast-mobile-guide-box"
+        class="mt-5 hidden rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-xs leading-relaxed text-emerald-100"
+      >
+        <p class="font-extrabold text-emerald-300" data-i18n="cast_mobile_guide_title">
+          {{ t.cast_mobile_guide_title if t.cast_mobile_guide_title is defined else 'Del skjerm fra telefon eller nettbrett:' }}
+        </p>
+        <ul class="mt-2 space-y-1.5 text-zinc-200">
+          <li>
+            <span class="font-bold text-amber-300">iPhone / iPad:</span>
+            <span data-i18n="cast_mobile_guide_ios">{{ t.cast_mobile_guide_ios if t.cast_mobile_guide_ios is defined else 'Åpne Kontrollsenter → Skjermdublering (AirPlay) og velg rommet.' }}</span>
+          </li>
+          <li>
+            <span class="font-bold text-emerald-300">Android:</span>
+            <span data-i18n="cast_mobile_guide_android">{{ t.cast_mobile_guide_android if t.cast_mobile_guide_android is defined else 'Åpne Hurtiginnstillinger → Trådløs skjerm / Cast.' }}</span>
+          </li>
+        </ul>
       </div>
 
       <form id="cast-start-form" class="mt-6 space-y-4">
@@ -131,19 +150,22 @@
               <rect x="2" y="3" width="20" height="14" rx="2" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4" />
             </svg>
-            <span>{{ btn_lbl_val or t.cast_start_btn }}</span>
+            <span id="cast-submit-btn-label">{{ btn_lbl_val or t.cast_start_btn }}</span>
           </button>
         </div>
       </form>
 
       <div id="cast-live-controls" class="mt-6 hidden space-y-4">
         <div class="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-4">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2.5">
               <span id="cast-live-dot" class="h-3 w-3 rounded-full bg-emerald-400 animate-pulse"></span>
               <p id="cast-live-status-text" class="text-sm font-extrabold text-emerald-200"></p>
             </div>
-            <span id="cast-codec-badge" class="rounded-lg border border-white/10 bg-black/40 px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-300">WebRTC</span>
+            <div class="flex items-center gap-1.5">
+              <span id="cast-duration-badge" class="rounded-lg border border-emerald-400/30 bg-black/45 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-300">00:00</span>
+              <span id="cast-codec-badge" class="rounded-lg border border-white/10 bg-black/40 px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-300">WebRTC</span>
+            </div>
           </div>
         </div>
 
@@ -169,5 +191,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/cast.js', v='5.15') }}" defer></script>
+<script src="{{ url_for('static', filename='js/cast.js', v='5.16') }}" defer></script>
 {% endblock %}

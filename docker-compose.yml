@@ -48,6 +48,8 @@ services:
     environment:
       MIDIO_ENV: prod
       MIDIO_DEVICE_NAME: ${MIDIO_DEVICE_NAME:-Midio}
+      DEVICE_NAME: ${MIDIO_DEVICE_NAME:-Midio}
+      PUBLIC_CAST_URL: ${PUBLIC_CAST_URL:-}
       MIDIO_COUNTRY: ${MIDIO_COUNTRY:-NO}
       SECRET_KEY: ${SECRET_KEY:?Sett SECRET_KEY i .env}
       MIDIO_ADMIN_PIN: ${MIDIO_ADMIN_PIN:-1234}
@@ -77,7 +79,7 @@ services:
     command: >
       sh -c "cp -r /app/app/static/* /srv/midio/static/ &&
              cp -rn /app/tls-default/* /srv/midio/tls/ 2>/dev/null || true &&
-             exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-8} --timeout 60 wsgi:app"
+             exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-16} --timeout 60 wsgi:app"
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.27-alpine

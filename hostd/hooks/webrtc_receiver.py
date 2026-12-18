@@ -265,11 +265,25 @@ def _is_low_memory_board() -> bool:
     return False
 
 
-def _is_hdmi_connected() -> bool:
-    drm_root = Path("/sys/class/drm")
+_PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
+
+
+def _iter_physical_drm_connectors(drm_root: Path) -> list[Path]:
     if not drm_root.is_dir():
-        return False
-    for status_file in drm_root.glob("card*-HDMI-*/status"):
+        return []
+    out: list[Path] = []
+    for entry in sorted(drm_root.glob("card*-*")):
+        if not entry.is_dir() or "-" not in entry.name:
+            continue
+        _card, conn = entry.name.split("-", 1)
+        if conn.startswith(_PHYSICAL_DRM_PREFIXES):
+            out.append(entry)
+    return out
+
+
+def _is_hdmi_connected() -> bool:
+    for entry in _iter_physical_drm_connectors(Path("/sys/class/drm")):
+        status_file = entry / "status"
         try:
             if status_file.read_text(encoding="utf-8").strip() == "connected":
                 return True
@@ -279,14 +293,14 @@ def _is_hdmi_connected() -> bool:
 
 
 def _pick_hdmi_output_res(low_mem: bool = False) -> tuple[int, int]:
-    """Velger 1080p (eller 720p på lavminne-kort) som faktisk finnes i TV-ens DRM-modi."""
+    """Velger 1080p (eller 720p på lavminne-kort) som faktisk finnes i skjermens DRM-modi (HDMI/DP/eDP/DVI/VGA)."""
     default_w, default_h = (1280, 720) if low_mem else (1920, 1080)
     drm_root = Path("/sys/class/drm")
     if not drm_root.is_dir():
         return default_w, default_h
 
     preferred = ["1280x720", "1920x1080"] if low_mem else ["1920x1080", "1280x720"]
-    for entry in sorted(drm_root.glob("card*-HDMI-*")):
+    for entry in _iter_physical_drm_connectors(drm_root):
         try:
             if (entry / "status").read_text(encoding="utf-8").strip() != "connected":
                 continue
@@ -314,6 +328,9 @@ def _emit_json(obj: dict[str, Any]) -> None:
 
 
 def _run_receiver() -> int:
+    if os.environ.get("WAYLAND_DISPLAY"):
+        os.environ.setdefault("GST_PLUGIN_FEATURE_RANK", "kmssink:NONE,waylandsink:MAX")
+
     try:
         import gi  # type: ignore[import-not-found]
 
@@ -492,8 +509,11 @@ def _run_receiver() -> int:
 
     has_vconvscale = Gst.ElementFactory.find("videoconvertscale") is not None
     has_valve = Gst.ElementFactory.find("valve") is not None
+    has_waylandsink = Gst.ElementFactory.find("waylandsink") is not None
 
     def _build_video_sink_desc() -> str:
+        if os.environ.get("WAYLAND_DISPLAY") and has_waylandsink:
+            return "videoconvert ! video/x-raw,format=BGRx ! waylandsink fullscreen=true sync=false"
         if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
             return "videoconvert ! autovideosink sync=false"
         if _is_hdmi_connected():
@@ -512,6 +532,12 @@ def _run_receiver() -> int:
                     f"! video/x-raw,width={out_w},height={out_h},pixel-aspect-ratio=1/1 "
                     f"! videoconvert ! capsfilter caps=video/x-raw,width={out_w},height={out_h} "
                     f"! kmssink driver-name=vc4 force-modesetting=true can-scale=false sync=false"
+                )
+            if has_vconvscale:
+                return (
+                    f"videoconvertscale n-threads={dec_threads} method=bilinear add-borders=true "
+                    f"! video/x-raw,width={out_w},height={out_h} "
+                    f"! kmssink sync=false"
                 )
             return "videoconvert ! kmssink sync=false"
         return "fakesink sync=false"

@@ -85,14 +85,14 @@ if [[ "${MEM_TOTAL_MB}" -lt 1800 || "${IS_RPI3}" == "true" ]]; then
     MIDIO_MAKE_JOBS=2
   fi
   MIDIO_GUNICORN_WORKERS=1
-  MIDIO_GUNICORN_THREADS=6
+  MIDIO_GUNICORN_THREADS=20
   MIDIO_PG_SHARED_BUFFERS="32MB"
   MIDIO_PG_MAX_CONN=25
 else
   MIDIO_HW_PROFILE="standard"
   MIDIO_MAKE_JOBS="${CPU_CORES}"
   MIDIO_GUNICORN_WORKERS=2
-  MIDIO_GUNICORN_THREADS=8
+  MIDIO_GUNICORN_THREADS=16
   MIDIO_PG_SHARED_BUFFERS="128MB"
   MIDIO_PG_MAX_CONN=50
 fi
@@ -151,7 +151,7 @@ elif [[ -n "${THROTTLED_HEX}" ]]; then
 fi
 
 HDMI_CONNECTED="false"
-for st_file in /sys/class/drm/card*-HDMI-*/status; do
+for st_file in /sys/class/drm/card*-{HDMI,DP,eDP,DVI,VGA}-*/status; do
   if [[ -r "${st_file}" ]] && [[ "$(cat "${st_file}" 2>/dev/null)" == "connected" ]]; then
     HDMI_CONNECTED="true"
     break

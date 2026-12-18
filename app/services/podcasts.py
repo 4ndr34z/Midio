@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -23,8 +24,10 @@ _EPISODE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,90}$")
 _APPLE_ID_IN_URL_RE = re.compile(r"podcasts\.apple\.com/[^\s]*?/id(\d{5,15})")
 _ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 
+_CACHE_LOCK = threading.Lock()
 _EPISODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _CACHE_TTL_SEC = 300.0
+_MAX_CACHED_FEEDS = 48
 
 
 def search_apple_podcasts(query: str, country: str = "NO", limit: int = 16) -> list[dict[str, Any]]:
@@ -96,15 +99,24 @@ def fetch_feed_episodes(feed: dict[str, Any], progress_map: dict[str, dict[str, 
     cache_key = f"{feed_type}:{feed.get('id')}:{feed.get('nrk_series_id') or feed.get('rss_url')}"
     now = time.time()
 
-    cached = _EPISODE_CACHE.get(cache_key)
-    if cached and cached[0] > now:
-        episodes = [dict(ep) for ep in cached[1]]
-    else:
+    with _CACHE_LOCK:
+        cached = _EPISODE_CACHE.get(cache_key)
+        episodes = [dict(ep) for ep in cached[1]] if (cached and cached[0] > now) else None
+    if episodes is None:
         if feed_type == "nrk":
             episodes = _fetch_nrk_episodes(str(feed.get("nrk_series_id") or ""))
         else:
             episodes = _fetch_rss_episodes(str(feed.get("rss_url") or ""), str(feed.get("slug") or "rss"))
-        _EPISODE_CACHE[cache_key] = (now + _CACHE_TTL_SEC, [dict(ep) for ep in episodes])
+        with _CACHE_LOCK:
+            _EPISODE_CACHE[cache_key] = (now + _CACHE_TTL_SEC, [dict(ep) for ep in episodes])
+            if len(_EPISODE_CACHE) > _MAX_CACHED_FEEDS:
+                expired = [k for k, (exp, _) in _EPISODE_CACHE.items() if exp <= now]
+                for k in expired:
+                    _EPISODE_CACHE.pop(k, None)
+                if len(_EPISODE_CACHE) > _MAX_CACHED_FEEDS:
+                    oldest = sorted(_EPISODE_CACHE.items(), key=lambda kv: kv[1][0])[: len(_EPISODE_CACHE) - _MAX_CACHED_FEEDS]
+                    for k, _ in oldest:
+                        _EPISODE_CACHE.pop(k, None)
 
     pmap = progress_map or {}
     for ep in episodes:

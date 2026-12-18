@@ -7,6 +7,7 @@ COPY package.json tailwind.config.js ./
 RUN npm install --no-audit --no-fund
 
 COPY app/templates ./app/templates
+COPY app/static/booting.html ./app/static/booting.html
 COPY app/static/js ./app/static/js
 COPY app/static/src ./app/static/src
 RUN npm run build:css
@@ -52,4 +53,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
 
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "8", "--timeout", "60", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "16", "--timeout", "60", "wsgi:app"]

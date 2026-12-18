@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import hmac
 import ipaddress
 import json
 import math
@@ -12,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from flask import abort, jsonify, request, session
+from flask import abort, current_app, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.db import get_db_conn
@@ -44,6 +46,64 @@ _TOPO_TS = 0.0
 _LOCK_CFG_TTL_SEC = 3.0
 _TOPO_TTL_SEC = 15.0
 
+# 64-stripet IP-lås serialiserer parallelle PIN-forsøk fra samme IP så brute-force-sperren trer i kraft umiddelbart
+_PIN_LOCK_STRIPES: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(64))
+
+
+def get_ip_pin_stripe_lock(actor_ip: str) -> threading.Lock:
+    digest = hashlib.sha256((actor_ip or "0.0.0.0").encode("utf-8", errors="replace")).digest()
+    return _PIN_LOCK_STRIPES[digest[0] & 63]
+
+
+def issue_cast_session_token(raw_cast_token: str, ttl_sec: int = 14400) -> str:
+    """Utsteder tilstandsløs HMAC-SHA256-signert cast_session_token (4t TTL) for pagehide/keepalive og iOS/Safari."""
+    tok = (raw_cast_token or "").strip()
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not tok or not secret or "|" in tok:
+        return ""
+    exp_ts = int(time.time()) + max(60, int(ttl_sec))
+    msg = f"v1|{exp_ts}|{tok}"
+    sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{msg}|{sig}"
+
+
+def verify_cast_session_token(signed_token: str) -> str:
+    """Verifiserer HMAC-SHA256 cast_session_token og returnerer underliggende hostd cast_token (eller '')."""
+    raw = (signed_token or "").strip()
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not raw or not secret or len(raw) > 320:
+        return ""
+    parts = raw.split("|")
+    if len(parts) != 4 or parts[0] != "v1" or not parts[1].isdigit() or not parts[2] or not parts[3]:
+        return ""
+    exp_ts = int(parts[1])
+    if exp_ts < int(time.time()):
+        return ""
+    msg = f"v1|{parts[1]}|{parts[2]}"
+    expected_sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not secrets.compare_digest(expected_sig, parts[3]):
+        return ""
+    return parts[2]
+
+
+def extract_verified_cast_token() -> str:
+    """Henter aktiv hostd cast_token fra sesjons-cookie eller signert X-Cast-Session-Token / JSON-kropp."""
+    sess_tok = str(session.get("cast_token") or "").strip()
+    if sess_tok:
+        return sess_tok
+    hdr_tok = (request.headers.get("X-Cast-Session-Token") or "").strip()
+    if hdr_tok:
+        verified = verify_cast_session_token(hdr_tok)
+        if verified:
+            return verified
+    if request.is_json:
+        body = request.get_json(silent=True)
+        if isinstance(body, dict) and body.get("cast_session_token"):
+            verified = verify_cast_session_token(str(body.get("cast_session_token") or ""))
+            if verified:
+                return verified
+    return ""
+
 
 def get_csrf_token() -> str:
     token = session.get("csrf_token")
@@ -54,13 +114,24 @@ def get_csrf_token() -> str:
 
 
 def verify_csrf_request() -> None:
-    """Håndhever gyldig CSRF-token på alle tilstandsendrende HTTP-kall."""
+    """Håndhever gyldig CSRF-token (og Sec-Fetch-Site) på alle tilstandsendrende HTTP-kall."""
     if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return
+    sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        abort(403, description="Kryss-opprinnelse-forespørsel avvist (Sec-Fetch-Site).")
+
     expected = session.get("csrf_token")
     provided = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
-    if not expected or not provided or not secrets.compare_digest(str(expected), str(provided)):
-        abort(403, description="Ugyldig eller manglende CSRF-token.")
+    if expected and provided and secrets.compare_digest(str(expected), str(provided)):
+        return
+
+    # Tillat pagehide/keepalive stop/freeze på /cast dersom signert HMAC cast_session_token er gyldig og same-origin
+    if request.path in {"/api/player/tv/screencast/stop", "/api/player/tv/control"}:
+        if (not sec_fetch_site or sec_fetch_site == "same-origin") and extract_verified_cast_token():
+            return
+
+    abort(403, description="Ugyldig eller manglende CSRF-token.")
 
 
 def is_admin_authenticated() -> bool:
@@ -82,7 +153,7 @@ def lan_session_required(view_func: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(view_func)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if not session.get("csrf_token") and not is_admin_authenticated():
+        if not session.get("csrf_token") and not is_admin_authenticated() and not extract_verified_cast_token():
             return jsonify({"ok": False, "error": "Krever gyldig nettlesersesjon."}), 401
         raw_ip = (request.remote_addr or "").strip()
         try:
@@ -633,7 +704,7 @@ def enforce_network_access_lock():
     if path.startswith("/static/") or path in _LOCK_EXEMPT_EXACT_PATHS:
         return None
     # Tillat «Frys bilde på TV» fra /cast kun dersom nettleseren eier en aktiv cast-økt
-    if path == "/api/player/tv/control" and session.get("cast_token"):
+    if path == "/api/player/tv/control" and extract_verified_cast_token():
         return None
 
     state = get_request_lock_state()

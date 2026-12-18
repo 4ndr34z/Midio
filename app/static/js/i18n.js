@@ -327,7 +327,30 @@
     "tls_test_btn": "Lagre & test DNS-API",
     "tls_issue_btn": "Hent / Forny sertifikat nå",
     "tls_lan_tip_lead": "Tips for lokalnett (Split-DNS):",
-    "tls_lan_tip_body": "Pek domenet (f.eks. midio.dittdomene.no) til Pi-ens lokale IP-adresse i ruteren/UniFi (Local DNS Record) eller som A-peker hos Domeneshop – så får du grønn hengelås, PWA og trådløs TV-skjermdeling helt uten nettleseradvarsel!"
+    "tls_lan_tip_body": "Pek domenet (f.eks. midio.dittdomene.no) til Pi-ens lokale IP-adresse i ruteren/UniFi (Local DNS Record) eller som A-peker hos Domeneshop – så får du grønn hengelås, PWA og trådløs TV-skjermdeling helt uten nettleseradvarsel!",
+    "boot_splash_loading": "Klargjør lyd og skjerm...",
+    "cast_mobile_guide_title": "Del skjerm fra telefon eller nettbrett:",
+    "cast_mobile_guide_ios": "Åpne Kontrollsenter → Skjermdublering (AirPlay) og velg rommet.",
+    "cast_mobile_guide_android": "Åpne Hurtiginnstillinger → Trådløs skjerm / Cast.",
+    "tv_cast_freeze_btn": "Frys bilde på TV",
+    "tv_hotspot_sec_label": "Sikkerhet",
+    "tv_hotspot_sec_wpa": "WPA2-passord",
+    "tv_hotspot_sec_open": "Åpent Gjeste-Wi-Fi",
+    "mic_sync_open_btn": "Auto-synk lyd med mikrofon",
+    "mic_sync_title": "Automatisk mikrofonsynk",
+    "mic_sync_sub": "Måler nøyaktig millisekund-avvik mellom høyttalerne.",
+    "mic_sync_https_title": "Krever sikker tilkobling (HTTPS)",
+    "mic_sync_https_body": "iPhone og moderne nettlesere tillater kun tilgang til mikrofon over HTTPS. Åpne den sikre Midio-adressen for å bruke mikrofonsynk (og for full app-modus på Hjem-skjermen).",
+    "mic_sync_https_btn": "Åpne via HTTPS",
+    "mic_sync_target_q": "Hvilken høyttaler vil du kalibrere mot AirPlay 2?",
+    "mic_sync_tip1": "• Hold mobilen omtrent midt mellom høyttalerne (1–2 meter unna).",
+    "mic_sync_tip2": "• Sørg for at begge høyttalerne har normalt lyttevolum.",
+    "mic_sync_tip3": "• Hold rommet rolig i ca. 10–12 sekunder mens testtonene spilles.",
+    "mic_sync_gain_label": "Mikrofonforsterkning",
+    "mic_sync_prep": "Klargjør mikrofon...",
+    "mic_sync_level": "Mikrofonnivå",
+    "mic_sync_listening": "Lytter...",
+    "mic_sync_start_btn": "Start mikrofonsynk"
   },
   "en": {
     "page_title": "Midio – Hi-Fi Multi-Room, Radio & Podcasts",
@@ -653,7 +676,30 @@
     "tls_test_btn": "Save & test DNS API",
     "tls_issue_btn": "Issue / Renew certificate now",
     "tls_lan_tip_lead": "LAN Split-DNS Tip:",
-    "tls_lan_tip_body": "Point your domain (e.g. midio.yourdomain.com) to the Pi's local LAN IP in your router/UniFi (Local DNS Record) or as an A record at your DNS provider for warning-free HTTPS, PWA, and TV screen sharing!"
+    "tls_lan_tip_body": "Point your domain (e.g. midio.yourdomain.com) to the Pi's local LAN IP in your router/UniFi (Local DNS Record) or as an A record at your DNS provider for warning-free HTTPS, PWA, and TV screen sharing!",
+    "boot_splash_loading": "Preparing audio & display...",
+    "cast_mobile_guide_title": "Share screen from phone or tablet:",
+    "cast_mobile_guide_ios": "Open Control Center → Screen Mirroring (AirPlay) and select the room.",
+    "cast_mobile_guide_android": "Open Quick Settings → Wireless Display / Cast.",
+    "tv_cast_freeze_btn": "Freeze Frame on TV",
+    "tv_hotspot_sec_label": "Security",
+    "tv_hotspot_sec_wpa": "WPA2 Password",
+    "tv_hotspot_sec_open": "Open Guest Wi-Fi",
+    "mic_sync_open_btn": "Auto-sync audio via microphone",
+    "mic_sync_title": "Automatic Microphone Sync",
+    "mic_sync_sub": "Measures exact millisecond offset between speakers.",
+    "mic_sync_https_title": "Requires Secure Connection (HTTPS)",
+    "mic_sync_https_body": "iPhone and modern browsers only grant microphone access over HTTPS. Open the secure Midio address to run microphone calibration (and full Home Screen app mode).",
+    "mic_sync_https_btn": "Open via HTTPS",
+    "mic_sync_target_q": "Which speaker do you want to calibrate against AirPlay 2?",
+    "mic_sync_tip1": "• Hold your phone roughly halfway between the speakers (1–2 meters away).",
+    "mic_sync_tip2": "• Ensure both speakers are at normal listening volume.",
+    "mic_sync_tip3": "• Keep the room quiet for ~10–12 seconds while test chirps play.",
+    "mic_sync_gain_label": "Microphone Gain",
+    "mic_sync_prep": "Preparing microphone...",
+    "mic_sync_level": "Microphone Level",
+    "mic_sync_listening": "Listening...",
+    "mic_sync_start_btn": "Start Mic Sync"
   }
 };
 
@@ -802,12 +848,25 @@
     return out;
   }
 
+  function dismissBootSplash() {
+    const splash = document.getElementById("midio-boot-splash");
+    if (!splash || splash.classList.contains("is-hidden")) return;
+    splash.classList.add("is-hidden");
+    splash.setAttribute("aria-hidden", "true");
+  }
+
   function applyDom() {
     document.documentElement.setAttribute("lang", currentLang);
     if (document.body) {
       document.body.dataset.lang = currentLang;
     }
-    document.title = t("page_title");
+    const castRoot = document.getElementById("cast-app-root");
+    const lockRoot = document.getElementById("lock-app-root");
+    if (!castRoot && !lockRoot) {
+      document.title = t("page_title");
+    } else if (lockRoot) {
+      document.title = t("lock_page_title");
+    }
 
     document.querySelectorAll("[data-i18n]").forEach((node) => {
       const key = node.getAttribute("data-i18n");
@@ -833,9 +892,16 @@
       const code = btn.getAttribute("data-set-lang");
       const active = code === currentLang;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
-      btn.className = active
-        ? "lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
-        : "lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white";
+      const isCastBtn = Boolean(castRoot);
+      if (isCastBtn) {
+        btn.className = active
+          ? "rounded-xl bg-amber-500 px-2.5 py-1 text-xs font-extrabold text-zinc-950 shadow transition"
+          : "rounded-xl px-2.5 py-1 text-xs font-extrabold text-zinc-400 transition hover:text-white";
+      } else {
+        btn.className = active
+          ? "lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+          : "lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white";
+      }
     });
   }
 
@@ -856,6 +922,8 @@
         if (code) setLang(code);
       });
     });
+    // Sikkerhetsnett: skjul oppstartssplash automatisk selv på sider uten egen skjulekrok
+    setTimeout(dismissBootSplash, 900);
   });
 
   window.MidioI18n = {
@@ -866,5 +934,6 @@
     tx,
     trBackend,
     applyDom,
+    dismissBootSplash,
   };
 })();

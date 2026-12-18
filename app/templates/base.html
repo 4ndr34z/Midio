@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='icons/favicon-64.png') }}" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v='5.14') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v='5.16') }}" />
 </head>
 <body
   class="midio-mesh-bg min-h-screen text-zinc-100 antialiased selection:bg-amber-500 selection:text-zinc-950"
@@ -27,6 +27,36 @@
   data-is-dev="{{ '1' if is_dev else '0' }}"
   data-default-pin="{{ '1' if default_pin_warning else '0' }}"
 >
+  <!-- Midio Oppstarts-Splash (100 % lokal vektorlogo, glir mykt ut når UI er klart) -->
+  <div id="midio-boot-splash" class="midio-boot-splash midio-boot-splash--auto" role="status" aria-live="polite">
+    <div class="midio-boot-logo-wrap">
+      <div class="midio-boot-halo" aria-hidden="true"></div>
+      <svg class="midio-boot-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <linearGradient id="midioSplashBg" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#1a1d28" />
+            <stop offset="100%" stop-color="#06070b" />
+          </linearGradient>
+          <linearGradient id="midioSplashAcc" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#fcd34d" />
+            <stop offset="50%" stop-color="#f59e0b" />
+            <stop offset="100%" stop-color="#ea580c" />
+          </linearGradient>
+        </defs>
+        <rect width="512" height="512" rx="116" fill="url(#midioSplashBg)" />
+        <rect x="8" y="8" width="496" height="496" rx="108" fill="none" stroke="#f59e0b" stroke-opacity="0.38" stroke-width="6" />
+        <path d="M 88 264 H 142 L 194 136 L 274 376 L 342 192 L 386 264 H 424" fill="none" stroke="url(#midioSplashAcc)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
+    <p class="mt-5 text-xl font-black tracking-[0.28em] text-white">MIDIO</p>
+    <p class="mt-1.5 text-xs font-semibold tracking-wide text-zinc-400" data-i18n="boot_splash_loading">
+      {{ t.boot_splash_loading if (t is defined and t.boot_splash_loading is defined) else 'Klargjør lyd og skjerm...' }}
+    </p>
+    <div class="midio-indeterminate-track mt-4 w-44">
+      <div class="midio-indeterminate-fill"></div>
+    </div>
+  </div>
+
   {% block content %}{% endblock %}
 
   <!-- Flytende Glass Toast-tilbakemelding -->
@@ -37,10 +67,10 @@
     class="pointer-events-none fixed right-4 top-4 z-[70] hidden max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl"
   ></div>
 
-  <script src="{{ url_for('static', filename='js/i18n.js', v='5.15') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/i18n.js', v='5.16') }}" defer></script>
   <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v='5.9') }}" defer></script>
   {% block scripts %}
-  <script src="{{ url_for('static', filename='js/app.js', v='5.15') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js', v='5.16') }}" defer></script>
   {% endblock %}
 </body>
 </html>

@@ -78,6 +78,8 @@ rollback_on_failure() {
   else
     docker-compose up -d --build || true
   fi
+  docker builder prune -af >/dev/null 2>&1 || true
+  docker image prune -f >/dev/null 2>&1 || true
   systemctl restart midio-hostd.service || true
   write_state "0" "failed" "100" "Oppgradering avbrutt (${reason}). Rullet trygt tilbake til ${OLD_SHA}." "${OLD_SHA}" "${OLD_SHA}"
   exit 1
@@ -88,6 +90,7 @@ if [[ "${1:-}" != "--post-fetch" ]]; then
   NEW_SHA="${OLD_SHA}"
 
   echo "[$(date -Is)] Starter Midio systemoppgradering (fra ${OLD_SHA})..."
+  python3 "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" --mode=updating 2>/dev/null || true
   write_state "1" "backing_up" "12" "Tar sikkerhetskopi av nåværende versjon og .env..." "${OLD_SHA}" ""
 
   # --- 1. Sikkerhetskopi for automatisk Rollback ---
@@ -137,7 +140,8 @@ if [[ "${1:-}" != "--post-fetch" ]]; then
     chmod 600 "${MIDIO_ROOT}/.env"
   fi
 
-  chmod +x "${MIDIO_ROOT}/deploy/pi/"*.sh "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
+  chown -R root:root "${MIDIO_ROOT}/deploy/pi" 2>/dev/null || true
+  chmod 0755 "${MIDIO_ROOT}/deploy/pi/"*.sh "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
   exec bash "${MIDIO_ROOT}/deploy/pi/run_self_update.sh" --post-fetch "${OLD_SHA}"
 fi
 
@@ -148,15 +152,16 @@ FULL_SHA="$(git -C "${MIDIO_ROOT}" rev-parse HEAD 2>/dev/null || echo "${NEW_SHA
 # --- 3. Oppdater vertstjenester, maskinvareprofil og midio-hostd ---
 write_state "1" "applying_host" "52" "Oppdaterer maskinvareprofil og vertstjenester (${NEW_SHA})..." "${OLD_SHA}" "${NEW_SHA}"
 echo "[$(date -Is)] Kjører maskinvareprofilering og vertsoppdatering..."
+python3 "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" --mode=updating 2>/dev/null || true
 
 bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env" || true
 
-# Sikre GStreamer WebRTC- og Hotspot-pakker for lav-latens /cast og USB Wi-Fi
-if ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
-  echo "[$(date -Is)] Installerer GStreamer WebRTC- og Hotspot-pakker..."
+# Sikre GStreamer WebRTC-, Hotspot- og HDMI HUD/Splash-pakker (ffmpeg + fonts-dejavu-core)
+if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+  echo "[$(date -Is)] Installerer GStreamer WebRTC-, Hotspot- og HDMI HUD-pakker..."
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
-    iw nftables dnsmasq-base \
+    ffmpeg fonts-dejavu-core iw nftables dnsmasq-base \
     gstreamer1.0-nice python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 \
     gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 >/dev/null 2>&1 || true
 fi
@@ -266,14 +271,70 @@ RestartSec=4
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl enable midio-uxplay.service 2>/dev/null || true
+  MEM_MB_NOW="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)"
+  for st_f in /sys/class/drm/card*-{HDMI,DP,eDP,DVI,VGA}-*/status; do
+    if [[ -r "${st_f}" ]] && [[ "$(cat "${st_f}" 2>/dev/null)" == "connected" ]] && [[ "${MEM_MB_NOW}" -ge 1800 ]]; then
+      systemctl enable midio-uxplay.service 2>/dev/null || true
+      break
+    fi
+  done
 fi
 
-chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" 2>/dev/null || true
-chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" 2>/dev/null || true
+if [[ -f /etc/systemd/system/midio-hostd.service ]] && ! grep -q "docker.service" /etc/systemd/system/midio-hostd.service; then
+  sed -i 's/^After=\(.*\)/After=\1 docker.service/' /etc/systemd/system/midio-hostd.service 2>/dev/null || true
+fi
+
+cat >/etc/systemd/system/midio-bootsplash.service <<EOF
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service eph0-boot-splash.service eph0-room-signage.service midio-hostd.service
+ConditionPathExists=/dev/fb0
+ConditionPathExists=!/etc/systemd/system/eph0-boot-splash.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py --mode=boot --title="${DISP_NAME}"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target multi-user.target
+EOF
+systemctl enable midio-bootsplash.service 2>/dev/null || true
+
+python3 - <<'PY' || true
+from pathlib import Path
+
+for cfg in (Path("/boot/firmware/config.txt"), Path("/boot/config.txt")):
+    if cfg.is_file():
+        txt = cfg.read_text(encoding="utf-8", errors="replace")
+        if "disable_splash=1" not in txt:
+            sep = "" if txt.endswith("\n") else "\n"
+            cfg.write_text(f"{txt}{sep}\n# Midio stille oppstart (skjul firmware-regnbue)\ndisable_splash=1\n", encoding="utf-8")
+        break
+
+for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
+    if cmd.is_file():
+        raw = " ".join(cmd.read_text(encoding="utf-8", errors="replace").split())
+        if raw and "root=" in raw:
+            tokens = [("console=tty3" if t == "console=tty1" else t) for t in raw.split(" ")]
+            for flag in ("quiet", "loglevel=3", "systemd.show_status=false", "logo.nologo", "vt.global_cursor_default=0"):
+                key = flag.split("=", 1)[0]
+                if not any(t == flag or t.startswith(key + "=") for t in tokens):
+                    tokens.append(flag)
+            new_line = " ".join(tokens) + "\n"
+            if new_line != raw + "\n":
+                cmd.write_text(new_line, encoding="utf-8")
+        break
+PY
+
+chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" 2>/dev/null || true
+chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
+${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then
@@ -315,6 +376,10 @@ fi
 if [[ "${DOCKER_OK}" -ne 1 ]]; then
   rollback_on_failure "Docker-bygging av midio-web feilet"
 fi
+
+# Rydd gamle byggefiler og ubrukte Docker-images så lagringsplassen aldri fylles opp
+docker builder prune -af >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
 
 systemctl restart midio-hostd.service || true
 

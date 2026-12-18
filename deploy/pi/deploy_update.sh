@@ -25,6 +25,7 @@ tar -C "${MIDIO_ROOT}" \
 ssh -o StrictHostKeyChecking=accept-new "${TARGET_HOST}" "LOCAL_HEAD_SHA='${LOCAL_HEAD_SHA}' bash -s" <<'REMOTE_EOF'
     set -euo pipefail
     sudo chmod +x /opt/midio/deploy/pi/*.sh /opt/midio/hostd/hooks/*.py
+    sudo python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=updating 2>/dev/null || true
     if [[ -n "${LOCAL_HEAD_SHA:-}" ]]; then
       sudo python3 - "${LOCAL_HEAD_SHA}" <<'PY'
 import datetime as dt, json, sys
@@ -36,11 +37,11 @@ PY
     echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
 
-    echo "==> Sikrer v2 + TV/Video/WebRTC/Hotspot maskinvarepakker (HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, Hotspot, yt-dlp)..."
-    if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+    echo "==> Sikrer v2 + TV/Video/WebRTC/Hotspot/HUD maskinvarepakker (ffmpeg, fonter, HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, Hotspot, yt-dlp)..."
+    if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null 2>&1 || ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
-        v4l-utils gpiod uxplay gmediarender iw nftables dnsmasq-base \
+        ffmpeg fonts-dejavu-core v4l-utils gpiod uxplay gmediarender iw nftables dnsmasq-base \
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
         gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-pipewire gstreamer1.0-nice \
         python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 || true
@@ -106,11 +107,34 @@ User=root
 ExecStart=/opt/midio/deploy/pi/run_self_update.sh
 EOF
 
-    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py 2>/dev/null || true
-    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py 2>/dev/null || true
+    sudo tee /etc/systemd/system/midio-bootsplash.service >/dev/null <<EOF
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot --title="${DISP_NAME}"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
+EOF
+    sudo systemctl enable midio-bootsplash.service 2>/dev/null || true
+
+    if [[ -f /etc/systemd/system/midio-hostd.service ]] && ! grep -q "docker.service" /etc/systemd/system/midio-hostd.service; then
+      sudo sed -i 's/^After=\(.*\)/After=\1 docker.service/' /etc/systemd/system/midio-hostd.service 2>/dev/null || true
+    fi
+
+    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py 2>/dev/null || true
+    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py 2>/dev/null || true
 
     sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/hciconfig hci0 reset
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
     sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
@@ -198,6 +222,8 @@ PWE
     else
       sudo docker-compose up -d --build
     fi
+    sudo docker builder prune -af >/dev/null 2>&1 || true
+    sudo docker image prune -f >/dev/null 2>&1 || true
     sudo systemctl restart midio-hostd.service
     echo "==> Ferdig! AirPlay 2 Multi-rom og Oppgraderingstjenesten er nå aktiv på Midio."
 REMOTE_EOF

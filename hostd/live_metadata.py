@@ -71,6 +71,30 @@ _NRK_PROG_TTL_SEC = 600.0
 _TRACK_LOOKUP_TTL_SEC = 3600.0
 _NEG_ART_TTL_SEC = 25.0
 
+
+def _prune_ttl_dict_locked(cache: dict[str, tuple[float, Any]], now: float, max_entries: int) -> None:
+    if len(cache) <= max_entries:
+        return
+    expired = [k for k, (exp, _) in cache.items() if exp <= now]
+    for k in expired:
+        cache.pop(k, None)
+    if len(cache) > max_entries:
+        oldest = sorted(cache.items(), key=lambda kv: kv[1][0])[: len(cache) - max_entries]
+        for k, _ in oldest:
+            cache.pop(k, None)
+
+
+def _prune_neg_cache_locked(now: float, max_entries: int = 256) -> None:
+    if len(_NEG_ART_CACHE) <= max_entries:
+        return
+    expired = [k for k, exp in _NEG_ART_CACHE.items() if exp <= now]
+    for k in expired:
+        _NEG_ART_CACHE.pop(k, None)
+    if len(_NEG_ART_CACHE) > max_entries:
+        oldest = sorted(_NEG_ART_CACHE.items(), key=lambda kv: kv[1])[: len(_NEG_ART_CACHE) - max_entries]
+        for k, _ in oldest:
+            _NEG_ART_CACHE.pop(k, None)
+
 # Automatisk gjenkjenning av Bauer Media Norge-stasjoner (RadioPlay / PlanetRadio)
 _BAUER_PATTERNS: tuple[tuple[str, str], ...] = (
     ("radionorge_no", "rno"),
@@ -269,6 +293,7 @@ def _cache_artwork_from_url(image_url: str, cache_seed: str = "") -> str:
     except (_SsrfError, ValueError, OSError):
         with _LOCK:
             _NEG_ART_CACHE[art_id] = now + _NEG_ART_TTL_SEC
+            _prune_neg_cache_locked(now)
         return ""
 
 
@@ -386,6 +411,7 @@ def lookup_song_artwork_and_album(artist: str, title: str) -> dict[str, str]:
     ttl = _TRACK_LOOKUP_TTL_SEC if found else _NEG_ART_TTL_SEC
     with _LOCK:
         _TRACK_LOOKUP_CACHE[cache_key] = (now + ttl, found)
+        _prune_ttl_dict_locked(_TRACK_LOOKUP_CACHE, now, 300)
     return dict(found)
 
 
@@ -429,6 +455,7 @@ def _get_nrk_program_details(program_id: str) -> dict[str, str]:
 
     with _LOCK:
         _NRK_PROG_CACHE[pid] = (now + _NRK_PROG_TTL_SEC, info)
+        _prune_ttl_dict_locked(_NRK_PROG_CACHE, now, 120)
     return dict(info)
 
 
@@ -503,6 +530,7 @@ def fetch_nrk_live_metadata(nrk_channel_id: str) -> dict[str, str]:
 
     with _LOCK:
         _PROVIDER_CACHE[cache_key] = (now + _PROVIDER_TTL_SEC, result)
+        _prune_ttl_dict_locked(_PROVIDER_CACHE, now, 80)
     return dict(result)
 
 
@@ -573,6 +601,7 @@ def _fetch_bauer_live_metadata(station_code: str) -> dict[str, str]:
 
     with _LOCK:
         _PROVIDER_CACHE[cache_key] = (now + _PROVIDER_TTL_SEC, result)
+        _prune_ttl_dict_locked(_PROVIDER_CACHE, now, 80)
     return dict(result)
 
 
@@ -623,6 +652,7 @@ def _fetch_bbc_live_metadata(service_id: str) -> dict[str, str]:
 
     with _LOCK:
         _PROVIDER_CACHE[cache_key] = (now + _PROVIDER_TTL_SEC, result)
+        _prune_ttl_dict_locked(_PROVIDER_CACHE, now, 80)
     return dict(result)
 
 
@@ -658,6 +688,7 @@ def _fetch_kexp_live_metadata() -> dict[str, str]:
 
     with _LOCK:
         _PROVIDER_CACHE[cache_key] = (now + _PROVIDER_TTL_SEC, result)
+        _prune_ttl_dict_locked(_PROVIDER_CACHE, now, 80)
     return dict(result)
 
 

@@ -80,10 +80,34 @@ elif [[ -f "${MNT_ROOT}/lib/systemd/system/ssh.service" ]]; then
     "${MNT_ROOT}/etc/systemd/system/multi-user.target.wants/ssh.service"
 fi
 
-echo "==> 2. Oppdaterer /opt/midio/deploy/pi/setup_pi.sh for Debian Trixie..."
-mkdir -p "${MNT_ROOT}/opt/midio/deploy/pi"
+echo "==> 2. Oppdaterer /opt/midio/deploy/pi/setup_pi.sh og Midio Boot-Splash..."
+mkdir -p "${MNT_ROOT}/opt/midio/deploy/pi" "${MNT_ROOT}/opt/midio/hostd/hooks" "${MNT_ROOT}/opt/midio/app/static/icons"
 cp -f "${MIDIO_ROOT}/deploy/pi/setup_pi.sh" "${MNT_ROOT}/opt/midio/deploy/pi/setup_pi.sh"
-chmod +x "${MNT_ROOT}/opt/midio/deploy/pi/setup_pi.sh"
+cp -f "${MIDIO_ROOT}/deploy/pi/hw_check.sh" "${MNT_ROOT}/opt/midio/deploy/pi/hw_check.sh"
+cp -f "${MIDIO_ROOT}/hostd/hooks/"*.py "${MNT_ROOT}/opt/midio/hostd/hooks/"
+cp -f "${MIDIO_ROOT}/app/static/icons/"* "${MNT_ROOT}/opt/midio/app/static/icons/"
+chmod +x "${MNT_ROOT}/opt/midio/deploy/pi/"*.sh "${MNT_ROOT}/opt/midio/hostd/hooks/"*.py
+
+cat >"${MNT_ROOT}/etc/systemd/system/midio-bootsplash.service" <<'EOF'
+[Unit]
+Description=Midio HDMI Framebuffer Boot Splash
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs.target
+Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
+EOF
+mkdir -p "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants"
+ln -sf /etc/systemd/system/midio-bootsplash.service \
+  "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants/midio-bootsplash.service"
 
 echo "==> 3. Re-aktiverer midio-firstboot.service for neste oppstart..."
 rm -f "${MNT_ROOT}/var/lib/midio/.firstboot_complete"
