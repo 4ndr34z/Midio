@@ -846,8 +846,12 @@ class MidioStateEngine:
         self._fade_generation += 1
         self._radio_dead_ticks = 0
         prev = self.source
-        inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
-        internal_sources = {"radio", "podcast", "library", "nas", "cd", "dab_fm", "alarm"}
+        inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+        internal_sources = {"radio", "podcast", "library", "nas", "dab_fm", "alarm"}
+        if prev == "cd" and next_source != "cd":
+            self.usb_cd.stop_playback()
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
         if prev == "line_in" and next_source != "line_in":
             self.line_in.stop_routing()
             self.backend.stop_inbound_pipe_feeder()
@@ -1009,17 +1013,14 @@ class MidioStateEngine:
             is_playing = self.playing
             is_fm_bus = active_src == "dab_fm" and sdr_mode == "fm"
             is_inbound_ext = is_playing and (
-                active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+                active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
                 or is_fm_bus
             )
             is_live_internal = (
                 is_playing
-                and (active_src in {"radio", "podcast", "library", "nas", "cd", "alarm"} or (active_src == "dab_fm" and not is_fm_bus))
+                and (active_src in {"radio", "podcast", "library", "nas", "alarm"} or (active_src == "dab_fm" and not is_fm_bus))
                 and not self.alarm_fallback_active
             )
-            if active_src == "cd" and want_airplay:
-                # CD (cdda://) spilles via lokal mpv -> midio_input_bus -> OwnTone PCM FIFO-bro til alle AirPlay 2-rom
-                want_local = True
             was_bridge = self.inbound_airplay_bridge_active
             vol, muted = self.volume, self.muted
 
@@ -1030,14 +1031,14 @@ class MidioStateEngine:
                 if not was_bridge:
                     return
 
-        # 1. Innkommende strømming (AirPlay 2, Spotify, Bluetooth, Line-In, FM SDR, /cast, Miracast eller HDMI-video):
+        # 1. Innkommende / buss-basert strømming (CD 2x PCM, AirPlay 2, Spotify, Bluetooth, Line-In, FM SDR, /cast, Miracast, HDMI-video):
         #    PipeWire (midio_input_bus) ruter allerede synkront til HDMI/Bluetooth; her videresendes
         #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
         if is_inbound_ext:
             with self._playback_io_lock:
                 with self._lock:
                     still_ext = self.playing and (
-                        self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+                        self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
                         or (self.source == "dab_fm" and self.rtlsdr.status().get("active_mode") == "fm")
                     )
                     vol, muted = self.volume, self.muted
@@ -1320,6 +1321,8 @@ class MidioStateEngine:
             self._bump_rev_locked()
         if cur_src == "video":
             ok = self.video.seek_relative(clamped)
+        elif cur_src == "cd":
+            ok = self.usb_cd.seek_relative(clamped)
         else:
             ok_ap = self.airplay_sender.seek_relative(clamped) if use_multi else False
             ok_loc = self.backend.seek_relative(clamped) if use_loc else False
@@ -1965,6 +1968,7 @@ class MidioStateEngine:
         self.icy_watcher.set_target("")
         self.line_in.stop_routing()
         self.rtlsdr.stop()
+        self.usb_cd.stop_playback()
         self._cancel_trueroom_resources()
 
         with self._playback_io_lock:
@@ -2283,7 +2287,7 @@ class MidioStateEngine:
             cur_dur = self.media_duration_sec
 
         if cur_src == "cd":
-            ch_prog = self.backend.get_playback_chapter_progress()
+            ch_prog = self.usb_cd.get_playback_progress()
             if ch_prog is not None:
                 ch_idx, rel_pos_f, ch_dur_f = ch_prog
                 disc = self.usb_cd.get_current_disc() or {}
@@ -2318,7 +2322,7 @@ class MidioStateEngine:
                                 self.track_started_ts = max(0.0, now_ts - rel_pos_f)
                             if meta_changed or was_unstarted or drift >= 1.2 or (rel_pos_i % 4 == 0):
                                 self._bump_rev_locked()
-            elif since_start >= 10.5 and not self.backend.is_simulator and not self.backend.is_stream_healthy():
+            elif since_start >= 10.5 and not self.backend.is_simulator and not self.usb_cd.is_playing():
                 # CD-platen er ferdigspilt eller skuffen ble løst ut fysisk på spilleren
                 self.stop_all()
                 self.usb_cd.rescan_now()
@@ -2840,7 +2844,8 @@ class MidioStateEngine:
                 if self.source == "cd" and self.playing:
                     disc = self.usb_cd.get_current_disc() or {}
                     tracks = list(disc.get("tracks") or [])
-                    ch_idx = self.backend.get_playback_chapter()
+                    ch_prog = self.usb_cd.get_playback_progress()
+                    ch_idx = ch_prog[0] if ch_prog is not None else None
                     if tracks and ch_idx is not None and (ch_idx + 1) < len(tracks):
                         cd_next_track = int(tracks[ch_idx + 1].get("num") or (ch_idx + 2))
                 if cd_next_track is None:
@@ -2982,26 +2987,21 @@ class MidioStateEngine:
         tr = tracks[t_idx] if tracks else {"num": 1, "title": "Spor 01", "artist": "Lyd-CD", "duration_sec": 0}
         t_no = int(tr.get("num") or (t_idx + 1))
 
-        want_airplay, want_local = self._active_engine_targets()
-        if want_airplay:
-            # cdda:// dekodes av lokal mpv inn på midio_input_bus -> PCM FIFO-bro til alle AirPlay 2-rom
-            want_local = True
-        cd_dev = str(self.usb_cd.status().get("device") or "/dev/sr0")
-        cdda_target = str(self.fallback_wav) if self.backend.is_simulator else f"cdda://{cd_dev}#{t_no}"
+        want_airplay, _want_local = self._active_engine_targets()
+        with self._lock:
+            self._interrupt_previous_locked("cd")
+
+        ok_cd, cd_err = self.usb_cd.start_playback(track_num=t_no)
+        if not ok_cd:
+            return {"ok": False, "error": cd_err or "Kunne ikke starte CD-avspilling."}
 
         with self._lock:
-            was_cd_bridge = (
-                self.source == "cd"
-                and self.playing
-                and want_airplay
-                and self.inbound_airplay_bridge_active
-            )
-            self._interrupt_previous_locked("cd")
+            self._last_play_start_ts = time.time()
             self.source = "cd"
             self.playing = True
-            self.active_stream_url = cdda_target
+            self.active_stream_url = ""
             self.using_airplay_sender = want_airplay
-            self.using_local_backend = want_local
+            self.using_local_backend = False
             self.current_station = {
                 "name": "USB CD-Spiller",
                 "codec": "PCM 16-BIT",
@@ -3015,38 +3015,14 @@ class MidioStateEngine:
             self.track_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{max(1, len(tracks))})"[:160]
             self.artwork_file = str(disc.get("artwork_file") or "")
             self.track_started_ts = time.time()
-            # mpv spiller Red Book CD-platen 100 % gapless fra valgt spor via kapittelindeks (#t_no)
             if populate_queue:
                 self._play_queue = [q for q in self._play_queue if q.get("kind") != "cd"]
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
-        with self._playback_io_lock:
-            # Dersom CD -> PipeWire -> OwnTone AirPlay 2-broen allerede spiller aktivt, bytt kun CD-kapittel i mpv
-            # uten å rive ned og gjenopprette AirPlay 2-strømmen til rommene
-            if (
-                was_cd_bridge
-                and want_airplay
-                and self.backend.is_inbound_pipe_feeder_active()
-                and self.airplay_sender.is_player_healthy()
-            ):
-                self._last_play_start_ts = time.time()
-                ok = self.backend.play_stream(cdda_target, volume=100, muted=False, loop=False, start_sec=0)
-                bridge_on = True
-            else:
-                ok, bridge_on = self._start_internal_playback_io_locked(
-                    ap_target=cdda_target,
-                    loc_target=cdda_target,
-                    want_airplay=want_airplay,
-                    want_local=want_local,
-                    vol=vol,
-                    muted=muted,
-                    start_sec=0,
-                    active_src="cd",
-                )
-        with self._lock:
-            self.inbound_airplay_bridge_active = bridge_on
-        return {"ok": ok, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
+        self.backend.set_master_volume(vol, muted)
+        self._reconcile_live_output_engines()
+        return {"ok": True, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
 
     def play_rtlsdr_fm(self, mhz: float, label: str = "", emergency: bool = False) -> dict[str, Any]:
         with self._lock:
