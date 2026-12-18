@@ -799,9 +799,9 @@ class UsbCdController:
                             changed = True
                 elif not stalled:
                     t0 = time.monotonic()
-                    toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=5.5)
+                    toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=9.0)
                     dt_probe = time.monotonic() - t0
-                    usb_brownout = timed_out or dt_probe >= 4.8 or (toc is None and self._check_recent_usb_overcurrent())
+                    usb_brownout = toc is None and (timed_out or dt_probe >= 8.5 or self._check_recent_usb_overcurrent())
 
                     if usb_brownout and toc is None:
                         with self._lock:

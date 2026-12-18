@@ -364,7 +364,6 @@ class MpvIpcController:
                 "--cdda-device=/dev/sr0",
                 "--cdda-paranoia=0",
                 "--cdda-sector-size=8",
-                "--cdda-speed=4",
                 f"--audio-device={self._audio_device}",
                 "--demuxer-max-bytes=12MiB" if low_mem else "--demuxer-max-bytes=24MiB",
                 f"--input-ipc-server={self.ipc_sock}",
