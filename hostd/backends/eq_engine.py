@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -73,12 +74,21 @@ def compute_effective_bands_and_preamp(
     volume_pct: int,
     loudness_enabled: bool,
 ) -> tuple[list[float], float]:
-    """Returnerer (effektive 10 bånd i dB, anti-klipp preamp i dB <= 0.0)."""
+    """Returnerer (effektive 10 bånd i dB, anti-klipp preamp i dB <= 0.0).
+
+    Tar hensyn til at nedstrøms sink-volum (< 100 %) allerede gir naturlig digitalt headroom,
+    slik at vi ikke halverer TV/HDMI-lydnivået med unødvendig dobbel preamp-demping ved normalt lyttevolum.
+    """
     loud = compute_loudness_offsets_db(volume_pct, loudness_enabled)
     eff = [round(max(-12.0, min(14.0, base_bands[i] + loud[i])), 2) for i in range(10)]
     peak_pos = max(0.0, max(eff))
-    # Anti-clipping headroom slik at kraftig bassløft aldri forvrenger i DAC eller Bluetooth
-    preamp_db = -round(min(9.5, peak_pos * 0.72), 2) if peak_pos > 0.4 else 0.0
+    if peak_pos <= 0.4:
+        return eff, 0.0
+    v_clamped = max(1, min(100, int(volume_pct)))
+    # Konservativt anslag på utgangens eksisterende volumdemping i dB (selv med (v/100)^1.5 HDMI-kurve)
+    sink_atten_db = -30.0 * math.log10(v_clamped / 100.0) if v_clamped < 100 else 0.0
+    needed_db = max(0.0, (peak_pos * 0.55) - sink_atten_db)
+    preamp_db = -round(min(6.0, needed_db), 2) if needed_db > 0.15 else 0.0
     return eff, preamp_db
 
 

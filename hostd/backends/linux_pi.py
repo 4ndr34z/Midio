@@ -464,6 +464,35 @@ class MpvIpcController:
             return int(ch_r["data"])
         return None
 
+    def get_chapter_progress(self) -> tuple[int, float, float] | None:
+        """Returnerer (chapter_idx, rel_pos_sec_float, chapter_dur_sec_float) med CD-sektor-presisjon."""
+        if not self.ipc_sock.exists():
+            return None
+        ch_r = self.command(["get_property", "chapter"])
+        pos_r = self.command(["get_property", "time-pos"])
+        if (
+            ch_r.get("error") != "success"
+            or not isinstance(ch_r.get("data"), int)
+            or ch_r["data"] < 0
+            or pos_r.get("error") != "success"
+            or not isinstance(pos_r.get("data"), (int, float))
+        ):
+            return None
+        ch_idx = int(ch_r["data"])
+        abs_pos = max(0.0, float(pos_r["data"]))
+        cl_r = self.command(["get_property", "chapter-list"])
+        cl = cl_r.get("data") if cl_r.get("error") == "success" and isinstance(cl_r.get("data"), list) else []
+        if 0 <= ch_idx < len(cl) and isinstance(cl[ch_idx], dict):
+            start_t = max(0.0, float(cl[ch_idx].get("time") or 0.0))
+            if ch_idx + 1 < len(cl) and isinstance(cl[ch_idx + 1], dict):
+                end_t = max(start_t + 1.0, float(cl[ch_idx + 1].get("time") or (start_t + 1.0)))
+            else:
+                dur_r = self.command(["get_property", "duration"])
+                tot_d = float(dur_r["data"]) if dur_r.get("error") == "success" and isinstance(dur_r.get("data"), (int, float)) else (start_t + 180.0)
+                end_t = max(start_t + 1.0, tot_d)
+            return ch_idx, max(0.0, abs_pos - start_t), max(1.0, end_t - start_t)
+        return ch_idx, abs_pos, 0.0
+
     def seek_relative(self, delta_sec: int) -> bool:
         if not self.ipc_sock.exists():
             return False
@@ -644,11 +673,11 @@ class LinuxPiBackend:
 
     @staticmethod
     def _hdmi_pct_to_wpctl(pct: int) -> str:
-        """Mapper 0..100 % til PipeWire wpctl-skala (0.00..1.00, PipeWire bruker allerede perseptuell kubisk kurve)."""
+        """Mapper 0..100 % til PipeWire wpctl-skala med naturlig TV/HDMI-volumkurve (wpctl^3 = ((pct/100)^0.5)^3 = (pct/100)^1.5)."""
         p = max(0, min(100, int(pct)))
         if p <= 0:
             return "0.00"
-        return f"{p / 100.0:.2f}"
+        return f"{(p / 100.0) ** 0.5:.3f}"
 
     def _is_pipewire_bus_active(self) -> bool:
         if not shutil.which("wpctl") or not shutil.which("pw-loopback"):
@@ -725,6 +754,9 @@ class LinuxPiBackend:
 
     def get_playback_chapter(self) -> int | None:
         return self.mpv.get_chapter()
+
+    def get_playback_chapter_progress(self) -> tuple[int, float, float] | None:
+        return self.mpv.get_chapter_progress()
 
     def set_dsp_profile(self, profile: str) -> bool:
         p = (profile or "").strip().lower()

@@ -89,6 +89,8 @@ class MidioStateEngine:
         self.current_podcast: dict[str, Any] | None = None
         self.media_position_sec = 0
         self.media_duration_sec = 0
+        self._media_pos_float = 0.0
+        self._media_pos_sampled_ts = 0.0
         self.active_stream_url = ""
         self.current_library_path = ""
         self.current_library_uri = ""
@@ -875,6 +877,8 @@ class MidioStateEngine:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         self.alarm_fallback_active = False
+        self._media_pos_float = 0.0
+        self._media_pos_sampled_ts = 0.0
         if next_source != "podcast":
             self.current_podcast = None
         if next_source != "library":
@@ -1311,6 +1315,8 @@ class MidioStateEngine:
             use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
             use_loc = self.using_local_backend
             self.media_position_sec = max(0, self.media_position_sec + clamped)
+            self._media_pos_float = float(self.media_position_sec)
+            self._media_pos_sampled_ts = time.time()
             self._bump_rev_locked()
         if cur_src == "video":
             ok = self.video.seek_relative(clamped)
@@ -1488,7 +1494,7 @@ class MidioStateEngine:
             if t_sig != self._last_timed_track_sig:
                 self._last_timed_track_sig = t_sig
                 self.track_started_ts = time.time()
-            elapsed_est = self._current_lyrics_elapsed_sec_locked()
+            elapsed_est = self._current_lyrics_elapsed_sec_locked(lookahead_sec=0.55)
             lyr_off = float(self.lyrics_offset_sec)
             lib_p = self.current_library_path
 
@@ -1996,17 +2002,23 @@ class MidioStateEngine:
         self._apply_live_volume_targets(vol, is_muted)
         return {"ok": True, "volume": vol, "muted": is_muted}
 
-    def _current_lyrics_elapsed_sec_locked(self) -> float:
-        """Returnerer nøyaktig avspilt tid (sekunder) justert for CD spin-up og AirPlay 2 PCM-bro-latens."""
+    def _current_lyrics_elapsed_sec_locked(self, lookahead_sec: float = 0.0) -> float:
+        """Returnerer nøyaktig, sanntids-interpolert avspillingstid (sekunder) justert for CD spin-up og AirPlay 2-bro."""
         if not self.playing:
-            return float(self.media_position_sec) if self.source in {"library", "nas", "cd", "podcast"} else 0.0
+            return round(float(self._media_pos_float or self.media_position_sec), 2) if self.source in {"library", "nas", "cd", "podcast"} else 0.0
         if self.source in {"library", "nas", "cd", "podcast"}:
-            raw = float(max(0, int(self.media_position_sec)))
+            if self._media_pos_sampled_ts <= 0.0 and self.media_position_sec <= 0:
+                return 0.0
+            base_f = self._media_pos_float if self._media_pos_sampled_ts > 0.0 else float(max(0, int(self.media_position_sec)))
+            interp = max(0.0, min(4.5, time.time() - self._media_pos_sampled_ts)) if self._media_pos_sampled_ts > 0.0 else 0.0
+            raw = base_f + interp
         else:
             raw = max(0.0, time.time() - self.track_started_ts)
         # Når lokal PCM rutes via pw-record -> OwnTone FIFO -> AirPlay 2-rom, har høyttalerne ~2.2 s buffer-latens
         if self.inbound_airplay_bridge_active and raw > 0.0:
             raw = max(0.0, raw - 2.2)
+        if raw > 0.0 and lookahead_sec != 0.0:
+            raw = max(0.0, raw + lookahead_sec)
         return round(raw, 2)
 
     def _apply_live_volume_targets(self, vol: int, is_muted: bool) -> None:
@@ -2187,6 +2199,7 @@ class MidioStateEngine:
                 self._tick_sleep_timer()
                 self._tick_alarms()
                 self._tick_icy_metadata()
+                self._tick_media_progress()
                 with self._lock:
                     playing_now = bool(self.playing)
                 w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
@@ -2198,10 +2211,9 @@ class MidioStateEngine:
                     with self.video._lock:
                         self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
                     self.video._refresh_standby_hud_if_idle(force=False)
-                elif playing_now and (tv_lyr_on or np_viz == "lyrics") and tick_count % 2 == 0:
+                elif playing_now and (tv_lyr_on or np_viz == "lyrics"):
                     self.video._refresh_standby_hud_if_idle(force=False)
                 if tick_count % 2 == 0:
-                    self._tick_media_progress()
                     self._tick_dab_and_radio_fallback()
                     if self.mqtt.status().get("connected"):
                         self.mqtt.publish_state(self.get_status())
@@ -2270,40 +2282,66 @@ class MidioStateEngine:
             cur_pos = self.media_position_sec
             cur_dur = self.media_duration_sec
 
+        if cur_src == "cd":
+            ch_prog = self.backend.get_playback_chapter_progress()
+            if ch_prog is not None:
+                ch_idx, rel_pos_f, ch_dur_f = ch_prog
+                disc = self.usb_cd.get_current_disc() or {}
+                tracks = list(disc.get("tracks") or [])
+                if tracks and 0 <= ch_idx < len(tracks):
+                    active_tr = tracks[ch_idx]
+                    t_no = int(active_tr.get("num") or (ch_idx + 1))
+                    tr_dur = max(1, int(round(ch_dur_f)) if ch_dur_f > 1.0 else int(active_tr.get("duration_sec") or 0))
+                    rel_pos_i = min(tr_dur, max(0, int(rel_pos_f)))
+                    new_title = str(active_tr.get("title") or f"Spor {t_no:02d}")[:160]
+                    new_artist = str(active_tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140]
+                    new_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{len(tracks)})"[:160]
+                    now_ts = time.time()
+                    with self._lock:
+                        if self.source == "cd" and self.playing:
+                            was_unstarted = self._media_pos_sampled_ts <= 0.0
+                            pred_f = (
+                                self._media_pos_float + max(0.0, now_ts - self._media_pos_sampled_ts)
+                                if not was_unstarted
+                                else 0.0
+                            )
+                            drift = abs(rel_pos_f - pred_f)
+                            self._media_pos_float = min(float(tr_dur), rel_pos_f)
+                            self._media_pos_sampled_ts = now_ts
+                            self.media_position_sec = rel_pos_i
+                            self.media_duration_sec = tr_dur
+                            meta_changed = self.track_title != new_title or self.track_album != new_album
+                            if meta_changed:
+                                self.track_title = new_title
+                                self.track_artist = new_artist
+                                self.track_album = new_album
+                                self.track_started_ts = max(0.0, now_ts - rel_pos_f)
+                            if meta_changed or was_unstarted or drift >= 1.2 or (rel_pos_i % 4 == 0):
+                                self._bump_rev_locked()
+                    return
+
         pos, dur = (
             self.airplay_sender.get_player_progress()
             if use_multi
             else self.backend.get_playback_progress()
         )
-        if cur_src == "cd" and (pos > 0 or dur > 0):
-            disc = self.usb_cd.get_current_disc() or {}
-            tracks = list(disc.get("tracks") or [])
-            ch_idx = self.backend.get_playback_chapter()
-            if tracks and ch_idx is not None and 0 <= ch_idx < len(tracks):
-                active_tr = tracks[ch_idx]
-                t_no = int(active_tr.get("num") or (ch_idx + 1))
-                offset_sec = sum(max(0, int(t.get("duration_sec") or 0)) for t in tracks[:ch_idx])
-                rel_pos = max(0, pos - offset_sec)
-                tr_dur = max(1, int(active_tr.get("duration_sec") or 0))
-                new_title = str(active_tr.get("title") or f"Spor {t_no:02d}")[:160]
-                new_artist = str(active_tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140]
-                new_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{len(tracks)})"[:160]
-                with self._lock:
-                    if self.source == "cd" and self.playing:
-                        self.media_position_sec = min(tr_dur, rel_pos)
-                        self.media_duration_sec = tr_dur
-                        if self.track_title != new_title or self.track_album != new_album:
-                            self.track_title = new_title
-                            self.track_artist = new_artist
-                            self.track_album = new_album
-                            self.track_started_ts = max(0.0, time.time() - rel_pos)
-                            self._bump_rev_locked()
-                return
         if pos > 0 or dur > 0:
+            now_ts = time.time()
             with self._lock:
                 if self.source == cur_src and self.playing:
+                    was_unstarted = self._media_pos_sampled_ts <= 0.0
+                    pred_f = (
+                        self._media_pos_float + max(0.0, now_ts - self._media_pos_sampled_ts)
+                        if not was_unstarted
+                        else 0.0
+                    )
                     if pos > 0:
+                        drift = abs(float(pos) - pred_f)
                         self.media_position_sec = pos
+                        self._media_pos_float = float(pos)
+                        self._media_pos_sampled_ts = now_ts
+                        if was_unstarted or drift >= 1.5 or (pos % 4 == 0):
+                            self._bump_rev_locked()
                     if dur > 0:
                         self.media_duration_sec = dur
             return

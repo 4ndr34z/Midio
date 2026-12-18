@@ -150,6 +150,9 @@ class SimulatorBackend:
     def get_playback_chapter(self) -> int | None:
         return None
 
+    def get_playback_chapter_progress(self) -> tuple[int, float, float] | None:
+        return None
+
     def set_dsp_profile(self, profile: str) -> bool:
         p = (profile or "").strip().lower()
         if p not in DSP_PROFILES and p not in PRESET_LABELS:

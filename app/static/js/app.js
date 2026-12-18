@@ -7922,7 +7922,7 @@
   }
 
   function bindEighthGenerationControls() {
-    setInterval(tickLiveLyricsHighlight, 450);
+    setInterval(tickLiveLyricsHighlight, 180);
 
     // 1. Vinyl-ID
     document.getElementById("fs-vinyl-id-btn")?.addEventListener("click", async () => {
