@@ -37,6 +37,7 @@ _CDROM_SELECT_SPEED = 0x5322
 _CDROM_MEDIA_CHANGED = 0x5325
 _CDROM_DRIVE_STATUS = 0x5326
 _CDROM_DISC_STATUS = 0x5327
+_CDROM_LOCKDOOR = 0x5329
 _CDROM_LBA = 0x01
 _CDROM_LEADOUT = 0xAA
 _CDS_DISC_OK = 4
@@ -167,6 +168,8 @@ class UsbCdController:
         self._play_stop_ev = threading.Event()
         self._play_session_seq = 0
         self._play_active = False
+        self._cd_rip_active = False
+        self._resume_play_on_next_disc_until = 0.0
         self._play_cur_track_idx = 0
         self._play_cur_track_offset_sec = 0.0
         self._play_cur_track_bytes = 0
@@ -317,13 +320,25 @@ class UsbCdController:
         with self._lock:
             return json.loads(json.dumps(self._current_disc)) if self._current_disc else None
 
+    def _handle_hot_eject(self, was_playing: bool = True) -> None:
+        now_m = time.monotonic()
+        with self._lock:
+            if was_playing:
+                self._resume_play_on_next_disc_until = now_m + 180.0
+            self._disc_present = False
+            self._current_disc = None
+            self._cover_bytes = None
+            self._power_stall_until = 0.0
+            self._power_warning = False
+        self._notify_state_changed()
+        self._wake_event.set()
+
     def eject_disc(self) -> bool:
+        was_playing = self.is_playing() or bool(self._is_busy_cb() if self._is_busy_cb is not None else False)
         self.stop_playback()
         self._cancel_rip_event.set()
         if self.is_simulator:
-            with self._lock:
-                self._disc_present = False
-                self._current_disc = None
+            self._handle_hot_eject(was_playing=was_playing)
             return True
         ej = shutil.which("eject")
         if not ej:
@@ -332,9 +347,7 @@ class UsbCdController:
         try:
             res = subprocess.run([ej, dev], capture_output=True, timeout=6.0, check=False)
             if res.returncode == 0:
-                with self._lock:
-                    self._disc_present = False
-                    self._current_disc = None
+                self._handle_hot_eject(was_playing=was_playing)
                 return True
         except (OSError, subprocess.SubprocessError):
             pass
@@ -463,11 +476,14 @@ class UsbCdController:
             return bool(self._play_active)
 
     @staticmethod
-    def _read_track_lba_span_from_fd(fd: int, trk_num: int) -> tuple[int, int] | None:
+    def _read_track_lba_span_from_fd(fd: int, trk_num: int) -> tuple[int, int, str] | None:
+        drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+        if drv_st != _CDS_DISC_OK:
+            return None
         hdr_buf = bytearray(2)
         fcntl.ioctl(fd, _CDROMREADTOCHDR, hdr_buf)
         first_trk, last_trk = struct.unpack("BB", hdr_buf)
-        if trk_num < first_trk or trk_num > last_trk or last_trk > 99:
+        if first_trk < 1 or last_trk < first_trk or last_trk > 99:
             return None
 
         def _lba(t: int) -> int:
@@ -476,9 +492,20 @@ class UsbCdController:
             _t, _ac, _fmt, val, _dm = struct.unpack("BBBiB", buf)
             return int(val)
 
-        start_lba = _lba(trk_num)
-        end_lba = _lba(trk_num + 1) if trk_num < last_trk else _lba(_CDROM_LEADOUT)
-        return start_lba, max(start_lba + 1, end_lba)
+        track_lbas = [_lba(t) for t in range(first_trk, last_trk + 1)]
+        leadout_lba = _lba(_CDROM_LEADOUT)
+        mb_offsets = [0] * 99
+        for idx, lba in enumerate(track_lbas):
+            tr_no = first_trk + idx
+            if 1 <= tr_no <= 99:
+                mb_offsets[tr_no - 1] = lba + 150
+        live_discid = compute_musicbrainz_discid(first_trk, last_trk, leadout_lba + 150, mb_offsets)
+        if trk_num < first_trk or trk_num > last_trk:
+            return -1, -1, live_discid
+        rel_i = trk_num - first_trk
+        start_lba = track_lbas[rel_i]
+        end_lba = track_lbas[rel_i + 1] if (rel_i + 1) < len(track_lbas) else leadout_lba
+        return start_lba, max(start_lba + 1, end_lba), live_discid
 
     def start_playback(self, track_num: int = 1, start_offset_sec: float = 0.0) -> tuple[bool, str]:
         """Leser Red Book CDDA direkte med kjerne-ioctl (CDROMREADAUDIO @ musestille 2x uten libcdda 24x close-spike)
@@ -630,10 +657,17 @@ class UsbCdController:
                     _kill_pw(old_pw)
                 return proc, pw_fd
 
+            expected_discid = str(disc.get("discid") or "")
+
             def _cdda_rip_track(cur_t_no: int, cur_off: float, target_pcm: Path, rip_done: threading.Event) -> None:
                 fd: int | None = None
                 wfd: int | None = None
+                ejected_hot = False
+                disc_swapped_hot = False
+                with self._lock:
+                    self._cd_rip_active = True
                 try:
+                    span: tuple[int, int, str] | None = None
                     for attempt in range(3):
                         if stop_ev.is_set():
                             return
@@ -648,12 +682,27 @@ class UsbCdController:
                             with self._dev_io_lock:
                                 fd = os.open(cur_dev, os.O_RDONLY | os.O_NONBLOCK)
                                 try:
+                                    # Hold alltid fysisk Eject-knapp ulåst så man kan bytte CD i fart når som helst!
+                                    fcntl.ioctl(fd, _CDROM_LOCKDOOR, 0)
+                                except OSError:
+                                    pass
+                                try:
                                     # Musestille 2x lesefart (<250 mA) – og os.close(fd) sender ALDRI 24x restore-spike!
                                     fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 2)
                                 except OSError:
                                     pass
                                 span = self._read_track_lba_span_from_fd(fd, cur_t_no)
+                                if span is None:
+                                    drv_now = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                    if drv_now != _CDS_DISC_OK:
+                                        ejected_hot = True
+                            if ejected_hot:
+                                stop_ev.set()
+                                break
                             if span is not None:
+                                if expected_discid and span[2] != expected_discid:
+                                    disc_swapped_hot = True
+                                    stop_ev.set()
                                 break
                         except OSError:
                             span = None
@@ -670,13 +719,14 @@ class UsbCdController:
                     else:
                         return
 
-                    if fd is None or span is None:
+                    if fd is None or span is None or ejected_hot or disc_swapped_hot or span[0] < 0:
                         return
-                    start_lba, end_lba = span
+                    start_lba, end_lba, _live_id = span
                     cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
                     wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
-                    batch_frames = 16
+                    # 8 sektorer = 18 816 B (< 32 KB USB max_sectors=64-grense på Super Top 14cd:6600)
+                    batch_frames = 8
                     raw_buf = (ctypes.c_uint8 * (batch_frames * _CD_FRAMESIZE_RAW))()
                     req = _CdromReadAudio()
                     req.addr_format = _CDROM_LBA
@@ -694,6 +744,15 @@ class UsbCdController:
                         except OSError as exc:
                             if exc.errno == errno.ENODEV or stop_ev.is_set():
                                 break
+                            try:
+                                drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                            except OSError:
+                                drv_st = 0
+                            if drv_st != _CDS_DISC_OK:
+                                # Brukeren trykket på fysisk Eject-knapp midt under innlesing!
+                                ejected_hot = True
+                                stop_ev.set()
+                                break
                             # Ripe på enkeltsektor: les sektor-for-sektor gjennom blokken så låten aldri stopper
                             for sub_lba in range(cur_lba, cur_lba + nf):
                                 if stop_ev.is_set():
@@ -706,6 +765,13 @@ class UsbCdController:
                                 except OSError as sub_exc:
                                     if sub_exc.errno == errno.ENODEV:
                                         return
+                                    try:
+                                        if fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0) != _CDS_DISC_OK:
+                                            ejected_hot = True
+                                            stop_ev.set()
+                                            break
+                                    except OSError:
+                                        pass
                                     os.write(wfd, zero_sector)
                             cur_lba += nf
                 except OSError:
@@ -721,7 +787,16 @@ class UsbCdController:
                             os.close(fd)
                         except OSError:
                             pass
+                    with self._lock:
+                        self._cd_rip_active = False
                     rip_done.set()
+                    if ejected_hot:
+                        self._handle_hot_eject(was_playing=True)
+                    elif disc_swapped_hot:
+                        with self._lock:
+                            self._resume_play_on_next_disc_until = time.monotonic() + 180.0
+                            self._force_reprobe = True
+                        self._wake_event.set()
 
             def _session_worker() -> None:
                 p_pw: subprocess.Popen[bytes] | None = None
@@ -1086,11 +1161,15 @@ class UsbCdController:
         """Leser Red Book lyd-CD TOC via Linux ioctl uten å kreve eksterne Python-pakker."""
         with self._dev_io_lock:
             with self._lock:
-                if self._play_active or self._rip_state.get("active"):
+                if self._cd_rip_active or self._rip_state.get("active"):
                     return None
             fd: int | None = None
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    fcntl.ioctl(fd, _CDROM_LOCKDOOR, 0)
+                except OSError:
+                    pass
                 drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
                 if drv_status != _CDS_DISC_OK:
                     return None
@@ -1363,15 +1442,19 @@ class UsbCdController:
     def _check_loaded_disc_state(self, dev: str, prev_discid: str, verify_toc: bool = False) -> str:
         """Sjekker om platen fortsatt sitter i ('same'), er tatt ut ('ejected') eller er byttet ('changed')."""
         with self._lock:
-            if self._play_active or self._rip_state.get("active"):
+            if self._cd_rip_active or self._rip_state.get("active"):
                 return "same"
         with self._dev_io_lock:
             with self._lock:
-                if self._play_active or self._rip_state.get("active"):
+                if self._cd_rip_active or self._rip_state.get("active"):
                     return "same"
             fd: int | None = None
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    fcntl.ioctl(fd, _CDROM_LOCKDOOR, 0)
+                except OSError:
+                    pass
                 drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
                 if drv_status != _CDS_DISC_OK:
                     return "ejected"
@@ -1402,9 +1485,10 @@ class UsbCdController:
 
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
+            wait_sec = 3.0
             if not self.is_simulator:
                 changed = False
-                play_busy = bool(self._is_busy_cb()) if self._is_busy_cb is not None else False
+                daemon_cd_busy = bool(self._is_busy_cb()) if self._is_busy_cb is not None else False
                 dev = self._resolve_device_path()
                 with self._lock:
                     self._active_device = dev
@@ -1414,11 +1498,16 @@ class UsbCdController:
                     prev_discid = str((self._current_disc or {}).get("discid") or "")
                     rip_busy = bool(self._rip_state.get("active"))
                     play_active = bool(self._play_active)
+                    cd_rip_active = bool(self._cd_rip_active)
                     stalled = time.monotonic() < self._power_stall_until
                     force_reprobe = self._force_reprobe
-                    if force_reprobe and not play_busy and not play_active and not rip_busy:
+                    if force_reprobe and not cd_rip_active and not rip_busy:
                         self._force_reprobe = False
-                play_busy = play_busy or play_active
+
+                hw_io_busy = bool(rip_busy or cd_rip_active)
+                play_busy = bool(daemon_cd_busy or play_active)
+                if play_busy or not was_disc:
+                    wait_sec = 1.8
 
                 drive_exists = Path(dev).exists()
                 model_str = self._read_sysfs_drive_model(dev) if drive_exists else ""
@@ -1431,73 +1520,85 @@ class UsbCdController:
                             self._power_warning = False
                             self._power_stall_until = 0.0
 
-                if play_busy or rip_busy:
-                    # Rør ALDRI /dev/sr0 med ioctl og nullstill aldri aktiv plate mens CD spilles fra RAM eller rippes!
+                # Bakgrunnsberikelse fra MusicBrainz uten disk-I/O dersom første oppslag feilet midlertidig
+                if play_busy and not rip_busy:
                     with self._lock:
                         unriched = (
                             json.loads(json.dumps(self._current_disc))
                             if (self._current_disc and self._current_disc.get("artist") == "Lyd-CD")
                             else None
                         )
-                    if unriched and not rip_busy:
+                    if unriched:
                         enriched_bg = self._enrich_from_musicbrainz(unriched)
                         if enriched_bg.get("artist") != "Lyd-CD":
                             with self._lock:
                                 if self._current_disc and self._current_disc.get("discid") == enriched_bg.get("discid"):
                                     self._current_disc = enriched_bg
+                                    if self._play_disc_snapshot and self._play_disc_snapshot.get("discid") == enriched_bg.get("discid"):
+                                        self._play_disc_snapshot = json.loads(json.dumps(enriched_bg))
                                     changed = True
+
+                if hw_io_busy:
+                    # Aktiv sektorlesing pågår på /dev/sr* (fysisk Eject er ulåst og fanges på <100ms i _cdda_rip_track)
+                    pass
                 elif not drive_exists:
-                    with self._lock:
-                        if self._disc_present:
-                            changed = True
-                        self._disc_present = False
-                        self._current_disc = None
-                        self._cover_bytes = None
-                    if self._has_orphan_usb_cd_bridge():
-                        self._try_auto_vbus_recover()
+                    if not play_busy:
+                        with self._lock:
+                            if self._disc_present:
+                                changed = True
+                            self._disc_present = False
+                            self._current_disc = None
+                            self._cover_bytes = None
+                        if self._has_orphan_usb_cd_bridge():
+                            self._try_auto_vbus_recover()
                 elif was_disc and not stalled and not force_reprobe:
+                    # Selv mens en CD spiller fra RAM (/dev/sr* er lukket og i hvile!), overvåkes skuff/platebytte i fart!
                     self._idle_toc_verify_ticks = (self._idle_toc_verify_ticks + 1) % 2
                     disc_state = self._check_loaded_disc_state(
                         dev,
                         prev_discid,
-                        verify_toc=(self._idle_toc_verify_ticks == 0),
+                        verify_toc=(not play_busy and self._idle_toc_verify_ticks == 0),
                     )
-                    now_busy = bool(self._is_busy_cb()) if self._is_busy_cb is not None else False
-                    if not now_busy:
-                        if disc_state == "ejected":
+                    if disc_state == "ejected":
+                        if play_busy:
+                            self.stop_playback()
+                            self._handle_hot_eject(was_playing=True)
+                            play_busy = False
+                            was_disc = False
+                            changed = False
+                        else:
                             with self._lock:
                                 self._disc_present = False
                                 self._current_disc = None
                                 self._cover_bytes = None
                                 changed = True
-                        elif disc_state == "changed":
-                            force_reprobe = True
+                            was_disc = False
+                    elif disc_state == "changed":
+                        if play_busy:
+                            with self._lock:
+                                self._resume_play_on_next_disc_until = time.monotonic() + 180.0
+                            self.stop_playback()
+                            play_busy = False
+                        force_reprobe = True
 
-                if drive_exists and not (play_busy or rip_busy) and not stalled and (not was_disc or force_reprobe):
-                    if self._is_busy_cb is not None and self._is_busy_cb():
-                        self._wake_event.wait(2.0)
-                        self._wake_event.clear()
-                        continue
+                if drive_exists and not hw_io_busy and (not play_busy or force_reprobe) and not stalled and (not was_disc or force_reprobe):
                     t0 = time.monotonic()
                     toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=9.0)
-                    if self._is_busy_cb is not None and self._is_busy_cb():
-                        self._wake_event.wait(2.0)
-                        self._wake_event.clear()
-                        continue
                     dt_probe = time.monotonic() - t0
-                    usb_brownout = toc is None and (timed_out or dt_probe >= 8.5 or self._check_recent_usb_overcurrent())
+                    # Merk: Åpen skuff gir toc=None på <0.1s og er IKKE USB-brownout!
+                    usb_brownout = toc is None and (timed_out or dt_probe >= 8.5)
 
                     if usb_brownout and toc is None:
                         with self._lock:
                             self._power_warning = True
-                            # Beskytt Pi 4 USB-bussen (og f.eks. USB Wi-Fi) mot kontinuerlig strømkutt ved spin-up
                             self._power_stall_until = time.monotonic() + 60.0
                             if not was_pwr:
                                 changed = True
                                 logger.warning(
-                                    "USB CD-drev (%s på %s) opplever USB over-current / reset – pauser automatisk spin-up i 60s.",
+                                    "USB CD-drev (%s på %s) svarte ikke innen %.1fs – pauser automatisk spin-up i 60s.",
                                     model_str,
                                     dev,
+                                    dt_probe,
                                 )
                     elif toc is None:
                         with self._lock:
@@ -1516,6 +1617,10 @@ class UsbCdController:
                                 changed = True
                             self._power_stall_until = 0.0
                         if not was_disc or toc["discid"] != prev_discid:
+                            if play_busy:
+                                with self._lock:
+                                    self._resume_play_on_next_disc_until = time.monotonic() + 180.0
+                                self.stop_playback()
                             with self._lock:
                                 self._cover_bytes = None
                             enriched = self._enrich_from_musicbrainz(toc)
@@ -1523,21 +1628,25 @@ class UsbCdController:
                                 self._disc_present = True
                                 self._current_disc = enriched
                                 auto_act = str(self._cfg["auto_action"])
+                                resume_hot_swap = time.monotonic() < self._resume_play_on_next_disc_until
+                                if resume_hot_swap:
+                                    self._resume_play_on_next_disc_until = 0.0
                             changed = True
+                            eff_act = "play (bytte i fart)" if (resume_hot_swap and auto_act != "rip") else auto_act
                             logger.info(
                                 "USB CD oppdaget: %s – %s (%d spor, handling=%s)",
                                 enriched["artist"],
                                 enriched["album"],
                                 enriched["track_count"],
-                                auto_act,
+                                eff_act,
                             )
                             if auto_act == "rip":
                                 self.start_rip_to_flac()
-                            elif auto_act == "play" and self._on_disc_inserted_cb is not None:
+                            elif (auto_act == "play" or resume_hot_swap) and self._on_disc_inserted_cb is not None:
                                 self._on_disc_inserted_cb(dict(enriched), "play")
 
                 if changed:
                     self._notify_state_changed()
 
-            self._wake_event.wait(3.5)
+            self._wake_event.wait(wait_sec)
             self._wake_event.clear()

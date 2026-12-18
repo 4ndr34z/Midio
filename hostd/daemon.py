@@ -2962,8 +2962,14 @@ class MidioStateEngine:
             self.play_cd_disc(track_num=1, populate_queue=True)
 
     def _on_cd_state_changed(self) -> None:
+        cd_st = self.usb_cd.status()
+        stop_cd_now = False
         with self._lock:
+            if self.source == "cd" and self.playing and not cd_st.get("disc_present"):
+                stop_cd_now = True
             self._bump_rev_locked()
+        if stop_cd_now:
+            threading.Thread(target=self.stop_all, name="cd-hot-eject-stop", daemon=True).start()
 
     def _on_cd_rip_finished(self, info: dict[str, Any]) -> None:
         logger.info("CD-ripping til FLAC fullført: %s", info.get("dest_dir"))
