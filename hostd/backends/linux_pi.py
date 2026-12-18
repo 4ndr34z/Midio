@@ -252,6 +252,7 @@ class MpvIpcController:
         self.ipc_sock = ipc_sock
         self._proc: subprocess.Popen[bytes] | None = None
         self._audio_device = "auto"
+        self._req_seq = 0
         self._lock = threading.RLock()
         with self._lock:
             self._kill_stale_mpv_locked()
@@ -388,22 +389,28 @@ class MpvIpcController:
         with self._lock:
             if not self.ensure_started():
                 return {"error": "mpv_unavailable"}
-            payload = json.dumps({"command": args}) + "\n"
+            self._req_seq = (self._req_seq % 1_000_000) + 1
+            req_id = self._req_seq
+            payload = json.dumps({"command": args, "request_id": req_id}) + "\n"
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                     sock.settimeout(5.0)
                     sock.connect(str(self.ipc_sock))
                     sock.sendall(payload.encode("utf-8"))
                     buf = b""
-                    while b"\n" not in buf:
-                        chunk = sock.recv(4096)
+                    for _ in range(32):
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            line_str = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line_str:
+                                continue
+                            msg = json.loads(line_str)
+                            if "error" in msg and msg.get("request_id") in {req_id, None}:
+                                return msg
+                        chunk = sock.recv(8192)
                         if not chunk:
                             break
                         buf += chunk
-                    for line in buf.decode("utf-8", errors="replace").splitlines():
-                        msg = json.loads(line)
-                        if "error" in msg:
-                            return msg
             except (OSError, ValueError) as exc:
                 return {"error": str(exc)}
             return {"error": "empty_response"}
@@ -491,7 +498,9 @@ class MpvIpcController:
                 tot_d = float(dur_r["data"]) if dur_r.get("error") == "success" and isinstance(dur_r.get("data"), (int, float)) else (start_t + 180.0)
                 end_t = max(start_t + 1.0, tot_d)
             return ch_idx, max(0.0, abs_pos - start_t), max(1.0, end_t - start_t)
-        return ch_idx, abs_pos, 0.0
+        if ch_idx == 0:
+            return 0, abs_pos, 0.0
+        return None
 
     def seek_relative(self, delta_sec: int) -> bool:
         if not self.ipc_sock.exists():

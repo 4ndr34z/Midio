@@ -2318,7 +2318,8 @@ class MidioStateEngine:
                                 self.track_started_ts = max(0.0, now_ts - rel_pos_f)
                             if meta_changed or was_unstarted or drift >= 1.2 or (rel_pos_i % 4 == 0):
                                 self._bump_rev_locked()
-                    return
+            # Returner alltid for CD slik at full 78-minutters plate-posisjon aldri overskriver spor-posisjonen
+            return
 
         pos, dur = (
             self.airplay_sender.get_player_progress()
@@ -2478,7 +2479,7 @@ class MidioStateEngine:
     def wait_status(self, since_rev: int, timeout_sec: float = 15.0) -> dict[str, Any]:
         wait_max = max(0.5, min(25.0, float(timeout_sec)))
         with self._state_cond:
-            if self.state_rev <= since_rev:
+            if since_rev > 0 and self.state_rev == since_rev:
                 self._state_cond.wait(timeout=wait_max)
             return self.get_status()
 
@@ -4253,7 +4254,7 @@ class MidioStateEngine:
             }
         if cmd == "lyrics_offset":
             try:
-                off = max(-15.0, min(15.0, float(req.get("offset_sec", 0.0))))
+                off = max(-60.0, min(60.0, float(req.get("offset_sec", 0.0))))
             except (TypeError, ValueError):
                 off = 0.0
             with self._lock:
