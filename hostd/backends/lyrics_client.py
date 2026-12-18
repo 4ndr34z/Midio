@@ -252,8 +252,8 @@ class LiveLyricsCache:
     def _http_json(url: str) -> Any:
         req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=4.8) as resp:
-                return json.loads(resp.read(300_000).decode("utf-8", errors="replace"))
+            with urllib.request.urlopen(req, timeout=5.5) as resp:
+                return json.loads(resp.read(2_000_000).decode("utf-8", errors="replace"))
         except Exception:
             return None
 
