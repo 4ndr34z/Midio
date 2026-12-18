@@ -362,6 +362,7 @@ class MpvIpcController:
                 "--demuxer-readahead-secs=10",
                 "--audio-buffer=0.25",
                 "--cdda-device=/dev/sr0",
+                "--cdda-paranoia=0",
                 f"--audio-device={self._audio_device}",
                 "--demuxer-max-bytes=12MiB" if low_mem else "--demuxer-max-bytes=24MiB",
                 f"--input-ipc-server={self.ipc_sock}",
@@ -389,7 +390,7 @@ class MpvIpcController:
             payload = json.dumps({"command": args}) + "\n"
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                    sock.settimeout(2.0)
+                    sock.settimeout(5.0)
                     sock.connect(str(self.ipc_sock))
                     sock.sendall(payload.encode("utf-8"))
                     buf = b""
@@ -407,7 +408,22 @@ class MpvIpcController:
             return {"error": "empty_response"}
 
     def play_url(self, stream_url: str, loop: bool = False, start_sec: int = 0, af_filter: str = "") -> bool:
-        if start_sec > 0:
+        if stream_url.startswith("cdda://"):
+            # Moderne mpv (0.38+/0.40 på Debian Trixie) forventer cdda:///dev/sr0 + start=#<spor_nr> (1-indeksert kapittel)
+            raw_rest = stream_url[len("cdda://") :]
+            dev_part, _, frag = raw_rest.partition("#")
+            if dev_part.isdigit() and not frag:
+                track_no = max(1, int(dev_part))
+                cd_uri = "cdda:///dev/sr0"
+            else:
+                cd_dev = dev_part if dev_part.startswith("/dev/") else "/dev/sr0"
+                track_no = max(1, int(frag)) if frag.isdigit() else 1
+                cd_uri = f"cdda://{cd_dev}"
+            opts: dict[str, str] = {"start": f"#{track_no}"}
+            res = self.command(["loadfile", cd_uri, "replace", -1, opts])
+            if res.get("error") != "success":
+                res = self.command(["loadfile", cd_uri, "replace", f"start=#{track_no}"])
+        elif start_sec > 0:
             res = self.command(["loadfile", stream_url, "replace", -1, {"start": f"+{int(start_sec)}"}])
             if res.get("error") != "success":
                 res = self.command(["loadfile", stream_url, "replace"])
@@ -417,6 +433,14 @@ class MpvIpcController:
         self.command(["set_property", "af", af_filter])
         self.command(["set_property", "pause", False])
         return res.get("error") == "success"
+
+    def get_chapter(self) -> int | None:
+        if not self.ipc_sock.exists():
+            return None
+        ch_r = self.command(["get_property", "chapter"])
+        if ch_r.get("error") == "success" and isinstance(ch_r.get("data"), int) and ch_r["data"] >= 0:
+            return int(ch_r["data"])
+        return None
 
     def seek_relative(self, delta_sec: int) -> bool:
         if not self.ipc_sock.exists():
@@ -676,6 +700,9 @@ class LinuxPiBackend:
 
     def get_playback_progress(self) -> tuple[int, int]:
         return self.mpv.get_position_and_duration()
+
+    def get_playback_chapter(self) -> int | None:
+        return self.mpv.get_chapter()
 
     def set_dsp_profile(self, profile: str) -> bool:
         p = (profile or "").strip().lower()

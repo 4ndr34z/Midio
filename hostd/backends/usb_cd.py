@@ -88,6 +88,7 @@ class UsbCdController:
         on_disc_inserted_cb: Callable[[dict[str, Any], str], None] | None = None,
         on_rip_finished_cb: Callable[[dict[str, Any]], None] | None = None,
         on_state_change_cb: Callable[[], None] | None = None,
+        is_busy_cb: Callable[[], bool] | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
@@ -96,6 +97,7 @@ class UsbCdController:
         self._on_disc_inserted_cb = on_disc_inserted_cb
         self._on_rip_finished_cb = on_rip_finished_cb
         self._on_state_change_cb = on_state_change_cb
+        self._is_busy_cb = is_busy_cb
 
         self.config_path = self.state_dir / "usb_cd_config.json"
         self.cover_path = self.run_dir / "cd_cover.jpg"
@@ -639,10 +641,28 @@ class UsbCdController:
             return None, True
         return box["toc"], False
 
+    @staticmethod
+    def _is_disc_still_loaded(dev: str) -> bool:
+        """Lettvekts 1-ioctl statussjekk uten å lese TOC på nytt når en plate allerede er gjenkjent."""
+        fd: int | None = None
+        try:
+            fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+            drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+            return drv_status == _CDS_DISC_OK
+        except OSError:
+            return False
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
             if not self.is_simulator:
                 changed = False
+                play_busy = bool(self._is_busy_cb()) if self._is_busy_cb is not None else False
                 with self._lock:
                     dev = str(self._cfg["device"])
                     was_drive = self._drive_present
@@ -670,7 +690,17 @@ class UsbCdController:
                         self._disc_present = False
                         self._current_disc = None
                         self._cover_bytes = None
-                elif not rip_busy and not stalled:
+                elif play_busy or rip_busy:
+                    # Rør ALDRI /dev/sr0 med ioctl mens mpv spiller CD eller cdparanoia ripper!
+                    pass
+                elif was_disc and not stalled:
+                    if not self._is_disc_still_loaded(dev):
+                        with self._lock:
+                            self._disc_present = False
+                            self._current_disc = None
+                            self._cover_bytes = None
+                            changed = True
+                elif not stalled:
                     t0 = time.monotonic()
                     toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=5.5)
                     dt_probe = time.monotonic() - t0

@@ -147,6 +147,9 @@ class SimulatorBackend:
         pos = max(0, int(time.time() - self._sim_started_at) + self._sim_offset_sec)
         return pos, 1200
 
+    def get_playback_chapter(self) -> int | None:
+        return None
+
     def set_dsp_profile(self, profile: str) -> bool:
         p = (profile or "").strip().lower()
         if p not in DSP_PROFILES and p not in PRESET_LABELS:

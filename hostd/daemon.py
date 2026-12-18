@@ -215,6 +215,7 @@ class MidioStateEngine:
             on_disc_inserted_cb=self._on_cd_inserted,
             on_rip_finished_cb=self._on_cd_rip_finished,
             on_state_change_cb=self._on_cd_state_changed,
+            is_busy_cb=lambda: bool(self.playing and self.source == "cd"),
         )
         self.rtlsdr = RtlSdrRadioController(
             run_dir=self.run_dir,
@@ -2258,6 +2259,30 @@ class MidioStateEngine:
             if use_multi
             else self.backend.get_playback_progress()
         )
+        if cur_src == "cd" and (pos > 0 or dur > 0):
+            disc = self.usb_cd.get_current_disc() or {}
+            tracks = list(disc.get("tracks") or [])
+            ch_idx = self.backend.get_playback_chapter()
+            if tracks and ch_idx is not None and 0 <= ch_idx < len(tracks):
+                active_tr = tracks[ch_idx]
+                t_no = int(active_tr.get("num") or (ch_idx + 1))
+                offset_sec = sum(max(0, int(t.get("duration_sec") or 0)) for t in tracks[:ch_idx])
+                rel_pos = max(0, pos - offset_sec)
+                tr_dur = max(1, int(active_tr.get("duration_sec") or 0))
+                new_title = str(active_tr.get("title") or f"Spor {t_no:02d}")[:160]
+                new_artist = str(active_tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140]
+                new_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{len(tracks)})"[:160]
+                with self._lock:
+                    if self.source == "cd" and self.playing:
+                        self.media_position_sec = min(tr_dur, rel_pos)
+                        self.media_duration_sec = tr_dur
+                        if self.track_title != new_title or self.track_album != new_album:
+                            self.track_title = new_title
+                            self.track_artist = new_artist
+                            self.track_album = new_album
+                            self.track_started_ts = max(0.0, time.time() - rel_pos)
+                            self._bump_rev_locked()
+                return
         if pos > 0 or dur > 0:
             with self._lock:
                 if self.source == cur_src and self.playing:
@@ -2892,7 +2917,8 @@ class MidioStateEngine:
         if want_airplay:
             # cdda:// dekodes av lokal mpv inn på midio_input_bus -> PCM FIFO-bro til alle AirPlay 2-rom
             want_local = True
-        cdda_target = str(self.fallback_wav) if self.backend.is_simulator else f"cdda://{t_no}"
+        cd_dev = str(self.usb_cd.status().get("device") or "/dev/sr0")
+        cdda_target = str(self.fallback_wav) if self.backend.is_simulator else f"cdda://{cd_dev}#{t_no}"
 
         with self._lock:
             self._interrupt_previous_locked("cd")
@@ -2914,33 +2940,9 @@ class MidioStateEngine:
             self.track_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{max(1, len(tracks))})"[:160]
             self.artwork_file = str(disc.get("artwork_file") or "")
             self.track_started_ts = time.time()
-            if populate_queue and len(tracks) > t_idx + 1:
+            # mpv spiller Red Book CD-platen 100 % gapless fra valgt spor via kapittelindeks (#t_no)
+            if populate_queue:
                 self._play_queue = [q for q in self._play_queue if q.get("kind") != "cd"]
-                for rem_tr in tracks[t_idx + 1 :]:
-                    r_no = int(rem_tr.get("num") or 1)
-                    self._queue_seq += 1
-                    self._play_queue.append(
-                        {
-                            "id": f"q_cd_{r_no}_{self._queue_seq}",
-                            "seq": self._queue_seq,
-                            "kind": "cd",
-                            "title": str(rem_tr.get("title") or f"Spor {r_no:02d}")[:160],
-                            "artist": str(rem_tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140],
-                            "album": str(disc.get("album") or "Lyd-CD")[:140],
-                            "duration_sec": int(rem_tr.get("duration_sec") or 0),
-                            "cover_url": "",
-                            "uri": f"cdda://{r_no}",
-                            "path": "",
-                            "stream_url": "",
-                            "audio_url": "",
-                            "episode_uid": "",
-                            "track_num": r_no,
-                            "dedup_key": f"cdda://{r_no}",
-                            "guest_token": "host",
-                            "added_by": "CD",
-                            "voters": [],
-                        }
-                    )
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
