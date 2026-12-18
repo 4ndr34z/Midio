@@ -731,8 +731,8 @@ def enforce_network_access_lock():
     if not state["locked"]:
         return None
 
-    # Hovedsiden (GET /) rendrer den pene PIN-låseskjermen i web.py
-    if path == "/" and request.method in {"GET", "HEAD"}:
+    # Hovedsiden (GET /) og Veggpanelet (GET /panel) rendrer den pene PIN-låseskjermen i web.py
+    if path in {"/", "/panel"} and request.method in {"GET", "HEAD"}:
         return None
 
     if path.startswith("/api/"):

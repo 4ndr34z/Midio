@@ -142,6 +142,18 @@
         </button>
         {% endif %}
 
+        <a
+          href="/panel"
+          title="{{ t.wall_panel_link }}"
+          class="hidden items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-300 md:inline-flex"
+        >
+          <svg class="h-3.5 w-3.5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2.5" />
+            <path stroke-linecap="round" d="M8 9h3M8 13h3M14 9h2M14 13h2" />
+          </svg>
+          <span data-i18n="wall_panel_link">{{ t.wall_panel_link }}</span>
+        </a>
+
         <button
           type="button"
           id="open-admin-btn"
@@ -196,12 +208,20 @@
       </div>
 
       <section aria-labelledby="favorites-heading">
-        <div class="mb-3.5 flex items-center justify-between px-1">
+        <div class="mb-3.5 flex flex-wrap items-center justify-between gap-2 px-1">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]"></span>
             <h2 id="favorites-heading" class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200" data-i18n="fav_heading">{{ t.fav_heading }}</h2>
           </div>
-          <span class="text-[11px] font-medium text-zinc-400" data-i18n="fav_hint">{{ t.fav_hint }}</span>
+          <div class="flex items-center gap-2.5">
+            <button
+              type="button"
+              id="radio-linein-pill-btn"
+              data-i18n="linein_pill_btn"
+              class="hidden rounded-full border border-purple-400/40 bg-purple-500/15 px-3 py-1 text-[11px] font-extrabold text-purple-200 transition hover:bg-purple-500/25"
+            >{{ t.linein_pill_btn }}</button>
+            <span class="text-[11px] font-medium text-zinc-400" data-i18n="fav_hint">{{ t.fav_hint }}</span>
+          </div>
         </div>
         <div id="favorites-grid" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {% for st in favorites %}
@@ -808,7 +828,15 @@
                 </div>
               </div>
 
-              <div class="flex justify-end">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <label for="tv-np-viz-select" class="text-xs font-extrabold text-zinc-300" data-i18n="tv_np_viz_label">{{ t.tv_np_viz_label }}</label>
+                  <select id="tv-np-viz-select" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-amber-200">
+                    <option value="cover" data-i18n="tv_np_viz_cover">{{ t.tv_np_viz_cover }}</option>
+                    <option value="vu" data-i18n="tv_np_viz_vu">{{ t.tv_np_viz_vu }}</option>
+                    <option value="spectrum" data-i18n="tv_np_viz_spectrum">{{ t.tv_np_viz_spectrum }}</option>
+                  </select>
+                </div>
                 <button
                   type="submit"
                   data-i18n="tv_widgets_save_btn"
@@ -1193,6 +1221,35 @@
     >.local ✎</button>
   </div>
 
+  <!-- Synkronisert Flåte-lyd (Ekte Multi-Pi gruppering over LAN) -->
+  <div id="fleet-sync-group-card" class="mt-3 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3">
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <p class="text-xs font-extrabold text-emerald-200" data-i18n="fleet_group_title">{{ t.fleet_group_title }}</p>
+        <p class="mt-0.5 text-[10px] text-zinc-300" data-i18n="fleet_group_sub">{{ t.fleet_group_sub }}</p>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          id="fleet-group-all-btn"
+          data-i18n="fleet_group_all_btn"
+          class="rounded-xl bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-emerald-400"
+        >{{ t.fleet_group_all_btn }}</button>
+        <button
+          type="button"
+          id="fleet-ungroup-btn"
+          data-i18n="fleet_ungroup_btn"
+          class="rounded-xl border border-white/15 bg-white/[0.06] px-2 py-1.5 text-[10px] font-bold text-zinc-200 hover:bg-white/10"
+        >{{ t.fleet_ungroup_btn }}</button>
+      </div>
+    </div>
+    <div class="mt-2.5 flex items-center gap-2.5">
+      <span class="shrink-0 text-[10px] font-extrabold uppercase tracking-wider text-emerald-200" data-i18n="fleet_group_vol_label">{{ t.fleet_group_vol_label }}</span>
+      <input id="fleet-group-vol-slider" type="range" min="0" max="100" value="55" class="hifi-range flex-1" />
+      <span id="fleet-group-vol-label" class="w-8 text-right font-mono text-[11px] font-bold text-emerald-200">55%</span>
+    </div>
+  </div>
+
   <!-- Andre Midio-bokser på LAN -->
   <div id="fleet-peers-list" class="mt-3 space-y-2.5">
     <p class="rounded-2xl border border-white/5 bg-white/[0.02] p-3.5 text-center text-xs text-zinc-400" data-i18n="fleet_empty">{{ t.fleet_empty }}</p>
@@ -1303,6 +1360,34 @@
         <p class="mt-0.5 text-[10px] text-zinc-400" data-i18n="eq_loudness_sub">{{ t.eq_loudness_sub }}</p>
       </div>
       <input type="checkbox" id="eq-loudness-cb" checked class="h-4 w-4 shrink-0 rounded accent-emerald-400" />
+    </div>
+
+    <!-- Midio TrueRoom – Akustisk Romkorreksjon med mobilmikrofonen (12s sveip) -->
+    <div class="rounded-2xl border border-amber-400/25 bg-gradient-to-br from-amber-500/10 via-zinc-900/70 to-zinc-950 p-3">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <p class="text-xs font-extrabold text-amber-200" data-i18n="trueroom_title">{{ t.trueroom_title }}</p>
+          <p class="mt-0.5 text-[10px] text-zinc-400" data-i18n="trueroom_sub">{{ t.trueroom_sub }}</p>
+        </div>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            id="trueroom-start-btn"
+            data-i18n="trueroom_start_btn"
+            class="rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+          >{{ t.trueroom_start_btn }}</button>
+          <button
+            type="button"
+            id="trueroom-cancel-btn"
+            data-i18n="trueroom_cancel_btn"
+            class="hidden rounded-xl border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-bold text-rose-200"
+          >{{ t.trueroom_cancel_btn }}</button>
+        </div>
+      </div>
+      <div id="trueroom-progress-wrap" class="mt-2.5 hidden space-y-1.5">
+        <progress id="trueroom-progress-bar" max="100" value="0" class="midio-progress h-1.5 w-full"></progress>
+        <p id="trueroom-status-text" class="font-mono text-[10px] text-amber-200"></p>
+      </div>
     </div>
   </div>
 
@@ -1588,9 +1673,9 @@
       </button>
     </div>
 
-    <!-- Senter: Stort Hi-Fi Albumbilde + Tittel + Interaktiv Tidslinje + Transport -->
+    <!-- Senter: Stort Hi-Fi Albumbilde / Analoge VU-metere / 24-bånds Spektrum + Tittel + Tidslinje + Transport -->
     <div class="my-auto flex flex-col items-center py-5 sm:py-7">
-      <div id="fs-artwork-frame" class="relative flex h-56 w-56 items-center justify-center overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-900 shadow-[0_28px_80px_rgba(0,0,0,0.85)] transition-all duration-500 sm:h-72 sm:w-72 md:h-80 md:w-80">
+      <div id="fs-artwork-frame" class="vu-chassis-glow relative flex h-56 w-56 cursor-pointer items-center justify-center overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-900 shadow-[0_28px_80px_rgba(0,0,0,0.85)] transition-all duration-500 sm:h-72 sm:w-72 md:h-80 md:w-80">
         <img
           id="fs-now-img"
           src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
@@ -1604,6 +1689,12 @@
             class="h-full w-full object-cover opacity-95"
           />
         </div>
+        <canvas
+          id="fs-viz-canvas"
+          width="640"
+          height="640"
+          class="hidden h-full w-full"
+        ></canvas>
         <img
           id="fs-station-badge"
           src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
@@ -1611,6 +1702,13 @@
           aria-hidden="true"
           class="pointer-events-none absolute bottom-3 right-3 hidden h-11 w-11 rounded-2xl border border-white/25 bg-zinc-950/90 object-cover p-0.5 shadow-2xl sm:h-12 sm:w-12"
         />
+      </div>
+
+      <!-- Hurtigvelger mellom Cover, Klassisk Analog VU og 24-Bånds Spektrumanalysator -->
+      <div class="glass-inset mt-3.5 inline-flex items-center gap-1 rounded-2xl p-1">
+        <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
+        <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_vu }}</button>
+        <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
       </div>
 
       <!-- Metadata + Favorittstjerne for aktiv radiokanal -->
@@ -1658,11 +1756,17 @@
           </div>
         </div>
 
-        <div id="fs-live-box" class="flex items-center justify-center">
+        <div id="fs-live-box" class="flex flex-wrap items-center justify-center gap-2.5">
           <span class="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.2em] text-emerald-300">
             <span id="fs-live-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
             <span id="fs-live-text" data-i18n="fs_live_badge">{{ t.fs_live_badge }}</span>
           </span>
+          <button
+            type="button"
+            id="fs-nrk-restart-btn"
+            data-i18n="nrk_restart_btn"
+            class="hidden rounded-full border border-sky-400/40 bg-sky-500/15 px-4 py-1.5 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/25"
+          >{{ t.nrk_restart_btn }}</button>
         </div>
       </div>
 
@@ -2020,6 +2124,81 @@
           </div>
           <div class="sm:col-span-3">
             <button type="submit" data-i18n="knob_save_btn" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.knob_save_btn }}</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Platespiller / USB Line-In med automatisk nål-ned signaldeteksjon -->
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white" data-i18n="linein_admin_title">{{ t.linein_admin_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="linein_admin_sub">{{ t.linein_admin_sub }}</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="linein-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-300">USB</span>
+            <button type="button" id="linein-play-now-btn" data-i18n="linein_play_now_btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.linein_play_now_btn }}</button>
+          </div>
+        </div>
+        <form id="linein-config-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-3">
+            <input type="checkbox" id="linein-autosense-cb" checked class="accent-amber-500" />
+            <span data-i18n="linein_autosense_label">{{ t.linein_autosense_label }}</span>
+          </label>
+          <div>
+            <label for="linein-threshold-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="linein_threshold_label">{{ t.linein_threshold_label }}</label>
+            <input id="linein-threshold-input" type="number" min="-60" max="-15" step="1" value="-42" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div>
+            <label for="linein-silence-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="linein_silence_label">{{ t.linein_silence_label }}</label>
+            <input id="linein-silence-input" type="number" min="10" max="600" step="5" value="45" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div>
+            <label for="linein-scene-select" class="block text-[11px] font-semibold text-zinc-400" data-i18n="linein_scene_label">{{ t.linein_scene_label }}</label>
+            <select id="linein-scene-select" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white">
+              <option value="0">Nåværende høyttalere</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-2 sm:col-span-3">
+            <button type="submit" data-i18n="linein_save_btn" class="rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.linein_save_btn }}</button>
+            <p id="linein-device-info" class="truncate font-mono text-[11px] text-zinc-400"></p>
+          </div>
+        </form>
+      </section>
+
+      <!-- Innebygd MQTT + Home Assistant Auto-Discovery (100 % lokalt) -->
+      <section class="glass-inset rounded-2xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white" data-i18n="mqtt_admin_title">{{ t.mqtt_admin_title }}</h3>
+            <p class="mt-0.5 text-xs text-zinc-400" data-i18n="mqtt_admin_sub">{{ t.mqtt_admin_sub }}</p>
+          </div>
+          <span id="mqtt-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">MQTT</span>
+        </div>
+        <form id="mqtt-config-form" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 sm:col-span-4">
+            <input type="checkbox" id="mqtt-enable-cb" class="accent-amber-500" />
+            <span data-i18n="mqtt_enable_label">{{ t.mqtt_enable_label }}</span>
+          </label>
+          <div class="sm:col-span-2">
+            <label for="mqtt-host-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="mqtt_host_label">{{ t.mqtt_host_label }}</label>
+            <input id="mqtt-host-input" type="text" maxlength="253" placeholder="192.168.16.10 / homeassistant.local" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div>
+            <label for="mqtt-port-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="mqtt_port_label">{{ t.mqtt_port_label }}</label>
+            <input id="mqtt-port-input" type="number" min="1" max="65535" value="1883" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white" />
+          </div>
+          <div>
+            <label for="mqtt-user-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="mqtt_user_label">{{ t.mqtt_user_label }}</label>
+            <input id="mqtt-user-input" type="text" maxlength="120" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="mqtt-pass-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="mqtt_pass_label">{{ t.mqtt_pass_label }}</label>
+            <input id="mqtt-pass-input" type="password" maxlength="200" autocomplete="new-password" placeholder="Valgfritt" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
+          </div>
+          <div class="flex items-end gap-2 sm:col-span-2">
+            <button type="submit" data-i18n="mqtt_save_btn" class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">{{ t.mqtt_save_btn }}</button>
+            <p id="mqtt-topic-info" class="truncate font-mono text-[10px] text-zinc-400"></p>
           </div>
         </form>
       </section>

@@ -17,44 +17,61 @@
 {% macro favorite_card(st, t) %}
 <div
   data-station-card="{{ st.slug }}"
-  class="station-card glass-card group relative flex items-center gap-2.5 rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5"
+  data-station-id="{{ st.id }}"
+  data-nrk-channel="{{ st.nrk_channel_id or '' }}"
+  class="station-card glass-card group relative flex flex-col justify-between rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5"
 >
-  <button
-    type="button"
-    data-action="play-station"
-    data-slug="{{ st.slug }}"
-    class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
-  >
-    <div class="relative shrink-0">
-      <img
-        src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-        alt="{{ st.name }}"
-        loading="lazy"
-        class="h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
-      />
-    </div>
-    <div class="min-w-0 flex-1">
-      <span class="block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
-      <div class="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400">
-        <span class="truncate">{{ st.region }}</span>
-        <span class="text-zinc-600">&bull;</span>
-        <span class="shrink-0 font-mono text-[10px] text-zinc-400">{{ st.codec }}</span>
+  <div class="flex items-center gap-2">
+    <button
+      type="button"
+      data-action="play-station"
+      data-slug="{{ st.slug }}"
+      class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+    >
+      <div class="relative shrink-0">
+        <img
+          src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
+          alt="{{ st.name }}"
+          loading="lazy"
+          class="h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
+        />
       </div>
-    </div>
-    {{ eq_indicator(st.slug, t) }}
-  </button>
+      <div class="min-w-0 flex-1">
+        <span class="block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
+        <p class="nrk-card-program mt-0.5 hidden truncate text-[11px] font-bold text-amber-300/95"></p>
+        <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
+          <span class="nrk-card-sub truncate">{{ st.region }}</span>
+          <span class="text-zinc-600">&bull;</span>
+          <span class="shrink-0 font-mono text-[10px] text-zinc-400">{{ st.codec }}</span>
+        </div>
+      </div>
+      {{ eq_indicator(st.slug, t) }}
+    </button>
 
-  <button
-    type="button"
-    data-action="toggle-favorite"
-    data-slug="{{ st.slug }}"
-    data-fav-state="1"
-    data-i18n-title="fav_remove_title"
-    data-i18n-aria="fav_remove_short"
-    title="{{ t.fav_remove_title }}"
-    aria-label="{{ t.fav_remove_short }}"
-    class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
-  >&#9733;</button>
+    <button
+      type="button"
+      data-action="nrk-restart-station"
+      data-station-id="{{ st.id }}"
+      data-nrk-channel="{{ st.nrk_channel_id or '' }}"
+      title="{{ t.nrk_restart_btn }}"
+      class="nrk-card-restart-btn hidden h-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/15 px-2 text-xs font-black text-sky-200 transition hover:bg-sky-500/25"
+    >⟲</button>
+
+    <button
+      type="button"
+      data-action="toggle-favorite"
+      data-slug="{{ st.slug }}"
+      data-fav-state="1"
+      data-i18n-title="fav_remove_title"
+      data-i18n-aria="fav_remove_short"
+      title="{{ t.fav_remove_title }}"
+      aria-label="{{ t.fav_remove_short }}"
+      class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
+    >&#9733;</button>
+  </div>
+  <svg class="nrk-card-progress mt-2 hidden h-1 w-full overflow-hidden rounded-full bg-white/10" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+    <rect class="nrk-card-progress-fill fill-amber-400" x="0" y="0" width="0" height="4" rx="2"></rect>
+  </svg>
 </div>
 {% endmacro %}
 
@@ -64,43 +81,60 @@
   data-category="{{ st.category }}"
   data-search="{{ (st.name ~ ' ' ~ st.subtitle ~ ' ' ~ st.region ~ ' ' ~ st.category)|lower }}"
   data-station-card="{{ st.slug }}"
-  class="station-row station-card glass-card group flex w-full items-center gap-2.5 rounded-2xl p-3 transition-all duration-150 hover:-translate-y-0.5"
+  data-station-id="{{ st.id }}"
+  data-nrk-channel="{{ st.nrk_channel_id or '' }}"
+  class="station-row station-card glass-card group flex w-full flex-col justify-between rounded-2xl p-3 transition-all duration-150 hover:-translate-y-0.5"
 >
-  <button
-    type="button"
-    data-action="play-station"
-    data-slug="{{ st.slug }}"
-    class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
-  >
-    <img
-      src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-      alt="{{ st.name }}"
-      loading="lazy"
-      class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.04]"
-    />
-    <div class="min-w-0 flex-1">
-      <span class="block truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300">{{ st.name }}</span>
-      <p class="mt-0.5 truncate text-xs text-zinc-400">{{ st.subtitle or st.region }}</p>
-      <div class="mt-1 flex items-center gap-1.5 text-[10px] text-zinc-500">
-        <span class="truncate">{{ st.region }}</span>
-        <span>&bull;</span>
-        <span class="shrink-0 font-mono">{{ st.codec }} {{ st.bitrate }}k</span>
+  <div class="flex w-full items-center gap-2.5">
+    <button
+      type="button"
+      data-action="play-station"
+      data-slug="{{ st.slug }}"
+      class="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+    >
+      <img
+        src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
+        alt="{{ st.name }}"
+        loading="lazy"
+        class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition group-hover:scale-[1.04]"
+      />
+      <div class="min-w-0 flex-1">
+        <span class="block truncate text-sm font-bold text-zinc-100 transition group-hover:text-amber-300">{{ st.name }}</span>
+        <p class="nrk-card-program mt-0.5 hidden truncate text-xs font-bold text-amber-300/95"></p>
+        <p class="mt-0.5 truncate text-xs text-zinc-400">{{ st.subtitle or st.region }}</p>
+        <div class="mt-1 flex items-center gap-1.5 text-[10px] text-zinc-500">
+          <span class="nrk-card-sub truncate">{{ st.region }}</span>
+          <span>&bull;</span>
+          <span class="shrink-0 font-mono">{{ st.codec }} {{ st.bitrate }}k</span>
+        </div>
       </div>
-    </div>
-    {{ eq_indicator(st.slug, t) }}
-  </button>
+      {{ eq_indicator(st.slug, t) }}
+    </button>
 
-  <button
-    type="button"
-    data-action="toggle-favorite"
-    data-slug="{{ st.slug }}"
-    data-fav-state="{{ '1' if st.is_favorite else '0' }}"
-    data-i18n-title="{{ 'fav_remove_title' if st.is_favorite else 'fav_add_title' }}"
-    data-i18n-aria="{{ 'fav_remove_short' if st.is_favorite else 'fav_add_short' }}"
-    title="{{ t.fav_remove_title if st.is_favorite else t.fav_add_title }}"
-    aria-label="{{ t.fav_remove_short if st.is_favorite else t.fav_add_short }}"
-    class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition focus:outline-none focus:ring-2 focus:ring-amber-500 {{ 'border-amber-400/45 bg-amber-500/15 text-base text-amber-300 hover:bg-amber-500/25' if st.is_favorite else 'border-white/10 bg-white/[0.03] text-base text-zinc-500 hover:border-amber-400/40 hover:text-amber-300' }}"
-  >{{ "★" if st.is_favorite else "☆" }}</button>
+    <button
+      type="button"
+      data-action="nrk-restart-station"
+      data-station-id="{{ st.id }}"
+      data-nrk-channel="{{ st.nrk_channel_id or '' }}"
+      title="{{ t.nrk_restart_btn }}"
+      class="nrk-card-restart-btn hidden h-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/15 px-2 text-xs font-black text-sky-200 transition hover:bg-sky-500/25"
+    >⟲</button>
+
+    <button
+      type="button"
+      data-action="toggle-favorite"
+      data-slug="{{ st.slug }}"
+      data-fav-state="{{ '1' if st.is_favorite else '0' }}"
+      data-i18n-title="{{ 'fav_remove_title' if st.is_favorite else 'fav_add_title' }}"
+      data-i18n-aria="{{ 'fav_remove_short' if st.is_favorite else 'fav_add_short' }}"
+      title="{{ t.fav_remove_title if st.is_favorite else t.fav_add_title }}"
+      aria-label="{{ t.fav_remove_short if st.is_favorite else t.fav_add_short }}"
+      class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition focus:outline-none focus:ring-2 focus:ring-amber-500 {{ 'border-amber-400/45 bg-amber-500/15 text-base text-amber-300 hover:bg-amber-500/25' if st.is_favorite else 'border-white/10 bg-white/[0.03] text-base text-zinc-500 hover:border-amber-400/40 hover:text-amber-300' }}"
+    >{{ "★" if st.is_favorite else "☆" }}</button>
+  </div>
+  <svg class="nrk-card-progress mt-2 hidden h-1 w-full overflow-hidden rounded-full bg-white/10" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+    <rect class="nrk-card-progress-fill fill-amber-400" x="0" y="0" width="0" height="4" rx="2"></rect>
+  </svg>
 </div>
 {% endmacro %}
 

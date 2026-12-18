@@ -2567,3 +2567,249 @@ def player_tv_screencast_stop():
     session.pop("cast_token", None)
     resp = hostd_rpc({"cmd": "stop"})
     return jsonify({"ok": bool(resp.get("ok")), "status": _enrich_status(resp.get("status", {}))})
+
+
+# --- Sanntids Analoge VU-metere & 24-bånds Spektrum, Midio TrueRoom, NRK Fra Start, Platespiller & Synkron Flåte ---
+@player_api_bp.get("/viz")
+@lan_session_required
+def player_audio_viz():
+    """Returnerer sanntids venstre/høyre VU (dB + peak) og 24-bånds frekvensspekter fra PipeWire-bussen."""
+    resp = hostd_rpc({"cmd": "get_audio_viz"}, timeout=1.8)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "viz": {"active": False, "vu_l_db": -45.0, "vu_r_db": -45.0, "spectrum": [0.0] * 24}})
+    return jsonify({"ok": True, "viz": resp.get("viz", {})})
+
+
+@player_api_bp.post("/eq/trueroom/start")
+@lan_session_required
+def player_trueroom_start():
+    """Starter 12-sekunders logaritmisk romkalibreringssveip (Midio TrueRoom)."""
+    body = request.get_json(silent=True) or {}
+    out_key = str(body.get("output_key") or "").strip()[:80] or None
+    resp = hostd_rpc({"cmd": "trueroom_start", "output_key": out_key}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte TrueRoom-sveip.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/eq/trueroom/finish")
+@lan_session_required
+def player_trueroom_finish():
+    """Fullfører eller avbryter Midio TrueRoom og lagrer 10-bånds romkorreksjonskurve på aktiv lydutgang."""
+    body = request.get_json(silent=True) or {}
+    apply_curve = bool(body.get("apply", False))
+    out_key = str(body.get("output_key") or "").strip()[:80] or None
+    raw_bands = body.get("correction_bands")
+    clean_bands: list[float] | None = None
+    if isinstance(raw_bands, list) and len(raw_bands) == 10:
+        try:
+            clean_bands = [round(max(-12.0, min(12.0, float(x))), 1) for x in raw_bands]
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldige korreksjonsverdier."}), 400
+
+    resp = hostd_rpc(
+        {
+            "cmd": "trueroom_finish",
+            "apply": apply_curve,
+            "output_key": out_key,
+            "correction_bands": clean_bands,
+        },
+        timeout=10.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre TrueRoom-kurve.")}), 502
+    if apply_curve and clean_bands is not None:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO app_settings (key, value_json, updated_at)
+                    VALUES ('dsp_eq', %s::jsonb, NOW())
+                    ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+                    """,
+                    (json.dumps({"profile": "custom", "managed_by_eq_engine": True}),),
+                )
+            conn.commit()
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.get("/nrk/guide")
+@lan_session_required
+def player_nrk_live_guide():
+    """Returnerer pågående program, tidslinje og fremdriftsprosent for alle aktive NRK-radiokanaler."""
+    from app.services.nrk_live_guide import fetch_nrk_guide_batch, normalize_nrk_channel_id
+
+    raw_channels = str(request.args.get("channels") or "").strip()
+    if raw_channels:
+        ch_list = [c.strip() for c in raw_channels.split(",") if c.strip()]
+    else:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT slug, nrk_channel_id, stream_url
+                    FROM stations
+                    WHERE is_active = TRUE AND (nrk_channel_id != '' OR category = 'nrk')
+                    ORDER BY is_favorite DESC, favorite_order ASC
+                    LIMIT 18
+                    """
+                )
+                rows = cur.fetchall()
+        ch_list = [
+            normalize_nrk_channel_id(str(r.get("nrk_channel_id") or ""), str(r.get("stream_url") or ""))
+            for r in rows
+        ]
+    programs = fetch_nrk_guide_batch([c for c in ch_list if c])
+    return jsonify({"ok": True, "programs": programs})
+
+
+@player_api_bp.post("/nrk/restart")
+@lan_session_required
+def player_nrk_restart_from_beginning():
+    """Starter pågående NRK-radioprogram sømløst fra første sekund via On-Demand eller 3-timers HLS DVR."""
+    from app.services.nrk_live_guide import normalize_nrk_channel_id, resolve_nrk_restart_playback
+
+    body = request.get_json(silent=True) or {}
+    station_id = body.get("station_id")
+    raw_ch = str(body.get("nrk_channel_id") or "").strip()
+    station_name = str(body.get("station_name") or "").strip()[:80]
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            if station_id is not None:
+                cur.execute(
+                    "SELECT id, name, nrk_channel_id, stream_url FROM stations WHERE id = %s AND is_active = TRUE",
+                    (int(station_id),),
+                )
+                row = cur.fetchone()
+                if row:
+                    station_name = str(row["name"])
+                    raw_ch = normalize_nrk_channel_id(str(row.get("nrk_channel_id") or ""), str(row.get("stream_url") or ""))
+            elif not raw_ch:
+                st_resp = hostd_rpc({"cmd": "status"})
+                cur_st = (st_resp.get("status") or {}).get("station") or {}
+                station_name = station_name or str(cur_st.get("name") or "")
+                raw_ch = normalize_nrk_channel_id(str(cur_st.get("nrk_channel_id") or ""), str(cur_st.get("stream_url") or ""))
+
+    try:
+        rst = resolve_nrk_restart_playback(raw_ch, station_name=station_name)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    play_resp = hostd_rpc(
+        {
+            "cmd": "play_podcast",
+            "episode": {
+                "episode_uid": f"nrk_dvr:{rst['program_id']}",
+                "feed_title": rst["feed_title"],
+                "title": rst["title"],
+                "subtitle": rst["subtitle"],
+                "audio_url": rst["audio_url"],
+                "persistent_url": rst["audio_url"],
+                "duration_sec": int(rst.get("duration_sec") or 0),
+                "start_sec": 0,
+            },
+        },
+        timeout=14.0,
+    )
+    if not play_resp.get("ok"):
+        return jsonify({"ok": False, "error": play_resp.get("error", "Kunne ikke starte programmet fra begynnelsen.")}), 502
+    return jsonify({
+        "ok": True,
+        "restarted": rst,
+        "status": _enrich_status(play_resp.get("status", {})),
+    })
+
+
+@player_api_bp.get("/linein")
+@lan_session_required
+def player_linein_status():
+    resp = hostd_rpc({"cmd": "linein_status"}, timeout=4.0)
+    return jsonify({"ok": bool(resp.get("ok")), "line_in": resp.get("line_in", {})})
+
+
+@player_api_bp.post("/linein/start")
+@lan_session_required
+def player_linein_start():
+    body = request.get_json(silent=True) or {}
+    preset_id = int(body.get("preset_id") or 0)
+    preset_speakers: list[dict[str, Any]] | None = None
+    if preset_id > 0:
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT speakers_json FROM room_presets WHERE id = %s", (preset_id,))
+                row = cur.fetchone()
+                if row and isinstance(row.get("speakers_json"), list):
+                    preset_speakers = list(row["speakers_json"])
+    resp = hostd_rpc({"cmd": "linein_start", "preset_speakers": preset_speakers}, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Fant ingen tilkoblet USB-platespiller eller Line-In.")}), 400
+    return jsonify({"ok": True, "line_in": resp.get("line_in", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/linein/simulate")
+@lan_session_required
+def player_linein_simulate():
+    resp = hostd_rpc({"cmd": "linein_simulate", "duration_sec": 20.0}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke simulere vinylsignal."}), 502
+    return jsonify({"ok": True, "line_in": resp.get("line_in", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/fleet/group")
+@lan_session_required
+def player_fleet_sync_group():
+    """Ett-klikks «Grupper Midio + Kieran»: synkroniserer flere Midio-bokser på LAN over felles OwnTone RAOP-klokke."""
+    body = request.get_json(silent=True) or {}
+    enable = bool(body.get("enable", True))
+    group_vol = body.get("group_volume")
+    raw_names = body.get("peer_names") if isinstance(body.get("peer_names"), list) else []
+    peer_names = [str(x).strip()[:64] for x in raw_names if str(x).strip()]
+
+    # Hvis naboboksen er paret og spiller en separat lokal strøm, send høflig stopp før vi kobler inn synkron RAOP
+    if enable:
+        id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+        dev_name = str((id_resp.get("identity") or {}).get("display_name") or "Midio")
+        with get_db_conn() as conn:
+            fleet_cfg = get_or_create_fleet_identity(conn, dev_name)
+        peers_map = fleet_cfg.get("peers") or {}
+        for _pid, peer in peers_map.items():
+            if not isinstance(peer, dict):
+                continue
+            p_disp = str(peer.get("display_name") or "").strip()
+            if peer_names and p_disp.lower() not in {n.lower() for n in peer_names}:
+                continue
+            target_host = str(peer.get("host") or peer.get("hostname_local") or peer.get("last_ip") or "").strip()
+            secret_hex = str(peer.get("secret_hex") or "")
+            if target_host and len(secret_hex) == 64:
+                try:
+                    call_peer_json(
+                        target_host,
+                        "/api/player/fleet/remote-exec",
+                        method="POST",
+                        payload={"action": "stop"},
+                        self_id=str(fleet_cfg["self_id"]),
+                        secret_hex=secret_hex,
+                        timeout=2.5,
+                    )
+                except Exception:
+                    pass
+
+    resp = hostd_rpc(
+        {
+            "cmd": "fleet_sync_group",
+            "peer_names": peer_names or None,
+            "enable": enable,
+            "group_volume": (int(group_vol) if group_vol is not None else None),
+        },
+        timeout=18.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke gruppere Midio-boksene.")}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)

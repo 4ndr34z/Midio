@@ -174,7 +174,8 @@ def main() -> int:
         shairport_cfg = Path("/etc/shairport-sync.conf")
         if shairport_cfg.is_file():
             stxt = shairport_cfg.read_text(encoding="utf-8", errors="replace")
-            stxt = re.sub(r'name\s*=\s*"[^"]*";', f'name = "{clean_disp}";', stxt, count=1)
+            stxt = re.sub(r'(?m)^(\s*)name\s*=\s*"[^"]*";', rf'\1name = "{clean_disp}";', stxt, count=1)
+            stxt = re.sub(r'(?m)^(\s*)pipe_name\s*=\s*"[^"]*";', r'\1pipe_name = "/run/midio/shairport-meta";', stxt)
             shairport_cfg.write_text(stxt, encoding="utf-8")
 
         for ls_path in (

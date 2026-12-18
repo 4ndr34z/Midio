@@ -306,6 +306,8 @@ def admin_overview():
         "audio_outputs": host_status.get("audio_outputs", []),
         "bluetooth": host_status.get("bluetooth", {"pairing_active": False, "pairing_remaining_sec": 0, "devices": []}),
         "homekit": host_status.get("homekit", {}),
+        "line_in": host_status.get("line_in", {}),
+        "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
 
@@ -1326,3 +1328,40 @@ def admin_delete_tv_photo(filename: str):
         return jsonify({"ok": False, "error": "Fant ikke bildet."}), 404
     log_audit_event("tv_photo_deleted", _client_ip(), {"filename": filename})
     return jsonify({"ok": True, "widgets": resp.get("widgets", {})})
+
+
+@admin_api_bp.get("/mqtt")
+@admin_required
+def admin_get_mqtt():
+    resp = hostd_rpc({"cmd": "mqtt_status"}, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke hente MQTT-status."}), 502
+    return jsonify({"ok": True, "mqtt": resp.get("mqtt", {})})
+
+
+@admin_api_bp.post("/mqtt")
+@admin_required
+def admin_save_mqtt():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "mqtt_config", "config": cfg_in}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre MQTT-innstillinger.")}), 400
+    log_audit_event(
+        "mqtt_config_updated",
+        _client_ip(),
+        {"enabled": bool(cfg_in.get("enabled")), "broker_host": str(cfg_in.get("broker_host") or "")[:80]},
+    )
+    return jsonify({"ok": True, "mqtt": resp.get("mqtt", {})})
+
+
+@admin_api_bp.post("/linein")
+@admin_required
+def admin_save_linein():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "linein_config", "config": cfg_in}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre Line-In-oppsett.")}), 400
+    log_audit_event("linein_config_updated", _client_ip(), cfg_in)
+    return jsonify({"ok": True, "line_in": resp.get("line_in", {})})

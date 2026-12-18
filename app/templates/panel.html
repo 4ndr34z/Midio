@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block title %}{{ device_name }} · {{ t.panel_title }}{% endblock %}
+
+{% block content %}
+<main
+  id="wall-panel-root"
+  class="panel-awake mx-auto flex min-h-screen max-w-7xl select-none flex-col justify-between gap-4 p-4 sm:p-6"
+>
+  <!-- Topplinje: Stort ur, Yr-vær i Namsos, Kalenderstatus (LEDIG / OPPTATT) og Nattdemping -->
+  <header class="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-white/10 px-5 py-3.5">
+    <div class="flex items-center gap-4">
+      <div>
+        <p id="panel-clock" class="font-mono text-4xl font-black tracking-tight text-white sm:text-5xl">--:--</p>
+        <p id="panel-date" class="text-xs font-bold uppercase tracking-widest text-zinc-400">{{ device_name }}</p>
+      </div>
+      <div class="hidden h-10 w-px bg-white/10 sm:block"></div>
+      <div
+        id="panel-weather-pill"
+        class="{% if not tv_widgets.weather %}hidden {% endif %}flex items-center gap-2 rounded-2xl border border-sky-400/30 bg-sky-500/10 px-3.5 py-2"
+      >
+        <span class="text-lg">⛅</span>
+        <div>
+          <p id="panel-weather-temp" class="text-sm font-black text-white">
+            {% if tv_widgets.weather %}{{ tv_widgets.weather.place }} · {{ tv_widgets.weather.temp_c|round(0)|int }}°C{% else %}Namsos{% endif %}
+          </p>
+          <p id="panel-weather-sub" class="text-[11px] font-semibold text-sky-200/80">
+            {% if tv_widgets.weather %}{{ tv_widgets.weather.summary }} · {{ tv_widgets.weather.wind_ms }} m/s{% endif %}
+          </p>
+        </div>
+      </div>
+      <div
+        id="panel-cal-pill"
+        class="{% if not tv_widgets.calendar %}hidden {% endif %}rounded-2xl border px-3.5 py-2 {% if tv_widgets.calendar and tv_widgets.calendar.busy %}border-rose-400/40 bg-rose-500/15 text-rose-200{% else %}border-emerald-400/35 bg-emerald-500/15 text-emerald-200{% endif %}"
+      >
+        <p id="panel-cal-badge" class="text-xs font-black uppercase tracking-wider">
+          {% if tv_widgets.calendar %}{{ tv_widgets.calendar.badge }}{% endif %}
+        </p>
+        <p id="panel-cal-headline" class="max-w-[230px] truncate text-[11px] opacity-90">
+          {% if tv_widgets.calendar %}{{ tv_widgets.calendar.headline }}{% endif %}
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        id="panel-night-toggle"
+        class="rounded-2xl border border-white/15 bg-white/[0.06] px-3.5 py-2.5 text-xs font-extrabold text-zinc-200 active:scale-95"
+      >🌙 <span data-i18n="panel_night_btn">{{ t.panel_night_btn }}</span></button>
+      <a
+        href="/"
+        class="rounded-2xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2.5 text-xs font-extrabold text-amber-200 active:scale-95"
+        data-i18n="panel_full_ui_link"
+      >{{ t.panel_full_ui_link }}</a>
+    </div>
+  </header>
+
+  <!-- Hovedflate: Venstre = Spilles nå / Analoge VU-metere + Volum, Høyre = 6 Taktile Favorittfliser + Rom-scener -->
+  <div class="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+    <!-- Venstre kolonne (5/12): Nå spilles + Analog VU + Stort Volumratt -->
+    <section class="glass-panel flex flex-col justify-between rounded-3xl border border-white/10 p-5 lg:col-span-5">
+      <div>
+        <!-- Trykk på cover/VU-rammen for å veksle mellom Albumcover og Analoge Stereo VU-metere -->
+        <button
+          type="button"
+          id="panel-viz-stage"
+          class="vu-chassis-glow group relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-white/15 text-left"
+          title="Trykk for å bytte mellom Albumcover og Analoge VU-metere"
+        >
+          <img
+            id="panel-artwork-img"
+            src="/static/icons/icon-512.png"
+            alt="Cover"
+            class="h-full w-full object-contain p-3 transition duration-300"
+          />
+          <canvas
+            id="panel-vu-canvas"
+            width="640"
+            height="400"
+            class="hidden h-full w-full"
+          ></canvas>
+          <span
+            id="panel-viz-badge"
+            class="absolute right-2.5 top-2.5 rounded-full border border-amber-400/40 bg-black/70 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200 backdrop-blur"
+          >VU / Cover</span>
+        </button>
+
+        <div class="mt-4">
+          <div class="flex items-center justify-between gap-2">
+            <span id="panel-source-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">KLAR</span>
+            <button
+              type="button"
+              id="panel-nrk-restart-btn"
+              class="hidden rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 active:scale-95"
+              data-i18n="nrk_restart_short"
+            >{{ t.nrk_restart_short }}</button>
+          </div>
+          <h1 id="panel-track-title" class="mt-2 line-clamp-2 text-2xl font-black leading-tight text-white">Klar til avspilling</h1>
+          <p id="panel-track-artist" class="mt-1 truncate text-sm font-semibold text-zinc-400">Trykk på en kanal til høyre</p>
+        </div>
+      </div>
+
+      <!-- Taktile hovedknapper & stor volumglider -->
+      <div class="mt-5 space-y-4 border-t border-white/10 pt-4">
+        <div class="flex items-center gap-3">
+          <button
+            type="button"
+            id="panel-play-stop-btn"
+            class="flex-1 rounded-2xl bg-amber-500 py-4 text-base font-black text-zinc-950 shadow-lg shadow-amber-500/20 active:scale-[0.98]"
+          >▶ Spill</button>
+          <button
+            type="button"
+            id="panel-mute-btn"
+            class="rounded-2xl border border-white/15 bg-white/[0.07] px-5 py-4 text-base font-black text-white active:scale-95"
+            aria-label="Mute"
+          >🔊</button>
+        </div>
+
+        <div>
+          <div class="mb-1.5 flex items-center justify-between text-xs font-extrabold text-zinc-300">
+            <span>VOLUM</span>
+            <span id="panel-vol-value" class="font-mono text-sm text-amber-300">55%</span>
+          </div>
+          <input
+            id="panel-vol-slider"
+            type="range"
+            min="0"
+            max="100"
+            value="55"
+            class="panel-vol-slider w-full cursor-pointer"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Høyre kolonne (7/12): 6 store taktile favorittkanaler + Rom-scener / Flåte / Platespiller -->
+    <section class="flex flex-col justify-between gap-4 lg:col-span-7">
+      <div class="glass-panel flex-1 rounded-3xl border border-white/10 p-5">
+        <h2 class="mb-3 text-xs font-black uppercase tracking-widest text-zinc-400" data-i18n="panel_favs_heading">{{ t.panel_favs_heading }}</h2>
+        <div id="panel-favorites-grid" class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {% for s in favorites %}
+          <button
+            type="button"
+            data-station-id="{{ s.id }}"
+            data-station-slug="{{ s.slug }}"
+            data-nrk-channel="{{ s.nrk_channel_id or '' }}"
+            class="panel-station-tile group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-white/12 bg-zinc-900/80 p-4 text-left transition hover:border-amber-400/50 active:scale-[0.97]"
+          >
+            <div class="flex items-center gap-3">
+              <img
+                src="{{ url_for('web.serve_logo', filename=s.logo_filename) }}"
+                alt="{{ s.name }}"
+                class="h-12 w-12 shrink-0 rounded-xl bg-zinc-950 object-contain p-1"
+              />
+              <div class="min-w-0">
+                <p class="truncate text-sm font-black text-white">{{ s.name }}</p>
+                <p class="panel-nrk-prog truncate text-[11px] font-semibold text-amber-300/90">{{ s.region or s.category|upper }}</p>
+              </div>
+            </div>
+            <div class="mt-3">
+              <p class="panel-nrk-time text-[10px] font-mono text-zinc-500">&nbsp;</p>
+              <svg class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10" viewBox="0 0 100 4" preserveAspectRatio="none">
+                <rect class="panel-nrk-bar fill-amber-400" x="0" y="0" width="0" height="4" rx="2"></rect>
+              </svg>
+            </div>
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Hurtigvalg for Rom-scener, Synkronisert Flåte & Platespiller -->
+      <div class="glass-panel rounded-3xl border border-white/10 p-4">
+        <p class="mb-2.5 text-[11px] font-black uppercase tracking-widest text-zinc-400" data-i18n="panel_scenes_heading">{{ t.panel_scenes_heading }}</p>
+        <div class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-preset-id="0"
+            class="panel-preset-btn rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-3 text-xs font-extrabold text-white active:scale-95"
+          >Kun her</button>
+          {% for rp in room_presets %}
+          <button
+            type="button"
+            data-preset-id="{{ rp.id }}"
+            class="panel-preset-btn rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-xs font-extrabold text-amber-200 active:scale-95"
+          >{{ rp.name }}</button>
+          {% endfor %}
+          <button
+            type="button"
+            id="panel-fleet-group-btn"
+            class="rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3 text-xs font-extrabold text-emerald-200 active:scale-95"
+            data-i18n="fleet_group_all_btn"
+          >{{ t.fleet_group_all_btn }}</button>
+          <button
+            type="button"
+            id="panel-linein-btn"
+            class="rounded-2xl border border-purple-400/35 bg-purple-500/15 px-4 py-3 text-xs font-extrabold text-purple-200 active:scale-95"
+            data-i18n="linein_pill_btn"
+          >{{ t.linein_pill_btn }}</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/panel.js', v='5.18') }}" defer></script>
+{% endblock %}

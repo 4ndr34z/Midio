@@ -206,6 +206,8 @@
           airplay: "AirPlay 2",
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
+          line_in: "Turntable • Line-In",
+          calibration: "TrueRoom Calibration",
           alarm: "Alarm Clock",
         }
       : {
@@ -219,6 +221,8 @@
           airplay: "AirPlay 2",
           spotify: "Spotify Connect",
           bluetooth: "Bluetooth",
+          line_in: "Platespiller • Line-In",
+          calibration: "TrueRoom Kalibrering",
           alarm: "Vekkerklokke",
         };
     return map[src] || src;
@@ -746,6 +750,24 @@
       } else {
         fsStationBadge.classList.add("hidden");
       }
+    }
+    syncFullscreenVizStageVisibility();
+
+    const fsNrkRestartBtn = document.getElementById("fs-nrk-restart-btn");
+    if (fsNrkRestartBtn) {
+      const isLiveNrk = Boolean(playing && source === "radio" && station && (station.nrk_channel_id || station.category === "nrk"));
+      fsNrkRestartBtn.classList.toggle("hidden", !isLiveNrk);
+    }
+
+    const lineinPill = document.getElementById("radio-linein-pill-btn");
+    if (lineinPill && status.line_in) {
+      const avail = Boolean(status.line_in.available);
+      lineinPill.classList.toggle("hidden", !avail);
+      const activeLi = Boolean(playing && source === "line_in");
+      lineinPill.classList.toggle("bg-amber-500", activeLi);
+      lineinPill.classList.toggle("text-zinc-950", activeLi);
+      lineinPill.classList.toggle("bg-purple-500/15", !activeLi);
+      lineinPill.classList.toggle("text-purple-200", !activeLi);
     }
 
     // Spoling og fremdriftslinje for podkast / lokale filer (både bunnpanel og fullskjerm-slider)
@@ -5918,6 +5940,8 @@
 
     if (phCb && cfg.photos_enabled != null) phCb.checked = Boolean(cfg.photos_enabled);
     if (phInt && cfg.photos_interval_sec) phInt.value = String(cfg.photos_interval_sec);
+    const npVizSel = document.getElementById("tv-np-viz-select");
+    if (npVizSel && cfg.now_playing_viz) npVizSel.value = String(cfg.now_playing_viz);
 
     const phMeta = widgets.photos || {};
     if (phSummary) {
@@ -6098,8 +6122,31 @@
       openLink.className = "shrink-0 rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-100 hover:border-amber-400/50 hover:text-amber-200";
       openLink.textContent = tx("Åpne ↗", "Open ↗");
 
+      const rightBtns = el("div", "flex shrink-0 items-center gap-1.5");
+      const syncPeerBtn = el(
+        "button",
+        "rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25",
+        tx("🔗 Synk", "🔗 Group")
+      );
+      syncPeerBtn.type = "button";
+      syncPeerBtn.addEventListener("click", async () => {
+        syncPeerBtn.disabled = true;
+        try {
+          const pName = peer.display_name || peer.hostname || "";
+          const res = await apiRequest("/api/player/fleet/group", "POST", { peer_names: [pName], enable: true });
+          if (res.status) renderStatus(res.status);
+          showToast(tx(`Synkroniserte lyd med ${pName}!`, `Synchronized audio with ${pName}!`));
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          syncPeerBtn.disabled = false;
+        }
+      });
+      rightBtns.appendChild(syncPeerBtn);
+      rightBtns.appendChild(openLink);
+
       top.appendChild(left);
-      top.appendChild(openLink);
+      top.appendChild(rightBtns);
       card.appendChild(top);
 
       if (peer.paired && peer.peer_id) {
@@ -6499,6 +6546,7 @@
         calendar_ical_url: (document.getElementById("tv-cal-url-input")?.value || "").trim(),
         photos_enabled: Boolean(document.getElementById("tv-photos-enabled-cb")?.checked),
         photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
+        now_playing_viz: document.getElementById("tv-np-viz-select")?.value || "cover",
       };
       if (cityVal === "__custom__") {
         cfg.weather_location_id = "custom";
@@ -6732,6 +6780,7 @@
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
+      renderAdminLineInAndMqtt(data.line_in, data.mqtt, data.room_presets);
       renderAdminAlarms(data.alarms, data.stations, data.room_presets);
       renderAdminPodcasts(data.podcast_feeds);
       renderAdminStations(data.stations);
@@ -6744,6 +6793,563 @@
         showToast(err.message, true);
       }
     }
+  }
+
+  // --- Utvidelsespakke 5–7: Analoge VU / 24-Bånds RTA, TrueRoom, NRK Fra Start, Platespiller, MQTT & Flåte-Synk ---
+  let fsVizMode = "cover"; // "cover" | "vu" | "spectrum"
+  let fsVizTargetVuL = -42;
+  let fsVizTargetVuR = -42;
+  let fsVizAnimVuL = -42;
+  let fsVizAnimVuR = -42;
+  let fsVizPeakL = -42;
+  let fsVizPeakR = -42;
+  const fsVizTargetSpec = new Float32Array(24);
+  const fsVizAnimSpec = new Float32Array(24);
+  const fsVizPeakSpec = new Float32Array(24);
+  let fsVizPollTimer = null;
+  let fsVizRafStarted = false;
+  let trueRoomAbort = null;
+
+  function syncFullscreenVizStageVisibility() {
+    const cv = document.getElementById("fs-viz-canvas");
+    const fsImg = document.getElementById("fs-now-img");
+    const fsPh = document.getElementById("fs-now-placeholder");
+    const showCanvas = fsVizMode === "vu" || fsVizMode === "spectrum";
+    if (cv) cv.classList.toggle("hidden", !showCanvas);
+    if (showCanvas) {
+      fsImg?.classList.add("hidden");
+      fsPh?.classList.add("hidden");
+    }
+    document.querySelectorAll(".fs-viz-pill").forEach((btn) => {
+      const act = btn.getAttribute("data-fs-viz") === fsVizMode;
+      btn.className = act
+        ? "fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+        : "fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white";
+    });
+  }
+
+  function setFullscreenVizMode(nextMode) {
+    fsVizMode = ["cover", "vu", "spectrum"].includes(nextMode) ? nextMode : "cover";
+    syncFullscreenVizStageVisibility();
+    if (fsVizMode === "cover" && lastKnownStatus) {
+      renderStatus(lastKnownStatus);
+    }
+  }
+
+  function fsVuDbToRad(db) {
+    const v = Math.max(-42, Math.min(3.2, db));
+    let deg;
+    if (v <= -20) deg = -46 + ((v + 42) / 22) * 14;
+    else if (v <= -3) deg = -32 + ((v + 20) / 17) * 40;
+    else if (v <= 0) deg = 8 + ((v + 3) / 3) * 16;
+    else deg = 24 + (v / 3.2) * 20;
+    return ((deg - 90) * Math.PI) / 180;
+  }
+
+  function drawFsAnalogVuDial(ctx, x, y, w, h, label, vuDb, pkDb) {
+    const lamp = ctx.createRadialGradient(x + w * 0.5, y + h * 0.38, 16, x + w * 0.5, y + h * 0.55, w * 0.62);
+    lamp.addColorStop(0, "#fef3c7");
+    lamp.addColorStop(0.62, "#fde68a");
+    lamp.addColorStop(1, "#d97706");
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 20);
+    ctx.fillStyle = lamp;
+    ctx.fill();
+    ctx.clip();
+
+    const cx = x + w / 2;
+    const cy = y + h + 26;
+    const rScale = h * 0.96;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, rScale, fsVuDbToRad(-42), fsVuDbToRad(0));
+    ctx.strokeStyle = "#292524";
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, rScale, fsVuDbToRad(0), fsVuDbToRad(3.2));
+    ctx.strokeStyle = "#dc2626";
+    ctx.lineWidth = 5.5;
+    ctx.stroke();
+
+    const ticks = [[-20, "-20"], [-10, "-10"], [-7, "-7"], [-5, "-5"], [-3, "-3"], [0, "0"], [3, "+3"]];
+    ctx.font = "bold 14px monospace";
+    ctx.textAlign = "center";
+    ticks.forEach(([dbVal, txt]) => {
+      const a = fsVuDbToRad(dbVal);
+      const col = dbVal > 0 ? "#dc2626" : "#292524";
+      ctx.beginPath();
+      ctx.moveTo(cx + (rScale - 15) * Math.cos(a), cy + (rScale - 15) * Math.sin(a));
+      ctx.lineTo(cx + (rScale + 2) * Math.cos(a), cy + (rScale + 2) * Math.sin(a));
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.fillText(txt, cx + (rScale - 31) * Math.cos(a), cy + (rScale - 31) * Math.sin(a) + 5);
+    });
+
+    ctx.fillStyle = "#44403c";
+    ctx.font = "900 28px serif";
+    ctx.fillText("VU", cx, y + h * 0.56);
+    ctx.font = "bold 14px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(label, x + 20, y + 28);
+
+    ctx.beginPath();
+    ctx.arc(x + w - 28, y + 22, 7, 0, Math.PI * 2);
+    ctx.fillStyle = pkDb >= -0.4 ? "#ef4444" : "#451a1a";
+    ctx.fill();
+
+    const na = fsVuDbToRad(vuDb);
+    const nr = h * 0.92;
+    ctx.beginPath();
+    ctx.moveTo(cx + 3, cy + 3);
+    ctx.lineTo(cx + 3 + nr * Math.cos(na), cy + 3 + nr * Math.sin(na));
+    ctx.strokeStyle = "rgba(0,0,0,0.22)";
+    ctx.lineWidth = 3.8;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + nr * Math.cos(na), cy + nr * Math.sin(na));
+    ctx.strokeStyle = "#1c1917";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, y + h + 8, 28, 0, Math.PI * 2);
+    ctx.fillStyle = "#18181b";
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function renderFsVizFrame() {
+    const modal = document.getElementById("fullscreen-player-modal");
+    const cv = document.getElementById("fs-viz-canvas");
+    if (modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum")) {
+      const ctx = cv.getContext("2d");
+      const W = cv.width;
+      const H = cv.height;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = "#090b12";
+      ctx.fillRect(0, 0, W, H);
+
+      fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
+      fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
+
+      if (fsVizMode === "vu") {
+        drawFsAnalogVuDial(ctx, 26, 26, W - 52, 274, "LEFT CHANNEL", fsVizAnimVuL, fsVizPeakL);
+        drawFsAnalogVuDial(ctx, 26, 322, W - 52, 274, "RIGHT CHANNEL", fsVizAnimVuR, fsVizPeakR);
+        ctx.fillStyle = "#71717a";
+        ctx.font = "bold 13px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("MIDIO STEREO REFERENCE", W / 2, H - 14);
+      } else {
+        const gx = 32;
+        const gy = 72;
+        const gw = W - 64;
+        const gh = H - 134;
+
+        ctx.fillStyle = "#e4e4e7";
+        ctx.font = "bold 15px monospace";
+        ctx.textAlign = "left";
+        ctx.fillText("24-BAND REALTIME RTA", gx, 44);
+        ctx.fillStyle = "#fbbf24";
+        ctx.textAlign = "right";
+        ctx.fillText(`L ${fsVizAnimVuL.toFixed(1)} / R ${fsVizAnimVuR.toFixed(1)} VU`, W - 32, 44);
+
+        ctx.strokeStyle = "rgba(255,255,255,0.07)";
+        ctx.lineWidth = 1;
+        for (let g = 1; g < 5; g++) {
+          const ly = gy + (gh * g) / 5;
+          ctx.beginPath();
+          ctx.moveTo(gx, ly);
+          ctx.lineTo(gx + gw, ly);
+          ctx.stroke();
+        }
+
+        const barGrad = ctx.createLinearGradient(0, gy + gh, 0, gy);
+        barGrad.addColorStop(0, "#10b981");
+        barGrad.addColorStop(0.66, "#f59e0b");
+        barGrad.addColorStop(1, "#fb7185");
+
+        const step = gw / 24;
+        const bw = Math.max(8, step - 5);
+        for (let i = 0; i < 24; i++) {
+          fsVizAnimSpec[i] += (fsVizTargetSpec[i] - fsVizAnimSpec[i]) * 0.34;
+          fsVizPeakSpec[i] = Math.max(fsVizAnimSpec[i], fsVizPeakSpec[i] - 0.011);
+          const bh = Math.max(6, fsVizAnimSpec[i] * gh);
+          const bx = gx + i * step + 2;
+          const by = gy + gh - bh;
+          ctx.fillStyle = barGrad;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, bh, 4);
+          ctx.fill();
+
+          const capY = Math.max(gy, gy + gh - fsVizPeakSpec[i] * gh - 6);
+          ctx.fillStyle = "#fef08a";
+          ctx.fillRect(bx, capY, bw, 3.5);
+        }
+
+        ctx.fillStyle = "#71717a";
+        ctx.font = "bold 13px monospace";
+        ctx.textAlign = "center";
+        [[0, "32"], [5, "125"], [11, "500"], [16, "2k"], [20, "8k"], [23, "16k"]].forEach(([idx, lbl]) => {
+          ctx.fillText(lbl, gx + idx * step + bw / 2, gy + gh + 26);
+        });
+      }
+    }
+    requestAnimationFrame(renderFsVizFrame);
+  }
+
+  function renderAdminLineInAndMqtt(lineIn, mqtt, roomPresets) {
+    const liBadge = document.getElementById("linein-status-badge");
+    const liCb = document.getElementById("linein-autosense-cb");
+    const liThresh = document.getElementById("linein-threshold-input");
+    const liSil = document.getElementById("linein-silence-input");
+    const liScene = document.getElementById("linein-scene-select");
+    const liInfo = document.getElementById("linein-device-info");
+
+    if (liScene && Array.isArray(roomPresets)) {
+      clearChildren(liScene);
+      const defOpt = el("option", "", tx("Nåværende høyttalere", "Current speakers"));
+      defOpt.value = "0";
+      liScene.appendChild(defOpt);
+      roomPresets.forEach((rp) => {
+        const opt = el("option", "", rp.name);
+        opt.value = String(rp.id);
+        liScene.appendChild(opt);
+      });
+    }
+
+    if (lineIn && typeof lineIn === "object") {
+      const lcfg = lineIn.config || {};
+      if (liCb && lcfg.auto_sense_enabled != null) liCb.checked = Boolean(lcfg.auto_sense_enabled);
+      if (liThresh && lcfg.threshold_dbfs != null) liThresh.value = String(lcfg.threshold_dbfs);
+      if (liSil && lcfg.silence_stop_sec != null) liSil.value = String(lcfg.silence_stop_sec);
+      if (liScene && lcfg.auto_preset_id != null) liScene.value = String(lcfg.auto_preset_id);
+      if (liBadge) {
+        if (lineIn.available && lineIn.active_device) {
+          liBadge.textContent = `${lineIn.level_dbfs ?? -76} dBFS`;
+          liBadge.className = "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-300";
+        } else {
+          liBadge.textContent = tx("Ingen USB-inngang", "No USB input");
+          liBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-400";
+        }
+      }
+      if (liInfo) {
+        liInfo.textContent = lineIn.active_device
+          ? `${tx("Aktiv inngang", "Active input")}: ${lineIn.active_device.name}`
+          : tx("Plugg inn USB-platespiller eller USB-lydkort for automatisk deteksjon.", "Plug in a USB turntable or USB audio interface for auto-detection.");
+      }
+    }
+
+    const mqBadge = document.getElementById("mqtt-status-badge");
+    const mqCb = document.getElementById("mqtt-enable-cb");
+    const mqHost = document.getElementById("mqtt-host-input");
+    const mqPort = document.getElementById("mqtt-port-input");
+    const mqUser = document.getElementById("mqtt-user-input");
+    const mqPass = document.getElementById("mqtt-pass-input");
+    const mqTopic = document.getElementById("mqtt-topic-info");
+
+    if (mqtt && typeof mqtt === "object") {
+      const mcfg = mqtt.config || {};
+      if (mqCb && mcfg.enabled != null) mqCb.checked = Boolean(mcfg.enabled);
+      if (mqHost && mcfg.broker_host != null) mqHost.value = mcfg.broker_host;
+      if (mqPort && mcfg.broker_port != null) mqPort.value = String(mcfg.broker_port);
+      if (mqUser && mcfg.username != null) mqUser.value = mcfg.username;
+      if (mqPass) mqPass.value = mcfg.has_password ? "********" : "";
+      if (mqBadge) {
+        if (mqtt.connected) {
+          mqBadge.textContent = tx("Tilkoblet Home Assistant", "Connected to Home Assistant");
+          mqBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+        } else if (mqtt.enabled) {
+          mqBadge.textContent = mqtt.last_error ? tx("Feil ved tilkobling", "Connection error") : tx("Kobler til...", "Connecting...");
+          mqBadge.className = "rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-300";
+        } else {
+          mqBadge.textContent = tx("Av", "Off");
+          mqBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-400";
+        }
+      }
+      if (mqTopic) {
+        mqTopic.textContent = mqtt.last_error ? mqtt.last_error : (mqtt.base_topic ? `Topic: ${mqtt.base_topic}/#` : "");
+      }
+    }
+  }
+
+  async function refreshNrkLiveCards() {
+    try {
+      const res = await apiRequest("/api/player/nrk/guide");
+      if (!res || !res.ok || !res.programs) return;
+      const progs = res.programs;
+      document.querySelectorAll("[data-nrk-channel]").forEach((card) => {
+        if (!card.hasAttribute("data-station-card")) return;
+        const ch = (card.getAttribute("data-nrk-channel") || "").trim().toLowerCase();
+        if (!ch) return;
+        const info = progs[ch] || (ch.startsWith("p1_") ? progs.p1 : null);
+        if (!info || !info.program_title) return;
+        const progEl = card.querySelector(".nrk-card-program");
+        const barSvg = card.querySelector(".nrk-card-progress");
+        const barFill = card.querySelector(".nrk-card-progress-fill");
+        const rstBtn = card.querySelector(".nrk-card-restart-btn");
+        if (progEl) {
+          const spanPart = info.time_span ? ` · ${info.time_span}` : "";
+          progEl.textContent = `${info.program_title}${spanPart}`;
+          progEl.classList.remove("hidden");
+        }
+        if (barSvg && barFill && info.progress_pct > 0) {
+          barFill.setAttribute("width", String(info.progress_pct));
+          barSvg.classList.remove("hidden");
+        }
+        if (rstBtn) {
+          rstBtn.classList.toggle("hidden", !info.can_restart);
+          rstBtn.classList.toggle("flex", Boolean(info.can_restart));
+        }
+      });
+    } catch (_e) {}
+  }
+
+  async function triggerNrkRestart(stationId) {
+    try {
+      showProgressToast(tx("Henter NRK-program fra første sekund...", "Fetching NRK program from the beginning..."));
+      const res = await apiRequest("/api/player/nrk/restart", "POST", stationId ? { station_id: Number(stationId) } : {});
+      if (res.status) renderStatus(res.status);
+      const title = res.restarted?.title || tx("Programmet", "Program");
+      showToast(tx(`Spiller «${title}» fra begynnelsen!`, `Playing "${title}" from the beginning!`));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function bindSeventhGenerationControls() {
+    // 1. Fullskjerm Cover / Analog VU / 24-Bånds Spektrumanalysator
+    document.querySelectorAll(".fs-viz-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setFullscreenVizMode(btn.getAttribute("data-fs-viz") || "cover");
+      });
+    });
+    document.getElementById("fs-artwork-frame")?.addEventListener("click", () => {
+      const order = ["cover", "vu", "spectrum"];
+      const next = order[(order.indexOf(fsVizMode) + 1) % order.length];
+      setFullscreenVizMode(next);
+    });
+
+    if (!fsVizRafStarted) {
+      fsVizRafStarted = true;
+      requestAnimationFrame(renderFsVizFrame);
+      fsVizPollTimer = setInterval(async () => {
+        const modal = document.getElementById("fullscreen-player-modal");
+        if (!modal || modal.classList.contains("hidden") || fsVizMode === "cover") return;
+        if (!lastKnownStatus || !lastKnownStatus.playing) {
+          fsVizTargetVuL = -42;
+          fsVizTargetVuR = -42;
+          fsVizPeakL = -42;
+          fsVizPeakR = -42;
+          fsVizTargetSpec.fill(0.02);
+          return;
+        }
+        try {
+          const vz = await apiRequest("/api/player/viz");
+          if (vz && vz.ok && vz.viz) {
+            fsVizTargetVuL = Number(vz.viz.vu_l_db ?? -42);
+            fsVizTargetVuR = Number(vz.viz.vu_r_db ?? -42);
+            fsVizPeakL = Number(vz.viz.peak_l_db ?? -42);
+            fsVizPeakR = Number(vz.viz.peak_r_db ?? -42);
+            const sp = Array.isArray(vz.viz.spectrum) ? vz.viz.spectrum : [];
+            for (let i = 0; i < 24; i++) fsVizTargetSpec[i] = Number(sp[i] ?? 0.02);
+          }
+        } catch (_e) {}
+      }, 210);
+    }
+
+    // 2. NRK Sanntids-programkort + «⟲ Start programmet fra begynnelsen»
+    setTimeout(refreshNrkLiveCards, 700);
+    setInterval(refreshNrkLiveCards, 35000);
+
+    document.addEventListener("click", (ev) => {
+      const rstBtn = ev.target.closest("[data-action='nrk-restart-station']");
+      if (rstBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        triggerNrkRestart(rstBtn.getAttribute("data-station-id"));
+      }
+    });
+    document.getElementById("fs-nrk-restart-btn")?.addEventListener("click", () => {
+      const sid = lastKnownStatus?.station?.id || null;
+      triggerNrkRestart(sid);
+    });
+
+    // 3. Midio TrueRoom – 12s Akustisk Romkorreksjon i nettleseren
+    const trStartBtn = document.getElementById("trueroom-start-btn");
+    const trCancelBtn = document.getElementById("trueroom-cancel-btn");
+    const trWrap = document.getElementById("trueroom-progress-wrap");
+    const trBar = document.getElementById("trueroom-progress-bar");
+    const trTxt = document.getElementById("trueroom-status-text");
+
+    trStartBtn?.addEventListener("click", async () => {
+      if (!window.MidioTrueRoom) {
+        showToast(tx("TrueRoom DSP-modul er ikke lastet.", "TrueRoom DSP module not loaded."), true);
+        return;
+      }
+      const outKey = document.getElementById("eq-output-select")?.value || "";
+      trStartBtn.classList.add("hidden");
+      trCancelBtn?.classList.remove("hidden");
+      trWrap?.classList.remove("hidden");
+      if (trBar) trBar.value = 0;
+      if (trTxt) trTxt.textContent = tx("Starter 12s romsveip – hold mobilen stille i lytteposisjon...", "Starting 12s room sweep – hold phone steady at listening spot...");
+
+      trueRoomAbort = new AbortController();
+      try {
+        const startRes = await apiRequest("/api/player/eq/trueroom/start", "POST", { output_key: outKey });
+        const spec = startRes.sweep_spec || { total_sec: 12.0 };
+        const analysis = await window.MidioTrueRoom.recordAndAnalyzeRoom(
+          Number(spec.total_sec || 12.0),
+          spec,
+          ({ pct, dbfs }) => {
+            if (trBar) trBar.value = pct;
+            if (trTxt) trTxt.textContent = `${tx("Måler romakustikk", "Measuring room acoustics")}: ${pct}% (${dbfs} dBFS)`;
+          },
+          trueRoomAbort.signal
+        );
+
+        if (!analysis || !analysis.ok) {
+          await apiRequest("/api/player/eq/trueroom/finish", "POST", { apply: false, output_key: outKey });
+          const msg = analysis?.reason === "low_snr"
+            ? tx("For svakt lydsignal i mikrofonen. Skru opp volumet litt og prøv igjen.", "Signal too quiet at microphone. Turn volume up slightly and retry.")
+            : tx("Rommålingen ble for kort. Prøv igjen.", "Room measurement too short. Please retry.");
+          if (trTxt) trTxt.textContent = msg;
+          showToast(msg, true);
+        } else {
+          const finRes = await apiRequest("/api/player/eq/trueroom/finish", "POST", {
+            apply: true,
+            output_key: outKey,
+            correction_bands: analysis.correctionDb,
+          });
+          if (finRes.dsp) renderDspStatus(finRes.dsp);
+          if (finRes.status) renderStatus(finRes.status);
+          if (trBar) trBar.value = 100;
+          if (trTxt) {
+            trTxt.textContent = tx(
+              `TrueRoom lagret! SNR ${analysis.snrDb} dB · Kurve: [${analysis.correctionDb.map((v) => (v > 0 ? `+${v}` : v)).join(", ")}] dB`,
+              `TrueRoom applied! SNR ${analysis.snrDb} dB · Curve: [${analysis.correctionDb.map((v) => (v > 0 ? `+${v}` : v)).join(", ")}] dB`
+            );
+          }
+          showToast(tx("Midio TrueRoom 10-bånds romkorreksjon aktivert!", "Midio TrueRoom 10-band room correction applied!"));
+        }
+      } catch (err) {
+        await apiRequest("/api/player/eq/trueroom/finish", "POST", { apply: false, output_key: outKey }).catch(() => {});
+        if (err && err.message !== "aborted") {
+          if (trTxt) trTxt.textContent = err.message;
+          showToast(err.message, true);
+        }
+      } finally {
+        trueRoomAbort = null;
+        trStartBtn.classList.remove("hidden");
+        trCancelBtn?.classList.add("hidden");
+      }
+    });
+
+    trCancelBtn?.addEventListener("click", async () => {
+      if (trueRoomAbort) trueRoomAbort.abort();
+      const outKey = document.getElementById("eq-output-select")?.value || "";
+      await apiRequest("/api/player/eq/trueroom/finish", "POST", { apply: false, output_key: outKey }).catch(() => {});
+      if (trTxt) trTxt.textContent = tx("Kalibrering avbrutt.", "Calibration cancelled.");
+    });
+
+    // 4. Platespiller / USB Line-In
+    const startLineInNow = async () => {
+      try {
+        const res = await apiRequest("/api/player/linein/start", "POST", {});
+        if (res.status) renderStatus(res.status);
+        showToast(tx("Platespiller / USB Line-In aktivert!", "Turntable / USB Line-In activated!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("radio-linein-pill-btn")?.addEventListener("click", startLineInNow);
+    document.getElementById("linein-play-now-btn")?.addEventListener("click", startLineInNow);
+
+    document.getElementById("linein-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cfg = {
+        auto_sense_enabled: Boolean(document.getElementById("linein-autosense-cb")?.checked),
+        threshold_dbfs: Number(document.getElementById("linein-threshold-input")?.value || "-42"),
+        silence_stop_sec: Number(document.getElementById("linein-silence-input")?.value || "45"),
+        auto_preset_id: Number(document.getElementById("linein-scene-select")?.value || "0"),
+      };
+      try {
+        const res = await apiRequest("/api/admin/linein", "POST", { config: cfg });
+        renderAdminLineInAndMqtt(res.line_in, null, null);
+        showToast(tx("Platespiller / Line-In-innstillinger lagret!", "Turntable / Line-In settings saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 5. MQTT & Home Assistant Auto-Discovery
+    document.getElementById("mqtt-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cfg = {
+        enabled: Boolean(document.getElementById("mqtt-enable-cb")?.checked),
+        broker_host: (document.getElementById("mqtt-host-input")?.value || "").trim(),
+        broker_port: Number(document.getElementById("mqtt-port-input")?.value || "1883"),
+        username: (document.getElementById("mqtt-user-input")?.value || "").trim(),
+        password: document.getElementById("mqtt-pass-input")?.value || "",
+      };
+      try {
+        const res = await apiRequest("/api/admin/mqtt", "POST", { config: cfg });
+        renderAdminLineInAndMqtt(null, res.mqtt, null);
+        showToast(tx("MQTT & Home Assistant-innstillinger lagret!", "MQTT & Home Assistant settings saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 6. Synchronized Fleet Audio («Grupper Midio + Kieran» med felles gruppevolum)
+    document.getElementById("fleet-group-all-btn")?.addEventListener("click", async () => {
+      try {
+        const vol = Number(document.getElementById("fleet-group-vol-slider")?.value || "55");
+        const res = await apiRequest("/api/player/fleet/group", "POST", { enable: true, group_volume: vol });
+        if (res.status) renderStatus(res.status);
+        const names = Array.isArray(res.matched_speakers) ? res.matched_speakers.join(", ") : "";
+        showToast(
+          tx(
+            `Synkronisert flåtelyd aktivert (${names || "alle bokser"})!`,
+            `Synchronized fleet audio active (${names || "all boxes"})!`
+          )
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("fleet-ungroup-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/fleet/group", "POST", { enable: false });
+        if (res.status) renderStatus(res.status);
+        showToast(tx("Flåtegruppen ble løst opp.", "Fleet group dissolved."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    let fleetVolTimer = null;
+    document.getElementById("fleet-group-vol-slider")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value);
+      const lbl = document.getElementById("fleet-group-vol-label");
+      if (lbl) lbl.textContent = `${v}%`;
+      if (fleetVolTimer) clearTimeout(fleetVolTimer);
+      fleetVolTimer = setTimeout(async () => {
+        try {
+          const res = await apiRequest("/api/player/fleet/group", "POST", { enable: true, group_volume: v });
+          if (res.status) renderStatus(res.status);
+        } catch (_e) {}
+      }, 140);
+    });
   }
 
   // --- Event Listeners ---
@@ -8059,6 +8665,7 @@
     evaluateCountrySuggestionBanner();
     bindMicSyncControls();
     bindExpansionPackageControls();
+    bindSeventhGenerationControls();
     setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android

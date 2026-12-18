@@ -335,6 +335,12 @@ class EqualizerManager:
                 entry["preset"] = "flat"
                 entry["bands"] = [0.0] * 10
                 entry["custom_bands"] = [0.0] * 10
+            elif bands is not None:
+                norm = normalize_bands(bands)
+                entry["bands"] = norm
+                entry["custom_bands"] = list(norm)
+                # Sjekk om kurven er helt flat
+                entry["preset"] = "flat" if all(abs(x) < 0.05 for x in norm) else "custom"
             elif preset is not None and str(preset).strip().lower() in PRESET_LABELS:
                 p = str(preset).strip().lower()
                 entry["preset"] = p
@@ -342,12 +348,6 @@ class EqualizerManager:
                     entry["bands"] = list(PRESET_CURVES_DB[p])
                 else:
                     entry["bands"] = list(entry["custom_bands"])
-            elif bands is not None:
-                norm = normalize_bands(bands)
-                entry["bands"] = norm
-                entry["custom_bands"] = list(norm)
-                # Sjekk om kurven er helt flat
-                entry["preset"] = "flat" if all(abs(x) < 0.05 for x in norm) else "custom"
 
             self._save_locked()
             return self.get_status(output_key=sk)

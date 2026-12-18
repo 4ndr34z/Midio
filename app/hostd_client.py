@@ -76,6 +76,15 @@ def sync_schedules_to_hostd() -> dict[str, Any]:
 
             cur.execute(
                 """
+                SELECT id, name, speakers_json, sort_order
+                FROM room_presets
+                ORDER BY sort_order ASC, name ASC
+                """
+            )
+            room_presets = cur.fetchall()
+
+            cur.execute(
+                """
                 SELECT key, value_json
                 FROM app_settings
                 WHERE key IN ('dsp_eq', 'hdmi_cec', 'hardware_knob')
@@ -98,4 +107,4 @@ def sync_schedules_to_hostd() -> dict[str, Any]:
     if isinstance(cfg_rows.get("hardware_knob"), dict):
         hostd_rpc({"cmd": "configure_knob", "config": cfg_rows["hardware_knob"]})
 
-    return hostd_rpc({"cmd": "sync_catalog", "stations": stations, "alarms": alarms})
+    return hostd_rpc({"cmd": "sync_catalog", "stations": stations, "alarms": alarms, "room_presets": room_presets})

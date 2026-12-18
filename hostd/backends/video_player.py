@@ -495,6 +495,7 @@ class VideoController:
         self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
         self._channel_strip: dict[str, Any] | None = None
         self._channel_strip_until = 0.0
+        self._live_viz_snapshot: dict[str, Any] = {}
 
         if not self.is_simulator:
             probe_hdmi_hotplug(force=True)
@@ -1665,11 +1666,14 @@ class VideoController:
         w_info = widgets_bundle.get("weather")
         c_info = widgets_bundle.get("calendar")
         photo_uri = str(widgets_bundle.get("photo_data_uri") or "")
+        np_viz_mode = str(widgets_bundle.get("now_playing_viz") or "cover")
         w_sig = f"{w_info.get('place','')}:{w_info.get('temp_c','')}:{w_info.get('symbol','')}" if isinstance(w_info, dict) else ""
         c_sig = f"{c_info.get('status_label','')}:{c_info.get('headline','')}" if isinstance(c_info, dict) else ""
         p_sig = f"{len(photo_uri)}:{photo_uri[-32:]}" if photo_uri else ""
 
         with self._lock:
+            viz_snap = dict(self._live_viz_snapshot) if np_viz_mode in {"vu", "spectrum"} else {}
+            viz_seq = int(viz_snap.get("seq", 0)) // 18 if np_viz_mode in {"vu", "spectrum"} else 0
             if self._channel_strip and time.monotonic() < self._channel_strip_until:
                 active_strip: dict[str, Any] | None = dict(self._channel_strip)
             else:
@@ -1693,7 +1697,7 @@ class VideoController:
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
                 f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
                 f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
-                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{fb_target_w}x{fb_target_h}"
+                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{fb_target_w}x{fb_target_h}"
             )
         else:
             sig = (
@@ -1735,6 +1739,8 @@ class VideoController:
                     target_h=fb_target_h,
                     weather_info=w_info,
                     channel_strip=active_strip,
+                    viz_mode=np_viz_mode,
+                    viz_data=viz_snap,
                 )
             else:
                 ok_svg = write_conference_hud_atomic(

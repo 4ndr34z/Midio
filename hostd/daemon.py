@@ -29,15 +29,18 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from hostd.backends.airplay_sender import OwnToneMultiroomController
+from hostd.backends.audio_meter import PipeWireAudioMeter
 from hostd.backends.ble_proximity import detect_primary_lan_ipv4
 from hostd.backends.cec_remote import CecRemoteListener
 from hostd.backends.hardware_controls import HardwareControlsManager
 from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
+from hostd.backends.mqtt_bridge import MidioMqttBridge
 from hostd.backends.simulator import SimulatorBackend
-from hostd.backends.sync_calibrator import CalibrationAudioServer, get_chirp_spec
+from hostd.backends.sync_calibrator import CalibrationAudioServer, get_chirp_spec, get_trueroom_spec
 from hostd.backends.system_updater import SystemUpdateManager
+from hostd.backends.usb_linein import UsbLineInController
 from hostd.backends.video_player import VideoController
 from hostd.icy_watcher import IcyStreamWatcher
 from hostd.live_metadata import enrich_live_playback_metadata, resolve_live_art_file
@@ -180,6 +183,26 @@ class MidioStateEngine:
         )
         self._load_cec_config()
 
+        self.room_presets_cache: list[dict[str, Any]] = []
+        self._trueroom_lock = threading.Lock()
+        self._trueroom_session: dict[str, Any] | None = None
+        self._trueroom_timer: threading.Timer | None = None
+        self.audio_meter = PipeWireAudioMeter(is_simulator=self.backend.is_simulator)
+        self.line_in = UsbLineInController(
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            on_auto_trigger=self._on_linein_auto_trigger,
+            on_auto_silence_stop=self._on_linein_auto_stop,
+        )
+        host_short_init = socket.gethostname().split(".")[0].strip().lower() or "midio"
+        self.mqtt = MidioMqttBridge(
+            state_dir=self.state_dir,
+            node_id=host_short_init,
+            device_name=self.device_name,
+            hostname_local=f"{host_short_init}.local",
+            on_command=self._handle_mqtt_command,
+        )
+
         self._avahi_pub_proc: subprocess.Popen[bytes] | None = None
         self._fleet_cache_ts = 0.0
         self._fleet_cache_peers: list[dict[str, Any]] = []
@@ -230,24 +253,38 @@ class MidioStateEngine:
         except (OSError, ValueError):
             pass
 
-    def sync_catalog(self, stations: list[dict[str, Any]], alarms: list[dict[str, Any]]) -> dict[str, Any]:
+    def sync_catalog(
+        self,
+        stations: list[dict[str, Any]],
+        alarms: list[dict[str, Any]],
+        room_presets: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             self.stations_by_slug = {
                 str(s["slug"]): s for s in stations if isinstance(s, dict) and s.get("slug")
             }
             self.alarms = [a for a in alarms if isinstance(a, dict)]
+            if isinstance(room_presets, list):
+                self.room_presets_cache = [p for p in room_presets if isinstance(p, dict)]
             favorites = sorted(
                 [s for s in self.stations_by_slug.values() if s.get("is_favorite")],
                 key=lambda x: int(x.get("favorite_order", 100)),
             )
             self.homekit.favorites = favorites[:8]
+            fav_names = [str(s.get("name") or "") for s in favorites]
+            scene_names = [str(p.get("name") or "") for p in self.room_presets_cache]
             try:
                 self.cache_file.write_text(
-                    json.dumps({"stations": stations, "alarms": alarms}, ensure_ascii=False),
+                    json.dumps(
+                        {"stations": stations, "alarms": alarms, "room_presets": self.room_presets_cache},
+                        ensure_ascii=False,
+                    ),
                     encoding="utf-8",
                 )
             except OSError:
                 pass
+        if hasattr(self, "mqtt"):
+            self.mqtt.update_catalog_options(fav_names, scene_names)
         return {"ok": True, "stations_synced": len(self.stations_by_slug), "alarms_synced": len(self.alarms)}
 
     def _bump_rev_locked(self) -> None:
@@ -367,6 +404,8 @@ class MidioStateEngine:
                 self.play_station(chans[0])
 
     def _handle_cec_remote_key(self, key: str) -> None:
+        if hasattr(self, "mqtt"):
+            self.mqtt.publish_event("cec", {"key": key})
         chans = self._ordered_cec_channels()
         with self._lock:
             cur_slug = str((self.current_station or {}).get("slug") or "")
@@ -574,6 +613,8 @@ class MidioStateEngine:
         os.environ["MIDIO_DEVICE_NAME"] = clean_disp
         self.device_name = clean_disp
         self.video.device_name = clean_disp
+        self.cec_remote.set_osd_name(clean_disp)
+        self.mqtt.update_device_identity(clean_disp, f"{clean_host}.local")
         self.video._load_config()
         self.video._write_uxplayrc()
         self._start_avahi_fleet_publisher()
@@ -750,7 +791,11 @@ class MidioStateEngine:
     def _interrupt_previous_locked(self, next_source: str) -> None:
         self._fade_generation += 1
         prev = self.source
-        inbound_sources = {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
+        inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
+        if prev == "line_in" and next_source != "line_in":
+            self.line_in.stop_routing()
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
         if prev in {"radio", "podcast", "library", "alarm"} and next_source not in {"radio", "podcast", "library", "alarm"}:
             self.backend.stop_radio()
             if self.using_airplay_sender and next_source not in inbound_sources:
@@ -898,7 +943,7 @@ class MidioStateEngine:
         with self._lock:
             active_src = self.source
             is_playing = self.playing
-            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
+            is_inbound_ext = is_playing and active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
             is_live_internal = (
                 is_playing
                 and active_src in {"radio", "podcast", "library", "alarm"}
@@ -920,7 +965,7 @@ class MidioStateEngine:
         if is_inbound_ext:
             with self._playback_io_lock:
                 with self._lock:
-                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "screencast", "webrtc", "miracast", "video"}
+                    still_ext = self.playing and self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video"}
                     vol, muted = self.volume, self.muted
                 if not still_ext:
                     self.backend.stop_inbound_pipe_feeder()
@@ -1797,6 +1842,8 @@ class MidioStateEngine:
                 self.sleep_fade_active = False
 
         self.icy_watcher.set_target("")
+        self.line_in.stop_routing()
+        self._cancel_trueroom_resources()
 
         with self._playback_io_lock:
             self.backend.stop_inbound_pipe_feeder()
@@ -2009,8 +2056,19 @@ class MidioStateEngine:
                 self._tick_sleep_timer()
                 self._tick_alarms()
                 self._tick_icy_metadata()
+                with self._lock:
+                    playing_now = bool(self.playing)
+                np_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                tv_viz_on = playing_now and np_viz in {"vu", "spectrum"}
+                self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on)
+                if tv_viz_on:
+                    with self.video._lock:
+                        self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
+                    self.video._refresh_standby_hud_if_idle(force=False)
                 if tick_count % 2 == 0:
                     self._tick_media_progress()
+                    if self.mqtt.status().get("connected"):
+                        self.mqtt.publish_state(self.get_status())
                 if tick_count % 4 == 0:
                     self._tick_inbound_bridge_watchdog()
                 if tick_count % 30 == 0:
@@ -2238,7 +2296,353 @@ class MidioStateEngine:
                 "audio_outputs": aux["audio_outputs"],
                 "bluetooth": aux["bluetooth"],
                 "homekit": self.homekit.status(),
+                "line_in": self.line_in.status(),
+                "mqtt": self.mqtt.status(),
             }
+
+    # --- Platespiller / USB Line-In, TrueRoom Romkorreksjon, Flåte-synkgruppe & MQTT ---
+    def _on_linein_auto_trigger(self, dev: dict[str, Any]) -> None:
+        with self._lock:
+            if self.playing and self.source in {"alarm", "screencast", "webrtc", "miracast", "video", "calibration", "line_in"}:
+                return
+        logger.info("USB Platespiller / Line-In signal oppdaget på '%s' – starter trådløs avspilling!", dev.get("name"))
+        self.start_line_in()
+
+    def _on_linein_auto_stop(self) -> None:
+        with self._lock:
+            if self.source != "line_in" or not self.playing:
+                return
+        logger.info("USB Platespiller / Line-In stillhet nådd – avslutter linjeavspilling.")
+        self.stop_all()
+
+    def start_line_in(self, preset_speakers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        dev = self.line_in.resolve_active_input()
+        if not dev:
+            return {"ok": False, "error": "Fant ingen tilkoblet USB-platespiller eller lydinngang."}
+
+        li_cfg = self.line_in.status().get("config", {})
+        preset_id = int(li_cfg.get("auto_preset_id") or 0)
+        if preset_speakers is None and preset_id > 0:
+            with self._lock:
+                found_p = next((p for p in self.room_presets_cache if int(p.get("id") or 0) == preset_id), None)
+            if found_p and isinstance(found_p.get("speakers_json"), list):
+                preset_speakers = list(found_p["speakers_json"])
+
+        if isinstance(preset_speakers, list) and preset_speakers:
+            ap_speakers = self.airplay_sender.apply_room_preset(preset_speakers)
+            self.backend.apply_bluetooth_room_preset(preset_speakers, ap_speakers)
+            self.backend.apply_hdmi_room_preset(preset_speakers)
+
+        want_airplay, want_local = self._active_engine_targets()
+        with self._lock:
+            self._interrupt_previous_locked("line_in")
+            self.source = "line_in"
+            self.playing = True
+            self.current_station = None
+            self.active_stream_url = ""
+            self.track_title = "Platespiller / Line-In"
+            self.track_artist = str(dev.get("name") or "USB Audio In")
+            self.track_album = "Direkte vinyl- og linjelyd via 10-bånds EQ"
+            self.artwork_file = ""
+            self._bump_rev_locked()
+
+        ok = self.line_in.start_routing(
+            local_target_sink="midio_input_bus",
+            want_local=True,
+            bridge_fifo_path=self.airplay_sender.bridge_fifo_path if (want_airplay and dev.get("driver") == "alsa") else None,
+            want_airplay_bridge=bool(want_airplay and dev.get("driver") == "alsa"),
+        )
+        if not ok:
+            with self._lock:
+                self.source = "idle"
+                self.playing = False
+                self._bump_rev_locked()
+            return {"ok": False, "error": "Kunne ikke åpne USB-lydinngangen."}
+
+        threading.Thread(target=self._reconcile_live_output_engines, name="linein-bridge", daemon=True).start()
+        return {"ok": True, "line_in": self.line_in.status(), "status": self.get_status()}
+
+    def _cancel_trueroom_resources(self) -> None:
+        with self._trueroom_lock:
+            timer = self._trueroom_timer
+            self._trueroom_timer = None
+            sess = self._trueroom_session
+            self._trueroom_session = None
+        if timer is not None:
+            timer.cancel()
+        if isinstance(sess, dict) and isinstance(sess.get("prev_dsp"), dict):
+            prev = sess["prev_dsp"]
+            self.backend.set_eq_config(
+                output_key=str(prev.get("output_key") or "default"),
+                bands=prev.get("bands_db") if isinstance(prev.get("bands_db"), list) else None,
+                preset=str(prev.get("profile") or "flat"),
+            )
+
+    def start_trueroom_calibration(self, output_key: str | None = None) -> dict[str, Any]:
+        """Starter 12-sekunders Midio TrueRoom frekvenssveip med flat 0 dB EQ for rommåling."""
+        self._cancel_sync_cal_resources()
+        self._cancel_trueroom_resources()
+
+        cur_dsp = self.backend.get_dsp_status(output_key=output_key)
+        target_out = str(output_key or cur_dsp.get("output_key") or "default")
+        with self._lock:
+            resume_station = dict(self.current_station) if (self.playing and self.source == "radio" and isinstance(self.current_station, dict)) else None
+            vol = max(32, min(78, int(self.volume)))
+            self._interrupt_previous_locked("calibration")
+            self.source = "calibration"
+            self.playing = True
+            self.current_station = None
+            self.track_title = "Midio TrueRoom Romkalibrering"
+            self.track_artist = "Hold mobilen i lytteposisjon (12 sek)"
+            self.track_album = f"Måler akustisk respons for {target_out}"
+            self.artwork_file = ""
+            self._bump_rev_locked()
+
+        # Sett aktiv utgang midlertidig til 0 dB Flat slik at vi måler rå høyttaler + stue
+        self.backend.set_eq_config(output_key=target_out, preset="flat", reset=True)
+        sweep_url = self.sync_cal_server.start_trueroom()
+        want_airplay, want_local = self._active_engine_targets()
+
+        with self._playback_io_lock:
+            ok, bridge_on = self._start_internal_playback_io_locked(
+                ap_target=sweep_url,
+                loc_target=sweep_url,
+                want_airplay=want_airplay,
+                want_local=want_local,
+                vol=vol,
+                muted=False,
+                start_sec=0,
+                active_src="radio",
+            )
+        with self._lock:
+            self.inbound_airplay_bridge_active = bridge_on
+
+        if not ok:
+            self.backend.set_eq_config(
+                output_key=target_out,
+                bands=cur_dsp.get("bands_db") if isinstance(cur_dsp.get("bands_db"), list) else None,
+                preset=str(cur_dsp.get("profile") or "flat"),
+            )
+            return {"ok": False, "error": "Kunne ikke starte TrueRoom-frekvenssveip."}
+
+        t = threading.Timer(19.0, self.finish_trueroom_calibration)
+        t.daemon = True
+        with self._trueroom_lock:
+            self._trueroom_session = {
+                "output_key": target_out,
+                "prev_dsp": cur_dsp,
+                "resume_station": resume_station,
+            }
+            self._trueroom_timer = t
+        t.start()
+        return {
+            "ok": True,
+            "output_key": target_out,
+            "sweep_spec": get_trueroom_spec(),
+            "status": self.get_status(),
+        }
+
+    def finish_trueroom_calibration(
+        self,
+        *,
+        apply: bool = False,
+        output_key: str | None = None,
+        correction_bands: list[float] | None = None,
+    ) -> dict[str, Any]:
+        with self._trueroom_lock:
+            sess = dict(self._trueroom_session) if isinstance(self._trueroom_session, dict) else None
+            timer = self._trueroom_timer
+            self._trueroom_session = None
+            self._trueroom_timer = None
+        if timer is not None:
+            timer.cancel()
+
+        with self._playback_io_lock:
+            self.backend.stop_inbound_pipe_feeder()
+            self.backend.stop_radio()
+            self.airplay_sender.stop()
+        self.sync_cal_server.stop()
+
+        target_out = str(output_key or (sess or {}).get("output_key") or "default")
+        if apply and isinstance(correction_bands, list) and len(correction_bands) == 10:
+            clean_bands = [round(max(-12.0, min(12.0, float(v))), 1) for v in correction_bands]
+            dsp_st = self.backend.set_eq_config(output_key=target_out, preset="custom", bands=clean_bands)
+        elif sess and isinstance(sess.get("prev_dsp"), dict):
+            prev = sess["prev_dsp"]
+            dsp_st = self.backend.set_eq_config(
+                output_key=target_out,
+                bands=prev.get("bands_db") if isinstance(prev.get("bands_db"), list) else None,
+                preset=str(prev.get("profile") or "flat"),
+            )
+        else:
+            dsp_st = self.backend.get_dsp_status(output_key=target_out)
+
+        with self._lock:
+            if self.source == "calibration":
+                self.source = "idle"
+                self.playing = False
+                self.track_title = ""
+                self.track_artist = ""
+                self.track_album = ""
+            self._bump_rev_locked()
+
+        resume_st = (sess or {}).get("resume_station")
+        if isinstance(resume_st, dict) and resume_st.get("stream_url"):
+            try:
+                self.play_station(resume_st)
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "applied": bool(apply and isinstance(correction_bands, list) and len(correction_bands) == 10),
+            "dsp": dsp_st,
+            "status": self.get_status(),
+        }
+
+    def fleet_sync_group(
+        self,
+        *,
+        peer_names: list[str] | None = None,
+        enable: bool = True,
+        group_volume: int | None = None,
+    ) -> dict[str, Any]:
+        """Synkroniserer denne Midio-boksen med én eller flere andre Midio-bokser på LAN via OwnTone RAOP master-klokke."""
+        target_names = [str(n).strip() for n in (peer_names or []) if str(n).strip()]
+        if not target_names:
+            discovered = self.discover_lan_midio_peers(force=False)
+            target_names = [str(p.get("display_name") or p.get("hostname") or "").strip() for p in discovered if p.get("display_name") or p.get("hostname")]
+
+        # I simulator-modus: sørg for at simulerte flåte-bokser finnes i OwnTone-høyttalerlisten for testing
+        if self.airplay_sender._is_sim and target_names:
+            existing_low = {str(s.get("name") or "").lower() for s in self.airplay_sender._sim_speakers}
+            for nm in target_names:
+                if nm.lower() not in existing_low:
+                    self.airplay_sender._sim_speakers.append({
+                        "id": f"sim_fleet_{re.sub(r'[^a-z0-9]+', '_', nm.lower())}",
+                        "name": nm,
+                        "type": "AirPlay 2",
+                        "selected": False,
+                        "volume": 55,
+                        "requires_auth": False,
+                    })
+
+        speakers = self.airplay_sender.list_speakers()
+        target_low = {n.lower() for n in target_names}
+
+        def _matches_peer(sp: dict[str, Any]) -> bool:
+            nm = str(sp.get("name") or "").strip().lower()
+            if not nm:
+                return False
+            if not target_low:
+                return False
+            return any(nm == tl or nm.startswith(f"{tl} ") or tl in nm for tl in target_low)
+
+        matched = [sp for sp in speakers if _matches_peer(sp)]
+        if enable and not matched and not self.airplay_sender._is_sim:
+            # Oppdater OwnTone RAOP-peer-konfigurasjon slik at nystartet shairport-sync på naboboksen fanges opp
+            self.airplay_sender.sync_owntone_config(allow_restart=True)
+            time.sleep(1.1)
+            speakers = self.airplay_sender.list_speakers()
+            matched = [sp for sp in speakers if _matches_peer(sp)]
+
+        if enable and not matched:
+            return {
+                "ok": False,
+                "error": "Fant ikke naboboksens AirPlay-mottaker på nettverket ennå. Sjekk at begge boksene er på samme LAN.",
+            }
+
+        vol_to_apply = max(0, min(100, int(group_volume))) if group_volume is not None else None
+        grouped_ids: list[str] = []
+        for sp in matched:
+            sid = str(sp.get("id") or "")
+            if not sid:
+                continue
+            self.airplay_sender.set_speaker_state(
+                sid,
+                selected=bool(enable),
+                volume=(vol_to_apply if vol_to_apply is not None else None),
+            )
+            grouped_ids.append(sid)
+
+        # Sørg også for at lokal høyttaler på master-boksen spiller synkront sammen med gruppen via OwnTone Master-klokke
+        if vol_to_apply is not None:
+            self.set_volume(volume=vol_to_apply, muted=False)
+        self._reconcile_live_output_engines()
+        with self._lock:
+            self._bump_rev_locked()
+        return {
+            "ok": True,
+            "grouped": bool(enable),
+            "matched_speakers": [sp.get("name") for sp in matched],
+            "grouped_speaker_ids": grouped_ids,
+            "status": self.get_status(),
+        }
+
+    def _handle_mqtt_command(self, action: str, value: str) -> None:
+        act = (action or "").strip().lower()
+        val = (value or "").strip()
+        if act == "__connected__":
+            self.mqtt.publish_state(self.get_status(), force=True)
+            return
+        if act == "play":
+            if val.upper() in {"ON", "1", "TRUE", "PLAY"}:
+                with self._lock:
+                    already = self.playing
+                if not already:
+                    self._cec_toggle_play_pause()
+            else:
+                self.stop_all()
+        elif act == "mute":
+            self.set_volume(muted=(val.upper() in {"ON", "1", "TRUE"}))
+        elif act == "loudness":
+            self.backend.set_eq_config(loudness_enabled=(val.upper() in {"ON", "1", "TRUE"}))
+        elif act == "volume":
+            try:
+                self.set_volume(volume=max(0, min(100, int(round(float(val))))), muted=False)
+            except ValueError:
+                pass
+        elif act == "station":
+            with self._lock:
+                st_list = list(self.stations_by_slug.values())
+            hit = next((s for s in st_list if str(s.get("name") or "").lower() == val.lower()), None)
+            if hit:
+                self.play_station(hit)
+        elif act == "scene":
+            if val.lower().startswith("kun denne"):
+                self.apply_room_preset([])
+            elif "flåte" in val.lower() or "fleet" in val.lower():
+                self.fleet_sync_group(enable=True)
+            else:
+                with self._lock:
+                    found_p = next((p for p in self.room_presets_cache if str(p.get("name") or "").lower() == val.lower()), None)
+                if found_p and isinstance(found_p.get("speakers_json"), list):
+                    self.apply_room_preset(list(found_p["speakers_json"]))
+        elif act == "eq_preset":
+            if val.lower() in {"flat", "warm", "voice", "night", "bass", "custom"}:
+                self.backend.set_eq_config(preset=val.lower())
+        elif act == "linein":
+            self.start_line_in()
+        elif act == "nrk_restart":
+            with self._lock:
+                cur_st = dict(self.current_station) if isinstance(self.current_station, dict) else None
+            if cur_st and cur_st.get("nrk_channel_id"):
+                try:
+                    from app.services.nrk_live_guide import resolve_nrk_restart_playback
+
+                    rst = resolve_nrk_restart_playback(str(cur_st["nrk_channel_id"]), str(cur_st.get("name") or ""))
+                    self.play_podcast({
+                        "episode_uid": f"nrk_dvr:{rst['program_id']}",
+                        "feed_title": rst["feed_title"],
+                        "title": rst["title"],
+                        "subtitle": rst["subtitle"],
+                        "audio_url": rst["audio_url"],
+                        "duration_sec": rst["duration_sec"],
+                        "start_sec": 0,
+                    })
+                except Exception as exc:
+                    logger.warning("MQTT NRK-restart feilet: %s", exc)
+        self.mqtt.publish_state(self.get_status())
 
     def _cancel_sync_cal_resources(self) -> None:
         with self._sync_cal_lock:
@@ -2991,6 +3395,50 @@ class MidioStateEngine:
                 "peers": self.discover_lan_midio_peers(force=bool(req.get("force", False))),
                 "identity": self.get_device_identity(),
             }
+        if cmd == "fleet_sync_group":
+            p_names = req.get("peer_names") if isinstance(req.get("peer_names"), list) else None
+            g_vol = req.get("group_volume")
+            return self.fleet_sync_group(
+                peer_names=p_names,
+                enable=bool(req.get("enable", True)),
+                group_volume=(int(g_vol) if g_vol is not None else None),
+            )
+        if cmd == "get_audio_viz":
+            with self._lock:
+                self.audio_meter.set_playback_state(
+                    bool(self.playing),
+                    tv_viz_active=(self.playing and str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover") in {"vu", "spectrum"}),
+                )
+            return {"ok": True, "viz": self.audio_meter.get_snapshot(mark_subscriber=True)}
+        if cmd == "trueroom_start":
+            out_k = str(req.get("output_key") or "").strip() or None
+            return self.start_trueroom_calibration(output_key=out_k)
+        if cmd == "trueroom_finish":
+            c_bands = req.get("correction_bands") if isinstance(req.get("correction_bands"), list) else None
+            out_k = str(req.get("output_key") or "").strip() or None
+            return self.finish_trueroom_calibration(
+                apply=bool(req.get("apply", False)),
+                output_key=out_k,
+                correction_bands=c_bands,
+            )
+        if cmd == "linein_status":
+            return {"ok": True, "line_in": self.line_in.status()}
+        if cmd == "linein_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return {"ok": True, "line_in": self.line_in.configure(cfg_in)}
+        if cmd == "linein_start":
+            presets_in = req.get("preset_speakers") if isinstance(req.get("preset_speakers"), list) else None
+            return self.start_line_in(preset_speakers=presets_in)
+        if cmd == "linein_simulate":
+            return {"ok": True, "line_in": self.line_in.simulate_needle_drop(float(req.get("duration_sec", 18.0))), "status": self.get_status()}
+        if cmd == "mqtt_status":
+            return {"ok": True, "mqtt": self.mqtt.status()}
+        if cmd == "mqtt_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            try:
+                return {"ok": True, "mqtt": self.mqtt.configure(cfg_in)}
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         if cmd == "set_audio_sync":
             if not self.backend.is_simulator:
                 self._active_engine_targets()
@@ -3089,6 +3537,7 @@ class MidioStateEngine:
             return self.sync_catalog(
                 req.get("stations") or [],
                 req.get("alarms") or [],
+                req.get("room_presets"),
             )
         if cmd == "test_alarm":
             alarm = req.get("alarm")
@@ -3113,6 +3562,9 @@ class MidioStateEngine:
         if hasattr(self, "_live_meta_thread") and self._live_meta_thread.is_alive():
             self._live_meta_thread.join(timeout=1.5)
         self._stop_avahi_fleet_publisher()
+        self.audio_meter.shutdown()
+        self.line_in.shutdown()
+        self.mqtt.shutdown()
         self.cec_remote.stop()
         self.hw_controls.shutdown()
         self.video.shutdown()

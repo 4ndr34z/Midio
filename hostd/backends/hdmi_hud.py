@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import html
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ _SOURCE_META: dict[str, tuple[str, str]] = {
     "airplay": ("AIRPLAY 2", "#38bdf8"),
     "spotify": ("SPOTIFY CONNECT", "#22c55e"),
     "bluetooth": ("BLUETOOTH AUDIO", "#3b82f6"),
+    "line_in": ("PLATESPILLER • LINE-IN", "#f59e0b"),
     "alarm": ("VEKKERKLOKKE", "#f97316"),
 }
 
@@ -985,6 +987,153 @@ def _wrap_svg_lines(text: str, max_chars: int, max_lines: int = 2) -> list[str]:
     return lines[:max_lines]
 
 
+def _vu_db_to_angle_deg(vu_db: float) -> float:
+    """Ikke-lineær klassisk analog VU-skala (-42..+3 dB -> -46°..+44°) med realistisk utslag rundt -10..+2 VU."""
+    v = max(-42.0, min(3.2, float(vu_db)))
+    if v <= -20.0:
+        return -46.0 + ((v + 42.0) / 22.0) * 14.0
+    if v <= -3.0:
+        return -32.0 + ((v + 20.0) / 17.0) * 40.0
+    if v <= 0.0:
+        return 8.0 + ((v + 3.0) / 3.0) * 16.0
+    return 24.0 + (v / 3.2) * 20.0
+
+
+def _render_single_vu_dial_svg(dx: int, dy: int, dw: int, dh: int, ch_label: str, vu_db: float, peak_db: float) -> str:
+    cx = dx + dw // 2
+    cy = dy + dh + 26
+    r_scale = int(dh * 0.96)
+    r_needle = int(dh * 0.92)
+
+    def _pt(deg: float, rad: float) -> tuple[float, float]:
+        rad_a = math.radians(deg - 90.0)
+        return (cx + rad * math.cos(rad_a), cy + rad * math.sin(rad_a))
+
+    # Bue fra -46° til +24° (sort skala) og +24° til +44° (rød +3 dB overstyringsbue)
+    sx0, sy0 = _pt(-46.0, r_scale)
+    sx1, sy1 = _pt(24.0, r_scale)
+    sx2, sy2 = _pt(44.0, r_scale)
+
+    ticks_svg: list[str] = []
+    for db_mark, label in ((-35, ""), (-20, "-20"), (-10, "-10"), (-7, "-7"), (-5, "-5"), (-3, "-3"), (0, "0"), (1.5, ""), (3, "+3")):
+        ang = _vu_db_to_angle_deg(db_mark)
+        is_red = db_mark > 0.0
+        col = "#dc2626" if is_red else "#292524"
+        t_len = 15 if label else 9
+        x_in, y_in = _pt(ang, r_scale - t_len)
+        x_out, y_out = _pt(ang, r_scale + 2)
+        ticks_svg.append(
+            f'<line x1="{x_in:.1f}" y1="{y_in:.1f}" x2="{x_out:.1f}" y2="{y_out:.1f}" '
+            f'stroke="{col}" stroke-width="{"2.8" if label in {"0", "+3"} else "2.0"}" stroke-linecap="round"/>'
+        )
+        if label:
+            lx, ly = _pt(ang, r_scale - 31)
+            ticks_svg.append(
+                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" fill="{col}" '
+                f'font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="800">{label}</text>'
+            )
+
+    n_ang = _vu_db_to_angle_deg(vu_db)
+    nx, ny = _pt(n_ang, r_needle)
+    peak_hot = peak_db >= -0.4
+    led_fill = "#ef4444" if peak_hot else "#451a1a"
+    led_glow = 'stroke="#fca5a5" stroke-width="2"' if peak_hot else 'stroke="#292524" stroke-width="1"'
+
+    clip_id = f"vuDialClip_{dx}_{dy}"
+    return (
+        f'<defs><clipPath id="{clip_id}"><rect x="{dx}" y="{dy}" width="{dw}" height="{dh}" rx="20"/></clipPath></defs>'
+        f'<rect x="{dx}" y="{dy}" width="{dw}" height="{dh}" rx="20" fill="url(#vuLampGrad)" stroke="#78350f" stroke-width="2.5"/>'
+        f'<g clip-path="url(#{clip_id})">'
+        f'<path d="M {sx0:.1f} {sy0:.1f} A {r_scale} {r_scale} 0 0 1 {sx1:.1f} {sy1:.1f}" fill="none" stroke="#292524" stroke-width="2.5"/>'
+        f'<path d="M {sx1:.1f} {sy1:.1f} A {r_scale} {r_scale} 0 0 1 {sx2:.1f} {sy2:.1f}" fill="none" stroke="#dc2626" stroke-width="5.5"/>'
+        f'{"".join(ticks_svg)}'
+        f'<text x="{cx}" y="{dy + 132}" text-anchor="middle" fill="#44403c" font-family="DejaVu Sans, serif" font-size="28" font-weight="900" letter-spacing="5">VU</text>'
+        f'<text x="{dx + 22}" y="{dy + 30}" fill="#57534e" font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="800">{html.escape(ch_label)}</text>'
+        f'<circle cx="{dx + dw - 48}" cy="{dy + 25}" r="7" fill="{led_fill}" {led_glow}/>'
+        f'<text x="{dx + dw - 24}" y="{dy + 30}" text-anchor="end" fill="#57534e" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="800">PK</text>'
+        f'<line x1="{cx + 3}" y1="{cy + 3}" x2="{nx + 3:.1f}" y2="{ny + 3:.1f}" stroke="rgba(0,0,0,0.22)" stroke-width="3.6" stroke-linecap="round"/>'
+        f'<line x1="{cx}" y1="{cy}" x2="{nx:.1f}" y2="{ny:.1f}" stroke="#1c1917" stroke-width="3.2" stroke-linecap="round"/>'
+        f'<circle cx="{cx}" cy="{dy + dh + 6}" r="28" fill="#18181b" stroke="#3f3f46" stroke-width="2.5"/>'
+        f"</g>"
+        f'<rect x="{dx}" y="{dy}" width="{dw}" height="{dh}" rx="20" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>'
+    )
+
+
+def _render_tv_analog_vu_card_svg(x: int, y: int, sz: int, viz_data: dict[str, Any] | None) -> str:
+    vd = viz_data or {}
+    vu_l = float(vd.get("vu_l_db", -42.0))
+    vu_r = float(vd.get("vu_r_db", -42.0))
+    pk_l = float(vd.get("peak_l_db", -42.0))
+    pk_r = float(vd.get("peak_r_db", -42.0))
+    pad = 24
+    dw = sz - pad * 2
+    dh = 232
+    return (
+        '<defs>'
+        '<radialGradient id="vuLampGrad" cx="0.5" cy="0.38" r="0.72">'
+        '<stop offset="0%" stop-color="#fef3c7"/>'
+        '<stop offset="62%" stop-color="#fde68a"/>'
+        '<stop offset="100%" stop-color="#d97706"/>'
+        "</radialGradient>"
+        "</defs>"
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="#0c0e15" stroke="rgba(245,158,11,0.38)" stroke-width="2.5"/>'
+        + _render_single_vu_dial_svg(x + pad, y + 24, dw, dh, "LEFT", vu_l, pk_l)
+        + _render_single_vu_dial_svg(x + pad, y + 278, dw, dh, "RIGHT", vu_r, pk_r)
+        + f'<text x="{x + sz // 2}" y="{y + sz - 18}" text-anchor="middle" fill="#a1a1aa" font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="700" letter-spacing="3">MIDIO STEREO REFERENCE</text>'
+    )
+
+
+def _render_tv_spectrum_card_svg(x: int, y: int, sz: int, viz_data: dict[str, Any] | None, accent: str) -> str:
+    vd = viz_data or {}
+    raw_spec = vd.get("spectrum") if isinstance(vd.get("spectrum"), list) else []
+    bands = [max(0.03, min(1.0, float(raw_spec[i]) if i < len(raw_spec) else 0.04)) for i in range(24)]
+    vu_l = float(vd.get("vu_l_db", -42.0))
+    vu_r = float(vd.get("vu_r_db", -42.0))
+
+    gx = x + 32
+    gy = y + 72
+    gw = sz - 64
+    gh = 408
+    bars_svg: list[str] = []
+    for g in range(1, 5):
+        ly = gy + int(gh * (g / 5.0))
+        bars_svg.append(f'<line x1="{gx}" y1="{ly}" x2="{gx + gw}" y2="{ly}" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>')
+
+    step = gw / 24.0
+    bw = max(8, int(step - 5))
+    for i, val in enumerate(bands):
+        bh = max(8, int(round(val * gh)))
+        bx = int(round(gx + i * step + 2))
+        by = gy + gh - bh
+        cap_y = max(gy, by - 7)
+        bars_svg.append(
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="4" fill="url(#specBarGrad)"/>'
+            f'<rect x="{bx}" y="{cap_y}" width="{bw}" height="4" rx="2" fill="#fef08a"/>'
+        )
+
+    freq_labels = ((0, "32"), (5, "125"), (11, "500"), (16, "2k"), (20, "8k"), (23, "16k"))
+    lbl_svg = "".join(
+        f'<text x="{int(gx + idx * step + bw / 2)}" y="{gy + gh + 26}" text-anchor="middle" fill="#71717a" '
+        f'font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="700">{txt}</text>'
+        for idx, txt in freq_labels
+    )
+
+    return (
+        "<defs>"
+        f'<linearGradient id="specBarGrad" x1="0" y1="1" x2="0" y2="0">'
+        f'<stop offset="0%" stop-color="#10b981"/>'
+        f'<stop offset="68%" stop-color="{accent}"/>'
+        f'<stop offset="100%" stop-color="#fb7185"/>'
+        "</linearGradient>"
+        "</defs>"
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="#0c0f19" stroke="rgba(255,255,255,0.16)" stroke-width="2.5"/>'
+        f'<text x="{x + 34}" y="{y + 44}" fill="#e4e4e7" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="2">24-BAND REALTIME RTA</text>'
+        f'<text x="{x + sz - 34}" y="{y + 44}" text-anchor="end" fill="{accent}" font-family="DejaVu Sans Mono, monospace" font-size="15" font-weight="700">L {vu_l:+.1f} / R {vu_r:+.1f} VU</text>'
+        f'{"".join(bars_svg)}'
+        f"{lbl_svg}"
+    )
+
+
 def _format_mmss(seconds: int) -> str:
     sec = max(0, int(seconds))
     hrs, rem = divmod(sec, 3600)
@@ -1021,6 +1170,8 @@ def build_now_playing_hud_svg(
     target_h: int = 0,
     weather_info: dict[str, Any] | None = None,
     channel_strip: dict[str, Any] | None = None,
+    viz_mode: str = "cover",
+    viz_data: dict[str, Any] | None = None,
 ) -> str:
     """Bygger fullskjerms OLED-sikret «Spiller nå»-visning med albumbilde og metadata for HDMI TV."""
     now = dt.datetime.now()
@@ -1108,9 +1259,14 @@ def build_now_playing_hud_svg(
                 f'<rect x="-320" y="-180" width="2560" height="1440" fill="url(#ambientScrim)"/>'
             )
 
-    # Venstre 560x560 albumbildekort (sentrert vertikalt)
+    # Venstre 560x560 albumbildekort, Analoge Stereo VU-metere eller 24-bånds Spektrumanalysator
     art_x, art_y, art_sz = 120, 240, 560
-    if hero_uri:
+    clean_viz_mode = (viz_mode or "cover").strip().lower()
+    if clean_viz_mode == "vu":
+        artwork_card = _render_tv_analog_vu_card_svg(art_x, art_y, art_sz, viz_data)
+    elif clean_viz_mode == "spectrum":
+        artwork_card = _render_tv_spectrum_card_svg(art_x, art_y, art_sz, viz_data, accent)
+    elif hero_uri:
         if hero_is_raster:
             artwork_card = (
                 f'<rect x="{art_x}" y="{art_y}" width="{art_sz}" height="{art_sz}" rx="38" fill="#10131e"/>'

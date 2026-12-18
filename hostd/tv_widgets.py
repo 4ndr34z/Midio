@@ -351,6 +351,7 @@ class TvWidgetsManager:
             "photos_enabled": False,
             "photos_interval_sec": 60,
             "photos_usb_enabled": True,
+            "now_playing_viz": "cover",
         }
         self._weather_data: dict[str, Any] | None = None
         self._weather_fetched_ts = 0.0
@@ -441,6 +442,10 @@ class TvWidgetsManager:
                 self._cfg["photos_interval_sec"] = iv
             except (TypeError, ValueError):
                 pass
+        if "now_playing_viz" in raw:
+            vm = str(raw.get("now_playing_viz") or "cover").strip().lower()
+            if vm in {"cover", "vu", "spectrum"}:
+                self._cfg["now_playing_viz"] = vm
 
     def _save_locked(self) -> None:
         try:
@@ -930,10 +935,13 @@ class TvWidgetsManager:
 
     def get_hud_overlay_bundle(self) -> dict[str, Any]:
         """Samlet, ikke-blokkerende pakke som sendes rett inn i hdmi_hud.build_conference_hud_svg."""
+        with self._lock:
+            np_viz = str(self._cfg.get("now_playing_viz") or "cover")
         return {
             "weather": self.get_weather_snapshot(force=False),
             "calendar": self.get_calendar_snapshot(force=False),
             "photo_data_uri": self.get_active_photo_data_uri(),
+            "now_playing_viz": np_viz,
         }
 
     def status(self, include_locations: bool = False, refresh_network: bool = False) -> dict[str, Any]:

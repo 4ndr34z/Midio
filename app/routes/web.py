@@ -186,7 +186,7 @@ def index():
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, slug, name, subtitle, category, region,
+                SELECT id, slug, name, subtitle, category, region, nrk_channel_id,
                        logo_filename, accent_color, is_favorite, favorite_order,
                        codec, bitrate, source, country_code
                 FROM stations
@@ -236,6 +236,78 @@ def index():
         lock_state=lock_state,
         is_admin=is_admin_authenticated(),
         default_pin_warning=is_default_pin_active(),
+        is_dev=(current_app.config["ENV_MODE"] == "dev"),
+        csrf_token=get_csrf_token(),
+    )
+
+
+@web_bp.get("/panel")
+def wall_panel_page():
+    """Dedikert berøringsvennlig Veggpanel- og Kiosk-visning (/panel) med nattdemping, Yr-vær, kalender og hurtigknapper."""
+    lock_state = get_request_lock_state()
+    lang = detect_language(request)
+    t = UI_STRINGS[lang]
+
+    if lock_state["locked"]:
+        lockout = get_admin_access_lockout(lock_state["client_ip"])
+        host_resp = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False})
+        tv_status = host_resp.get("tv", {}) if host_resp.get("ok") else {}
+        conf = tv_status.get("conference", {}) if isinstance(tv_status, dict) else {}
+        html = render_template(
+            "locked.html",
+            lang=lang,
+            t=t,
+            lock_state=lock_state,
+            retry_after_sec=int(lockout.get("retry_after_sec") or 0),
+            room_name=conf.get("room_name") or current_app.config.get("DEVICE_NAME", "Midio"),
+            conference=conf,
+            is_admin=False,
+            is_dev=(current_app.config["ENV_MODE"] == "dev"),
+            csrf_token=get_csrf_token(),
+        )
+        resp = make_response(html, 200)
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, slug, name, subtitle, category, region, nrk_channel_id,
+                       logo_filename, accent_color, is_favorite, favorite_order,
+                       codec, bitrate, source, country_code
+                FROM stations
+                WHERE is_active = TRUE
+                ORDER BY is_favorite DESC, favorite_order ASC, name ASC
+                LIMIT 12
+                """
+            )
+            stations = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT id, name, speakers_json, sort_order
+                FROM room_presets
+                ORDER BY sort_order ASC, name ASC
+                """
+            )
+            room_presets = cur.fetchall()
+
+    favorites = [s for s in stations if s["is_favorite"]][:6] or stations[:6]
+    host_resp = hostd_rpc({"cmd": "status"})
+    initial_status = host_resp.get("status") if host_resp.get("ok") else {}
+    w_resp = hostd_rpc({"cmd": "tv_widgets_get", "refresh": True})
+    tv_widgets = w_resp.get("widgets", {}) if w_resp.get("ok") else ((initial_status.get("tv") or {}).get("widgets") or {})
+
+    return render_template(
+        "panel.html",
+        lang=lang,
+        t=t,
+        favorites=favorites,
+        room_presets=room_presets,
+        initial_status=initial_status,
+        tv_widgets=tv_widgets,
+        device_name=(initial_status or {}).get("device_name") or current_app.config.get("DEVICE_NAME", "Midio"),
         is_dev=(current_app.config["ENV_MODE"] == "dev"),
         csrf_token=get_csrf_token(),
     )

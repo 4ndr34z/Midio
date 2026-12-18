@@ -178,6 +178,10 @@ chmod 0777 /run/midio 2>/dev/null || true
 chmod 0666 /run/midio/shairport-meta 2>/dev/null || true
 if [[ -f /etc/shairport-sync.conf ]]; then
   SHAIRPORT_CHANGED=0
+  if grep -q 'pipe_name' /etc/shairport-sync.conf && ! grep -q 'pipe_name = "/run/midio/shairport-meta"' /etc/shairport-sync.conf; then
+    sed -i 's|^\([[:space:]]*\)pipe_name[[:space:]]*=.*|\1pipe_name = "/run/midio/shairport-meta";|' /etc/shairport-sync.conf
+    SHAIRPORT_CHANGED=1
+  fi
   if grep -q 'output_backend = "pipewire"' /etc/shairport-sync.conf; then
     sed -i 's/output_backend = "pipewire"/output_backend = "pulseaudio"/' /etc/shairport-sync.conf
     SHAIRPORT_CHANGED=1
