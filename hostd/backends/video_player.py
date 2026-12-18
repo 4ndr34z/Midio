@@ -33,6 +33,7 @@ from hostd.backends.hdmi_hud import (
 )
 from hostd.backends.mice_miracast import MiceMiracastReceiver
 from hostd.backends.usb_hotspot import UsbHotspotManager
+from hostd.tv_widgets import TvWidgetsManager
 
 logger = logging.getLogger("midio.video")
 
@@ -492,6 +493,8 @@ class VideoController:
         self._video_started_mono = 0.0
         self._public_cast_url = os.environ.get("MIDIO_PUBLIC_CAST_URL", "").strip()
         self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
+        self._channel_strip: dict[str, Any] | None = None
+        self._channel_strip_until = 0.0
 
         if not self.is_simulator:
             probe_hdmi_hotplug(force=True)
@@ -519,6 +522,10 @@ class VideoController:
             device_name=self.device_name,
             is_simulator=self.is_simulator,
             on_state_change=self.notify_media_state_changed,
+        )
+        self.tv_widgets = TvWidgetsManager(
+            state_dir=self.state_dir,
+            is_simulator=self.is_simulator,
         )
 
         self._write_uxplayrc()
@@ -865,6 +872,44 @@ class VideoController:
         """Utløser rask oppdatering av HDMI-skjermen ved kanalbytte, nytt albumcover eller stopp."""
         self._hud_last_dirty_ts = time.monotonic()
         self._hud_dirty_event.set()
+
+    def is_channel_strip_open(self) -> bool:
+        with self._lock:
+            return bool(self._channel_strip and time.monotonic() < self._channel_strip_until)
+
+    def show_channel_strip(
+        self,
+        items: list[dict[str, Any]],
+        selected_index: int,
+        duration_sec: float = 6.0,
+        hint: str = "",
+    ) -> None:
+        """Viser en 6-sekunders visuell favorittkanal-stripe nederst på TV-en styrt av HDMI-CEC."""
+        if not items:
+            return
+        with self._lock:
+            self._channel_strip = {
+                "items": list(items),
+                "selected_index": int(selected_index),
+                "hint": str(hint or ""),
+            }
+            self._channel_strip_until = time.monotonic() + max(2.0, float(duration_sec))
+            self._last_hud_signature = ""
+        # Sett dirty-tidsstempel tilbake slik at watchdog-tråden tegner kanalstripen på neste tick (~0.1-0.25s)
+        self._hud_last_dirty_ts = time.monotonic() - 0.35
+        self._hud_dirty_event.set()
+
+    def clear_channel_strip(self) -> bool:
+        with self._lock:
+            was_open = bool(self._channel_strip and time.monotonic() < self._channel_strip_until)
+            self._channel_strip = None
+            self._channel_strip_until = 0.0
+            if was_open:
+                self._last_hud_signature = ""
+        if was_open:
+            self._hud_last_dirty_ts = time.monotonic() - 0.35
+            self._hud_dirty_event.set()
+        return was_open
 
     def _pause_uxplay_for_exclusive_drm(self) -> None:
         """Frigir DRM Master fra UxPlay når mpv skal spille aktiv video (/cast, Miracast, YouTube eller lokal film)."""
@@ -1615,6 +1660,27 @@ class VideoController:
         minute_key = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         texts_sig = json.dumps(custom_texts, sort_keys=True, ensure_ascii=False)
         hs_sig = f"{hs_hud.get('active')}|{hs_hud.get('ssid')}|{hs_hud.get('password')}|{hs_hud.get('band_label')}|{hs_open}"
+
+        widgets_bundle = self.tv_widgets.get_hud_overlay_bundle()
+        w_info = widgets_bundle.get("weather")
+        c_info = widgets_bundle.get("calendar")
+        photo_uri = str(widgets_bundle.get("photo_data_uri") or "")
+        w_sig = f"{w_info.get('place','')}:{w_info.get('temp_c','')}:{w_info.get('symbol','')}" if isinstance(w_info, dict) else ""
+        c_sig = f"{c_info.get('status_label','')}:{c_info.get('headline','')}" if isinstance(c_info, dict) else ""
+        p_sig = f"{len(photo_uri)}:{photo_uri[-32:]}" if photo_uri else ""
+
+        with self._lock:
+            if self._channel_strip and time.monotonic() < self._channel_strip_until:
+                active_strip: dict[str, Any] | None = dict(self._channel_strip)
+            else:
+                self._channel_strip = None
+                active_strip = None
+        strip_sig = (
+            f"{active_strip.get('selected_index')}:{len(active_strip.get('items') or [])}:{active_strip.get('hint','')}"
+            if active_strip
+            else ""
+        )
+
         show_now_playing = bool(np_display.get("active"))
         if show_now_playing:
             # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
@@ -1627,10 +1693,14 @@ class VideoController:
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
                 f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
                 f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
-                f"{np_display.get('multiroom_label','')}|{fb_target_w}x{fb_target_h}"
+                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{fb_target_w}x{fb_target_h}"
             )
         else:
-            sig = f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|{cast_disp_url}|{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|{fb_target_w}x{fb_target_h}"
+            sig = (
+                f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|{cast_disp_url}|"
+                f"{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|"
+                f"{w_sig}|{c_sig}|{p_sig}|{strip_sig}|{fb_target_w}x{fb_target_h}"
+            )
 
         with self._lock:
             if not force and sig == self._last_hud_signature and self._active_media_kind == "hud":
@@ -1663,6 +1733,8 @@ class VideoController:
                     low_res=self._low_mem,
                     target_w=fb_target_w,
                     target_h=fb_target_h,
+                    weather_info=w_info,
+                    channel_strip=active_strip,
                 )
             else:
                 ok_svg = write_conference_hud_atomic(
@@ -1688,6 +1760,10 @@ class VideoController:
                     hotspot_band_label=str(hs_hud.get("band_label") or ""),
                     hotspot_open=hs_open,
                     cast_display_url=cast_disp_url,
+                    weather_info=w_info,
+                    calendar_info=c_info,
+                    photo_data_uri=photo_uri,
+                    channel_strip=active_strip,
                 )
             if not ok_svg:
                 return
@@ -1909,7 +1985,14 @@ class VideoController:
                                 self._live_speed = target_speed
 
             # 2. Oppdater HDMI umiddelbart ved medie-/låt-/coverendring (med 0.35s debounce), ellers hvert 5./10. sekund
-            dirty_ready = self._hud_dirty_event.is_set() and (time.monotonic() - self._hud_last_dirty_ts) >= 0.35
+            strip_expired = False
+            with self._lock:
+                if self._channel_strip is not None and time.monotonic() >= self._channel_strip_until:
+                    self._channel_strip = None
+                    self._channel_strip_until = 0.0
+                    self._last_hud_signature = ""
+                    strip_expired = True
+            dirty_ready = strip_expired or (self._hud_dirty_event.is_set() and (time.monotonic() - self._hud_last_dirty_ts) >= 0.35)
             periodic_tick = (ticks % 20 == 0) if self._hud_display_mode == "now_playing" else (ticks % 40 == 0)
             if dirty_ready or periodic_tick:
                 if dirty_ready:
@@ -2154,6 +2237,7 @@ class VideoController:
             "mice": mice_st,
             "ble_beacon": ble_st,
             "hotspot": hotspot_st,
+            "widgets": self.tv_widgets.status(include_locations=False, refresh_network=False),
             "conference": {
                 "mode": mode,
                 "require_pin": mode == "conference",

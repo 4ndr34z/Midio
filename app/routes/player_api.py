@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import collections
+import ipaddress
 import json
 import os
+import re
+import secrets
 import socket
 import stat
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -15,11 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from flask import Blueprint, Response, current_app, jsonify, request, send_file, session, stream_with_context
+from werkzeug.security import check_password_hash
 
 from app.auth import (
     admin_required,
     extract_verified_cast_token,
     format_wait_duration_nb,
+    get_admin_access_lockout,
     get_ip_pin_stripe_lock,
     get_room_pin_lockout,
     is_admin_authenticated,
@@ -29,13 +36,24 @@ from app.auth import (
 )
 from app.db import get_db_conn
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
+from app.services.backup_sync import import_backup_bundle
 from app.services.country_packs import get_active_radio_country
+from app.services.fleet_discovery import (
+    call_peer_json,
+    get_or_create_fleet_identity,
+    resolve_and_validate_lan_peer,
+    save_fleet_config,
+    verify_incoming_fleet_request,
+)
 from app.services.live_metadata import enrich_live_playback_metadata
 from app.services.podcasts import (
     fetch_feed_episodes,
+    fetch_nrk_preview_episodes,
+    fetch_popular_nrk_podcasts,
     resolve_nrk_episode_audio_url,
     resolve_podcast_audio_url,
     search_apple_podcasts,
+    search_nrk_podcasts,
 )
 from app.services.radio_catalog import create_or_cache_station_logo
 from app.validators import (
@@ -45,13 +63,35 @@ from app.validators import (
     ValidationError,
     _SafeRedirectHandler,
     resolve_contained_path,
+    safe_fetch_bytes,
     slugify_name,
     validate_public_stream_url,
 )
 
 player_api_bp = Blueprint("player_api", __name__, url_prefix="/api/player")
 
-ALLOWED_DSP_PROFILES = {"flat", "warm", "voice", "night", "bass"}
+ALLOWED_DSP_PROFILES = {"flat", "warm", "voice", "night", "bass", "custom"}
+_NRK_SERIES_RE = re.compile(r"^[a-zA-Z0-9_-]{2,95}$")
+_ARTWORK_CACHE_LOCK = threading.Lock()
+_ARTWORK_CACHE: collections.OrderedDict[str, tuple[float, bytes, str]] = collections.OrderedDict()
+
+
+def _is_allowed_podcast_artwork_url(raw_url: str) -> bool:
+    u = (raw_url or "").strip()
+    if not u.startswith("https://") or len(u) > 700:
+        return False
+    try:
+        host = (urllib.parse.urlparse(u).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    return host == "gfx.nrk.no" or host.endswith(".mzstatic.com")
+
+
+def _local_artwork_proxy_url(raw_url: str) -> str:
+    u = (raw_url or "").strip()
+    if not _is_allowed_podcast_artwork_url(u):
+        return ""
+    return f"/api/player/podcasts/artwork?u={urllib.parse.quote(u, safe='')}"
 
 
 def _persist_podcast_progress_if_playing(status: dict[str, Any]) -> None:
@@ -653,6 +693,187 @@ def player_list_podcasts():
     return jsonify({"ok": True, "feeds": feeds, "continue_listening": continue_listening})
 
 
+@player_api_bp.get("/podcasts/artwork")
+def player_podcast_artwork_proxy():
+    """Sikker, allowlistet miniatyrbilde-proxy (kun gfx.nrk.no og *.mzstatic.com) slik at streng img-src 'self' CSP overholdes 100 %."""
+    raw_u = str(request.args.get("u") or "").strip()
+    if not _is_allowed_podcast_artwork_url(raw_u):
+        return Response(b"", status=404)
+
+    now = time.time()
+    with _ARTWORK_CACHE_LOCK:
+        hit = _ARTWORK_CACHE.get(raw_u)
+        if hit and hit[0] > now:
+            _ARTWORK_CACHE.move_to_end(raw_u)
+            return Response(
+                hit[1],
+                mimetype=hit[2],
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+
+    try:
+        raw_bytes, _ct = safe_fetch_bytes(raw_u, timeout=4.5, max_bytes=450_000)
+    except Exception:
+        return Response(b"", status=404)
+
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        return Response(b"", status=404)
+
+    with _ARTWORK_CACHE_LOCK:
+        _ARTWORK_CACHE[raw_u] = (now + 3600.0, raw_bytes, mime)
+        while len(_ARTWORK_CACHE) > 72:
+            _ARTWORK_CACHE.popitem(last=False)
+
+    return Response(raw_bytes, mimetype=mime, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@player_api_bp.get("/podcasts/nrk-popular")
+def player_nrk_popular_podcasts():
+    """Returnerer populære NRK-podkaster for hurtig utforskning i Podkast-fanen."""
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, nrk_series_id FROM podcast_feeds WHERE is_active = TRUE AND nrk_series_id <> ''")
+            existing_nrk: dict[str, int] = {}
+            for r in cur.fetchall():
+                sid = str(r["nrk_series_id"]).strip().lower()
+                existing_nrk[sid] = int(r["id"])
+                if sid.startswith("series:"):
+                    existing_nrk[sid.split(":", 1)[1]] = int(r["id"])
+
+    popular = fetch_popular_nrk_podcasts()
+    for item in popular:
+        sid = str(item.get("nrk_series_id") or "").strip().lower()
+        item["saved_feed_id"] = existing_nrk.get(sid, 0)
+        item["local_artwork_url"] = _local_artwork_proxy_url(str(item.get("artwork_url") or ""))
+    return jsonify({"ok": True, "popular": popular})
+
+
+@player_api_bp.get("/podcasts/nrk-preview/<series_id>")
+def player_nrk_preview_series(series_id: str):
+    """Forhåndsviser episoder i en NRK-podkast eller NRK-serie direkte fra søk uten å måtte abonnere først."""
+    sid = (series_id or "").strip().lower()
+    if not _NRK_SERIES_RE.match(sid):
+        return jsonify({"ok": False, "error": "Ugyldig NRK-serie-ID."}), 400
+    nrk_kind = str(request.args.get("kind") or "podcast").strip().lower()
+    if nrk_kind not in {"podcast", "series", "auto"}:
+        nrk_kind = "podcast"
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT episode_uid, position_sec, duration_sec, completed
+                FROM podcast_progress
+                WHERE episode_uid LIKE %s
+                """,
+                (f"nrk:{sid}:%",),
+            )
+            prog_rows = {r["episode_uid"]: r for r in cur.fetchall()}
+
+    try:
+        episodes = fetch_nrk_preview_episodes(sid, nrk_kind=nrk_kind, progress_map=prog_rows)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    return jsonify({"ok": True, "series_id": sid, "nrk_kind": nrk_kind, "episodes": episodes})
+
+
+@player_api_bp.get("/podcasts/search")
+def player_unified_podcast_search():
+    """Samlet søk i NRK Radio/Podkast (psapi.nrk.no: serier + enkeltepisoder) og Apple Podcasts."""
+    q = str(request.args.get("q") or "").strip()
+    source = str(request.args.get("source") or "all").strip().lower()
+    if source not in {"all", "nrk", "apple"}:
+        source = "all"
+    if len(q) < 2:
+        return jsonify({"ok": True, "series": [], "episodes": [], "source": source})
+
+    # Direkte innlimt lenke rutes automatisk til riktig katalog
+    low_q = q.lower()
+    if "radio.nrk.no/" in low_q:
+        source = "nrk"
+    elif "podcasts.apple.com/" in low_q:
+        source = "apple"
+
+    with get_db_conn() as conn:
+        active_country = get_active_radio_country(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, feed_type, nrk_series_id, rss_url FROM podcast_feeds WHERE is_active = TRUE"
+            )
+            existing_rss: dict[str, int] = {}
+            existing_nrk: dict[str, int] = {}
+            for r in cur.fetchall():
+                fid = int(r["id"])
+                if r.get("rss_url"):
+                    existing_rss[str(r["rss_url"]).strip()] = fid
+                if r.get("nrk_series_id"):
+                    ns = str(r["nrk_series_id"]).strip().lower()
+                    existing_nrk[ns] = fid
+                    if ns.startswith("series:"):
+                        existing_nrk[ns.split(":", 1)[1]] = fid
+
+    requested_country = str(request.args.get("country") or active_country).strip().upper()
+    nrk_series: list[dict[str, Any]] = []
+    nrk_episodes: list[dict[str, Any]] = []
+    apple_series: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    if source in {"all", "nrk"}:
+        try:
+            nrk_data = search_nrk_podcasts(q, limit=14)
+            nrk_series = nrk_data.get("series", [])
+            nrk_episodes = nrk_data.get("episodes", [])
+        except ValidationError as exc:
+            errors.append(str(exc))
+
+    if source in {"all", "apple"}:
+        try:
+            apple_series = search_apple_podcasts(q, country=requested_country, limit=14)
+        except ValidationError as exc:
+            errors.append(str(exc))
+
+    if not nrk_series and not nrk_episodes and not apple_series and errors:
+        return jsonify({"ok": False, "error": errors[0]}), 502
+
+    for item in nrk_series:
+        sid = str(item.get("nrk_series_id") or "").strip().lower()
+        item["source"] = "nrk"
+        item["saved_feed_id"] = existing_nrk.get(sid, 0)
+        item["local_artwork_url"] = _local_artwork_proxy_url(str(item.get("artwork_url") or ""))
+
+    for ep in nrk_episodes:
+        ep["source"] = "nrk"
+        ep["local_artwork_url"] = _local_artwork_proxy_url(str(ep.get("artwork_url") or ""))
+
+    # Filtrer bort duplikate NRK-serier fra Apple-treff når både NRK og Apple søkes samtidig
+    nrk_titles_norm = {re.sub(r"\W+", "", str(s.get("title") or "").lower()) for s in nrk_series}
+    filtered_apple: list[dict[str, Any]] = []
+    for item in apple_series:
+        item["source"] = "apple"
+        item["saved_feed_id"] = existing_rss.get(str(item.get("rss_url") or "").strip(), 0)
+        item["local_artwork_url"] = _local_artwork_proxy_url(str(item.get("artwork_url") or ""))
+        tnorm = re.sub(r"\W+", "", str(item.get("title") or "").lower())
+        if source == "all" and tnorm and tnorm in nrk_titles_norm and "nrk" in str(item.get("author") or "").lower():
+            continue
+        filtered_apple.append(item)
+
+    merged_series = nrk_series + filtered_apple
+    return jsonify({
+        "ok": True,
+        "source": source,
+        "country": requested_country,
+        "series": merged_series,
+        "episodes": nrk_episodes,
+    })
+
+
 @player_api_bp.get("/podcasts/apple-search")
 def player_apple_podcast_search():
     """Søker direkte i Apple Podcasts-katalogen i aktivt radioland (eller slår opp Apple Podcasts-lenke fra iPhone)."""
@@ -674,6 +895,7 @@ def player_apple_podcast_search():
 
     for item in results:
         item["saved_feed_id"] = existing.get(item["rss_url"], 0)
+        item["local_artwork_url"] = _local_artwork_proxy_url(str(item.get("artwork_url") or ""))
 
     return jsonify({"ok": True, "results": results, "country": requested_country})
 
@@ -681,29 +903,47 @@ def player_apple_podcast_search():
 @player_api_bp.post("/podcasts/subscribe")
 @lan_session_required
 def player_subscribe_podcast():
-    """Legger til en podkast fra Apple Podcasts (med lokalt cachet coverbilde) i Midio."""
+    """Legger til en podkast fra NRK Radio/Podkast eller Apple Podcasts (med lokalt cachet coverbilde) i Midio."""
     body = request.get_json(silent=True) or {}
+    raw_nrk_sid = str(body.get("nrk_series_id") or "").strip().lower()
+    feed_type = str(body.get("feed_type") or ("nrk" if raw_nrk_sid else "rss")).strip().lower()
+    if feed_type not in {"nrk", "rss"}:
+        return jsonify({"ok": False, "error": "Ugyldig podkastkilde."}), 400
+
     title = str(body.get("title") or "").strip()[:160]
-    author = str(body.get("author") or "Apple Podcasts").strip()[:120] or "Apple Podcasts"
-    description = str(body.get("description") or body.get("genre") or "Apple Podcasts").strip()[:240]
-    raw_rss = str(body.get("rss_url") or "").strip()
+    default_author = "NRK" if feed_type == "nrk" else "Apple Podcasts"
+    author = str(body.get("author") or default_author).strip()[:120] or default_author
+    description = str(body.get("description") or body.get("genre") or default_author).strip()[:240]
     artwork_url = str(body.get("artwork_url") or "").strip()[:600]
 
     if len(title) < 2:
         return jsonify({"ok": False, "error": "Podkasttittel mangler."}), 400
 
-    try:
-        validated_rss = validate_public_stream_url(raw_rss)
-    except ValidationError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+    stored_nrk_sid = ""
+    validated_rss = ""
+    accent_color = "#38bdf8" if feed_type == "nrk" else "#a855f7"
 
-    slug = f"pod-{slugify_name(title)}"
+    if feed_type == "nrk":
+        clean_sid = raw_nrk_sid.split(":", 1)[1].strip() if raw_nrk_sid.startswith("series:") else raw_nrk_sid
+        if not _NRK_SERIES_RE.match(clean_sid):
+            return jsonify({"ok": False, "error": "Ugyldig NRK-serie-ID."}), 400
+        nrk_kind = str(body.get("nrk_kind") or ("series" if raw_nrk_sid.startswith("series:") else "podcast")).strip().lower()
+        stored_nrk_sid = f"series:{clean_sid}" if nrk_kind == "series" else clean_sid
+        slug = f"pod-nrk-{slugify_name(clean_sid)}"[:110]
+    else:
+        raw_rss = str(body.get("rss_url") or "").strip()
+        try:
+            validated_rss = validate_public_stream_url(raw_rss)
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        slug = f"pod-{slugify_name(title)}"[:110]
+
     logo_filename = create_or_cache_station_logo(
         logos_dir=current_app.config["LOGOS_DIR"],
         slug=slug,
         name=title,
-        category="custom",
-        accent_color="#a855f7",
+        category="nrk" if feed_type == "nrk" else "custom",
+        accent_color=accent_color,
         favicon_url=artwork_url if artwork_url.startswith(("http://", "https://")) else "",
     )
 
@@ -718,19 +958,21 @@ def player_subscribe_podcast():
                 INSERT INTO podcast_feeds (
                     slug, title, author, description, feed_type,
                     nrk_series_id, rss_url, logo_filename, accent_color, sort_order, is_active
-                ) VALUES (%s, %s, %s, %s, 'rss', '', %s, %s, '#a855f7', 50, TRUE)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 50, TRUE)
                 ON CONFLICT (slug) DO UPDATE SET
                     title = EXCLUDED.title,
                     author = EXCLUDED.author,
                     description = EXCLUDED.description,
-                    feed_type = 'rss',
+                    feed_type = EXCLUDED.feed_type,
+                    nrk_series_id = EXCLUDED.nrk_series_id,
                     rss_url = EXCLUDED.rss_url,
                     logo_filename = EXCLUDED.logo_filename,
+                    accent_color = EXCLUDED.accent_color,
                     is_active = TRUE
                 RETURNING id, slug, title, author, description, feed_type,
                           nrk_series_id, logo_filename, accent_color
                 """,
-                (slug, title, author, description, validated_rss, logo_filename),
+                (slug, title, author, description, feed_type, stored_nrk_sid, validated_rss, logo_filename, accent_color),
             )
             feed = cur.fetchone()
         conn.commit()
@@ -804,16 +1046,20 @@ def player_play_podcast():
     subtitle = str(body.get("subtitle") or "").strip()[:240]
     nrk_series_id = str(body.get("nrk_series_id") or "").strip()
     nrk_episode_id = str(body.get("nrk_episode_id") or "").strip()
+    nrk_kind = str(body.get("nrk_kind") or "auto").strip().lower()
     raw_audio_url = str(body.get("audio_url") or "").strip()
+    artwork_url = str(body.get("artwork_url") or "").strip()[:600]
     resume = bool(body.get("resume", True))
     duration_sec = max(0, int(body.get("duration_sec") or 0))
 
+    if not episode_uid and nrk_series_id and nrk_episode_id:
+        episode_uid = f"nrk:{nrk_series_id}:{nrk_episode_id}"[:200]
     if not episode_uid:
         return jsonify({"ok": False, "error": "Mangler episode-ID."}), 400
 
-    feed_title = str(body.get("feed_title") or "Norsk Podkast").strip()[:180]
-    feed_slug = "pod-oppdatert"
-    logo_filename = "pod-oppdatert.svg"
+    feed_title = str(body.get("feed_title") or body.get("series_title") or "NRK Podkast").strip()[:180]
+    feed_slug = f"pod-direct-{slugify_name(nrk_series_id or feed_title)}"[:80] if nrk_series_id else "pod-oppdatert"
+    logo_filename = ""
 
     start_sec = 0
     with get_db_conn() as conn:
@@ -825,6 +1071,22 @@ def player_play_podcast():
                 )
                 frow = cur.fetchone()
                 if frow:
+                    feed_title = frow["title"]
+                    feed_slug = frow["slug"]
+                    logo_filename = frow["logo_filename"]
+            elif nrk_series_id:
+                cur.execute(
+                    """
+                    SELECT id, slug, title, logo_filename
+                    FROM podcast_feeds
+                    WHERE is_active = TRUE AND nrk_series_id IN (%s, %s)
+                    LIMIT 1
+                    """,
+                    (nrk_series_id.lower(), f"series:{nrk_series_id.lower()}"),
+                )
+                frow = cur.fetchone()
+                if frow:
+                    feed_id = int(frow["id"])
                     feed_title = frow["title"]
                     feed_slug = frow["slug"]
                     logo_filename = frow["logo_filename"]
@@ -840,6 +1102,16 @@ def player_play_podcast():
                 if prow and not raw_audio_url and prow.get("audio_url"):
                     raw_audio_url = str(prow["audio_url"])
 
+    if not logo_filename:
+        logo_filename = create_or_cache_station_logo(
+            logos_dir=current_app.config["LOGOS_DIR"],
+            slug=feed_slug,
+            name=feed_title,
+            category="nrk" if nrk_series_id else "custom",
+            accent_color="#38bdf8",
+            favicon_url=artwork_url if artwork_url.startswith(("http://", "https://")) else "",
+        )
+
     # Gjenopprett NRK serie- og episode-ID fra episode_uid ('nrk:<serie>:<episode>') ved "Fortsett å lytte" når CDN-lenke har utløpt
     if not (nrk_series_id and nrk_episode_id) and episode_uid.startswith("nrk:"):
         uid_parts = episode_uid.split(":", 2)
@@ -849,7 +1121,7 @@ def player_play_podcast():
 
     try:
         if nrk_series_id and nrk_episode_id:
-            playable_audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id)
+            playable_audio_url = resolve_nrk_episode_audio_url(nrk_series_id, nrk_episode_id, nrk_kind=nrk_kind)
             persistent_audio_url = playable_audio_url
         else:
             persistent_audio_url = validate_public_stream_url(raw_audio_url)
@@ -954,7 +1226,7 @@ def player_play_library():
     return jsonify({"ok": True, "status": _enrich_status(resp.get("status", {}))})
 
 
-# --- 5. DSP Equalizer & Nattmodus ---
+# --- 5. 10-bånds EQ per utgang, Auto-Loudness & DSP-profiler ---
 @player_api_bp.post("/dsp")
 @lan_session_required
 def player_set_dsp():
@@ -977,10 +1249,666 @@ def player_set_dsp():
                     value_json = EXCLUDED.value_json,
                     updated_at = NOW()
                 """,
-                (json.dumps({"profile": profile}),),
+                (json.dumps({"profile": profile, "managed_by_eq_engine": True}),),
             )
         conn.commit()
     return jsonify({"ok": True, "dsp": resp.get("dsp")})
+
+
+@player_api_bp.get("/eq")
+def player_get_eq():
+    out_key = str(request.args.get("output_key") or "").strip()[:48]
+    resp = hostd_rpc({"cmd": "get_eq", "output_key": out_key or None})
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente EQ-status.")}), 502
+    return jsonify({"ok": True, "dsp": resp.get("dsp")})
+
+
+@player_api_bp.post("/eq")
+@lan_session_required
+def player_set_eq():
+    """Oppdaterer 10-bånds EQ (-12..+12 dB), hurtigprofil eller automatisk Iso-Loudness for valgt lydutgang."""
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, Any] = {"cmd": "set_eq"}
+
+    out_key = str(body.get("output_key") or "").strip()[:48]
+    if out_key:
+        payload["output_key"] = out_key
+
+    if body.get("reset"):
+        payload["reset"] = True
+    elif body.get("preset"):
+        preset = str(body.get("preset") or "").strip().lower()
+        if preset not in ALLOWED_DSP_PROFILES:
+            return jsonify({"ok": False, "error": "Ugyldig EQ-forhåndsvalg."}), 400
+        payload["preset"] = preset
+    elif "bands" in body:
+        raw_bands = body.get("bands")
+        if not isinstance(raw_bands, list) or len(raw_bands) != 10:
+            return jsonify({"ok": False, "error": "EQ må inneholde nøyaktig 10 frekvensbånd."}), 400
+        clean_bands: list[float] = []
+        for val in raw_bands:
+            try:
+                fval = round(max(-12.0, min(12.0, float(val))), 2)
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "Ugyldig dB-verdi i EQ-bånd."}), 400
+            clean_bands.append(fval)
+        payload["bands"] = clean_bands
+
+    if "loudness_enabled" in body and body["loudness_enabled"] is not None:
+        payload["loudness_enabled"] = bool(body["loudness_enabled"])
+
+    resp = hostd_rpc(payload)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere equalizer.")}), 502
+
+    dsp_obj = resp.get("dsp") or {}
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('dsp_eq', %s::jsonb, NOW())
+                ON CONFLICT (key) DO UPDATE SET
+                    value_json = EXCLUDED.value_json,
+                    updated_at = NOW()
+                """,
+                (json.dumps({"profile": dsp_obj.get("profile", "flat"), "managed_by_eq_engine": True}),),
+            )
+        conn.commit()
+
+    out_resp: dict[str, Any] = {"ok": True, "dsp": dsp_obj}
+    if isinstance(resp.get("status"), dict):
+        out_resp["status"] = _enrich_status(resp["status"])
+    return jsonify(out_resp)
+
+
+# --- 5b. Midio-flåte på lokalnettet (mDNS, engangs Admin-PIN-paring, Handoff & Volum) ---
+def _is_lan_caller_ip(raw_ip: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address((raw_ip or "").strip())
+        return bool(ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local)
+    except ValueError:
+        return False
+
+
+@player_api_bp.get("/fleet/hello")
+def player_fleet_hello():
+    """Offentlig lese-endepunkt på privat LAN for flåte-oppdagelse og sanntids «Spiller nå»-kort (ingen hemmeligheter)."""
+    if not _is_lan_caller_ip(request.remote_addr or ""):
+        return jsonify({"ok": False, "error": "Kun tilgjengelig på lokalnettet."}), 403
+
+    st_resp = hostd_rpc({"cmd": "status"}, timeout=2.5)
+    st = st_resp.get("status", {}) if st_resp.get("ok") else {}
+    id_info = st.get("device_identity") or {}
+    host_short = str(id_info.get("hostname") or socket.gethostname().split(".")[0].strip().lower() or "midio")
+    disp_name = str(st.get("device_name") or id_info.get("display_name") or "Midio")
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn, disp_name)
+
+    track = st.get("track") or {}
+    station = st.get("station") or {}
+    return jsonify({
+        "ok": True,
+        "service": "midio",
+        "fleet_id": fleet_cfg["self_id"],
+        "hostname": host_short,
+        "hostname_local": f"{host_short}.local",
+        "display_name": disp_name,
+        "playing": bool(st.get("playing")),
+        "source": str(st.get("source") or "idle"),
+        "track_title": str(track.get("title") or ""),
+        "track_artist": str(track.get("artist") or ""),
+        "station_name": str(station.get("name") or ""),
+        "volume": int(st.get("volume", 55)),
+        "muted": bool(st.get("muted", False)),
+    })
+
+
+@player_api_bp.get("/fleet")
+def player_fleet_overview():
+    """Returnerer denne boksens identitet + oppdagede og sammenkoblede Midio-bokser på lokalnettet."""
+    if not _is_lan_caller_ip(request.remote_addr or "") and not is_admin_authenticated():
+        return jsonify({"ok": False, "error": "Kun tilgjengelig på lokalnettet."}), 403
+
+    force = request.args.get("refresh") == "1"
+    disc_resp = hostd_rpc({"cmd": "fleet_discover", "force": force}, timeout=6.0)
+    discovered = disc_resp.get("peers", []) if disc_resp.get("ok") else []
+    identity = disc_resp.get("identity") or {}
+    if not identity:
+        id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+        identity = id_resp.get("identity") or {"hostname": "midio", "hostname_local": "midio.local", "display_name": "Midio"}
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn, str(identity.get("display_name") or "Midio"))
+    self_id = str(fleet_cfg["self_id"])
+    paired_map: dict[str, dict[str, Any]] = fleet_cfg.get("peers") or {}
+
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_hosts: set[str] = set()
+
+    for d in discovered:
+        if not isinstance(d, dict):
+            continue
+        fid = str(d.get("fleet_id") or "").strip()
+        h_loc = str(d.get("hostname_local") or "").strip().lower()
+        ip_str = str(d.get("ip") or "").strip()
+        if fid == self_id:
+            continue
+
+        matched_pid = ""
+        matched_entry: dict[str, Any] | None = None
+        if fid and fid in paired_map:
+            matched_pid = fid
+            matched_entry = paired_map[fid]
+        else:
+            for pid, pentry in paired_map.items():
+                if h_loc and str(pentry.get("hostname_local") or "").lower() == h_loc:
+                    matched_pid = pid
+                    matched_entry = pentry
+                    break
+
+        if matched_pid:
+            seen_ids.add(matched_pid)
+        if h_loc:
+            seen_hosts.add(h_loc)
+
+        merged.append({
+            "peer_id": matched_pid or fid,
+            "paired": matched_entry is not None,
+            "online": True,
+            "ip": ip_str,
+            "hostname": str(d.get("hostname") or ""),
+            "hostname_local": h_loc or ip_str,
+            "display_name": str(d.get("display_name") or (matched_entry or {}).get("display_name") or h_loc),
+            "url": f"https://{h_loc or ip_str}",
+            "playing": bool(d.get("playing")),
+            "source": str(d.get("source") or "idle"),
+            "track_title": str(d.get("track_title") or ""),
+            "track_artist": str(d.get("track_artist") or ""),
+            "station_name": str(d.get("station_name") or ""),
+            "volume": int(d.get("volume", 55)),
+            "muted": bool(d.get("muted", False)),
+        })
+
+    # Inkluder sammenkoblede bokser som ikke dukket opp i mDNS-skannet (sjekk raskt /fleet/hello direkte)
+    for pid, pentry in paired_map.items():
+        if pid in seen_ids or not isinstance(pentry, dict):
+            continue
+        h_target = str(pentry.get("host") or pentry.get("hostname_local") or "").strip()
+        h_loc = str(pentry.get("hostname_local") or h_target).strip().lower()
+        if h_loc in seen_hosts:
+            continue
+        live: dict[str, Any] = {}
+        online = False
+        if h_target:
+            try:
+                hello = call_peer_json(h_target, "/api/player/fleet/hello", method="GET", timeout=1.2)
+                if hello.get("ok"):
+                    live = hello
+                    online = True
+            except Exception:
+                online = False
+        merged.append({
+            "peer_id": pid,
+            "paired": True,
+            "online": online,
+            "ip": str(pentry.get("last_ip") or ""),
+            "hostname": str(live.get("hostname") or pentry.get("hostname") or ""),
+            "hostname_local": str(live.get("hostname_local") or h_loc),
+            "display_name": str(live.get("display_name") or pentry.get("display_name") or h_loc),
+            "url": f"https://{live.get('hostname_local') or h_loc or h_target}",
+            "playing": bool(live.get("playing", False)),
+            "source": str(live.get("source") or "idle"),
+            "track_title": str(live.get("track_title") or ""),
+            "track_artist": str(live.get("track_artist") or ""),
+            "station_name": str(live.get("station_name") or ""),
+            "volume": int(live.get("volume", 55)),
+            "muted": bool(live.get("muted", False)),
+        })
+
+    return jsonify({
+        "ok": True,
+        "self_id": self_id,
+        "identity": identity,
+        "peers": merged,
+    })
+
+
+@player_api_bp.post("/fleet/pair-accept")
+def player_fleet_pair_accept():
+    """Mottar engangs paringsforespørsel fra en annen Midio-boks på LAN, verifiserer Admin-PIN og utsteder delt 256-bit HMAC-nøkkel."""
+    actor_ip = (request.remote_addr or "0.0.0.0")[:64]
+    if not _is_lan_caller_ip(actor_ip):
+        return jsonify({"ok": False, "error": "Flåte-paring er kun tillatt på lokalnettet."}), 403
+
+    body = request.get_json(silent=True) or {}
+    pin = str(body.get("admin_pin") or "").strip()
+    caller_id = str(body.get("caller_id") or "").strip()
+    caller_host = str(body.get("caller_hostname_local") or "").strip().lower()[:64]
+    caller_disp = str(body.get("caller_display_name") or "Midio").strip()[:48]
+
+    if not re.match(r"^[a-z0-9_-]{4,48}$", caller_id):
+        return jsonify({"ok": False, "error": "Ugyldig flåte-ID fra avsender."}), 400
+
+    with get_ip_pin_stripe_lock(actor_ip):
+        lock = get_admin_access_lockout(actor_ip)
+        if lock["locked"]:
+            wait_txt = format_wait_duration_nb(lock["retry_after_sec"])
+            return jsonify({"ok": False, "error": f"For mange feil PIN-forsøk. Vent {wait_txt}."}), 429
+
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT value_json FROM app_settings WHERE key = 'admin_pin_hash'")
+                row = cur.fetchone()
+            stored_hash = str((row["value_json"] or {}).get("hash", "")) if row else ""
+            if not pin or not stored_hash or not check_password_hash(stored_hash, pin):
+                log_audit_event("admin_login_failed", actor_ip, {"via": "fleet_pair"})
+                return jsonify({"ok": False, "error": "Feil Admin-PIN på mål-boksen."}), 401
+
+            log_audit_event("admin_login_ok", actor_ip, {"via": "fleet_pair", "caller": caller_host})
+            id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+            id_info = id_resp.get("identity") or {}
+            own_host = str(id_info.get("hostname") or socket.gethostname().split(".")[0].strip().lower() or "midio")
+            own_disp = str(id_info.get("display_name") or "Midio")
+
+            fleet_cfg = get_or_create_fleet_identity(conn, own_disp)
+            if caller_id == fleet_cfg["self_id"]:
+                return jsonify({"ok": False, "error": "Kan ikke pare en Midio-boks med seg selv."}), 400
+
+            shared_secret = secrets.token_hex(32)
+            fleet_cfg["peers"][caller_id] = {
+                "peer_id": caller_id,
+                "host": caller_host or actor_ip,
+                "last_ip": actor_ip,
+                "hostname": caller_host.replace(".local", ""),
+                "hostname_local": caller_host or actor_ip,
+                "display_name": caller_disp,
+                "secret_hex": shared_secret,
+                "paired_at": int(time.time()),
+            }
+            save_fleet_config(conn, fleet_cfg)
+
+    return jsonify({
+        "ok": True,
+        "peer_id": fleet_cfg["self_id"],
+        "hostname": own_host,
+        "hostname_local": f"{own_host}.local",
+        "display_name": own_disp,
+        "secret_hex": shared_secret,
+    })
+
+
+@player_api_bp.post("/fleet/pair")
+@admin_required
+def player_fleet_pair_initiate():
+    """Parer denne Midio-boksen med en annen Midio-boks på LAN ved hjelp av mål-boksens Admin-PIN."""
+    body = request.get_json(silent=True) or {}
+    target_host = str(body.get("host") or "").strip()
+    target_pin = str(body.get("admin_pin") or "").strip()
+    if not target_host or not target_pin:
+        return jsonify({"ok": False, "error": "Oppgi adresse og Admin-PIN for Midio-boksen du vil koble til."}), 400
+
+    try:
+        clean_host, lan_ip, _port = resolve_and_validate_lan_peer(target_host)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+    id_info = id_resp.get("identity") or {}
+    own_host_local = str(id_info.get("hostname_local") or f"{socket.gethostname().split('.')[0].strip().lower() or 'midio'}.local")
+    own_disp = str(id_info.get("display_name") or "Midio")
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn, own_disp)
+        self_id = str(fleet_cfg["self_id"])
+
+    try:
+        remote = call_peer_json(
+            clean_host,
+            "/api/player/fleet/pair-accept",
+            method="POST",
+            payload={
+                "admin_pin": target_pin,
+                "caller_id": self_id,
+                "caller_hostname_local": own_host_local,
+                "caller_display_name": own_disp,
+            },
+            timeout=6.0,
+        )
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    remote_id = str(remote.get("peer_id") or "").strip()
+    secret_hex = str(remote.get("secret_hex") or "").strip()
+    if not remote.get("ok") or not remote_id or len(secret_hex) != 64:
+        return jsonify({"ok": False, "error": str(remote.get("error") or "Paring ble avvist av mål-boksen.")}), 400
+
+    rem_h_local = str(remote.get("hostname_local") or clean_host).strip().lower()
+    rem_disp = str(remote.get("display_name") or clean_host).strip()[:48]
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn, own_disp)
+        fleet_cfg["peers"][remote_id] = {
+            "peer_id": remote_id,
+            "host": rem_h_local if rem_h_local.endswith(".local") else lan_ip,
+            "last_ip": lan_ip,
+            "hostname": str(remote.get("hostname") or rem_h_local.replace(".local", "")),
+            "hostname_local": rem_h_local,
+            "display_name": rem_disp,
+            "secret_hex": secret_hex,
+            "paired_at": int(time.time()),
+        }
+        save_fleet_config(conn, fleet_cfg)
+
+    log_audit_event("fleet_peer_paired", request.remote_addr or "0.0.0.0", {"peer_id": remote_id, "host": rem_h_local})
+    return jsonify({"ok": True, "peer_id": remote_id, "display_name": rem_disp, "hostname_local": rem_h_local})
+
+
+@player_api_bp.delete("/fleet/peers/<peer_id>")
+@admin_required
+def player_fleet_unpair(peer_id: str):
+    pid = (peer_id or "").strip()
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn)
+        removed = fleet_cfg.get("peers", {}).pop(pid, None)
+        if not removed:
+            return jsonify({"ok": False, "error": "Fant ikke sammenkoblet Midio-boks."}), 404
+        save_fleet_config(conn, fleet_cfg)
+    return jsonify({"ok": True})
+
+
+def _authenticate_signed_fleet_request() -> tuple[dict[str, Any] | None, bytes]:
+    if not _is_lan_caller_ip(request.remote_addr or ""):
+        return None, b""
+    raw_body = request.get_data(cache=True)
+    caller_id = str(request.headers.get("X-Midio-Fleet-Id") or "").strip()
+    ts_str = str(request.headers.get("X-Midio-Fleet-Ts") or "").strip()
+    sig_hex = str(request.headers.get("X-Midio-Fleet-Sig") or "").strip()
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn)
+    peer = verify_incoming_fleet_request(
+        fleet_cfg.get("peers") or {},
+        caller_id,
+        ts_str,
+        sig_hex,
+        request.method,
+        request.path,
+        raw_body,
+    )
+    return peer, raw_body
+
+
+@player_api_bp.post("/fleet/remote-exec")
+def player_fleet_remote_exec():
+    """Utfører HMAC-SHA256-verifisert avspillingshandoff eller volumkommando fra en sammenkoblet Midio-boks."""
+    peer, raw_body = _authenticate_signed_fleet_request()
+    if peer is None:
+        return jsonify({"ok": False, "error": "Ugyldig eller utløpt flåte-signatur."}), 401
+
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig JSON."}), 400
+
+    cmd = str(body.get("action") or "").strip()
+    if cmd == "stop":
+        resp = hostd_rpc({"cmd": "stop"})
+        return jsonify({"ok": bool(resp.get("ok"))})
+
+    if cmd == "set_volume":
+        payload: dict[str, Any] = {"cmd": "set_volume"}
+        if body.get("volume") is not None:
+            payload["volume"] = max(0, min(100, int(body["volume"])))
+        if body.get("muted") is not None:
+            payload["muted"] = bool(body["muted"])
+        resp = hostd_rpc(payload)
+        return jsonify({"ok": bool(resp.get("ok"))})
+
+    if cmd == "play_station":
+        st_in = body.get("station")
+        if not isinstance(st_in, dict):
+            return jsonify({"ok": False, "error": "Mangler stasjonsdata."}), 400
+        try:
+            clean_url = validate_public_stream_url(str(st_in.get("stream_url") or ""))
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        slug = slugify_name(str(st_in.get("slug") or st_in.get("name") or "radio"))[:80]
+        name = str(st_in.get("name") or "Nettradio")[:140]
+
+        # Bruk lokal stasjon fra DB hvis slug finnes (gir lokalt lagret logo!)
+        local_st: dict[str, Any] | None = None
+        with get_db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, slug, name, subtitle, stream_url, category, region,
+                           nrk_channel_id, logo_filename, accent_color, codec, bitrate
+                    FROM stations
+                    WHERE slug = %s AND is_active = TRUE
+                    LIMIT 1
+                    """,
+                    (slug,),
+                )
+                local_st = cur.fetchone()
+
+        station_obj = local_st or {
+            "slug": slug,
+            "name": name,
+            "subtitle": str(st_in.get("subtitle") or "")[:180],
+            "stream_url": clean_url,
+            "category": str(st_in.get("category") or "nrk")[:24],
+            "region": str(st_in.get("region") or "")[:64],
+            "nrk_channel_id": str(st_in.get("nrk_channel_id") or "")[:48],
+            "logo_filename": create_or_cache_station_logo(
+                logos_dir=current_app.config["LOGOS_DIR"],
+                slug=slug,
+                name=name,
+                category="nrk",
+                accent_color=str(st_in.get("accent_color") or "#f59e0b"),
+            ),
+            "accent_color": str(st_in.get("accent_color") or "#f59e0b")[:16],
+            "codec": str(st_in.get("codec") or "AAC")[:16],
+            "bitrate": int(st_in.get("bitrate") or 192),
+        }
+        resp = hostd_rpc({"cmd": "play_station", "station": station_obj})
+        return jsonify({"ok": bool(resp.get("ok"))})
+
+    if cmd == "play_podcast":
+        ep_in = body.get("episode")
+        if not isinstance(ep_in, dict):
+            return jsonify({"ok": False, "error": "Mangler episodedata."}), 400
+        euid = str(ep_in.get("episode_uid") or "").strip()[:200]
+        raw_url = str(ep_in.get("audio_url") or "").strip()
+        start_sec = max(0, int(ep_in.get("start_sec") or 0))
+        dur_sec = max(0, int(ep_in.get("duration_sec") or 0))
+        feed_title = str(ep_in.get("feed_title") or "Podkast")[:160]
+        ep_title = str(ep_in.get("title") or "Episode")[:220]
+
+        playable_url = ""
+        if euid.startswith("nrk:"):
+            parts = euid.split(":", 2)
+            if len(parts) == 3:
+                try:
+                    playable_url = resolve_nrk_episode_audio_url(parts[1], parts[2])
+                except ValidationError:
+                    playable_url = ""
+        if not playable_url:
+            try:
+                valid_u = validate_public_stream_url(raw_url)
+                playable_url = resolve_podcast_audio_url(valid_u)
+            except ValidationError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+
+        slug = f"pod-handoff-{slugify_name(feed_title)}"[:80]
+        logo_fn = create_or_cache_station_logo(
+            logos_dir=current_app.config["LOGOS_DIR"],
+            slug=slug,
+            name=feed_title,
+            category="nrk" if euid.startswith("nrk:") else "custom",
+            accent_color="#38bdf8",
+        )
+        resp = hostd_rpc({
+            "cmd": "play_podcast",
+            "episode": {
+                "episode_uid": euid,
+                "feed_id": None,
+                "feed_slug": slug,
+                "feed_title": feed_title,
+                "logo_filename": logo_fn,
+                "title": ep_title,
+                "subtitle": feed_title,
+                "audio_url": playable_url,
+                "persistent_url": playable_url[:1000],
+                "start_sec": start_sec,
+                "duration_sec": dur_sec,
+            },
+        })
+        return jsonify({"ok": bool(resp.get("ok"))})
+
+    return jsonify({"ok": False, "error": "Ukjent flåte-handling."}), 400
+
+
+@player_api_bp.post("/fleet/clone-receive")
+def player_fleet_clone_receive():
+    """Mottar HMAC-signert 1-klikks konfigurasjonskloning over LAN (rører aldri vertsnavn, Admin-PIN eller TLS)."""
+    peer, raw_body = _authenticate_signed_fleet_request()
+    if peer is None:
+        return jsonify({"ok": False, "error": "Ugyldig eller utløpt flåte-signatur."}), 401
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        bundle = body.get("bundle")
+        categories = body.get("categories")
+        with get_db_conn() as conn:
+            counts = import_backup_bundle(
+                conn,
+                current_app.config["LOGOS_DIR"],
+                bundle if isinstance(bundle, dict) else {},
+                selected_categories=categories if isinstance(categories, list) else None,
+            )
+    except (ValidationError, ValueError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    log_audit_event("fleet_clone_received", request.remote_addr or "0.0.0.0", {"from": peer.get("hostname_local"), "counts": counts})
+    return jsonify({"ok": True, "imported": counts})
+
+
+@player_api_bp.post("/fleet/action")
+@lan_session_required
+def player_fleet_action():
+    """Sender Handoff («Flytt musikken hit» / «Spill også der»), volum eller stopp til en sammenkoblet Midio-boks."""
+    body = request.get_json(silent=True) or {}
+    peer_id = str(body.get("peer_id") or "").strip()
+    action = str(body.get("action") or "").strip().lower()
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn)
+    self_id = str(fleet_cfg["self_id"])
+    peer = (fleet_cfg.get("peers") or {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return jsonify({"ok": False, "error": "Midio-boksen må pares med Admin-PIN én gang først."}), 404
+
+    target_host = str(peer.get("host") or peer.get("hostname_local") or peer.get("last_ip") or "").strip()
+    secret_hex = str(peer.get("secret_hex") or "")
+
+    if action == "stop":
+        try:
+            res = call_peer_json(
+                target_host,
+                "/api/player/fleet/remote-exec",
+                method="POST",
+                payload={"action": "stop"},
+                self_id=self_id,
+                secret_hex=secret_hex,
+            )
+            return jsonify({"ok": bool(res.get("ok"))})
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    if action == "set_volume":
+        payload: dict[str, Any] = {"action": "set_volume"}
+        if body.get("volume") is not None:
+            payload["volume"] = max(0, min(100, int(body["volume"])))
+        if body.get("muted") is not None:
+            payload["muted"] = bool(body["muted"])
+        try:
+            res = call_peer_json(
+                target_host,
+                "/api/player/fleet/remote-exec",
+                method="POST",
+                payload=payload,
+                self_id=self_id,
+                secret_hex=secret_hex,
+            )
+            return jsonify({"ok": bool(res.get("ok"))})
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    if action == "handoff":
+        move_stream = bool(body.get("move", True))
+        st_resp = hostd_rpc({"cmd": "status"})
+        if not st_resp.get("ok"):
+            return jsonify({"ok": False, "error": "Lydmotor utilgjengelig."}), 502
+        st = _enrich_status(st_resp.get("status") or {})
+        src = str(st.get("source") or "idle")
+        if not st.get("playing") or src not in {"radio", "podcast"}:
+            return jsonify({
+                "ok": False,
+                "error": "Start en radiokanal eller podkast først for å flytte avspillingen til en annen Midio-boks.",
+            }), 400
+
+        if src == "radio":
+            station = dict(st.get("station") or {})
+            if not station.get("stream_url"):
+                return jsonify({"ok": False, "error": "Fant ikke strømme-URL for aktiv radiokanal."}), 400
+            remote_payload: dict[str, Any] = {"action": "play_station", "station": station}
+        else:
+            pod = dict(st.get("podcast") or {})
+            track = st.get("track") or {}
+            remote_payload = {
+                "action": "play_podcast",
+                "episode": {
+                    "episode_uid": str(pod.get("episode_uid") or ""),
+                    "feed_title": str(pod.get("feed_title") or track.get("artist") or "Podkast"),
+                    "title": str(pod.get("episode_title") or track.get("title") or "Episode"),
+                    "audio_url": str(pod.get("audio_url") or ""),
+                    "start_sec": max(0, int(st.get("media_position_sec") or 0)),
+                    "duration_sec": max(0, int(st.get("media_duration_sec") or 0)),
+                },
+            }
+
+        try:
+            res = call_peer_json(
+                target_host,
+                "/api/player/fleet/remote-exec",
+                method="POST",
+                payload=remote_payload,
+                self_id=self_id,
+                secret_hex=secret_hex,
+                timeout=8.0,
+            )
+        except ValidationError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+        if not res.get("ok"):
+            return jsonify({"ok": False, "error": str(res.get("error") or "Mål-boksen kunne ikke starte avspilling.")}), 502
+
+        local_status = st
+        if move_stream:
+            stop_resp = hostd_rpc({"cmd": "stop"})
+            if stop_resp.get("ok") and isinstance(stop_resp.get("status"), dict):
+                local_status = _enrich_status(stop_resp["status"])
+
+        return jsonify({
+            "ok": True,
+            "moved": move_stream,
+            "target_name": peer.get("display_name") or target_host,
+            "status": local_status,
+        })
+
+    return jsonify({"ok": False, "error": "Ugyldig handling."}), 400
 
 
 # --- 6. Direktelytting på enheten du sitter på (Nettleser-lydstrøm under 'self') ---

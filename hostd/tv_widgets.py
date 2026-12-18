@@ -1,0 +1,786 @@
+"""Selvhostede TV-hvileskjermkort: Yr/MET-værvarsel, iCal (.ics) kalenderstatus og Lokal/USB 1080p Fotokarusell."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import ipaddress
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+logger = logging.getLogger("midio.tv_widgets")
+
+# Offline oppslagstabell med norske byer og kommuner (null eksterne geokodingstjenester / fullt personvern)
+NORWEGIAN_LOCATIONS: tuple[dict[str, Any], ...] = (
+    {"id": "oslo", "name": "Oslo", "lat": 59.9139, "lon": 10.7522},
+    {"id": "bergen", "name": "Bergen", "lat": 60.3913, "lon": 5.3221},
+    {"id": "trondheim", "name": "Trondheim", "lat": 63.4305, "lon": 10.3951},
+    {"id": "stavanger", "name": "Stavanger", "lat": 58.9700, "lon": 5.7331},
+    {"id": "kristiansand", "name": "Kristiansand", "lat": 58.1599, "lon": 8.0182},
+    {"id": "tromso", "name": "Tromsø", "lat": 69.6492, "lon": 18.9553},
+    {"id": "drammen", "name": "Drammen", "lat": 59.7440, "lon": 10.2045},
+    {"id": "fredrikstad", "name": "Fredrikstad", "lat": 59.2181, "lon": 10.9298},
+    {"id": "sandnes", "name": "Sandnes", "lat": 58.8524, "lon": 5.7352},
+    {"id": "asker", "name": "Asker", "lat": 59.8333, "lon": 10.4352},
+    {"id": "baerum", "name": "Bærum (Sandvika)", "lat": 59.8908, "lon": 10.5277},
+    {"id": "lillestrom", "name": "Lillestrøm", "lat": 59.9559, "lon": 11.0492},
+    {"id": "sarpsborg", "name": "Sarpsborg", "lat": 59.2839, "lon": 11.1096},
+    {"id": "skien", "name": "Skien", "lat": 59.2096, "lon": 9.6090},
+    {"id": "porsgrunn", "name": "Porsgrunn", "lat": 59.1405, "lon": 9.6561},
+    {"id": "alesund", "name": "Ålesund", "lat": 62.4722, "lon": 6.1495},
+    {"id": "sandefjord", "name": "Sandefjord", "lat": 59.1312, "lon": 10.2167},
+    {"id": "tonsberg", "name": "Tønsberg", "lat": 59.2675, "lon": 10.4076},
+    {"id": "moss", "name": "Moss", "lat": 59.4340, "lon": 10.6577},
+    {"id": "haugesund", "name": "Haugesund", "lat": 59.4138, "lon": 5.2680},
+    {"id": "arendal", "name": "Arendal", "lat": 58.4615, "lon": 8.7725},
+    {"id": "bodo", "name": "Bodø", "lat": 67.2804, "lon": 14.4049},
+    {"id": "hamar", "name": "Hamar", "lat": 60.7945, "lon": 11.0680},
+    {"id": "lillehammer", "name": "Lillehammer", "lat": 61.1153, "lon": 10.4662},
+    {"id": "gjovik", "name": "Gjøvik", "lat": 60.7957, "lon": 10.6916},
+    {"id": "halden", "name": "Halden", "lat": 59.1248, "lon": 11.3875},
+    {"id": "larvik", "name": "Larvik", "lat": 59.0533, "lon": 10.0352},
+    {"id": "kongsberg", "name": "Kongsberg", "lat": 59.6689, "lon": 9.6502},
+    {"id": "molde", "name": "Molde", "lat": 62.7375, "lon": 7.1591},
+    {"id": "kristiansund", "name": "Kristiansund", "lat": 63.1104, "lon": 7.7279},
+    {"id": "harstad", "name": "Harstad", "lat": 68.7983, "lon": 16.5416},
+    {"id": "narvik", "name": "Narvik", "lat": 68.4385, "lon": 17.4273},
+    {"id": "alta", "name": "Alta", "lat": 69.9689, "lon": 23.2716},
+    {"id": "hammerfest", "name": "Hammerfest", "lat": 70.6634, "lon": 23.6821},
+    {"id": "kirkenes", "name": "Kirkenes", "lat": 69.7271, "lon": 30.0458},
+    {"id": "longyearbyen", "name": "Longyearbyen", "lat": 78.2232, "lon": 15.6267},
+)
+
+_LOCATION_BY_ID: dict[str, dict[str, Any]] = {loc["id"]: loc for loc in NORWEGIAN_LOCATIONS}
+_MAX_UPLOADED_PHOTOS = 100
+_PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+_SAFE_PHOTO_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,90}\.jpg$")
+
+_YR_SYMBOL_LABELS_NO: dict[str, tuple[str, str]] = {
+    "clearsky": ("Klarvær", "sun"),
+    "fair": ("Lettskyet", "partly"),
+    "partlycloudy": ("Delvis skyet", "partly"),
+    "cloudy": ("Skyet", "cloud"),
+    "fog": ("Tåke", "cloud"),
+    "lightrain": ("Lett regn", "rain"),
+    "rain": ("Regn", "rain"),
+    "heavyrain": ("Kraftig regn", "rain"),
+    "rainshowers": ("Regnbyger", "rain"),
+    "lightrainshowers": ("Lette regnbyger", "rain"),
+    "heavyrainshowers": ("Kraftige regnbyger", "rain"),
+    "sleet": ("Sludd", "snow"),
+    "lightsleet": ("Lett sludd", "snow"),
+    "heavysleet": ("Kraftig sludd", "snow"),
+    "sleetshowers": ("Sluddbyger", "snow"),
+    "snow": ("Snø", "snow"),
+    "lightsnow": ("Lett snø", "snow"),
+    "heavysnow": ("Kraftig snø", "snow"),
+    "snowshowers": ("Snøbyger", "snow"),
+    "lightsnowshowers": ("Lette snøbyger", "snow"),
+    "heavysnowshowers": ("Kraftige snøbyger", "snow"),
+    "thunder": ("Torden", "thunder"),
+}
+
+
+def classify_yr_symbol(symbol_code: str) -> tuple[str, str]:
+    base = (symbol_code or "").split("_")[0].strip().lower()
+    if "thunder" in base:
+        return ("Regn og torden", "thunder")
+    return _YR_SYMBOL_LABELS_NO.get(base, ("Værvarsel", "partly"))
+
+
+def render_weather_icon_svg(kind: str, x: int, y: int, size: int = 38) -> str:
+    """Tegner rent vektorisert værikon kun med <g>, <circle>, <path>, <line> (100 % kompatibelt med librsvg & MDM)."""
+    s = size / 40.0
+    if kind == "sun":
+        rays = []
+        for dx1, dy1, dx2, dy2 in (
+            (20, 3, 20, 8), (20, 32, 20, 37), (3, 20, 8, 20), (32, 20, 37, 20),
+            (8, 8, 11.5, 11.5), (28.5, 28.5, 32, 32), (32, 8, 28.5, 11.5), (8, 32, 11.5, 28.5),
+        ):
+            rays.append(f'<line x1="{dx1}" y1="{dy1}" x2="{dx2}" y2="{dy2}" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round"/>')
+        return (
+            f'<g transform="translate({x},{y}) scale({s:.3f})">'
+            f'<circle cx="20" cy="20" r="8" fill="#fbbf24"/>'
+            f'{"".join(rays)}'
+            f"</g>"
+        )
+    if kind == "partly":
+        return (
+            f'<g transform="translate({x},{y}) scale({s:.3f})">'
+            '<circle cx="14" cy="14" r="6.5" fill="#fbbf24"/>'
+            '<path d="M13 30 H29 A6.5 6.5 0 0 0 29 17 A8.5 8.5 0 0 0 13.5 15.5 A5.8 5.8 0 0 0 13 30 Z" fill="#cbd5e1"/>'
+            "</g>"
+        )
+    if kind == "rain":
+        return (
+            f'<g transform="translate({x},{y}) scale({s:.3f})">'
+            '<path d="M11 24 H29 A6 6 0 0 0 29 12 A8.5 8.5 0 0 0 13 10.5 A5.5 5.5 0 0 0 11 24 Z" fill="#94a3b8"/>'
+            '<line x1="15" y1="28" x2="13" y2="35" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>'
+            '<line x1="21" y1="28" x2="19" y2="35" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>'
+            '<line x1="27" y1="28" x2="25" y2="35" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>'
+            "</g>"
+        )
+    if kind == "snow":
+        return (
+            f'<g transform="translate({x},{y}) scale({s:.3f})">'
+            '<path d="M11 24 H29 A6 6 0 0 0 29 12 A8.5 8.5 0 0 0 13 10.5 A5.5 5.5 0 0 0 11 24 Z" fill="#cbd5e1"/>'
+            '<circle cx="14" cy="31" r="2.2" fill="#e0f2fe"/>'
+            '<circle cx="21" cy="33" r="2.2" fill="#e0f2fe"/>'
+            '<circle cx="27" cy="30.5" r="2.2" fill="#e0f2fe"/>'
+            "</g>"
+        )
+    if kind == "thunder":
+        return (
+            f'<g transform="translate({x},{y}) scale({s:.3f})">'
+            '<path d="M11 23 H29 A6 6 0 0 0 29 11 A8.5 8.5 0 0 0 13 9.5 A5.5 5.5 0 0 0 11 23 Z" fill="#64748b"/>'
+            '<path d="M21 24 L16 31 H21 L18 38 L26 29 H21 Z" fill="#fbbf24"/>'
+            "</g>"
+        )
+    return (
+        f'<g transform="translate({x},{y}) scale({s:.3f})">'
+        '<path d="M11 27 H29 A6.5 6.5 0 0 0 29 14 A8.8 8.8 0 0 0 13 12.5 A5.8 5.8 0 0 0 11 27 Z" fill="#94a3b8"/>'
+        "</g>"
+    )
+
+
+def _assert_public_https_host(url: str) -> str:
+    """Streng SSRF-validering for eksterne kalender- og vær-kall (kun https:// mot offentlige IP-er)."""
+    cleaned = (url or "").strip()
+    if not cleaned or len(cleaned) > 1024:
+        raise ValueError("Tom eller for lang URL.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Kun https://-adresser er tillatt.")
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "ip6-localhost"} or host.endswith((".local", ".lan", ".internal", ".localhost")):
+        raise ValueError("Lokale adresser er ikke tillatt.")
+    port = parsed.port or 443
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    if not infos:
+        raise ValueError("Kunne ikke slå opp vertsnavn.")
+    for _fam, _st, _pr, _cn, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError("Private eller reserverte IP-adresser er blokkert.")
+    return cleaned
+
+
+class _SafeHttpsRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _assert_public_https_host(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_https_bytes(url: str, timeout: float = 6.0, max_bytes: int = 524_288) -> bytes:
+    safe_url = _assert_public_https_host(url)
+    opener = urllib.request.build_opener(_SafeHttpsRedirect())
+    req = urllib.request.Request(
+        safe_url,
+        headers={
+            "User-Agent": "MidioHiFiSystem/2.5 (+https://github.com/4ndr34z/Midio)",
+            "Accept": "application/json, text/calendar, */*;q=0.8",
+        },
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        data = data[:max_bytes]
+    return data
+
+
+def _parse_ics_datetime(raw_val: str, raw_key: str, local_tz: dt.tzinfo) -> dt.datetime | None:
+    val = (raw_val or "").strip()
+    if not val:
+        return None
+    tz_match = re.search(r"TZID=([^:;]+)", raw_key or "", re.IGNORECASE)
+    event_tz: dt.tzinfo = local_tz
+    if tz_match:
+        tz_name = tz_match.group(1).strip().strip('"')
+        try:
+            event_tz = ZoneInfo(tz_name)
+        except Exception:
+            event_tz = local_tz
+
+    try:
+        if len(val) == 8 and val.isdigit():
+            d = dt.datetime.strptime(val, "%Y%m%d")
+            return d.replace(tzinfo=event_tz).astimezone(local_tz)
+        if val.endswith("Z") and len(val) >= 16:
+            d = dt.datetime.strptime(val[:15], "%Y%m%dT%H%M%S")
+            return d.replace(tzinfo=dt.timezone.utc).astimezone(local_tz)
+        if "T" in val and len(val) >= 15:
+            d = dt.datetime.strptime(val[:15], "%Y%m%dT%H%M%S")
+            return d.replace(tzinfo=event_tz).astimezone(local_tz)
+    except ValueError:
+        return None
+    return None
+
+
+def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> dict[str, Any]:
+    """Ren stdlib RFC-5545 VEVENT-parser for møterom/hjemmekalender (i dag + neste avtale)."""
+    local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+    now = (now_local or dt.datetime.now(local_tz)).astimezone(local_tz)
+    end_horizon = now + dt.timedelta(hours=20)
+
+    # Unfold RFC-5545 linjer (CRLF + mellomrom/tab)
+    unfolded: list[str] = []
+    for raw_ln in (ics_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if raw_ln.startswith((" ", "\t")) and unfolded:
+            unfolded[-1] += raw_ln[1:]
+        else:
+            unfolded.append(raw_ln)
+
+    events: list[dict[str, Any]] = []
+    in_ev = False
+    cur: dict[str, str] = {}
+    for ln in unfolded:
+        u = ln.strip()
+        if u == "BEGIN:VEVENT":
+            in_ev = True
+            cur = {}
+            continue
+        if u == "END:VEVENT":
+            in_ev = False
+            if cur.get("STATUS", "").upper() != "CANCELLED":
+                st = _parse_ics_datetime(cur.get("DTSTART_V", ""), cur.get("DTSTART_K", ""), local_tz)
+                en = _parse_ics_datetime(cur.get("DTEND_V", ""), cur.get("DTEND_K", ""), local_tz)
+                if st is not None:
+                    if en is None or en <= st:
+                        en = st + dt.timedelta(hours=1)
+                    if en > now and st <= end_horizon:
+                        summary = (
+                            cur.get("SUMMARY", "Reservert")
+                            .replace("\\,", ",")
+                            .replace("\\;", ";")
+                            .replace("\\n", " ")
+                            .strip()[:64]
+                            or "Reservert"
+                        )
+                        events.append({"start": st, "end": en, "summary": summary})
+            cur = {}
+            continue
+        if in_ev and ":" in ln:
+            k_part, v_part = ln.split(":", 1)
+            k_base = k_part.split(";", 1)[0].strip().upper()
+            if k_base == "DTSTART":
+                cur["DTSTART_K"] = k_part
+                cur["DTSTART_V"] = v_part
+            elif k_base == "DTEND":
+                cur["DTEND_K"] = k_part
+                cur["DTEND_V"] = v_part
+            elif k_base in {"SUMMARY", "STATUS"}:
+                cur[k_base] = v_part.strip()
+
+    events.sort(key=lambda e: e["start"])
+    current_ev = next((e for e in events if e["start"] <= now < e["end"]), None)
+    next_ev = next((e for e in events if e["start"] > now), None)
+
+    if current_ev:
+        span = f"{current_ev['start'].strftime('%H:%M')}–{current_ev['end'].strftime('%H:%M')}"
+        nxt_txt = f" · Neste {next_ev['start'].strftime('%H:%M')}" if next_ev else ""
+        return {
+            "busy": True,
+            "badge": "OPPTATT NÅ",
+            "headline": f"{current_ev['summary']} ({span}){nxt_txt}",
+            "events_count": len(events),
+        }
+    if next_ev:
+        return {
+            "busy": False,
+            "badge": f"LEDIG TIL {next_ev['start'].strftime('%H:%M')}",
+            "headline": f"Neste: {next_ev['summary']} ({next_ev['start'].strftime('%H:%M')}–{next_ev['end'].strftime('%H:%M')})",
+            "events_count": len(events),
+        }
+    return {
+        "busy": False,
+        "badge": "LEDIG",
+        "headline": "Ingen planlagte møter de neste timene",
+        "events_count": 0,
+    }
+
+
+class TvWidgetsManager:
+    """Styrer konfigurasjon, bakgrunnscache og bildebehandling for Yr-vær, iCal-kalender og Fotokarusell."""
+
+    def __init__(self, state_dir: Path, is_simulator: bool = False) -> None:
+        self.state_dir = state_dir
+        self.is_simulator = is_simulator
+        self.config_path = self.state_dir / "tv_widgets_config.json"
+        self.weather_cache_path = self.state_dir / "yr_weather_cache.json"
+        self.photos_dir = self.state_dir / "photos"
+        self.photos_dir.mkdir(parents=True, exist_ok=True)
+
+        self._lock = threading.RLock()
+        self._cfg: dict[str, Any] = {
+            "weather_enabled": False,
+            "weather_location_id": "oslo",
+            "weather_name": "Oslo",
+            "weather_lat": 59.9139,
+            "weather_lon": 10.7522,
+            "calendar_enabled": False,
+            "calendar_ical_url": "",
+            "photos_enabled": False,
+            "photos_interval_sec": 60,
+            "photos_usb_enabled": True,
+        }
+        self._weather_data: dict[str, Any] | None = None
+        self._weather_fetched_ts = 0.0
+        self._calendar_data: dict[str, Any] | None = None
+        self._calendar_fetched_ts = 0.0
+        self._calendar_last_err = ""
+        self._photo_uri_cache: tuple[str, float, str] = ("", 0.0, "")
+
+        self._load()
+
+    def _load(self) -> None:
+        if self.config_path.is_file():
+            try:
+                raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    with self._lock:
+                        self._apply_dict_locked(raw)
+            except (OSError, ValueError):
+                pass
+        if self.weather_cache_path.is_file():
+            try:
+                wc = json.loads(self.weather_cache_path.read_text(encoding="utf-8"))
+                if isinstance(wc, dict) and wc.get("temp_c") is not None:
+                    self._weather_data = wc
+            except (OSError, ValueError):
+                pass
+
+    def _apply_dict_locked(self, raw: dict[str, Any]) -> None:
+        if "weather_enabled" in raw:
+            self._cfg["weather_enabled"] = bool(raw["weather_enabled"])
+        loc_id = str(raw.get("weather_location_id") or self._cfg["weather_location_id"]).strip().lower()
+        if loc_id in _LOCATION_BY_ID and loc_id != "custom":
+            preset = _LOCATION_BY_ID[loc_id]
+            self._cfg["weather_location_id"] = loc_id
+            self._cfg["weather_name"] = preset["name"]
+            self._cfg["weather_lat"] = float(preset["lat"])
+            self._cfg["weather_lon"] = float(preset["lon"])
+        elif loc_id == "custom" or ("weather_lat" in raw and "weather_lon" in raw):
+            try:
+                lat = round(max(-89.9, min(89.9, float(raw.get("weather_lat", self._cfg["weather_lat"])))), 4)
+                lon = round(max(-180.0, min(180.0, float(raw.get("weather_lon", self._cfg["weather_lon"])))), 4)
+                self._cfg["weather_location_id"] = "custom"
+                self._cfg["weather_lat"] = lat
+                self._cfg["weather_lon"] = lon
+                cname = str(raw.get("weather_name") or self._cfg["weather_name"] or "Valgt sted").strip()[:40]
+                self._cfg["weather_name"] = cname or "Valgt sted"
+            except (TypeError, ValueError):
+                pass
+
+        if "calendar_enabled" in raw:
+            self._cfg["calendar_enabled"] = bool(raw["calendar_enabled"])
+        if "calendar_ical_url" in raw:
+            u = str(raw.get("calendar_ical_url") or "").strip()[:900]
+            if not u:
+                self._cfg["calendar_ical_url"] = ""
+            else:
+                _assert_public_https_host(u)
+                self._cfg["calendar_ical_url"] = u
+
+        if "photos_enabled" in raw:
+            self._cfg["photos_enabled"] = bool(raw["photos_enabled"])
+        if "photos_usb_enabled" in raw:
+            self._cfg["photos_usb_enabled"] = bool(raw["photos_usb_enabled"])
+        if "photos_interval_sec" in raw:
+            try:
+                iv = max(15, min(600, int(raw["photos_interval_sec"])))
+                self._cfg["photos_interval_sec"] = iv
+            except (TypeError, ValueError):
+                pass
+
+    def _save_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.config_path)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre tv_widgets_config.json: %s", exc)
+
+    def configure(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            prev_loc = (self._cfg["weather_lat"], self._cfg["weather_lon"], self._cfg["weather_enabled"])
+            prev_cal = (self._cfg["calendar_ical_url"], self._cfg["calendar_enabled"])
+            self._apply_dict_locked(updates)
+            self._save_locked()
+            new_loc = (self._cfg["weather_lat"], self._cfg["weather_lon"], self._cfg["weather_enabled"])
+            new_cal = (self._cfg["calendar_ical_url"], self._cfg["calendar_enabled"])
+
+        if new_loc != prev_loc and new_loc[2]:
+            self._weather_fetched_ts = 0.0
+            self.get_weather_snapshot(force=True)
+        if new_cal != prev_cal and new_cal[1] and new_cal[0]:
+            self._calendar_fetched_ts = 0.0
+            self.get_calendar_snapshot(force=True)
+        return self.status()
+
+    def get_weather_snapshot(self, force: bool = False) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._cfg["weather_enabled"]:
+                return None
+            lat = float(self._cfg["weather_lat"])
+            lon = float(self._cfg["weather_lon"])
+            place_name = str(self._cfg["weather_name"])
+            cached = dict(self._weather_data) if isinstance(self._weather_data, dict) else None
+            age = time.monotonic() - self._weather_fetched_ts
+
+        # Mellomlagre Yr/MET i 45 minutter (2700 sek) i tråd med MET API-vilkår
+        if not force and cached is not None and self._weather_fetched_ts > 0 and age < 2700.0:
+            cached["place"] = place_name
+            return cached
+
+        try:
+            url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat:.4f}&lon={lon:.4f}"
+            raw = _fetch_https_bytes(url, timeout=5.0, max_bytes=393_216)
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            series = parsed.get("properties", {}).get("timeseries", [])
+            if isinstance(series, list) and series:
+                cur_entry = series[0].get("data", {})
+                inst = cur_entry.get("instant", {}).get("details", {})
+                temp_c = float(inst.get("air_temperature", 0.0))
+                wind_ms = float(inst.get("wind_speed", 0.0))
+                sym = (
+                    cur_entry.get("next_1_hours", {}).get("summary", {}).get("symbol_code")
+                    or cur_entry.get("next_6_hours", {}).get("summary", {}).get("symbol_code")
+                    or "partlycloudy_day"
+                )
+                desc_no, icon_kind = classify_yr_symbol(str(sym))
+
+                next6_temp = None
+                if len(series) >= 6:
+                    n6_inst = series[6].get("data", {}).get("instant", {}).get("details", {})
+                    if "air_temperature" in n6_inst:
+                        next6_temp = round(float(n6_inst["air_temperature"]))
+
+                snap = {
+                    "place": place_name,
+                    "temp_c": round(temp_c, 1),
+                    "wind_ms": round(wind_ms, 1),
+                    "symbol": str(sym),
+                    "summary": desc_no,
+                    "icon_kind": icon_kind,
+                    "next6_temp_c": next6_temp,
+                    "updated_at": dt.datetime.now().strftime("%H:%M"),
+                }
+                with self._lock:
+                    self._weather_data = snap
+                    self._weather_fetched_ts = time.monotonic()
+                try:
+                    self.weather_cache_path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+                except OSError:
+                    pass
+                return snap
+        except Exception as exc:
+            logger.debug("Yr/MET væroppslag feilet (bruker ev. cache): %s", exc)
+            with self._lock:
+                # Vent minst 5 min før nytt forsøk ved nettfeil
+                self._weather_fetched_ts = time.monotonic() - 2400.0
+                return dict(self._weather_data) if isinstance(self._weather_data, dict) else None
+        return cached
+
+    def get_calendar_snapshot(self, force: bool = False) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._cfg["calendar_enabled"] or not self._cfg["calendar_ical_url"]:
+                return None
+            ical_url = str(self._cfg["calendar_ical_url"])
+            cached = dict(self._calendar_data) if isinstance(self._calendar_data, dict) else None
+            age = time.monotonic() - self._calendar_fetched_ts
+
+        if not force and cached is not None and self._calendar_fetched_ts > 0 and age < 300.0:
+            return cached
+
+        try:
+            raw = _fetch_https_bytes(ical_url, timeout=6.0, max_bytes=786_432)
+            agenda = parse_ical_agenda(raw.decode("utf-8", errors="replace"))
+            with self._lock:
+                self._calendar_data = agenda
+                self._calendar_fetched_ts = time.monotonic()
+                self._calendar_last_err = ""
+            return agenda
+        except Exception as exc:
+            with self._lock:
+                self._calendar_last_err = str(exc)[:120]
+                self._calendar_fetched_ts = time.monotonic() - 240.0
+                return cached
+
+    def _discover_usb_photos(self) -> list[Path]:
+        """Oppdager bilder fra innplugget USB-minnepinne med mappen 'MidioPhotos' (skrivebeskyttet)."""
+        with self._lock:
+            if not self._cfg.get("photos_usb_enabled", True):
+                return []
+        found: list[Path] = []
+        for root_base in (Path("/media"), Path("/run/media"), Path("/mnt")):
+            if not root_base.is_dir():
+                continue
+            try:
+                for cand_dir in root_base.glob("**/MidioPhotos"):
+                    if not cand_dir.is_dir():
+                        continue
+                    for p in sorted(cand_dir.iterdir()):
+                        if p.is_file() and not p.is_symlink() and p.suffix.lower() in _PHOTO_EXTS:
+                            found.append(p)
+                            if len(found) >= 150:
+                                return found
+            except OSError:
+                continue
+        return found
+
+    def list_uploaded_photos(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        if not self.photos_dir.is_dir():
+            return items
+        for p in sorted(self.photos_dir.iterdir()):
+            if p.is_file() and _SAFE_PHOTO_NAME_RE.match(p.name):
+                try:
+                    st = p.stat()
+                    items.append({
+                        "filename": p.name,
+                        "size_kb": max(1, st.st_size // 1024),
+                    })
+                except OSError:
+                    continue
+        return items
+
+    def add_uploaded_photo(self, raw_bytes: bytes, original_name: str = "photo") -> dict[str, Any]:
+        """Validerer og nedskalerer opplastet bilde lokalt til 1920x1080 JPEG (~300 KB) for å spare SD-kortet."""
+        if not raw_bytes or len(raw_bytes) > 16 * 1024 * 1024:
+            raise ValueError("Bildefilen må være mellom 1 KB og 16 MB.")
+        is_img = (
+            raw_bytes.startswith(b"\xff\xd8\xff")
+            or raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+            or (len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP")
+        )
+        if not is_img:
+            raise ValueError("Kun JPEG, PNG og WebP støttes.")
+
+        existing = self.list_uploaded_photos()
+        if len(existing) >= _MAX_UPLOADED_PHOTOS:
+            raise ValueError(f"Maks {_MAX_UPLOADED_PHOTOS} lagrede bilder nådd. Slett et gammelt bilde først.")
+
+        stem = re.sub(r"[^a-zA-Z0-9_-]", "_", Path(original_name).stem)[:36].strip("_") or "bilde"
+        ts_ms = int(time.time() * 1000) % 100_000_000
+        out_name = f"{ts_ms}_{stem}.jpg"
+        out_path = self.photos_dir / out_name
+
+        if shutil.which("ffmpeg"):
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-vf",
+                    "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "4",
+                    str(out_path),
+                ],
+                input=raw_bytes,
+                capture_output=True,
+                timeout=12.0,
+                check=False,
+            )
+            if res.returncode != 0 or not out_path.is_file():
+                raise ValueError("Kunne ikke behandle bildefilen.")
+        else:
+            if not raw_bytes.startswith(b"\xff\xd8\xff"):
+                raise ValueError("ffmpeg mangler for PNG/WebP-konvertering; last opp JPEG.")
+            out_path.write_bytes(raw_bytes)
+
+        os.chmod(out_path, 0o644)
+        return {"filename": out_name, "size_kb": max(1, out_path.stat().st_size // 1024)}
+
+    def delete_uploaded_photo(self, filename: str) -> bool:
+        clean = (filename or "").strip()
+        if not _SAFE_PHOTO_NAME_RE.match(clean):
+            return False
+        target = (self.photos_dir / clean).resolve()
+        if target.parent != self.photos_dir.resolve() or not target.is_file():
+            return False
+        try:
+            target.unlink()
+            with self._lock:
+                self._photo_uri_cache = ("", 0.0, "")
+            return True
+        except OSError:
+            return False
+
+    def get_uploaded_photo_thumb_b64(self, filename: str) -> str:
+        clean = (filename or "").strip()
+        if not _SAFE_PHOTO_NAME_RE.match(clean):
+            return ""
+        target = (self.photos_dir / clean).resolve()
+        if target.parent != self.photos_dir.resolve() or not target.is_file():
+            return ""
+        try:
+            if shutil.which("ffmpeg"):
+                res = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-threads",
+                        "1",
+                        "-i",
+                        str(target),
+                        "-vf",
+                        "scale=320:180:force_original_aspect_ratio=increase,crop=320:180",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "mjpeg",
+                        "-q:v",
+                        "6",
+                        "-",
+                    ],
+                    capture_output=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.startswith(b"\xff\xd8\xff"):
+                    return base64.b64encode(res.stdout).decode("ascii")
+            raw = target.read_bytes()
+            if len(raw) <= 300_000:
+                return base64.b64encode(raw).decode("ascii")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return ""
+
+    def get_active_photo_data_uri(self) -> str:
+        """Returnerer base64 JPEG data-URI for aktivt bilde i karusellen (roterer med valgt intervall)."""
+        with self._lock:
+            if not self._cfg["photos_enabled"]:
+                return ""
+            interval = max(15, int(self._cfg.get("photos_interval_sec", 60)))
+
+        candidates: list[Path] = []
+        if self.photos_dir.is_dir():
+            candidates.extend(
+                p for p in sorted(self.photos_dir.iterdir()) if p.is_file() and _SAFE_PHOTO_NAME_RE.match(p.name)
+            )
+        candidates.extend(self._discover_usb_photos())
+        if not candidates:
+            return ""
+
+        slot = int(time.time() // interval) % len(candidates)
+        chosen = candidates[slot]
+        try:
+            mtime = chosen.stat().st_mtime
+        except OSError:
+            return ""
+
+        with self._lock:
+            c_path, c_mt, c_uri = self._photo_uri_cache
+            if c_path == str(chosen) and c_mt == mtime and c_uri:
+                return c_uri
+
+        # Dersom bildet kommer rått fra USB-pinne (> 900 KB eller PNG), komprimer raskt til 1080p JPEG i RAM
+        try:
+            raw = chosen.read_bytes()
+            if (not raw.startswith(b"\xff\xd8\xff") or len(raw) > 900_000) and shutil.which("ffmpeg"):
+                res = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-i",
+                        str(chosen),
+                        "-vf",
+                        "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "mjpeg",
+                        "-q:v",
+                        "5",
+                        "-",
+                    ],
+                    capture_output=True,
+                    timeout=4.0,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.startswith(b"\xff\xd8\xff"):
+                    raw = res.stdout
+            if not raw or len(raw) > 3_500_000:
+                return ""
+            mime = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
+            uri = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+            with self._lock:
+                self._photo_uri_cache = (str(chosen), mtime, uri)
+            return uri
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def get_hud_overlay_bundle(self) -> dict[str, Any]:
+        """Samlet, ikke-blokkerende pakke som sendes rett inn i hdmi_hud.build_conference_hud_svg."""
+        return {
+            "weather": self.get_weather_snapshot(force=False),
+            "calendar": self.get_calendar_snapshot(force=False),
+            "photo_data_uri": self.get_active_photo_data_uri(),
+        }
+
+    def status(self, include_locations: bool = False, refresh_network: bool = False) -> dict[str, Any]:
+        uploaded = self.list_uploaded_photos()
+        usb_count = len(self._discover_usb_photos())
+        with self._lock:
+            cfg_copy = dict(self._cfg)
+            cal_err = self._calendar_last_err
+            cached_w = dict(self._weather_data) if (cfg_copy.get("weather_enabled") and isinstance(self._weather_data, dict)) else None
+            cached_c = dict(self._calendar_data) if (cfg_copy.get("calendar_enabled") and isinstance(self._calendar_data, dict)) else None
+
+        weather_snap = self.get_weather_snapshot(force=False) if refresh_network else cached_w
+        calendar_snap = self.get_calendar_snapshot(force=False) if refresh_network else cached_c
+
+        out: dict[str, Any] = {
+            "config": cfg_copy,
+            "weather": weather_snap,
+            "calendar": calendar_snap,
+            "calendar_error": cal_err,
+            "photos": {
+                "uploaded": uploaded,
+                "uploaded_count": len(uploaded),
+                "max_uploaded": _MAX_UPLOADED_PHOTOS,
+                "usb_count": usb_count,
+            },
+        }
+        if include_locations:
+            out["locations"] = list(NORWEGIAN_LOCATIONS)
+        return out

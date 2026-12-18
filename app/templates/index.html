@@ -15,8 +15,26 @@
             class="h-full w-full object-cover"
           />
         </div>
-        <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <h1 id="device-title" class="truncate bg-gradient-to-r from-white via-zinc-100 to-zinc-400 bg-clip-text text-base font-black tracking-tight text-transparent sm:text-xl">Midio</h1>
+          <button
+            type="button"
+            id="fleet-switcher-btn"
+            data-i18n-title="fleet_btn_title"
+            title="{{ t.fleet_btn_title }}"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-200 transition hover:border-amber-300 hover:bg-amber-500/20 focus:outline-none focus:ring-2 focus:ring-amber-400"
+          >
+            <svg class="h-3 w-3 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <rect x="3" y="4" width="7" height="7" rx="1.5" />
+              <rect x="14" y="4" width="7" height="7" rx="1.5" />
+              <rect x="8.5" y="13" width="7" height="7" rx="1.5" />
+            </svg>
+            <span id="fleet-host-pill-label" class="hidden font-mono text-[10px] sm:inline">midio.local</span>
+            <span id="fleet-peer-count-badge" class="hidden rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-zinc-950">0</span>
+            <svg class="h-3 w-3 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
           <span
             id="active-source-badge"
             class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2 py-0.5 text-[11px] font-bold tracking-wide text-zinc-200 sm:px-2.5"
@@ -272,6 +290,15 @@
           </div>
 
           <div class="glass-inset mt-4 rounded-2xl p-4">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex flex-wrap gap-1 rounded-xl border border-white/10 bg-black/45 p-1" role="tablist">
+                <button type="button" data-pod-source="all" data-i18n="pod_src_all" class="pod-source-tab rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 shadow">{{ t.pod_src_all }}</button>
+                <button type="button" data-pod-source="nrk" data-i18n="pod_src_nrk" class="pod-source-tab rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white">{{ t.pod_src_nrk }}</button>
+                <button type="button" data-pod-source="apple" data-i18n="pod_src_apple" class="pod-source-tab rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white">{{ t.pod_src_apple }}</button>
+              </div>
+              <span class="rounded-full border border-sky-400/30 bg-sky-500/10 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">NRK Psapi + Apple</span>
+            </div>
+
             <form id="apple-podcast-search-form" class="flex flex-col gap-2.5 sm:flex-row">
               <div class="relative flex-1">
                 <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -281,23 +308,43 @@
                 <input
                   type="search"
                   id="apple-podcast-query"
-                  data-i18n-placeholder="pod_search_ph"
-                  placeholder="{{ t.pod_search_ph }}"
+                  data-i18n-placeholder="pod_search_unified_ph"
+                  placeholder="{{ t.pod_search_unified_ph }}"
                   autocomplete="off"
                   class="w-full rounded-xl border border-white/10 bg-zinc-950/80 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
                 />
               </div>
-              <button
-                type="submit"
-                data-i18n="pod_search_btn"
-                class="rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400 sm:text-sm"
-              >{{ t.pod_search_btn }}</button>
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  type="submit"
+                  data-i18n="pod_search_btn"
+                  class="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow hover:from-amber-300 hover:to-amber-400 sm:flex-none sm:text-sm"
+                >{{ t.pod_search_btn }}</button>
+                <button
+                  type="button"
+                  id="podcast-search-clear-btn"
+                  data-i18n="pod_clear_btn"
+                  class="hidden rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 hover:bg-white/15"
+                >{{ t.pod_clear_btn }}</button>
+              </div>
             </form>
             <p class="mt-2 text-[11px] text-zinc-400">
               <strong class="text-zinc-300" data-i18n="pod_iphone_tip_lead">{{ t.pod_iphone_tip_lead }}</strong>
               <span data-i18n="pod_iphone_tip_body">{{ t.pod_iphone_tip_body }}</span>
             </p>
-            <div id="apple-podcast-results" class="midio-scroll mt-3 hidden max-h-80 space-y-2 overflow-y-auto pr-1"></div>
+            <div id="apple-podcast-results" class="midio-scroll mt-3.5 hidden max-h-[30rem] space-y-4 overflow-y-auto pr-1"></div>
+          </div>
+
+          <!-- Utforsk populære podkaster fra NRK (1 klikk for å åpne episoder eller følge) -->
+          <div id="nrk-popular-section" class="mt-5">
+            <div class="flex items-center justify-between px-1">
+              <div class="flex items-center gap-2">
+                <span class="rounded-md border border-sky-400/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-black tracking-wider text-sky-300">NRK</span>
+                <h3 class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-200" data-i18n="pod_nrk_popular_heading">{{ t.pod_nrk_popular_heading }}</h3>
+              </div>
+              <span class="hidden text-[11px] text-zinc-400 sm:inline" data-i18n="pod_nrk_popular_sub">{{ t.pod_nrk_popular_sub }}</span>
+            </div>
+            <div id="nrk-popular-grid" class="midio-snap-row midio-scroll mt-2.5"></div>
           </div>
 
           <div id="podcast-episodes-panel" class="glass-inset mt-4 hidden rounded-2xl border border-amber-400/35 p-4 shadow-[0_0_28px_rgba(245,158,11,0.12)]">
@@ -602,6 +649,139 @@
                   data-i18n="tv_hotspot_save_btn"
                   class="rounded-xl border border-sky-400/45 bg-sky-500/20 px-4 py-1.5 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/30"
                 >{{ t.tv_hotspot_save_btn }}</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- TV-hvileskjermkort: Yr-værvarsel, Kalenderstatus (.ics) & 1080p Fotokarusell / USB MidioPhotos -->
+          <div id="tv-widgets-card" class="glass-inset mt-4 rounded-2xl border border-emerald-400/20 p-4 sm:p-5">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-300" data-i18n="tv_widgets_heading">{{ t.tv_widgets_heading }}</h3>
+                <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_widgets_sub">{{ t.tv_widgets_sub }}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span id="tv-widget-weather-pill" class="hidden rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-200"></span>
+                <span id="tv-widget-cal-pill" class="hidden rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200"></span>
+                <button
+                  type="button"
+                  id="tv-widgets-unlock-btn"
+                  data-i18n="tv_widgets_unlock_btn"
+                  class="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
+                >{{ t.tv_widgets_unlock_btn }}</button>
+              </div>
+            </div>
+
+            <form id="tv-widgets-form" class="mt-4 hidden space-y-4 border-t border-white/[0.07] pt-4">
+              <div class="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+                <!-- 1. Yr / MET Norway -->
+                <div class="rounded-2xl border border-white/10 bg-zinc-950/65 p-3.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <p class="text-xs font-extrabold text-white" data-i18n="tv_yr_title">{{ t.tv_yr_title }}</p>
+                      <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_yr_sub">{{ t.tv_yr_sub }}</p>
+                    </div>
+                    <input type="checkbox" id="tv-yr-enabled-cb" class="mt-0.5 h-4 w-4 rounded accent-amber-500" />
+                  </div>
+                  <div class="mt-3 space-y-2">
+                    <label for="tv-yr-city-select" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="tv_yr_city_label">{{ t.tv_yr_city_label }}</label>
+                    <select id="tv-yr-city-select" class="w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white">
+                      <option value="Oslo">Oslo</option>
+                      <option value="Bergen">Bergen</option>
+                      <option value="Trondheim">Trondheim</option>
+                      <option value="Stavanger">Stavanger</option>
+                      <option value="Kristiansand">Kristiansand</option>
+                      <option value="Tromsø">Tromsø</option>
+                      <option value="Drammen">Drammen</option>
+                      <option value="Fredrikstad">Fredrikstad</option>
+                      <option value="Sandnes">Sandnes</option>
+                      <option value="Ålesund">Ålesund</option>
+                      <option value="Bodø">Bodø</option>
+                      <option value="Tønsberg">Tønsberg</option>
+                      <option value="Arendal">Arendal</option>
+                      <option value="Haugesund">Haugesund</option>
+                      <option value="Sandefjord">Sandefjord</option>
+                      <option value="Porsgrunn">Porsgrunn</option>
+                      <option value="Skien">Skien</option>
+                      <option value="Sarpsborg">Sarpsborg</option>
+                      <option value="Hamar">Hamar</option>
+                      <option value="Lillehammer">Lillehammer</option>
+                      <option value="Gjøvik">Gjøvik</option>
+                      <option value="Molde">Molde</option>
+                      <option value="Kristiansund">Kristiansund</option>
+                      <option value="Harstad">Harstad</option>
+                      <option value="Narvik">Narvik</option>
+                      <option value="Alta">Alta</option>
+                      <option value="Hammerfest">Hammerfest</option>
+                      <option value="Kirkenes">Kirkenes</option>
+                      <option value="Longyearbyen">Longyearbyen</option>
+                      <option value="__custom__" data-i18n="tv_yr_custom_opt">{{ t.tv_yr_custom_opt }}</option>
+                    </select>
+                    <div id="tv-yr-custom-coords" class="hidden grid-cols-3 gap-1.5">
+                      <input id="tv-yr-place-name" type="text" maxlength="32" placeholder="Sted" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-white" />
+                      <input id="tv-yr-lat" type="number" step="0.0001" min="-90" max="90" placeholder="Lat 59.91" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 font-mono text-xs text-white" />
+                      <input id="tv-yr-lon" type="number" step="0.0001" min="-180" max="180" placeholder="Lon 10.75" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 font-mono text-xs text-white" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 2. iCal (.ics) Kalender -->
+                <div class="rounded-2xl border border-white/10 bg-zinc-950/65 p-3.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <p class="text-xs font-extrabold text-white" data-i18n="tv_cal_title">{{ t.tv_cal_title }}</p>
+                      <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_cal_sub">{{ t.tv_cal_sub }}</p>
+                    </div>
+                    <input type="checkbox" id="tv-cal-enabled-cb" class="mt-0.5 h-4 w-4 rounded accent-amber-500" />
+                  </div>
+                  <div class="mt-3 space-y-2">
+                    <label for="tv-cal-url-input" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">HTTPS .ics URL</label>
+                    <input
+                      id="tv-cal-url-input"
+                      type="url"
+                      data-i18n-placeholder="tv_cal_url_ph"
+                      placeholder="{{ t.tv_cal_url_ph }}"
+                      class="w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none"
+                    />
+                    <p id="tv-cal-error-text" class="hidden text-[11px] font-semibold text-rose-300"></p>
+                  </div>
+                </div>
+
+                <!-- 3. 1080p Fotokarusell & USB MidioPhotos -->
+                <div class="rounded-2xl border border-white/10 bg-zinc-950/65 p-3.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <p class="text-xs font-extrabold text-white" data-i18n="tv_photos_title">{{ t.tv_photos_title }}</p>
+                      <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="tv_photos_sub">{{ t.tv_photos_sub }}</p>
+                    </div>
+                    <input type="checkbox" id="tv-photos-enabled-cb" class="mt-0.5 h-4 w-4 rounded accent-amber-500" />
+                  </div>
+                  <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                      <label for="tv-photos-interval" class="text-[11px] text-zinc-400" data-i18n="tv_photos_interval_label">{{ t.tv_photos_interval_label }}</label>
+                      <select id="tv-photos-interval" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-xs font-bold text-white">
+                        <option value="30">30s</option>
+                        <option value="60" selected>1m</option>
+                        <option value="120">2m</option>
+                        <option value="300">5m</option>
+                      </select>
+                    </div>
+                    <label class="cursor-pointer rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25">
+                      <span data-i18n="tv_photos_upload_btn">{{ t.tv_photos_upload_btn }}</span>
+                      <input id="tv-photo-upload-input" type="file" accept="image/jpeg,image/png,image/webp" multiple class="hidden" />
+                    </label>
+                  </div>
+                  <p id="tv-photos-count-summary" class="mt-2 text-[11px] text-zinc-400"></p>
+                  <div id="tv-photos-grid" class="midio-scroll mt-2 grid max-h-32 grid-cols-4 gap-1.5 overflow-y-auto"></div>
+                </div>
+              </div>
+
+              <div class="flex justify-end">
+                <button
+                  type="submit"
+                  data-i18n="tv_widgets_save_btn"
+                  class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-emerald-400"
+                >{{ t.tv_widgets_save_btn }}</button>
               </div>
             </form>
           </div>
@@ -935,16 +1115,71 @@
   </div>
 </div>
 
-<!-- POPUP 2: Lydprofil (DSP), Sleep-timer & Trådløse mottakere -->
+<!-- POPUP 1B: Midio-flåte på lokalnettet (Oppdag andre Midio-bokser, Handoff musikk & Volum) -->
+<div
+  id="fleet-popover"
+  role="dialog"
+  aria-label="{{ t.fleet_pop_title }}"
+  data-i18n-aria="fleet_pop_title"
+  class="midio-scroll fixed left-3 top-[4.5rem] z-[62] hidden max-h-[calc(100vh-10rem)] w-[calc(100vw-1.5rem)] max-w-md overflow-y-auto rounded-[1.75rem] border border-white/15 bg-zinc-950/95 p-4 shadow-[0_24px_70px_rgba(0,0,0,0.92)] backdrop-blur-2xl sm:left-6 sm:top-20 sm:p-5 lg:left-8"
+>
+  <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
+    <div>
+      <h3 class="text-sm font-black tracking-tight text-white" data-i18n="fleet_pop_title">{{ t.fleet_pop_title }}</h3>
+      <p class="mt-0.5 text-[11px] text-zinc-400" data-i18n="fleet_pop_sub">{{ t.fleet_pop_sub }}</p>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button
+        type="button"
+        id="fleet-refresh-btn"
+        data-i18n="fleet_refresh_btn"
+        class="rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+      >{{ t.fleet_refresh_btn }}</button>
+      <button
+        type="button"
+        data-close-popover="fleet-popover"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-base font-bold text-zinc-300 transition hover:bg-white/15 hover:text-white"
+        aria-label="{{ t.admin_close_btn }}"
+      >&times;</button>
+    </div>
+  </div>
+
+  <!-- Denne boksen -->
+  <div class="glass-inset mt-3.5 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/25 p-3">
+    <div class="min-w-0">
+      <div class="flex items-center gap-1.5">
+        <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+        <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-300" data-i18n="fleet_this_box">{{ t.fleet_this_box }}</span>
+      </div>
+      <p id="fleet-self-title" class="mt-0.5 truncate text-sm font-extrabold text-white">Midio</p>
+      <p id="fleet-self-host" class="font-mono text-[11px] text-zinc-400">midio.local</p>
+    </div>
+    <button
+      type="button"
+      id="fleet-open-rename-btn"
+      class="shrink-0 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:border-amber-400/50 hover:text-amber-200"
+    >.local ✎</button>
+  </div>
+
+  <!-- Andre Midio-bokser på LAN -->
+  <div id="fleet-peers-list" class="mt-3 space-y-2.5">
+    <p class="rounded-2xl border border-white/5 bg-white/[0.02] p-3.5 text-center text-xs text-zinc-400" data-i18n="fleet_empty">{{ t.fleet_empty }}</p>
+  </div>
+</div>
+
+<!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Sleep-timer & Mottakere -->
 <div
   id="sound-popover"
   role="dialog"
   aria-label="{{ t.pop_sound_heading }}"
   data-i18n-aria="pop_sound_heading"
-  class="midio-scroll fixed bottom-[5.25rem] right-3 z-[60] hidden max-h-[calc(100vh-7.5rem)] w-[calc(100vw-1.5rem)] max-w-sm overflow-y-auto rounded-[1.75rem] border border-white/15 bg-zinc-950/95 p-4 shadow-[0_24px_70px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:p-5 lg:right-8"
+  class="midio-scroll fixed bottom-[5.25rem] right-3 z-[60] hidden max-h-[calc(100vh-7.5rem)] w-[calc(100vw-1.5rem)] max-w-md overflow-y-auto rounded-[1.75rem] border border-white/15 bg-zinc-950/95 p-4 shadow-[0_24px_70px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:p-5 lg:right-8"
 >
   <div class="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
-    <h3 class="text-sm font-black tracking-tight text-white" data-i18n="pop_sound_heading">{{ t.pop_sound_heading }}</h3>
+    <div>
+      <h3 class="text-sm font-black tracking-tight text-white" data-i18n="pop_sound_heading">{{ t.pop_sound_heading }}</h3>
+      <p id="eq-engine-sub" class="text-[10px] font-semibold uppercase tracking-wider text-zinc-400" data-i18n="eq_studio_title">{{ t.eq_studio_title }}</p>
+    </div>
     <button
       type="button"
       data-close-popover="sound-popover"
@@ -953,18 +1188,89 @@
     >&times;</button>
   </div>
 
-  <!-- DSP Lydprofil -->
-  <div class="mt-3.5">
+  <!-- Lydutgangsvelger for lagret EQ-kurve + Hurtigprofiler -->
+  <div class="mt-3.5 space-y-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+        <label for="eq-output-select" class="shrink-0 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="eq_output_label">{{ t.eq_output_label }}</label>
+        <select id="eq-output-select" class="min-w-0 flex-1 truncate rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-amber-200 focus:border-amber-400 focus:outline-none">
+          <option value="hdmi">TV (HDMI)</option>
+          <option value="default">Standard lydutgang</option>
+        </select>
+      </div>
+      <button
+        type="button"
+        id="eq-reset-btn"
+        data-i18n="eq_reset_btn"
+        class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-extrabold text-zinc-200 hover:border-amber-400/50 hover:text-amber-200"
+      >{{ t.eq_reset_btn }}</button>
+    </div>
+
     <div class="flex items-center justify-between px-0.5">
       <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-300" data-i18n="dsp_title">{{ t.dsp_title }}</span>
-      <span id="dsp-active-label" class="text-[11px] font-semibold text-amber-400">{{ t.dsp_flat }}</span>
+      <div class="flex items-center gap-2">
+        <span id="eq-preamp-badge" class="font-mono text-[10px] text-zinc-400">0.0 dB</span>
+        <span id="dsp-active-label" class="text-[11px] font-extrabold text-amber-400">{{ t.dsp_flat }}</span>
+      </div>
     </div>
-    <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
+
+    <div class="glass-inset grid grid-cols-5 gap-1 rounded-2xl p-1">
       <button type="button" data-dsp-profile="flat" data-i18n="dsp_flat" class="dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950">{{ t.dsp_flat }}</button>
       <button type="button" data-dsp-profile="warm" data-i18n="dsp_warm" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_warm }}</button>
       <button type="button" data-dsp-profile="voice" data-i18n="dsp_voice" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_voice }}</button>
       <button type="button" data-dsp-profile="night" data-i18n="dsp_night" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_night }}</button>
       <button type="button" data-dsp-profile="bass" data-i18n="dsp_bass" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_bass }}</button>
+    </div>
+
+    <!-- Sanntids Akustisk Respons-kurve (SVG, 0 inline style) -->
+    <div class="overflow-hidden rounded-2xl border border-white/[0.07] bg-black/55 px-2 py-1.5">
+      <svg id="eq-response-svg" viewBox="0 0 360 64" class="h-14 w-full" aria-hidden="true">
+        <defs>
+          <linearGradient id="eqCurveFillGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.0" />
+          </linearGradient>
+        </defs>
+        <line x1="8" y1="32" x2="352" y2="32" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 3" stroke-width="1" />
+        <path id="eq-curve-fill" d="M 16 32 L 344 32 L 344 64 L 16 64 Z" fill="url(#eqCurveFillGrad)" />
+        <path id="eq-curve-effective" d="M 16 32 L 344 32" fill="none" stroke="#34d399" stroke-width="1.6" stroke-dasharray="4 3" stroke-linecap="round" opacity="0.85" />
+        <path id="eq-curve-base" d="M 16 32 L 344 32" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
+
+    <!-- 10 Vertikale Taktile EQ-Fadere (31 Hz .. 16 kHz, -12..+12 dB) -->
+    <div id="eq-sliders-rack" class="eq-studio-rack" aria-label="10-Band Equalizer">
+      <div class="eq-zero-guide" aria-hidden="true"></div>
+      {% for idx, lbl in [(0,'31'),(1,'62'),(2,'125'),(3,'250'),(4,'500'),(5,'1k'),(6,'2k'),(7,'4k'),(8,'8k'),(9,'16k')] %}
+      <div class="eq-band-col">
+        <span data-eq-val="{{ idx }}" class="font-mono text-[9px] font-bold text-amber-300">0</span>
+        <div class="eq-fader-slot">
+          <input
+            type="range"
+            min="-12"
+            max="12"
+            step="0.5"
+            value="0"
+            data-eq-band="{{ idx }}"
+            aria-label="{{ lbl }} Hz"
+            class="eq-vertical-fader"
+          />
+        </div>
+        <span class="font-mono text-[9px] font-bold text-zinc-400">{{ lbl }}</span>
+      </div>
+      {% endfor %}
+    </div>
+
+    <!-- Automatisk Kvelds-Loudness (Fletcher-Munson < 46 % volum) -->
+    <div class="glass-inset flex items-center justify-between gap-2.5 rounded-2xl px-3 py-2.5">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-extrabold text-white" data-i18n="eq_loudness_title">{{ t.eq_loudness_title }}</span>
+          <span id="eq-loudness-badge" class="hidden rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300" data-i18n="eq_loudness_active">{{ t.eq_loudness_active }}</span>
+        </div>
+        <p class="mt-0.5 text-[10px] text-zinc-400" data-i18n="eq_loudness_sub">{{ t.eq_loudness_sub }}</p>
+      </div>
+      <input type="checkbox" id="eq-loudness-cb" checked class="h-4 w-4 shrink-0 rounded accent-emerald-400" />
     </div>
   </div>
 
@@ -1633,10 +1939,20 @@
             <button type="button" id="cec-standby-btn" data-i18n="cec_standby_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10">{{ t.cec_standby_btn }}</button>
           </div>
         </div>
-        <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-200">
-          <input type="checkbox" id="cec-autowake-cb" class="accent-amber-500" />
-          <span data-i18n="cec_autowake_label">{{ t.cec_autowake_label }}</span>
-        </label>
+        <div class="mt-3 space-y-2 border-t border-white/[0.07] pt-3">
+          <label class="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" id="cec-autowake-cb" class="h-4 w-4 accent-amber-500" />
+            <span data-i18n="cec_autowake_label">{{ t.cec_autowake_label }}</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" id="cec-remote-cb" checked class="h-4 w-4 accent-amber-500" />
+            <span data-i18n="cec_remote_label">{{ t.cec_remote_label }}</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-zinc-300">
+            <input type="checkbox" id="cec-volsync-cb" class="h-4 w-4 accent-amber-500" />
+            <span data-i18n="cec_vol_sync_label">{{ t.cec_vol_sync_label }}</span>
+          </label>
+        </div>
       </section>
 
       <section class="glass-inset rounded-2xl p-4">
@@ -1851,8 +2167,107 @@
       </section>
     </div>
 
-    <!-- FANE 4: Systemoppdatering & Automatisk Rollback -->
+    <!-- FANE 4: Enhetsidentitet (.local), Backup/Kloning & Systemoppdatering -->
     <div id="tab-update" class="admin-tab-panel mt-5 hidden space-y-5">
+      <!-- 1. Enhetsidentitet & Nettverksadresse (<navn>.local) -->
+      <section class="glass-inset rounded-2xl border border-amber-400/25 p-5">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-extrabold text-white sm:text-base" data-i18n="dev_id_title">{{ t.dev_id_title }}</h3>
+            <p class="mt-1 text-xs text-zinc-400" data-i18n="dev_id_sub">{{ t.dev_id_sub }}</p>
+          </div>
+          <span id="dev-id-current-badge" class="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 font-mono text-xs font-extrabold text-emerald-200">midio.local</span>
+        </div>
+
+        <form id="device-identity-form" class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label for="dev-id-display-input" class="block text-xs font-semibold text-zinc-300" data-i18n="dev_id_display_label">{{ t.dev_id_display_label }}</label>
+            <input
+              id="dev-id-display-input"
+              type="text"
+              maxlength="40"
+              required
+              placeholder="Kieran"
+              class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label for="dev-id-hostname-input" class="block text-xs font-semibold text-zinc-300" data-i18n="dev_id_host_label">{{ t.dev_id_host_label }}</label>
+            <div class="mt-1 flex items-center rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 focus-within:border-amber-400">
+              <input
+                id="dev-id-hostname-input"
+                type="text"
+                maxlength="32"
+                required
+                placeholder="kieran"
+                class="min-w-0 flex-1 bg-transparent font-mono text-sm font-bold text-amber-300 focus:outline-none"
+              />
+              <span class="shrink-0 font-mono text-xs font-bold text-zinc-400">.local</span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
+            <p id="dev-id-preview-url" class="font-mono text-xs text-zinc-400">https://midio.local</p>
+            <button
+              type="submit"
+              id="dev-id-save-btn"
+              data-i18n="dev_id_save_btn"
+              class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+            >{{ t.dev_id_save_btn }}</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 2. 1-klikks Backup, Fil-import & Flåte-kloning -->
+      <section class="glass-inset rounded-2xl border border-sky-400/20 p-5">
+        <h3 class="text-sm font-extrabold text-white sm:text-base" data-i18n="backup_title">{{ t.backup_title }}</h3>
+        <p class="mt-1 text-xs text-zinc-400" data-i18n="backup_sub">{{ t.backup_sub }}</p>
+
+        <div id="backup-categories-group" class="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" value="stations" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
+            <span data-i18n="backup_cat_stations">{{ t.backup_cat_stations }}</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" value="podcasts" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
+            <span data-i18n="backup_cat_podcasts">{{ t.backup_cat_podcasts }}</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" value="dsp_eq" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
+            <span data-i18n="backup_cat_eq">{{ t.backup_cat_eq }}</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
+            <input type="checkbox" value="alarms" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
+            <span data-i18n="backup_cat_alarms">{{ t.backup_cat_alarms }}</span>
+          </label>
+        </div>
+
+        <div class="mt-4 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            id="btn-backup-export"
+            data-i18n="backup_export_btn"
+            class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+          >{{ t.backup_export_btn }}</button>
+
+          <label class="cursor-pointer rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-extrabold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/10">
+            <span data-i18n="backup_import_btn">{{ t.backup_import_btn }}</span>
+            <input id="backup-import-file-input" type="file" accept="application/json,.json" class="hidden" />
+          </label>
+        </div>
+
+        <div class="mt-4 flex flex-col gap-2 border-t border-white/[0.07] pt-3.5 sm:flex-row sm:items-center">
+          <select id="fleet-clone-target-select" class="flex-1 rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-bold text-white">
+            <option value="">— Par en Midio-boks i toppmenyen først —</option>
+          </select>
+          <button
+            type="button"
+            id="btn-fleet-clone"
+            data-i18n="backup_clone_btn"
+            class="rounded-xl border border-sky-400/45 bg-sky-500/20 px-4 py-2 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/30"
+          >{{ t.backup_clone_btn }}</button>
+        </div>
+      </section>
+
       <section class="glass-inset rounded-2xl p-5">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>

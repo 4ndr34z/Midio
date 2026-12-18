@@ -3,19 +3,23 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import ipaddress
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +29,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from hostd.backends.airplay_sender import OwnToneMultiroomController
+from hostd.backends.ble_proximity import detect_primary_lan_ipv4
+from hostd.backends.cec_remote import CecRemoteListener
 from hostd.backends.hardware_controls import HardwareControlsManager
 from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
@@ -165,6 +171,19 @@ class MidioStateEngine:
         self._last_auto_update_date = ""
         self.icy_watcher = IcyStreamWatcher(on_metadata=self._on_icy_stream_metadata)
 
+        self._cec_cfg_file = self.state_dir / "cec_remote_config.json"
+        self._cec_strip_index = 0
+        self.cec_remote = CecRemoteListener(
+            on_remote_key=self._handle_cec_remote_key,
+            is_simulator=self.backend.is_simulator,
+        )
+        self._load_cec_config()
+
+        self._avahi_pub_proc: subprocess.Popen[bytes] | None = None
+        self._fleet_cache_ts = 0.0
+        self._fleet_cache_peers: list[dict[str, Any]] = []
+        self._start_avahi_fleet_publisher()
+
         self._scheduler_thread = threading.Thread(
             target=self._background_loop,
             name="midio-scheduler",
@@ -280,6 +299,441 @@ class MidioStateEngine:
         st = self.stations_by_slug.get(slug)
         if st:
             self.play_station(st)
+
+    # --- HDMI-CEC TV-fjernkontroll inn + visuell kanalstripe ---
+    def _load_cec_config(self) -> None:
+        remote_enabled = True
+        volume_sync = False
+        if self._cec_cfg_file.is_file():
+            try:
+                raw = json.loads(self._cec_cfg_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if "auto_wake" in raw:
+                        self.backend.cec_auto_wake = bool(raw.get("auto_wake"))
+                    if "remote_enabled" in raw:
+                        remote_enabled = bool(raw.get("remote_enabled", True))
+                    if "volume_sync" in raw:
+                        volume_sync = bool(raw.get("volume_sync", False))
+            except (OSError, ValueError):
+                pass
+        self.cec_remote.configure(enabled=remote_enabled, volume_sync=volume_sync)
+
+    def _save_cec_config(self) -> None:
+        st = self.cec_remote.status()
+        payload = {
+            "auto_wake": bool(self.backend.cec_auto_wake),
+            "remote_enabled": bool(st.get("remote_enabled", True)),
+            "volume_sync": bool(st.get("volume_sync", False)),
+        }
+        try:
+            tmp = self._cec_cfg_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._cec_cfg_file)
+        except OSError:
+            pass
+
+    def _ordered_cec_channels(self) -> list[dict[str, Any]]:
+        with self._lock:
+            all_stations = list(self.stations_by_slug.values())
+        favs = sorted(
+            [s for s in all_stations if s.get("is_favorite")],
+            key=lambda x: int(x.get("favorite_order", 100)),
+        )
+        if favs:
+            return favs
+        return sorted(
+            all_stations,
+            key=lambda x: (int(x.get("favorite_order", 999)), str(x.get("name") or "")),
+        )[:12]
+
+    def _cec_toggle_play_pause(self) -> None:
+        with self._lock:
+            src = self.source
+            is_playing = self.playing
+            cur_st = dict(self.current_station) if isinstance(self.current_station, dict) else None
+        if src in {"video", "webrtc", "screencast"} and is_playing:
+            self.video.toggle_pause()
+            with self._lock:
+                self._bump_rev_locked()
+            return
+        if is_playing:
+            self.stop_all()
+        elif cur_st and cur_st.get("stream_url"):
+            self.play_station(cur_st)
+        else:
+            chans = self._ordered_cec_channels()
+            if chans:
+                self.play_station(chans[0])
+
+    def _handle_cec_remote_key(self, key: str) -> None:
+        chans = self._ordered_cec_channels()
+        with self._lock:
+            cur_slug = str((self.current_station or {}).get("slug") or "")
+            cur_src = self.source
+            is_playing = self.playing
+
+        if key in {"up", "down", "left", "right"}:
+            if not chans:
+                return
+            slugs = [str(c.get("slug") or "") for c in chans]
+            if self.video.is_channel_strip_open():
+                step = -1 if key in {"left", "up"} else 1
+                self._cec_strip_index = (self._cec_strip_index + step) % len(chans)
+            else:
+                self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+            self.video.show_channel_strip(chans, self._cec_strip_index, duration_sec=6.0)
+            return
+
+        if key == "select":
+            if self.video.is_channel_strip_open() and chans:
+                idx = self._cec_strip_index % len(chans)
+                chosen = chans[idx]
+                self.video.clear_channel_strip()
+                self.play_station(chosen)
+            else:
+                self._cec_toggle_play_pause()
+            return
+
+        if key in {"channel_up", "channel_down"}:
+            if not chans:
+                return
+            slugs = [str(c.get("slug") or "") for c in chans]
+            step = 1 if key == "channel_up" else -1
+            if cur_slug in slugs:
+                self._cec_strip_index = (slugs.index(cur_slug) + step) % len(chans)
+            else:
+                self._cec_strip_index = 0 if step > 0 else (len(chans) - 1)
+            chosen = chans[self._cec_strip_index]
+            self.play_station(chosen)
+            self.video.show_channel_strip(
+                chans,
+                self._cec_strip_index,
+                duration_sec=4.0,
+                hint="Direkte kanalvalg (CH+/CH−)  ·  Piltaster for oversikt",
+            )
+            return
+
+        if key == "play":
+            if cur_src in {"video", "webrtc", "screencast"} and is_playing and self.video._paused:
+                self.video.toggle_pause()
+            elif not is_playing:
+                self._cec_toggle_play_pause()
+            return
+
+        if key == "pause":
+            if cur_src in {"video", "webrtc", "screencast"} and is_playing:
+                self.video.toggle_pause()
+            elif is_playing:
+                self.stop_all()
+            return
+
+        if key == "play_pause":
+            self._cec_toggle_play_pause()
+            return
+
+        if key in {"stop", "back"}:
+            if self.video.clear_channel_strip():
+                return
+            if key == "stop" or cur_src in {"video", "screencast", "webrtc", "miracast"}:
+                self.stop_all()
+            return
+
+        if key == "volume_up":
+            self._hw_volume_step(4)
+        elif key == "volume_down":
+            self._hw_volume_step(-4)
+        elif key == "mute":
+            self._hw_toggle_mute()
+
+    # --- Enhetsidentitet (.local) & Midio-flåte mDNS ---
+    def _start_avahi_fleet_publisher(self) -> None:
+        self._stop_avahi_fleet_publisher()
+        if self.backend.is_simulator or not shutil.which("avahi-publish-service"):
+            return
+        host_short = socket.gethostname().split(".")[0].strip() or "midio"
+        try:
+            self._avahi_pub_proc = subprocess.Popen(
+                [
+                    "avahi-publish-service",
+                    self.device_name,
+                    "_midio._tcp",
+                    "443",
+                    "midio=1",
+                    f"host={host_short}.local",
+                    f"name={self.device_name}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            self._avahi_pub_proc = None
+
+    def _stop_avahi_fleet_publisher(self) -> None:
+        proc = self._avahi_pub_proc
+        self._avahi_pub_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+    def get_device_identity(self) -> dict[str, Any]:
+        host_short = socket.gethostname().split(".")[0].strip().lower() or "midio"
+        lan_ip = "192.168.1.50" if self.backend.is_simulator else detect_primary_lan_ipv4()
+        tv_st = self.video.status(include_pin=False)
+        room_name = str((tv_st.get("conference") or {}).get("room_name") or f"{self.device_name} TV")
+        return {
+            "hostname": host_short,
+            "hostname_local": f"{host_short}.local",
+            "display_name": self.device_name,
+            "room_name": room_name,
+            "lan_ip": "" if lan_ip.startswith("127.") else lan_ip,
+        }
+
+    def rename_device(self, hostname: str, display_name: str) -> dict[str, Any]:
+        clean_host = (hostname or "").strip().lower()
+        if clean_host.endswith(".local"):
+            clean_host = clean_host[:-6].strip()
+        if not re.match(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$", clean_host) or clean_host in {"localhost", "broadcasthost"}:
+            return {
+                "ok": False,
+                "error": "Ugyldig nettverksnavn. Bruk 1–32 små bokstaver (a–z), tall (0–9) eller bindestrek.",
+            }
+        clean_disp = re.sub(r"[\r\n\t\"`$;|&<>]", "", (display_name or "").strip())[:40]
+        if not clean_disp:
+            clean_disp = clean_host.replace("-", " ").title()
+
+        if self.backend.is_simulator:
+            self.device_name = clean_disp
+            self.video.device_name = clean_disp
+            self.video.configure_conference(room_name=f"{clean_disp} TV")
+            with self._lock:
+                self._bump_rev_locked()
+            return {
+                "ok": True,
+                "hostname": clean_host,
+                "hostname_local": f"{clean_host}.local",
+                "display_name": clean_disp,
+                "identity": self.get_device_identity(),
+            }
+
+        hook_path = ROOT_DIR / "hostd" / "hooks" / "rename_device.py"
+        if not hook_path.is_file():
+            return {"ok": False, "error": "rename_device.py mangler på systemet."}
+
+        try:
+            res = subprocess.run(
+                [
+                    "sudo",
+                    "-n",
+                    "/usr/bin/python3",
+                    str(hook_path),
+                    "--hostname",
+                    clean_host,
+                    "--display-name",
+                    clean_disp,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=45.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"Kunne ikke kjøre navnebytte: {exc}"}
+
+        out_json: dict[str, Any] = {}
+        for ln in reversed((res.stdout or "").splitlines()):
+            ln_s = ln.strip()
+            if ln_s.startswith("{") and ln_s.endswith("}"):
+                try:
+                    out_json = json.loads(ln_s)
+                    break
+                except ValueError:
+                    pass
+
+        if res.returncode != 0 or not out_json.get("ok"):
+            err = str(out_json.get("error") or (res.stderr or res.stdout or "").strip() or "Navnebytte feilet")[:220]
+            return {"ok": False, "error": err}
+
+        os.environ["MIDIO_DEVICE_NAME"] = clean_disp
+        self.device_name = clean_disp
+        self.video.device_name = clean_disp
+        self.video._load_config()
+        self.video._write_uxplayrc()
+        self._start_avahi_fleet_publisher()
+        try:
+            subprocess.run(
+                ["docker", "exec", "midio-nginx", "nginx", "-s", "reload"],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        self._invalidate_aux_cache()
+        with self._lock:
+            self._bump_rev_locked()
+        self.video._refresh_standby_hud_if_idle(force=True)
+        return {
+            "ok": True,
+            "hostname": clean_host,
+            "hostname_local": f"{clean_host}.local",
+            "display_name": clean_disp,
+            "tls_updated": bool(out_json.get("tls_updated")),
+            "identity": self.get_device_identity(),
+        }
+
+    def discover_lan_midio_peers(self, force: bool = False) -> list[dict[str, Any]]:
+        """Oppdager andre Midio-bokser på lokalnettet via Avahi mDNS (_midio._tcp & _raop._tcp) + /healthz-verifisering."""
+        now = time.monotonic()
+        if not force and self._fleet_cache_ts > 0 and (now - self._fleet_cache_ts) < 12.0:
+            return list(self._fleet_cache_peers)
+
+        if self.backend.is_simulator:
+            sim_peers = [
+                {
+                    "ip": "192.168.1.62",
+                    "hostname": "kieran",
+                    "hostname_local": "kieran.local",
+                    "display_name": "Kieran",
+                    "fleet_id": "sim-kieran-01",
+                    "playing": False,
+                    "source": "idle",
+                    "track_title": "",
+                    "track_artist": "",
+                    "volume": 50,
+                    "muted": False,
+                }
+            ]
+            self._fleet_cache_peers = sim_peers
+            self._fleet_cache_ts = now
+            return list(sim_peers)
+
+        topo = self.get_network_topology()
+        own_ips = set(topo.get("wlan0_ips") or []) | set(topo.get("eth_ips") or []) | set(topo.get("hotspot_ips") or [])
+        own_host = socket.gethostname().split(".")[0].strip().lower()
+
+        candidates: dict[str, dict[str, str]] = {}  # ip -> {"hostname_local": ..., "hint_name": ...}
+        if shutil.which("avahi-browse"):
+            for svc in ("_midio._tcp", "_raop._tcp", "_workstation._tcp"):
+                try:
+                    res = subprocess.run(
+                        ["avahi-browse", "-tprk", svc],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.2,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                for line in (res.stdout or "").splitlines():
+                    if not line.startswith("="):
+                        continue
+                    cols = line.split(";")
+                    if len(cols) < 9:
+                        continue
+                    proto = cols[2]
+                    raw_name = cols[3]
+                    host_fqdn = cols[6].strip().lower()
+                    ip_str = cols[7].strip()
+                    if proto != "IPv4" or not ip_str or ip_str in own_ips:
+                        continue
+                    try:
+                        ip_obj = ipaddress.ip_address(ip_str)
+                        if not (ip_obj.is_private and not ip_obj.is_loopback and not ip_obj.is_link_local):
+                            continue
+                    except ValueError:
+                        continue
+                    h_short = host_fqdn.split(".")[0].strip()
+                    if h_short and h_short == own_host:
+                        continue
+                    clean_hint = raw_name.split("@", 1)[-1].replace("\\032", " ").strip()
+                    entry = candidates.setdefault(
+                        ip_str,
+                        {
+                            "hostname": h_short or ip_str,
+                            "hostname_local": f"{h_short}.local" if h_short else ip_str,
+                            "hint_name": clean_hint[:40],
+                        },
+                    )
+                    if svc == "_midio._tcp" and clean_hint:
+                        entry["hint_name"] = clean_hint[:40]
+
+        if not candidates:
+            self._fleet_cache_peers = []
+            self._fleet_cache_ts = now
+            return []
+
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+
+        def _probe_candidate(item: tuple[str, dict[str, str]]) -> dict[str, Any] | None:
+            ip_addr, meta = item
+            # 1. Prøv nytt /api/player/fleet/hello endepunkt (gir rik live-status)
+            for url in (f"https://{ip_addr}/api/player/fleet/hello", f"http://{ip_addr}/healthz", f"https://{ip_addr}/healthz"):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "MidioFleet/1.0", "Accept": "application/json"})
+                    if url.startswith("https://"):
+                        resp_cm = urllib.request.urlopen(req, timeout=0.95, context=ssl_ctx)
+                    else:
+                        resp_cm = urllib.request.urlopen(req, timeout=0.85)
+                    with resp_cm as resp:
+                        body = json.loads(resp.read(16384).decode("utf-8", errors="replace"))
+                        if not isinstance(body, dict):
+                            continue
+                        if body.get("service") == "midio" and body.get("ok"):
+                            h_s = str(body.get("hostname") or meta["hostname"]).strip().lower()
+                            return {
+                                "ip": ip_addr,
+                                "hostname": h_s,
+                                "hostname_local": str(body.get("hostname_local") or f"{h_s}.local"),
+                                "display_name": str(body.get("display_name") or meta["hint_name"] or h_s.title()),
+                                "fleet_id": str(body.get("fleet_id") or ""),
+                                "playing": bool(body.get("playing")),
+                                "source": str(body.get("source") or "idle"),
+                                "track_title": str(body.get("track_title") or ""),
+                                "track_artist": str(body.get("track_artist") or ""),
+                                "station_name": str(body.get("station_name") or ""),
+                                "volume": int(body.get("volume", 55)),
+                                "muted": bool(body.get("muted", False)),
+                            }
+                        if body.get("service") == "midio-web" and body.get("status") == "ok":
+                            h_s = meta["hostname"]
+                            return {
+                                "ip": ip_addr,
+                                "hostname": h_s,
+                                "hostname_local": meta["hostname_local"],
+                                "display_name": meta["hint_name"] or h_s.title(),
+                                "fleet_id": "",
+                                "playing": False,
+                                "source": "idle",
+                                "track_title": "",
+                                "track_artist": "",
+                                "station_name": "",
+                                "volume": 55,
+                                "muted": False,
+                            }
+                except Exception:
+                    continue
+            return None
+
+        discovered: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+            for res_peer in pool.map(_probe_candidate, list(candidates.items())):
+                if res_peer is not None:
+                    discovered.append(res_peer)
+
+        discovered.sort(key=lambda x: str(x.get("display_name") or x.get("hostname") or "").lower())
+        self._fleet_cache_peers = discovered
+        self._fleet_cache_ts = now
+        return list(discovered)
 
     # --- Kildebytte («Sist startet vinner») ---
     def _interrupt_previous_locked(self, next_source: str) -> None:
@@ -1762,7 +2216,12 @@ class MidioStateEngine:
                 "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
                 "audio_sync": self.backend.get_audio_sync_config(),
-                "cec": self.backend.get_cec_status(),
+                "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()},
+                "device_identity": {
+                    "hostname": socket.gethostname().split(".")[0].strip().lower() or "midio",
+                    "hostname_local": f"{socket.gethostname().split('.')[0].strip().lower() or 'midio'}.local",
+                    "display_name": self.device_name,
+                },
                 "tv": aux["tv"],
                 "hardware_knob": self.hw_controls.status(),
                 "audio_outputs": aux["audio_outputs"],
@@ -2406,6 +2865,113 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok, "dsp": self.backend.get_dsp_status()}
+        if cmd == "get_eq":
+            out_k = req.get("output_key")
+            return {"ok": True, "dsp": self.backend.get_dsp_status(output_key=(str(out_k) if out_k else None))}
+        if cmd == "set_eq":
+            dsp_st = self.backend.set_eq_config(
+                output_key=(str(req["output_key"]) if req.get("output_key") else None),
+                bands=(req["bands"] if isinstance(req.get("bands"), list) else None),
+                preset=(str(req["preset"]) if req.get("preset") else None),
+                loudness_enabled=(bool(req["loudness_enabled"]) if "loudness_enabled" in req and req["loudness_enabled"] is not None else None),
+                reset=bool(req.get("reset", False)),
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "dsp": dsp_st, "status": self.get_status()}
+        if cmd == "eq_export":
+            return {"ok": True, "dsp_eq": self.backend.export_eq_profiles()}
+        if cmd == "eq_import":
+            raw_eq = req.get("dsp_eq")
+            if not isinstance(raw_eq, dict):
+                return {"ok": False, "error": "Ugyldig EQ-data"}
+            dsp_st = self.backend.import_eq_profiles(raw_eq)
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "dsp": dsp_st}
+        if cmd == "tv_widgets_get":
+            return {
+                "ok": True,
+                "widgets": self.video.tv_widgets.status(
+                    include_locations=True,
+                    refresh_network=bool(req.get("refresh", True)),
+                ),
+            }
+        if cmd == "tv_widgets_config":
+            cfg_in = req.get("config")
+            if not isinstance(cfg_in, dict):
+                return {"ok": False, "error": "Ugyldig widget-konfigurasjon"}
+            self.video.tv_widgets.configure(cfg_in)
+            with self.video._lock:
+                self.video._last_hud_signature = ""
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            self.video._refresh_standby_hud_if_idle(force=True)
+            return {
+                "ok": True,
+                "widgets": self.video.tv_widgets.status(include_locations=True, refresh_network=True),
+            }
+        if cmd == "tv_photo_upload":
+            temp_fn = str(req.get("temp_filename") or "").strip()
+            orig_name = str(req.get("original_name") or "photo")[:80]
+            if not re.match(r"^upload_[0-9a-f]{16,32}\.bin$", temp_fn):
+                return {"ok": False, "error": "Ugyldig midlertidig bildefil."}
+            staging_path = (self.run_dir / temp_fn).resolve()
+            if staging_path.parent != self.run_dir.resolve() or not staging_path.is_file():
+                return {"ok": False, "error": "Fant ikke opplastet bildefil."}
+            try:
+                raw_bytes = staging_path.read_bytes()
+            except OSError as exc:
+                return {"ok": False, "error": str(exc)}
+            finally:
+                try:
+                    staging_path.unlink()
+                except OSError:
+                    pass
+            try:
+                item = self.video.tv_widgets.add_uploaded_photo(raw_bytes, original_name=orig_name)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            with self.video._lock:
+                self.video._last_hud_signature = ""
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            self.video._refresh_standby_hud_if_idle(force=True)
+            return {
+                "ok": True,
+                "photo": item,
+                "widgets": self.video.tv_widgets.status(include_locations=True, refresh_network=False),
+            }
+        if cmd == "tv_photo_delete":
+            ok_del = self.video.tv_widgets.delete_uploaded_photo(str(req.get("filename") or ""))
+            with self.video._lock:
+                self.video._last_hud_signature = ""
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            self.video._refresh_standby_hud_if_idle(force=True)
+            return {
+                "ok": ok_del,
+                "widgets": self.video.tv_widgets.status(include_locations=True, refresh_network=False),
+            }
+        if cmd == "tv_photo_thumb":
+            b64 = self.video.tv_widgets.get_uploaded_photo_thumb_b64(str(req.get("filename") or ""))
+            return {"ok": bool(b64), "thumb_b64": b64}
+        if cmd == "device_identity_get":
+            return {"ok": True, "identity": self.get_device_identity()}
+        if cmd == "device_rename":
+            return self.rename_device(
+                hostname=str(req.get("hostname") or ""),
+                display_name=str(req.get("display_name") or ""),
+            )
+        if cmd == "fleet_discover":
+            return {
+                "ok": True,
+                "peers": self.discover_lan_midio_peers(force=bool(req.get("force", False))),
+                "identity": self.get_device_identity(),
+            }
         if cmd == "set_audio_sync":
             if not self.backend.is_simulator:
                 self._active_engine_targets()
@@ -2443,15 +3009,31 @@ class MidioStateEngine:
                 measured_delay_ms=req.get("measured_delay_ms"),
             )
         if cmd == "cec_control":
+            cfg_changed = False
             if "auto_wake" in req and req["auto_wake"] is not None:
                 self.backend.cec_auto_wake = bool(req["auto_wake"])
+                cfg_changed = True
+            rem_en = req.get("remote_enabled") if "remote_enabled" in req else None
+            vol_sy = req.get("volume_sync") if "volume_sync" in req else None
+            if rem_en is not None or vol_sy is not None:
+                self.cec_remote.configure(
+                    enabled=(bool(rem_en) if rem_en is not None else None),
+                    volume_sync=(bool(vol_sy) if vol_sy is not None else None),
+                )
+                cfg_changed = True
+            if cfg_changed:
+                self._save_cec_config()
             action = str(req.get("action", ""))
             ok = True
             if action == "wake":
                 ok = self.backend.cec_power(True)
             elif action == "standby":
                 ok = self.backend.cec_power(False)
-            return {"ok": ok, "cec": self.backend.get_cec_status()}
+            elif action == "simulate_key":
+                ok = self.cec_remote.simulate_key(str(req.get("key") or ""))
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok, "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()}}
         if cmd == "configure_knob":
             cfg = req.get("config")
             if not isinstance(cfg, dict):
@@ -2509,6 +3091,8 @@ class MidioStateEngine:
             self._state_cond.notify_all()
         if hasattr(self, "_live_meta_thread") and self._live_meta_thread.is_alive():
             self._live_meta_thread.join(timeout=1.5)
+        self._stop_avahi_fleet_publisher()
+        self.cec_remote.stop()
         self.hw_controls.shutdown()
         self.video.shutdown()
         self.homekit.stop()
@@ -2522,7 +3106,7 @@ class ThreadedUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStr
 def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHandler]:
     class RpcHandler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
-            raw = self.rfile.readline(65536)
+            raw = self.rfile.readline(524288)
             if not raw:
                 return
             try:

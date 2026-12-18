@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from hostd.backends.eq_engine import EqualizerManager, PRESET_LABELS
+
 logger = logging.getLogger("midio.backend.pi")
 
 # Standard lydsynk-konstanter (ms) for samkjøring av HDMI TV, Bluetooth A2DP og OwnTone AirPlay 2
@@ -37,6 +39,10 @@ OWNTONE_FIFO_PIPELINE_MS = 170  # Fast lokal PipeWire-kjede (pw-cat 120 ms + pw-
 
 _F_SETPIPE_SZ = 1031
 _INTERNAL_VIRTUAL_SINKS = {"midio_input_bus", "midio_owntone_out"}
+
+
+def _is_internal_virtual_sink(name: str) -> bool:
+    return name in _INTERNAL_VIRTUAL_SINKS or name.startswith("midio_eq_")
 
 _PIPEWIRE_PULSE_LOCAL_TCP_CONF = """# Midio: Lokal TCP 127.0.0.1:4713 for OwnTone Master-synk (HDMI + Bluetooth + AirPlay 2)
 pulse.properties = {
@@ -553,6 +559,10 @@ class LinuxPiBackend:
         self._calibration_override: dict[str, Any] | None = None
         self._load_audio_sync_state()
 
+        # 10-bånds grafisk/parametrisk EQ per utgang + automatisk Iso-Loudness (PipeWire biquad + mpv fallback)
+        self.eq = EqualizerManager(state_dir=self.state_dir, run_dir=self.run_dir, is_simulator=False)
+        self._active_eq_slots: dict[str, str] = {}
+
         self._ensure_bluetooth_ready()
         self._ensure_pipewire_pulse_local_tcp()
         self._sync_pipewire_output_routing()
@@ -599,11 +609,58 @@ class LinuxPiBackend:
         sinks = self._get_pipewire_audio_sinks()
         return any(s["name"] == "midio_input_bus" for s in sinks)
 
+    def _current_primary_eq_output_key(self) -> str:
+        with self._bt_lock:
+            if self._hdmi_selected:
+                return "hdmi"
+            sel_bt = [v for v in self._bt_speakers.values() if v.get("selected")]
+            if sel_bt:
+                return f"bt:{sel_bt[0]['mac']}"
+        sinks = self._get_pipewire_audio_sinks()
+        wired = self._pick_target_wired_sink(sinks) if sinks else None
+        if wired is not None:
+            st = self._classify_sink(wired["name"], wired["desc"])
+            if st in {"hdmi", "i2s_dac", "usb_dac", "minijack"}:
+                return st
+        return "default"
+
+    def _list_known_eq_outputs(self) -> list[dict[str, str]]:
+        seen: set[str] = set()
+        items: list[dict[str, str]] = []
+
+        def _add(k: str, lbl: str) -> None:
+            sk = self.eq.sanitize_output_key(k)
+            if sk not in seen:
+                seen.add(sk)
+                items.append({"key": sk, "label": lbl})
+
+        _add("hdmi", "TV (HDMI)")
+        for out in self.list_audio_outputs():
+            otype = str(out.get("type") or "")
+            if otype in {"i2s_dac", "usb_dac", "minijack", "hdmi"}:
+                _add(otype, str(out.get("label") or otype))
+        with self._bt_lock:
+            for mac, entry in self._bt_speakers.items():
+                _add(f"bt:{mac}", f"{entry.get('name') or mac} (BT)")
+        _add("default", "Standard lydutgang")
+        return items
+
+    def _refresh_eq_runtime(self) -> None:
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_active_output_key(out_key)
+        if self.eq.has_active_pipewire_filters():
+            self.eq.refresh_live_filters(self._master_volume, self._active_eq_slots)
+            self.mpv.set_dsp_filter("")
+        else:
+            self.mpv.set_dsp_filter(self.eq.build_mpv_filter_for_output(out_key, self._master_volume))
+
     # --- Radio, Podkast, DSP & HDMI-CEC via mpv ---
     def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
         if self.cec_auto_wake:
             self.cec_power(True)
-        af_str = DSP_PROFILES.get(self._dsp_profile, DSP_PROFILES["flat"])["af"]
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_active_output_key(out_key)
+        af_str = "" if self.eq.has_active_pipewire_filters() else self.eq.build_mpv_filter_for_output(out_key, volume)
         ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
         # Når PipeWire-bussen (midio_input_bus -> pw-loopback -> HDMI/BT) er aktiv, må mpv holde 100 % unity-gain
         # for å unngå dobbel kubisk volumdemping (vol^3 * hdmi_vol^3 = -15 til -25 dB for lavt på TV!).
@@ -620,18 +677,56 @@ class LinuxPiBackend:
         return self.mpv.get_position_and_duration()
 
     def set_dsp_profile(self, profile: str) -> bool:
-        if profile not in DSP_PROFILES:
+        p = (profile or "").strip().lower()
+        if p not in DSP_PROFILES and p not in PRESET_LABELS:
             return False
-        self._dsp_profile = profile
-        self.mpv.set_dsp_filter(DSP_PROFILES[profile]["af"])
+        self._dsp_profile = p
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_preset(p, output_key=out_key)
+        self._refresh_eq_runtime()
         return True
 
-    def get_dsp_status(self) -> dict[str, Any]:
-        return {
-            "profile": self._dsp_profile,
-            "active": self._dsp_profile,
-            "profiles": [{"id": k, "label": v["label"]} for k, v in DSP_PROFILES.items()],
-        }
+    def set_eq_config(
+        self,
+        *,
+        output_key: str | None = None,
+        bands: list[Any] | None = None,
+        preset: str | None = None,
+        loudness_enabled: bool | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        target_key = output_key or self._current_primary_eq_output_key()
+        self.eq.set_eq_config(
+            output_key=target_key,
+            bands=bands,
+            preset=preset,
+            loudness_enabled=loudness_enabled,
+            reset=reset,
+        )
+        cur_preset, _b, _l = self.eq.get_curve_for_output(self._current_primary_eq_output_key())
+        self._dsp_profile = cur_preset
+        self._refresh_eq_runtime()
+        return self.get_dsp_status(output_key=target_key)
+
+    def export_eq_profiles(self) -> dict[str, Any]:
+        return self.eq.export_all()
+
+    def import_eq_profiles(self, data: dict[str, Any]) -> dict[str, Any]:
+        self.eq.import_all(data)
+        self._refresh_eq_runtime()
+        return self.get_dsp_status()
+
+    def get_dsp_status(self, output_key: str | None = None) -> dict[str, Any]:
+        active_key = output_key or self._current_primary_eq_output_key()
+        if output_key is None:
+            self.eq.set_active_output_key(active_key)
+        st = self.eq.get_status(
+            output_key=active_key,
+            volume_pct=self._master_volume,
+            known_outputs=self._list_known_eq_outputs(),
+        )
+        self._dsp_profile = str(st.get("profile") or "flat")
+        return st
 
     def cec_power(self, turn_on: bool) -> bool:
         if shutil.which("cec-ctl"):
@@ -730,6 +825,7 @@ class LinuxPiBackend:
                     bt_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
                     if bt_sink is not None:
                         self._run_quiet(["wpctl", "set-mute", str(bt_sink["id"]), "1" if muted else "0"])
+                self._refresh_eq_runtime()
                 return
 
             if self.is_inbound_pipe_feeder_active():
@@ -738,12 +834,15 @@ class LinuxPiBackend:
                 self.mpv.set_volume(vol, muted)
             self._run_quiet(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{vol / 100.0:.2f}"])
             self._run_quiet(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"])
+            self._refresh_eq_runtime()
         elif shutil.which("pactl"):
             self.mpv.set_volume(vol, muted)
             self._run_quiet(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"])
             self._run_quiet(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"])
+            self._refresh_eq_runtime()
         else:
             self.mpv.set_volume(vol, muted)
+            self._refresh_eq_runtime()
 
     def list_audio_outputs(self) -> list[dict[str, Any]]:
         outputs: list[dict[str, Any]] = []
@@ -753,7 +852,7 @@ class LinuxPiBackend:
             target_id = target_wired["id"] if target_wired else -1
             for s in sinks:
                 low_name = s["name"].lower()
-                if s["name"] in _INTERNAL_VIRTUAL_SINKS or "bluez" in low_name:
+                if _is_internal_virtual_sink(s["name"]) or "bluez" in low_name:
                     continue
                 outputs.append({
                     "id": str(s["id"]),
@@ -769,7 +868,7 @@ class LinuxPiBackend:
                     p_sinks = json.loads(raw)
                     for s in p_sinks:
                         name = str(s.get("name", ""))
-                        if name in _INTERNAL_VIRTUAL_SINKS or "bluez" in name.lower():
+                        if _is_internal_virtual_sink(name) or "bluez" in name.lower():
                             continue
                         desc = str(s.get("description") or name)
                         outputs.append({
@@ -1202,7 +1301,7 @@ class LinuxPiBackend:
         all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
         hdmi_sinks = [
             s for s in all_sinks
-            if s["name"] not in _INTERNAL_VIRTUAL_SINKS
+            if not _is_internal_virtual_sink(s["name"])
             and "bluez" not in s["name"].lower()
             and self._classify_sink(s["name"], s["desc"]) == "hdmi"
         ]
@@ -1212,7 +1311,7 @@ class LinuxPiBackend:
             all_sinks = self._get_pipewire_audio_sinks()
             hdmi_sinks = [
                 s for s in all_sinks
-                if s["name"] not in _INTERNAL_VIRTUAL_SINKS
+                if not _is_internal_virtual_sink(s["name"])
                 and "bluez" not in s["name"].lower()
                 and self._classify_sink(s["name"], s["desc"]) == "hdmi"
             ]
@@ -1320,7 +1419,7 @@ class LinuxPiBackend:
     def _pick_target_wired_sink(self, sinks: list[dict[str, Any]]) -> dict[str, Any] | None:
         wired_sinks = [
             s for s in sinks
-            if "bluez" not in s["name"].lower() and s["name"] not in _INTERNAL_VIRTUAL_SINKS
+            if "bluez" not in s["name"].lower() and not _is_internal_virtual_sink(s["name"])
         ]
         if not wired_sinks:
             return None
@@ -1668,12 +1767,12 @@ class LinuxPiBackend:
             self._run_quiet(["wpctl", "set-volume", str(wired_target["id"]), w_val])
             self._run_quiet(["wpctl", "set-mute", str(wired_target["id"]), "1" if self._master_muted else "0"])
 
-        active_bt_sinks: list[dict[str, Any]] = []
+        active_bt_sinks: list[tuple[dict[str, Any], str, int]] = []
         for entry in selected_entries:
             pw_sink = self._find_bt_pipewire_sink(entry["mac"], sinks)
             if pw_sink is not None:
                 vol = max(0, min(100, int(entry.get("volume", 60))))
-                active_bt_sinks.append(pw_sink)
+                active_bt_sinks.append((pw_sink, str(entry["mac"]).upper(), vol))
                 if shutil.which("wpctl"):
                     self._run_quiet(["wpctl", "set-volume", str(pw_sink["id"]), f"{vol / 100.0:.2f}"])
                     self._run_quiet(["wpctl", "set-mute", str(pw_sink["id"]), "1" if self._master_muted else "0"])
@@ -1683,11 +1782,23 @@ class LinuxPiBackend:
         # - Ellers (kun lokal HDMI og/eller Bluetooth): fang fra midio_input_bus
         if bus is not None and shutil.which("pw-loopback"):
             self.mpv.set_audio_device("auto")
-            loop_entries: list[tuple[dict[str, Any], str]] = [(s, "bt") for s in active_bt_sinks]
+            # (pw_sink, sync_kind, eq_slot, eq_output_key, eq_vol)
+            loop_entries: list[tuple[dict[str, Any], str, str, str, int]] = [
+                (
+                    s,
+                    "bt",
+                    "bt_" + mac.lower().replace(":", "_"),
+                    f"bt:{mac}",
+                    b_vol,
+                )
+                for s, mac, b_vol in active_bt_sinks
+            ]
             if hdmi_sink is not None:
-                loop_entries.append((hdmi_sink, "hdmi"))
+                loop_entries.append((hdmi_sink, "hdmi", "hdmi", "hdmi", hdmi_vol))
             if not loop_entries and not self._has_remote_airplay and wired_target is not None:
-                loop_entries.append((wired_target, "hdmi"))
+                w_type = self._classify_sink(wired_target["name"], wired_target["desc"])
+                w_eq_key = w_type if w_type in {"hdmi", "i2s_dac", "usb_dac", "minijack"} else "default"
+                loop_entries.append((wired_target, "hdmi", "wired", w_eq_key, self._master_volume))
 
             use_master_src = bool(self._use_owntone_sync_bus and owntone_out is not None)
             if use_master_src:
@@ -1700,7 +1811,7 @@ class LinuxPiBackend:
             capture_bus_name = owntone_out["name"] if use_master_src else bus["name"]
 
             has_bt_active = bool(active_bt_sinks)
-            has_hdmi_active = any(kind == "hdmi" for _, kind in loop_entries)
+            has_hdmi_active = any(kind == "hdmi" for _, kind, _sl, _ek, _ev in loop_entries)
             with self._bt_lock:
                 sync_cfg = dict(self._audio_sync)
                 cal_ov = dict(self._calibration_override) if isinstance(self._calibration_override, dict) else None
@@ -1712,9 +1823,11 @@ class LinuxPiBackend:
                 owntone_master_sync=use_master_src,
             )
 
+            sink_names_set = {s["name"] for s in sinks}
             seen_names: set[str] = set()
+            new_eq_slots: dict[str, str] = {}
             with self._bt_lock:
-                for dst, kind in loop_entries:
+                for dst, kind, eq_slot, eq_key, eq_vol in loop_entries:
                     if dst["name"] in seen_names:
                         continue
                     seen_names.add(dst["name"])
@@ -1730,6 +1843,17 @@ class LinuxPiBackend:
                             delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
                     else:
                         delay_ms = delays["bt_delay_ms"] if kind == "bt" else delays["hdmi_delay_ms"]
+
+                    play_target_name = self.eq.ensure_pipewire_eq_sink(
+                        slot_id=eq_slot,
+                        output_key=eq_key,
+                        target_sink_name=dst["name"],
+                        volume_pct=eq_vol,
+                        available_sink_names=sink_names_set,
+                    )
+                    if play_target_name.startswith("midio_eq_"):
+                        new_eq_slots[eq_slot] = eq_key
+
                     cmd = [
                         "pw-loopback",
                         "--latency",
@@ -1739,7 +1863,7 @@ class LinuxPiBackend:
                         "-C",
                         capture_bus_name,
                         "-P",
-                        dst["name"],
+                        play_target_name,
                     ]
                     if delay_ms > 5:
                         cmd.extend(["--delay", f"{delay_ms / 1000.0:.3f}"])
@@ -1753,10 +1877,15 @@ class LinuxPiBackend:
                         self._bt_loopback_procs.append(proc)
                     except OSError:
                         pass
+            self._active_eq_slots = new_eq_slots
+            self.eq.prune_unused_pipewire_slots(set(new_eq_slots.keys()))
+            self._refresh_eq_runtime()
             return
 
         # Reserve-ruting dersom pw-cli / pw-loopback ikke er tilgjengelig
-        fallback_target = hdmi_sink or (active_bt_sinks[0] if active_bt_sinks else wired_target)
+        self._active_eq_slots = {}
+        self.eq.stop_all_pipewire_filters()
+        fallback_target = hdmi_sink or (active_bt_sinks[0][0] if active_bt_sinks else wired_target)
         if fallback_target is not None:
             if shutil.which("wpctl"):
                 self._run_quiet(["wpctl", "set-default", str(fallback_target["id"])])
@@ -2726,4 +2855,5 @@ class LinuxPiBackend:
         self._stop_owntone_sync_reader()
         with self._bt_lock:
             self._stop_bt_loopbacks_locked()
+        self.eq.stop_all_pipewire_filters()
         self.mpv.shutdown()

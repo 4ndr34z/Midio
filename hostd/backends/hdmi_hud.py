@@ -13,6 +13,8 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+from hostd.tv_widgets import render_weather_icon_svg
+
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 _SOURCE_META: dict[str, tuple[str, str]] = {
@@ -421,6 +423,95 @@ def _embed_qr_card_svg(payload: str, x: int, y: int, outer_px: int, radius: int 
     )
 
 
+def _render_weather_pill_svg(weather_info: dict[str, Any] | None, x: int = 620, y: int = 78) -> str:
+    if not isinstance(weather_info, dict) or weather_info.get("temp_c") is None:
+        return ""
+    temp_str = f"{weather_info['temp_c']}°"
+    place = str(weather_info.get("place") or "Yr").strip()[:20]
+    summary = str(weather_info.get("summary") or "").strip()[:22]
+    kind = str(weather_info.get("icon_kind") or "partly")
+    label = f"{place} · {summary}" if summary else place
+    pill_w = min(312, max(210, 108 + len(label) * 9))
+    return (
+        f"<g>"
+        f'<rect x="{x}" y="{y}" width="{pill_w}" height="52" rx="26" fill="#101829" fill-opacity="0.88" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1.4"/>'
+        f"{render_weather_icon_svg(kind, x + 12, y + 7, 36)}"
+        f'<text x="{x + 54}" y="{y + 24}" fill="#f8fafc" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="18" font-weight="800">{html.escape(temp_str)}</text>'
+        f'<text x="{x + 54}" y="{y + 42}" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="13" font-weight="600">{html.escape(label)}</text>'
+        f"</g>"
+    )
+
+
+def _render_calendar_pill_svg(calendar_info: dict[str, Any] | None, y_pos: int = 282) -> str:
+    if not isinstance(calendar_info, dict) or not calendar_info.get("badge"):
+        return ""
+    busy = bool(calendar_info.get("busy"))
+    badge = str(calendar_info.get("badge") or "KALENDER").strip()[:24]
+    headline = str(calendar_info.get("headline") or "").strip()[:64]
+    bg_col = "#3b1219" if busy else "#063b2d"
+    stroke_col = "#fb7185" if busy else "#34d399"
+    dot_col = "#f43f5e" if busy else "#34d399"
+    txt_col = "#fecdd3" if busy else "#a7f3d0"
+    return (
+        f"<g>"
+        f'<rect x="96" y="{y_pos}" width="760" height="44" rx="16" fill="{bg_col}" fill-opacity="0.78" stroke="{stroke_col}" stroke-opacity="0.48" stroke-width="1.3"/>'
+        f'<circle cx="120" cy="{y_pos + 22}" r="5.5" fill="{dot_col}"/>'
+        f'<text x="136" y="{y_pos + 28}" fill="{txt_col}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="16" font-weight="800">{html.escape(badge)}</text>'
+        f'<text x="{154 + len(badge) * 10}" y="{y_pos + 28}" fill="#e2e8f0" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="16" font-weight="600">{html.escape(headline)}</text>'
+        f"</g>"
+    )
+
+
+def _render_channel_strip_svg(channel_strip: dict[str, Any] | None) -> str:
+    """Tegner visuell HDMI-CEC favorittkanal-velger nederst på TV-en når brukeren trykker på TV-fjernkontrollen."""
+    if not isinstance(channel_strip, dict):
+        return ""
+    items = channel_strip.get("items")
+    if not isinstance(items, list) or not items:
+        return ""
+    sel_idx = max(0, min(len(items) - 1, int(channel_strip.get("selected_index") or 0)))
+    # Vis inntil 5 kort sentrert rundt valgt kanal
+    total = len(items)
+    win = min(5, total)
+    start = max(0, min(total - win, sel_idx - (win // 2)))
+    visible = items[start : start + win]
+
+    card_w = 324
+    gap = 18
+    row_w = win * card_w + (win - 1) * gap
+    x0 = (1920 - row_w) // 2
+    cards_svg: list[str] = []
+    for i, st in enumerate(visible):
+        abs_i = start + i
+        is_sel = abs_i == sel_idx
+        cx = x0 + i * (card_w + gap)
+        name = html.escape(str(st.get("name") or "Kanal")[:24])
+        sub = html.escape(str(st.get("region") or st.get("category") or "Favoritt").upper()[:22])
+        fill = "#1e160a" if is_sel else "#0d1322"
+        stroke = "#fbbf24" if is_sel else "#334155"
+        sw = "2.8" if is_sel else "1.4"
+        num_fill = "#f59e0b" if is_sel else "#1e293b"
+        num_txt = "#090a10" if is_sel else "#cbd5e1"
+        cards_svg.append(
+            f"<g>"
+            f'<rect x="{cx}" y="904" width="{card_w}" height="104" rx="22" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>'
+            f'<rect x="{cx + 16}" y="924" width="44" height="44" rx="13" fill="{num_fill}"/>'
+            f'<text x="{cx + 38}" y="953" text-anchor="middle" fill="{num_txt}" font-family="DejaVu Sans Mono, monospace" font-size="19" font-weight="900">{abs_i + 1}</text>'
+            f'<text x="{cx + 74}" y="948" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21" font-weight="800">{name}</text>'
+            f'<text x="{cx + 74}" y="974" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="13" font-weight="700" letter-spacing="1.1">{sub}</text>'
+            f"</g>"
+        )
+
+    hint = html.escape(str(channel_strip.get("hint") or "TV-FJERNKONTROLL · VELG MED PILTASTER + OK ELLER CH±"))
+    return (
+        '<g data-hud-overlay="cec-channel-strip">'
+        '<rect x="72" y="852" width="1776" height="176" rx="30" fill="#060810" fill-opacity="0.94" stroke="#f59e0b" stroke-opacity="0.52" stroke-width="2"/>'
+        f'<text x="960" y="885" text-anchor="middle" fill="#fcd34d" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="15" font-weight="800" letter-spacing="2.0">{hint}</text>'
+        f'{"".join(cards_svg)}'
+        "</g>"
+    )
+
+
 def build_conference_hud_svg(
     room_name: str,
     cast_url: str,
@@ -443,6 +534,10 @@ def build_conference_hud_svg(
     hotspot_band_label: str = "",
     cast_display_url: str = "",
     hotspot_open: bool = False,
+    weather_info: dict[str, Any] | None = None,
+    calendar_info: dict[str, Any] | None = None,
+    photo_data_uri: str = "",
+    channel_strip: dict[str, Any] | None = None,
 ) -> str:
     """Bygger «Nordisk Fokus» OLED-sikret 1080p/720p Møteroms-velkomstskjerm med Midio-logo på HDMI."""
     now = dt.datetime.now()
@@ -500,8 +595,12 @@ def build_conference_hud_svg(
     safe_sub = html.escape(sub_raw.replace("{room}", room_raw).replace("{url}", disp_url_raw)[:72])
 
     # Venstre kolonne: Vis kun aktive innebygde mottakere (AirPlay & Windows/Linux Miracast)
+    has_calendar_pill = bool(isinstance(calendar_info, dict) and calendar_info.get("badge"))
+    calendar_svg = _render_calendar_pill_svg(calendar_info, y_pos=284) if has_calendar_pill else ""
+    weather_svg = _render_weather_pill_svg(weather_info, x=612, y=79)
+    strip_svg = _render_channel_strip_svg(channel_strip)
     quick_parts: list[str] = []
-    cur_y = 336
+    cur_y = 358 if has_calendar_pill else 336
     if uxplay_active or mice_active:
         quick_parts.append(
             f'<text x="96" y="{cur_y}" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" '
@@ -686,8 +785,16 @@ def build_conference_hud_svg(
             f'{"".join(boxes)}'
         )
 
+    xlink_ns = ' xmlns:xlink="http://www.w3.org/1999/xlink"' if photo_data_uri else ""
+    photo_bg_svg = ""
+    if photo_data_uri:
+        photo_bg_svg = (
+            f'<image href="{photo_data_uri}" xlink:href="{photo_data_uri}" x="0" y="0" width="1920" height="1080" preserveAspectRatio="xMidYMid slice" opacity="0.46"/>'
+            '<rect x="-80" y="-80" width="2080" height="1240" fill="#06070b" fill-opacity="0.54"/>'
+        )
+
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" '
+        f'<svg xmlns="http://www.w3.org/2000/svg"{xlink_ns} viewBox="0 0 1920 1080" width="{out_w}" height="{out_h}" '
         f'preserveAspectRatio="xMidYMid meet" data-hud-theme="midio-nordisk-fokus" data-cast-full="{safe_full_url}">'
         "<defs>"
         f"{_midio_logo_defs_svg()}"
@@ -710,6 +817,7 @@ def build_conference_hud_svg(
         "</linearGradient>"
         "</defs>"
         '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfBg)"/>'
+        f"{photo_bg_svg}"
         '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfAmberGlow)"/>'
         '<rect x="-320" y="-180" width="2560" height="1440" fill="url(#nfGlow)"/>'
         f'<g transform="translate({shift_x}, {shift_y})">'
@@ -718,19 +826,22 @@ def build_conference_hud_svg(
         '<circle cx="198" cy="105" r="6.5" fill="#34d399"/>'
         '<text x="216" y="111" fill="#a7f3d0" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17" font-weight="700">Klar til visning</text>'
         f'<text x="380" y="112" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="22" font-weight="600">{html.escape(clock_date_str)}</text>'
+        f"{weather_svg}"
         f'<text x="96" y="218" fill="#f8fafc" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{room_fs}" font-weight="800">{safe_room}</text>'
-        f'<text x="96" y="266" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="25" font-weight="500">{safe_sub}</text>'
+        f'<text x="96" y="262" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="25" font-weight="500">{safe_sub}</text>'
+        f"{calendar_svg}"
         f'{"".join(quick_parts)}'
         f"{ann_svg}"
         f"{wifi_svg}"
         f"{playing_svg}"
-        '<rect x="944" y="84" width="880" height="864" rx="38" fill="url(#nfCard)" stroke="#f59e0b" stroke-opacity="0.36" stroke-width="2.2"/>'
+        '<rect x="944" y="84" width="880" height="864" rx="38" fill="url(#nfCard)" fill-opacity="0.92" stroke="#f59e0b" stroke-opacity="0.36" stroke-width="2.2"/>'
         '<rect x="1214" y="124" width="340" height="40" rx="20" fill="#f59e0b" fill-opacity="0.16"/>'
         f'<text x="1384" y="151" text-anchor="middle" fill="#fcd34d" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17" font-weight="800" letter-spacing="1.6">{html.escape(cast_eyebrow)}</text>'
         f'<text x="1384" y="208" text-anchor="middle" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="22" font-weight="500">{cast_helper}</text>'
         f'<text x="1384" y="288" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="{url_fs}" font-weight="900">{safe_disp_url}</text>'
         f"{_embed_qr_card_svg(qr_cast_target, qr_x, qr_y, qr_outer, radius=26)}"
         f"{pin_section_svg}"
+        f"{strip_svg}"
         "</g>"
         "</svg>"
     )
@@ -908,6 +1019,8 @@ def build_now_playing_hud_svg(
     low_res: bool = False,
     target_w: int = 0,
     target_h: int = 0,
+    weather_info: dict[str, Any] | None = None,
+    channel_strip: dict[str, Any] | None = None,
 ) -> str:
     """Bygger fullskjerms OLED-sikret «Spiller nå»-visning med albumbilde og metadata for HDMI TV."""
     now = dt.datetime.now()
@@ -1205,6 +1318,8 @@ def build_now_playing_hud_svg(
       <rect x="152" y="1" width="{vol_bar_w}" height="10" rx="5" fill="{vol_col}"/>
       <text x="1680" y="14" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="600">{cast_hint_svg}</text>
     </g>
+    {_render_weather_pill_svg(weather_info, x=1160, y=79)}
+    {_render_channel_strip_svg(channel_strip)}
   </g>
 </svg>
 """

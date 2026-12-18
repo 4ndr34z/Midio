@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import secrets
 from typing import Any
 
-from flask import Blueprint, current_app, jsonify, request, session
+from flask import Blueprint, Response, current_app, jsonify, request, session
 
 from app.auth import (
     admin_required,
@@ -36,12 +38,14 @@ from app.services.acme_dns import (
     spawn_certificate_issuance,
     validate_acme_email,
 )
+from app.services.backup_sync import VALID_CATEGORIES, export_backup_bundle, import_backup_bundle
 from app.services.country_packs import (
     SUPPORTED_COUNTRIES,
     apply_country_pack,
     get_active_radio_country,
     normalize_country_code,
 )
+from app.services.fleet_discovery import call_peer_json, get_or_create_fleet_identity
 from app.services.radio_catalog import (
     create_or_cache_station_logo,
     search_radiobrowser,
@@ -275,6 +279,10 @@ def admin_overview():
     hw_report = hw_resp.get("hardware", {}) if hw_resp.get("ok") else {}
     upd_resp = hostd_rpc({"cmd": "update_status", "force_check": False})
     upd_status = upd_resp.get("updater", {}) if upd_resp.get("ok") else {}
+    id_resp = hostd_rpc({"cmd": "device_identity_get"})
+    dev_identity = id_resp.get("identity", {}) if id_resp.get("ok") else (host_status.get("device_identity") or {})
+    w_resp = hostd_rpc({"cmd": "tv_widgets_get", "refresh": False})
+    tv_widgets = w_resp.get("widgets", {}) if w_resp.get("ok") else ((host_status.get("tv") or {}).get("widgets") or {})
 
     return jsonify({
         "ok": True,
@@ -288,6 +296,8 @@ def admin_overview():
         "podcast_feeds": podcast_feeds,
         "hardware": hw_report,
         "updater": upd_status,
+        "device_identity": dev_identity,
+        "tv_widgets": tv_widgets,
         "tls": tls_state,
         "access_lock": _build_access_lock_admin_state(),
         "dsp": host_status.get("dsp", {}),
@@ -867,15 +877,27 @@ def admin_library_rescan():
 def admin_cec_control():
     body = request.get_json(silent=True) or {}
     action = str(body.get("action") or "").strip().lower()
-    if action and action not in {"wake", "standby"}:
+    if action and action not in {"wake", "standby", "simulate_key"}:
         return jsonify({"ok": False, "error": "Ugyldig HDMI-CEC-kommando."}), 400
 
-    payload: dict[str, object] = {"cmd": "cec_control", "action": action}
-    if "auto_wake" in body:
-        auto_wake = bool(body["auto_wake"])
-        payload["auto_wake"] = auto_wake
+    payload: dict[str, Any] = {"cmd": "cec_control", "action": action}
+    if action == "simulate_key":
+        payload["key"] = str(body.get("key") or "").strip().lower()[:24]
+
+    cec_db_patch: dict[str, bool] = {}
+    for field in ("auto_wake", "remote_enabled", "volume_sync"):
+        if field in body and body[field] is not None:
+            bval = bool(body[field])
+            payload[field] = bval
+            cec_db_patch[field] = bval
+
+    if cec_db_patch:
         with get_db_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT value_json FROM app_settings WHERE key = 'hdmi_cec'")
+                row = cur.fetchone()
+                existing = dict(row["value_json"]) if (row and isinstance(row.get("value_json"), dict)) else {}
+                existing.update(cec_db_patch)
                 cur.execute(
                     """
                     INSERT INTO app_settings (key, value_json, updated_at)
@@ -884,7 +906,7 @@ def admin_cec_control():
                         value_json = EXCLUDED.value_json,
                         updated_at = NOW()
                     """,
-                    (json.dumps({"auto_wake": auto_wake}),),
+                    (json.dumps(existing),),
                 )
             conn.commit()
 
@@ -1045,3 +1067,249 @@ def admin_tls_issue_certificate():
         {"provider": cfg["provider"], "domains": cfg["domains"], "staging": cfg.get("staging", False)},
     )
     return jsonify({"ok": True, "tls": tls_state})
+
+
+# --- Enhetsidentitet (.local), 1-klikks Backup/Kloning & TV-hvileskjermkort (Yr, Kalender, Foto) ---
+@admin_api_bp.get("/device-identity")
+@admin_required
+def admin_get_device_identity():
+    resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente enhetsidentitet.")}), 502
+    return jsonify({"ok": True, "identity": resp.get("identity", {})})
+
+
+@admin_api_bp.post("/device-identity")
+@admin_required
+def admin_set_device_identity():
+    """Endrer boksens nettverksnavn (<navn>.local) og visningsnavn atomisk uten å røre Admin-PIN eller Let's Encrypt."""
+    body = request.get_json(silent=True) or {}
+    hostname = str(body.get("hostname") or "").strip().lower()
+    display_name = str(body.get("display_name") or "").strip()
+    if not hostname:
+        return jsonify({"ok": False, "error": "Oppgi ønsket nettverksnavn (f.eks. kieran eller stue)."}), 400
+
+    resp = hostd_rpc(
+        {"cmd": "device_rename", "hostname": hostname, "display_name": display_name},
+        timeout=50.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke endre nettverksnavn.")}), 400
+
+    log_audit_event(
+        "device_renamed",
+        _client_ip(),
+        {"hostname_local": resp.get("hostname_local"), "display_name": resp.get("display_name")},
+    )
+    return jsonify(resp)
+
+
+@admin_api_bp.get("/backup/export")
+@admin_required
+def admin_export_backup():
+    """Eksporterer valgte kategorier som portabel .json-sikkerhetskopi (aldri Admin-PIN, vertsnavn eller TLS-nøkler)."""
+    raw_cats = str(request.args.get("categories") or "").strip()
+    cats = [c.strip().lower() for c in raw_cats.split(",") if c.strip()] if raw_cats else list(VALID_CATEGORIES)
+
+    id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+    id_info = id_resp.get("identity") or {}
+    dev_name = str(id_info.get("display_name") or "Midio")
+    host_slug = str(id_info.get("hostname") or "midio")
+
+    with get_db_conn() as conn:
+        bundle = export_backup_bundle(conn, current_app.config["LOGOS_DIR"], device_name=dev_name, categories=cats)
+
+    log_audit_event("backup_exported", _client_ip(), {"categories": bundle.get("categories")})
+    if request.args.get("download") == "1":
+        payload_bytes = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+        fname = f"midio-backup-{host_slug}.json"
+        return Response(
+            payload_bytes,
+            mimetype="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    return jsonify({"ok": True, "bundle": bundle})
+
+
+@admin_api_bp.post("/backup/import")
+@admin_required
+def admin_import_backup():
+    """Importerer valgte kategorier fra opplastet Midio .json-sikkerhetskopi."""
+    bundle: dict[str, Any] | None = None
+    cats: list[str] | None = None
+
+    if request.files and "file" in request.files:
+        f = request.files["file"]
+        raw = f.read(8 * 1024 * 1024)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                bundle = parsed
+        except ValueError:
+            return jsonify({"ok": False, "error": "Filen er ikke gyldig JSON."}), 400
+        raw_cats = str(request.form.get("categories") or "").strip()
+        if raw_cats:
+            cats = [c.strip().lower() for c in raw_cats.split(",") if c.strip()]
+    else:
+        body = request.get_json(silent=True) or {}
+        if isinstance(body.get("bundle"), dict):
+            bundle = body["bundle"]
+        elif body.get("midio_backup_version"):
+            bundle = body
+        if isinstance(body.get("categories"), list):
+            cats = [str(c).strip().lower() for c in body["categories"]]
+
+    if not isinstance(bundle, dict):
+        return jsonify({"ok": False, "error": "Fant ingen gyldig sikkerhetskopipakke."}), 400
+
+    try:
+        with get_db_conn() as conn:
+            counts = import_backup_bundle(
+                conn,
+                current_app.config["LOGOS_DIR"],
+                bundle,
+                selected_categories=cats,
+            )
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    log_audit_event("backup_imported", _client_ip(), {"counts": counts})
+    return jsonify({"ok": True, "imported": counts})
+
+
+@admin_api_bp.post("/fleet/clone")
+@admin_required
+def admin_fleet_clone_to_peer():
+    """1-klikks direkte LAN-kloning av valgte kategorier til en sammenkoblet Midio-boks."""
+    body = request.get_json(silent=True) or {}
+    peer_id = str(body.get("peer_id") or "").strip()
+    cats = body.get("categories") if isinstance(body.get("categories"), list) else list(VALID_CATEGORIES)
+    clean_cats = [str(c).strip().lower() for c in cats if str(c).strip().lower() in VALID_CATEGORIES]
+    if not clean_cats:
+        return jsonify({"ok": False, "error": "Velg minst én kategori å klone."}), 400
+
+    id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
+    dev_name = str((id_resp.get("identity") or {}).get("display_name") or "Midio")
+
+    with get_db_conn() as conn:
+        fleet_cfg = get_or_create_fleet_identity(conn, dev_name)
+        peer = (fleet_cfg.get("peers") or {}).get(peer_id)
+        if not isinstance(peer, dict):
+            return jsonify({"ok": False, "error": "Velg en sammenkoblet Midio-boks på lokalnettet først."}), 404
+        bundle = export_backup_bundle(conn, current_app.config["LOGOS_DIR"], device_name=dev_name, categories=clean_cats)
+
+    target_host = str(peer.get("host") or peer.get("hostname_local") or peer.get("last_ip") or "").strip()
+    try:
+        remote_res = call_peer_json(
+            target_host,
+            "/api/player/fleet/clone-receive",
+            method="POST",
+            payload={"bundle": bundle, "categories": clean_cats},
+            self_id=str(fleet_cfg["self_id"]),
+            secret_hex=str(peer.get("secret_hex") or ""),
+            timeout=15.0,
+        )
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    if not remote_res.get("ok"):
+        return jsonify({"ok": False, "error": str(remote_res.get("error") or "Kloning ble avvist av mål-boksen.")}), 502
+
+    log_audit_event(
+        "fleet_cloned_to_peer",
+        _client_ip(),
+        {"peer_id": peer_id, "host": target_host, "imported": remote_res.get("imported")},
+    )
+    return jsonify({
+        "ok": True,
+        "target_name": peer.get("display_name") or target_host,
+        "imported": remote_res.get("imported", {}),
+    })
+
+
+@admin_api_bp.get("/tv-widgets")
+@admin_required
+def admin_get_tv_widgets():
+    refresh = request.args.get("refresh", "1") != "0"
+    resp = hostd_rpc({"cmd": "tv_widgets_get", "refresh": refresh}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente TV-hvileskjermkort.")}), 502
+    return jsonify({"ok": True, "widgets": resp.get("widgets", {})})
+
+
+@admin_api_bp.post("/tv-widgets")
+@admin_required
+def admin_save_tv_widgets():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "tv_widgets_config", "config": cfg_in}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre TV-hvileskjermkort.")}), 400
+    log_audit_event("tv_widgets_updated", _client_ip(), {"weather": cfg_in.get("weather_enabled"), "calendar": cfg_in.get("calendar_enabled"), "photos": cfg_in.get("photos_enabled")})
+    return jsonify({"ok": True, "widgets": resp.get("widgets", {})})
+
+
+@admin_api_bp.post("/tv-widgets/photos")
+@admin_required
+def admin_upload_tv_photo():
+    """Laster opp bilde til TV-fotokarusellen (skaleres automatisk lokalt til 1920x1080 JPEG)."""
+    raw_bytes = b""
+    orig_name = "photo.jpg"
+    if request.files and "file" in request.files:
+        f = request.files["file"]
+        orig_name = str(f.filename or "photo.jpg")[:80]
+        raw_bytes = f.read(16 * 1024 * 1024 + 1)
+    else:
+        orig_name = str(request.headers.get("X-Photo-Name") or "photo.jpg")[:80]
+        raw_bytes = request.get_data(cache=False)
+
+    if not raw_bytes or len(raw_bytes) > 16 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "Velg en bildefil (JPEG/PNG/WebP, maks 16 MB)."}), 400
+
+    run_dir: Path = Path(current_app.config["RUN_DIR"])
+    run_dir.mkdir(parents=True, exist_ok=True)
+    temp_fn = f"upload_{secrets.token_hex(10)}.bin"
+    staging = run_dir / temp_fn
+    try:
+        staging.write_bytes(raw_bytes)
+    except OSError as exc:
+        return jsonify({"ok": False, "error": f"Kunne ikke mellomlagre bilde: {exc}"}), 500
+
+    resp = hostd_rpc(
+        {"cmd": "tv_photo_upload", "temp_filename": temp_fn, "original_name": orig_name},
+        timeout=15.0,
+    )
+    if staging.exists():
+        try:
+            staging.unlink()
+        except OSError:
+            pass
+
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Bildeopplasting feilet.")}), 400
+    log_audit_event("tv_photo_uploaded", _client_ip(), {"photo": resp.get("photo")})
+    return jsonify({"ok": True, "photo": resp.get("photo"), "widgets": resp.get("widgets", {})}), 201
+
+
+@admin_api_bp.get("/tv-widgets/photos/<filename>")
+@admin_required
+def admin_get_tv_photo_thumb(filename: str):
+    import base64
+
+    resp = hostd_rpc({"cmd": "tv_photo_thumb", "filename": filename}, timeout=5.0)
+    b64 = str(resp.get("thumb_b64") or "")
+    if not resp.get("ok") or not b64:
+        return Response(b"", status=404)
+    raw = base64.b64decode(b64.encode("ascii"))
+    mime = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
+    return Response(raw, mimetype=mime, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@admin_api_bp.delete("/tv-widgets/photos/<filename>")
+@admin_required
+def admin_delete_tv_photo(filename: str):
+    resp = hostd_rpc({"cmd": "tv_photo_delete", "filename": filename}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Fant ikke bildet."}), 404
+    log_audit_event("tv_photo_deleted", _client_ip(), {"filename": filename})
+    return jsonify({"ok": True, "widgets": resp.get("widgets", {})})

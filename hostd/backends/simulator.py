@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from hostd.backends.eq_engine import EqualizerManager, PRESET_LABELS
 from hostd.backends.linux_pi import (
     DEFAULT_AUDIO_SYNC,
     DSP_PROFILES,
@@ -45,7 +46,9 @@ class SimulatorBackend:
         self._sim_started_at = 0.0
         self._sim_offset_sec = 0
         self._dsp_profile = "flat"
+        self._master_volume = 55
         self.cec_auto_wake = False
+        self.eq = EqualizerManager(state_dir=self.state_dir, run_dir=self.run_dir, is_simulator=True)
         self._selected_sink = "hifiberry_dacplus_i2s"
         self._hdmi_selected = False
         self._hdmi_volume = 65
@@ -80,13 +83,51 @@ class SimulatorBackend:
             {"mac": "F8:4E:17:63:B1:CC", "name": "Sony SRS-XB23", "is_audio_sink": True},
         ]
 
+    def _current_primary_eq_output_key(self) -> str:
+        if self._hdmi_selected:
+            return "hdmi"
+        sel_bt = [v for v in self._bt_speakers.values() if v.get("selected")]
+        if sel_bt:
+            return f"bt:{sel_bt[0]['mac']}"
+        for s in self._sinks:
+            if s["id"] == self._selected_sink:
+                return str(s["type"])
+        return "default"
+
+    def _list_known_eq_outputs(self) -> list[dict[str, str]]:
+        seen: set[str] = set()
+        items: list[dict[str, str]] = []
+
+        def _add(k: str, lbl: str) -> None:
+            sk = self.eq.sanitize_output_key(k)
+            if sk not in seen:
+                seen.add(sk)
+                items.append({"key": sk, "label": lbl})
+
+        _add("hdmi", "TV (HDMI)")
+        for s in self._sinks:
+            _add(str(s["type"]), str(s["label"]))
+        for mac, entry in self._bt_speakers.items():
+            _add(f"bt:{mac}", f"{entry.get('name') or mac} (BT)")
+        _add("default", "Standard lydutgang")
+        return items
+
+    def _refresh_eq_runtime(self) -> None:
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_active_output_key(out_key)
+        if self.mpv.is_available():
+            self.mpv.set_dsp_filter(self.eq.build_mpv_filter_for_output(out_key, self._master_volume))
+
     def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
         self._active_url = url
         self._simulated_playing = True
         self._sim_started_at = time.time()
         self._sim_offset_sec = max(0, int(start_sec))
+        self._master_volume = max(0, min(100, int(volume)))
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_active_output_key(out_key)
         if self.mpv.is_available():
-            af_str = DSP_PROFILES.get(self._dsp_profile, DSP_PROFILES["flat"])["af"]
+            af_str = self.eq.build_mpv_filter_for_output(out_key, self._master_volume)
             ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
             self.mpv.set_volume(volume, muted)
             return ok
@@ -107,19 +148,56 @@ class SimulatorBackend:
         return pos, 1200
 
     def set_dsp_profile(self, profile: str) -> bool:
-        if profile not in DSP_PROFILES:
+        p = (profile or "").strip().lower()
+        if p not in DSP_PROFILES and p not in PRESET_LABELS:
             return False
-        self._dsp_profile = profile
-        if self.mpv.is_available():
-            self.mpv.set_dsp_filter(DSP_PROFILES[profile]["af"])
+        self._dsp_profile = p
+        out_key = self._current_primary_eq_output_key()
+        self.eq.set_preset(p, output_key=out_key)
+        self._refresh_eq_runtime()
         return True
 
-    def get_dsp_status(self) -> dict[str, Any]:
-        return {
-            "profile": self._dsp_profile,
-            "active": self._dsp_profile,
-            "profiles": [{"id": k, "label": v["label"]} for k, v in DSP_PROFILES.items()],
-        }
+    def set_eq_config(
+        self,
+        *,
+        output_key: str | None = None,
+        bands: list[Any] | None = None,
+        preset: str | None = None,
+        loudness_enabled: bool | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        target_key = output_key or self._current_primary_eq_output_key()
+        self.eq.set_eq_config(
+            output_key=target_key,
+            bands=bands,
+            preset=preset,
+            loudness_enabled=loudness_enabled,
+            reset=reset,
+        )
+        cur_preset, _b, _l = self.eq.get_curve_for_output(self._current_primary_eq_output_key())
+        self._dsp_profile = cur_preset
+        self._refresh_eq_runtime()
+        return self.get_dsp_status(output_key=target_key)
+
+    def export_eq_profiles(self) -> dict[str, Any]:
+        return self.eq.export_all()
+
+    def import_eq_profiles(self, data: dict[str, Any]) -> dict[str, Any]:
+        self.eq.import_all(data)
+        self._refresh_eq_runtime()
+        return self.get_dsp_status()
+
+    def get_dsp_status(self, output_key: str | None = None) -> dict[str, Any]:
+        active_key = output_key or self._current_primary_eq_output_key()
+        if output_key is None:
+            self.eq.set_active_output_key(active_key)
+        st = self.eq.get_status(
+            output_key=active_key,
+            volume_pct=self._master_volume,
+            known_outputs=self._list_known_eq_outputs(),
+        )
+        self._dsp_profile = str(st.get("profile") or "flat")
+        return st
 
     def cec_power(self, turn_on: bool) -> bool:
         return True
@@ -155,8 +233,10 @@ class SimulatorBackend:
                 dev["connected"] = False
 
     def set_master_volume(self, volume: int, muted: bool) -> None:
+        self._master_volume = max(0, min(100, int(volume)))
         if self.mpv.is_available():
             self.mpv.set_volume(volume, muted)
+        self._refresh_eq_runtime()
 
     def list_audio_outputs(self) -> list[dict[str, Any]]:
         return [

@@ -83,10 +83,18 @@ def sync_schedules_to_hostd() -> dict[str, Any]:
             )
             cfg_rows = {r["key"]: r["value_json"] for r in cur.fetchall()}
 
-    if isinstance(cfg_rows.get("dsp_eq"), dict):
-        hostd_rpc({"cmd": "set_dsp", "profile": cfg_rows["dsp_eq"].get("profile", "flat")})
+    if isinstance(cfg_rows.get("dsp_eq"), dict) and not cfg_rows["dsp_eq"].get("managed_by_eq_engine"):
+        prof = str(cfg_rows["dsp_eq"].get("profile", "")).strip()
+        if prof and prof != "custom":
+            hostd_rpc({"cmd": "set_dsp", "profile": prof})
     if isinstance(cfg_rows.get("hdmi_cec"), dict):
-        hostd_rpc({"cmd": "cec_control", "auto_wake": bool(cfg_rows["hdmi_cec"].get("auto_wake", False))})
+        cec_cfg = cfg_rows["hdmi_cec"]
+        cec_rpc: dict[str, Any] = {"cmd": "cec_control", "auto_wake": bool(cec_cfg.get("auto_wake", False))}
+        if "remote_enabled" in cec_cfg:
+            cec_rpc["remote_enabled"] = bool(cec_cfg.get("remote_enabled", True))
+        if "volume_sync" in cec_cfg:
+            cec_rpc["volume_sync"] = bool(cec_cfg.get("volume_sync", False))
+        hostd_rpc(cec_rpc)
     if isinstance(cfg_rows.get("hardware_knob"), dict):
         hostd_rpc({"cmd": "configure_knob", "config": cfg_rows["hardware_knob"]})
 

@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>Gjør en Raspberry Pi om til et komplett, selvhostet Hi-Fi-, Multi-rom- og TV-system for hele hjemmet og møterommet.</strong><br/>
-  AirPlay 2 + Bluetooth + HDMI Multi-rom (Auto-Sync) &bull; Globale Radiopakker &bull; Apple Podcasts &bull; Spotify Connect &bull; WebRTC / AirPlay / Miracast TV &bull; Zero Trust Møteroms-Wi-Fi &bull; Let's Encrypt DNS-01
+  AirPlay 2 + Bluetooth + HDMI Multi-rom (Auto-Sync) &bull; NRK Podkast &amp; Apple Podcasts &bull; 10-bånds Studio-EQ per utgang &bull; Midio-flåte &amp; LAN-kloning &bull; HDMI-CEC TV-fjernkontroll &bull; Yr / iCal / Foto TV-kort &bull; WebRTC / AirPlay / Miracast TV &bull; Zero Trust 5 GHz Møteroms-Wi-Fi &bull; Let's Encrypt DNS-01
 </p>
 
 ---
 
-Har du gode høyttalere, en stereo-forsterker, en Bluetooth-høyttaler eller en TV du vil gjøre moderne og trådløs? **Midio** forvandler en Raspberry Pi (3, 4 eller 5) til en lynrask mediespiller som hele husstanden styrer rett fra mobilen, nettbrettet eller PC-en – helt uten apper fra App Store, brukerkontoer, skybinding, abonnementer eller reklame.
+Har du gode høyttalere, en stereo-forsterker, en Bluetooth-høyttaler eller en TV du vil gjøre moderne og trådløs? **Midio** forvandler en Raspberry Pi (3, 4 eller 5) til en lynrask mediespiller med skandinavisk Hi-Fi-grensesnitt som hele husstanden styrer rett fra mobilen, nettbrettet, PC-en – eller med den vanlige **TV-fjernkontrollen** – helt uten apper fra App Store, brukerkontoer, skybinding, abonnementer eller reklame.
 
 Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte (`NO | EN`) uten at musikken stopper.
 
@@ -26,49 +26,64 @@ Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte
 Midio kombinerer ting kommersielle lukkede systemer (som Sonos, HomePod, Chromecast og vanlige streamere) enten låser inne i egne økosystemer eller rett og slett ikke støtter:
 
 1. **Hybrid Multi-rom med sample-nøyaktig synkronisering & mikrofon-autokalibrering:**
-   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom** (f.eks. *Kjøkken* eller *Soverom*), eller velg **HDMI TV-lyd** som egen høyttaler. Alle utganger (HDMI, lokal DAC, Bluetooth og AirPlay 2) drives over en felles PCM-buss med **OwnTone master-klokke** – og med innebygd **akustisk mikrofon-kalibrering (Auto-Sync)** kan du bruke mikrofonen på mobilen eller PC-en til å måle og nullstille lydforsinkelsen (ms) mellom rommene automatisk.
-2. **Toveis Bluetooth med «nabo-sikring»:**
-   Bruk Bluetooth **inn** for å spille fra telefonen til anlegget (usynlig til vanlig, åpnes kun i et 2-minutters paringsvindu når du selv trykker *Start paring*), eller bruk Bluetooth **ut** for å sende radio, podkast og FLAC trådløst til Bluetooth-høyttalere og hodetelefoner.
-3. **Lytt direkte på mobilen eller PC-en du holder i hånden (*«Kun her»* / *«Begge»*):**
-   Vil du ta med deg morgensendingen ut på terrassen med øreplugger på mobilen eller høre på laptopen på hjemmekontoret? Med ett klikk strømmes lyden direkte til nettleseren på enheten du bruker – enten *kun der* (demper stua) eller *samtidig* med resten av huset.
-4. **Nasjonalitetsbevisst Radio & Podkast for 25+ land:**
-   Innebygde, kvalitetssjekkede kanalpakker for **Norge** (40+ NRK riks/distrikt med sanntids programinfo, P4, Radio Norge, lokalradio), **Storbritannia (UK)** (BBC, Classic FM, LBC), **USA** (NPR, KEXP, SomaFM, Jazz24), **Australia** (ABC, Triple J) og **Canada** (CBC) – pluss automatiske Topp-24-pakker for over **20 andre land** og åpent verdensomspennende radiosøk. Midio gjenkjenner land/tidssone i nettleseren og tilpasser både radioforslag og Apple Podcasts-katalogen.
-5. **Ekte HTTPS-sertifikat på lukket hjemmenett (Domeneshop.no, Cloudflare m.fl. uten åpne porter):**
-   Innebygd Let's Encrypt DNS-01-klient henter og fornyer gyldige TLS-sertifikater automatisk via DNS-API (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** og **DuckDNS**) – helt uten å åpne én eneste port i brannmuren/ruteren hjemme.
-6. **Erstatter lydstreamer, TV-dongle, møteromsløsning *og* gjeste-AP i én boks (0 ekstra klient-software):**
-   Koblet til HDMI gir samme Raspberry Pi trådløs skjerm- og lyddeling fra **Mac/iPhone/iPad** (AirPlay TV med kjernebasert **Bluetooth LE nærhetsfyr** så enheten oppdages automatisk når du går inn i rommet), **Windows 10/11 (`Win + K`) & Linux GNOME** (lav-latens **Miracast / MS-MICE** over lokalnettet), samt en dedikert **`/cast` møteromsside** med **sanntids LAN WebRTC** (GStreamer `webrtcbin` + automatisk lav-latens HTTP-fallback), **HDMI «Nå spilles»-kunstvisning**, **OLED-sikret og tilpassbar velkomstskjerm med QR-koder og roterende 4-sifret Rom-PIN** – pluss valgfritt **5 GHz Møteroms-Wi-Fi via USB-dongle** med Internett-deling og **Zero Trust LAN-isolasjon**, samt **nettverkslås for bedriftsnett** (`wlan0` / `eth0`) slik at hovedsiden ikke står åpen for resten av kontoret.
-7. **Nytt liv til eldre maskinvare (Raspberry Pi 3 &rarr; Pi 5):**
-   Automatisk maskinvaretest ved oppstart tilpasser minnebruk, lydbuffere, database og videooppløsning slik at selv en Raspberry Pi 3 fra 2016 med 1 GB RAM kjører stabilt døgnet rundt.
+   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom** (f.eks. *Kjøkken* eller *Soverom*), eller velg **HDMI TV-lyd** som egen høyttaler. Alle utganger (HDMI, lokal DAC, Bluetooth og AirPlay 2) drives over en felles PCM-buss med **OwnTone master-klokke** – og med innebygd **akustisk mikrofon-kalibrering (Auto-Sync)** måler og nullstiller du lydforsinkelsen (ms) mellom rommene automatisk med mobilens mikrofon.
+2. **10-bånds Studio-EQ per lydutgang + automatisk Kvelds-Loudness (for *alle* lydkilder):**
+   Finjuster **10 ISO-frekvensbånd** (`31 Hz – 16 kHz`, `±12 dB`) med sanntids akustisk responsgraf og automatisk anti-clipping preamp – lagret **individuelt per lydutgang** (HDMI TV, I2S Hi-Fi DAC, USB DAC, 3,5 mm AUX og hver enkelt Bluetooth-høyttaler!). Fordi EQ-motoren kjører som en ekte C-basert biquad filter-kjede direkte i **PipeWire**, virker lyden og **automatisk Fletcher-Munson Kvelds-Loudness** (ved lavt kveldsvolum) like sømløst på AirPlay 2 inn, Spotify Connect og Bluetooth fra telefonen som på radio og podkast – helt klikkfritt og uten å påvirke Auto-Sync.
+3. **Samlet søk i NRK Radio & Podkast + Apple Podcasts med ett-klikks *«Spill nå»*:**
+   Søk direkte i hele **NRKs podkast- og radiokatalog (`psapi.nrk.no`)** side om side med **Apple Podcasts** – både etter serier *og* enkeltsendinger. Start en NRK-episode på ett sekund med **`▶ Spill nå`** uten å måtte abonnere først, utforsk **Populære fra NRK**, forhåndsvis episoder rett i søket, eller lim inn lenker direkte fra `radio.nrk.no` og Apple Podcasts.
+4. **Midio-flåte på lokalnettet, `.local`-navnebytte i nettleseren & direkte LAN-kloning:**
+   Har du flere Midio-bokser i huset eller på jobben (f.eks. `midio.local` og `kieran.local`)? Topplinjen oppdager dem automatisk via mDNS, viser hva som spilles på hver boks og lar deg **flytte musikken eller podkasten videre mellom rom** (*«Flytt hit»* / *«Spill også der»* – med eksakt podkast-tidspunkt!), styre volumet på naboboksen, **endre `.local`-enhetsnavn direkte fra Innstillinger**, ta ett-klikks Backup (`.json`) eller **klone favorittkanaler, podkaster, EQ-kurver og alarmer rett over nettverket** til en ny boks uten at målboksens eget `.local`-navn eller sikkerhetsnøkler overskrives.
+5. **Styr musikken med TV-fjernkontrollen (HDMI-CEC) + Levende TV-hvileskjerm (Yr, Kalender & Foto):**
+   Trykk pil venstre/høyre på den vanlige TV-fjernkontrollen for å hente frem en **visuell 6-sekunders favoritt-kanalstripe** nederst på TV-skjermen (`OK` starter kanalen, `CH+ / CH−` bytter direkte, `Play/Pause/Stop` styrer avspilling og valgfri volumsynk styrer lyden). Når TV-en står i hvilemodus – både hjemme i stua og på møterommet – kan skjermen vise **Yr / MET-værvarsel**, **iCal-kalenderstatus** (*LEDIG* / *OPPTATT NÅ*) og **1080p Fotokarusell** (opplastet fra mobilen eller automatisk lest fra en USB-minnepenn med mappen `MidioPhotos`).
+6. **Erstatter lydstreamer, TV-dongle, møteromsløsning *og* 5 GHz gjeste-AP i én boks:**
+   Koblet til HDMI gir samme Raspberry Pi trådløs skjerm- og lyddeling fra **Mac/iPhone/iPad** (AirPlay TV med kjernebasert **Bluetooth LE nærhetsfyr**), **Windows 10/11 (`Win + K`) & Linux GNOME** (lav-latens **Miracast / MS-MICE**), samt dedikert **`/cast` møteromsside** med maskinvareakselerert **sanntids LAN WebRTC** (`H.264` lav-latens til `kmssink` + automatisk HTTP-fallback), **3-lags Midio oppstarts- og vedlikeholdsskjerm** (HDMI `/dev/fb0` + Nginx + PWA) og valgfritt **5 GHz Møteroms-Wi-Fi via USB-dongle** (med valg mellom **WPA2-passord** og **Åpent gjestenett**, begge med streng **Zero Trust `nftables` LAN-isolasjon**).
+7. **Toveis Bluetooth med «nabo-sikring» & Lytt direkte på mobilen (*«Kun her»* / *«Begge»*):**
+   Spill Bluetooth *inn* fra telefonen (usynlig til vanlig, åpnes kun i et 2-minutters vindu ved behov), send lyd *ut* til Bluetooth-høyttalere, eller ta med deg sendingen direkte i nettleseren på mobilen/PC-en du holder i hånden med ett klikk.
+8. **Ekte HTTPS-sertifikat på lukket lokalnett + Nytt liv til eldre maskinvare (RPi 3 &rarr; RPi 5):**
+   Innebygd Let's Encrypt DNS-01-klient (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC**, **DuckDNS**) gir gyldig TLS uten én eneste åpen brannmurport, og automatisk maskinvareprofilering gjør at alt fra en Raspberry Pi 3 (1 GB RAM) til Pi 5 kjører fjellstabilt døgnet rundt.
 
 ---
 
 ## Full funksjonsoversikt
 
-### Radio, Podkast, Bibliotek & Trådløse Kilder
-- **Direkteradio med sanntids låtmetadata & automatisk albumcover:** Viser sanntids **artist, låttittel, program og høyoppløselig albumcover** (med glidende rulletekst på lange titler) fra både NRK, kommersielle kanaler (Radio Norge, Radio Rock, Vinyl, NRJ, BBC, KEXP m.fl.) og universelle ICY-strømmer – inkludert ferdige landspakker, kategorifilter, lynraskt søk, ett-klikks import fra Radio-Browser (30 000+ kanaler globalt), egendefinerte strømme-URL-er og **Husets favoritter** (`★`) festet øverst.
-- **Apple Podcasts & RSS-podkaster:** Søk direkte i hele Apple Podcasts-katalogen eller lim inn en delingslenke fra iPhone. Støtter `-15s` / `+30s` spoling, fremdriftslinje og *«Fortsett der du slapp»* på tvers av rom.
+### Radio, NRK Podkast, Apple Podcasts, Bibliotek & Trådløse Kilder
+- **Direkteradio for 25+ land med sanntids låtmetadata & albumcover:** Viser sanntids **artist, låttittel, program og høyoppløselig albumcover** (med glidende rulletekst på lange titler) fra NRK (40+ riks- og distriktskanaler), kommersielle kanaler (P4, Radio Norge, Radio Rock, Vinyl, BBC, NPR, KEXP, ABC, CBC m.fl.) og universelle ICY-strømmer – inkludert ferdige landspakker, kategorifilter, lynraskt søk i 30 000+ globale kanaler (Radio-Browser), egendefinerte strømme-URL-er og **Husets favoritter** (`★`) festet øverst.
+- **Samlet NRK Radio/Podkast (`psapi.nrk.no`) & Apple Podcasts:**
+  - Kildefilter i Podkast-fanen (**Alle kilder** &bull; **NRK Radio & Podkast** &bull; **Apple Podcasts**) samt utstillingshylle med **Populære fra NRK**.
+  - Søker samtidig etter **NRK-serier** og **enkeltepisoder** – trykk **`▶ Spill nå`** for øyeblikkelig avspilling uten abonnement, **`Se episoder`** for å bla rett i serien, eller **`+ Følg`** for å legge serien i ditt faste bibliotek (støtter både NRK MP3-podkaster og AAC HLS-radioprogrammer).
+  - Lim inn delingslenker direkte fra **`radio.nrk.no/podkast/...`**, **`radio.nrk.no/serie/...`**, **Apple Podcasts** eller ren **RSS-URL**. Full støtte for `-15s` / `+30s` spoling, interaktiv fremdriftslinje og *«Fortsett der du slapp»* på tvers av rom og Midio-bokser.
 - **Lokalt Hi-Fi Musikkbibliotek:** Spill tapsfri musikk (`FLAC`, `ALAC`, `WAV`, `MP3`) fra lokal mappe, USB-lagring eller nettverksdisk (NAS).
-- **AirPlay 2, Spotify Connect & Bluetooth A2DP (inn – med videresending til hele huset):** Spill rett fra iPhone, iPad, Android, Mac og Windows til Midio – lyden rutes automatisk videre i sanntid til alle valgte **AirPlay 2-rom og Bluetooth-høyttalere** (eller lokal DAC). *«Sist startet kilde vinner»* – ingen manuell bytting av inngang.
+- **AirPlay 2, Spotify Connect & Bluetooth A2DP (inn – med videresending til hele huset):** Spill rett fra iPhone, iPad, Android, Mac og Windows til Midio – lyden rutes automatisk gjennom 10-bånds EQ og videre i sanntid til alle valgte **AirPlay 2-rom og Bluetooth-høyttalere** (eller lokal DAC). *«Sist startet kilde vinner»*.
 
-### Fast Spillerpanel, Multi-rom, Auto-Sync & Lydkontroll
-- **Alltid tilgjengelig bunnpanel & fullskjerms «Nå spilles»-visning (PWA-klar):** Uansett hvor langt ned du blar i kanaler eller episoder, ligger nåværende spor, stopp/spoling, mastervolum, **Høyttalere** og **Lyd & Timer** fast nederst på skjermen – med støtte for låseskjerm-knapper på mobil og PC (Media Session API). Klikk på sporet i bunnpanelet for å åpne **fullskjermsvisningen** med stort albumbilde, ambient bakgrunnsglød, interaktiv tidslinje for fri spoling (`-1m` / `-15s` / `+30s` / `+1m` eller dra i tidslinjen), **sveip ned for å lukke** og full iOS/Android standalone PWA-tilpasning (safe-area-marginer og rene app-ikoner).
-- **Samlet «Høyttalere»-meny inkl. valgbar HDMI TV-høyttaler:** Ett klikk åpner oversikten over **HDMI TV-lyd**, lokal DAC, alle **AirPlay 2-rom** (inkl. automatisk RAOP-oppsett for flere Midio-/Shairport-Sync-enheter uten lydsløyfe), **Bluetooth-høyttalere** (med innebygd søk, paring og *Knytt til rom*), lagrede **Rom-scener** og **Denne telefonen / PC-en** – med tydelig fremdriftsindikator mens høyttalere vekkes og synkroniseres.
-- **Unified PCM Master Clock & Akustisk Mikrofon-autokalibrering (Auto-Sync):** HDMI, lokal DAC, Bluetooth og AirPlay 2 drives synkront fra samme master-klokke. Bruk innebygd **Auto-Sync med mobilens/PC-ens mikrofon** (inkludert sanntids dBFS-nivåmåler og mikrofonforsterkning/gain) eller manuelle ms-skyvebrytere for å kalibrere eksakt forsinkelse på tvers av ulike høyttalertyper.
-- **DSP / EQ-lydprofiler:** Bytt sømløst mellom *Direkte (Pure Hi-Fi)*, *Varm*, *Tale* (løfter stemmer i nyheter og podkast), *Nattmodus* (jevner ut dynamikk sent på kvelden) og *Fylde*.
+### Fast Spillerpanel, 10-bånds Studio-EQ, Multi-rom & Midio-flåte
+- **Skandinavisk Hi-Fi UI/UX & Fullskjerms «Nå spilles»-visning (PWA-klar):** Fast bunnpanel med nåværende spor, spoling, mastervolum, **Høyttalere** og **Lyd & EQ** – med låseskjerm-kontroller (Media Session API). Klikk på sporet for fullskjermsvisning med stort albumcover, ambient glød, fri tidslinjespoling og *sveip ned for å lukke*.
+- **10-bånds Grafisk/Parametrisk EQ per utgang + Kvelds-Loudness:**
+  - **10 ISO-bånd** (`31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz`) med sanntids SVG-frekvenskurve, anti-clipping preamp og hurtigvalg (*Direkte / Pure Hi-Fi*, *Varm Stue*, *Tale & Podkast*, *Nattmodus*, *Ekstra Fylde* og *Tilpasset*).
+  - **Individuelt minne per lydutgang:** Hver fysiske utgang (`TV / HDMI`, `I2S DAC`, `USB DAC`, `3,5 mm AUX`) og hver paret `Bluetooth-høyttaler` husker sin egen EQ-kurve automatisk når du bytter utgang.
+  - **Automatisk Fletcher-Munson Kvelds-Loudness:** Løfter dypbass og luft forsiktig kun når mastervolumet senkes under 46 %, og flater automatisk ut til referanselyd når du skrur opp.
+- **Samlet «Høyttalere»-meny & Akustisk Auto-Sync:** Styr **HDMI TV-lyd**, lokal DAC, **AirPlay 2-rom**, **Bluetooth-høyttalere** (med rom-kobling), lagrede **Rom-scener** og **Denne telefonen / PC-en** (*Av* / *Kun her* / *Begge*), og synkroniser rommene på millisekundet med innebygd mikrofonbasert **Auto-Sync**.
+- **Midio-flåte i topplinjen:** Oppdager alle Midio-bokser på lokalnettet automatisk (`_midio._tcp`), lar deg pare bokser én gang med målboksens Admin-PIN (utveksler 256-bit HMAC-SHA256-nøkkel), **sende aktiv radio eller podkast videre til/fra andre rom med ett klikk**, finjustere volum på tvers av bokser og hoppe rett mellom boksenes grensesnitt.
 
-### Trådløs TV, Møteromsmodus & Direkte Møteroms-Wi-Fi
-- **Sanntids LAN WebRTC (`/cast`) med automatisk lav-latens HTTP-fallback:** Del skjerm og lyd direkte fra enhver nettleser (Linux Wayland/X11, Windows, Mac) til TV-en over lokalt **WebRTC** (GStreamer `webrtcbin` direkte til `kmssink`) for minimal forsinkelse uten skytjenester – med automatisk fallback til lav-latens HTTP-strømming (80 ms chunks over UNIX-socket) og *«Frys bilde på TV»*.
-- **AirPlay TV & lav-latens Miracast / MS-MICE:** Støtter Mac/iPhone/iPad via AirPlay TV (bevarer eksakt sideforhold/pillarbox, kjernebasert BLE-nærhetsfyr `0x004C` og øyeblikkelig retur til velkomstskjerm når deling stopper) samt Windows (`Win + K`) og Linux GNOME via optimalisert Miracast/MS-MICE med live hastighetsinnhenting.
-- **HDMI «Nå spilles»-kunstvisning & OLED-sikret velkomstskjerm:** Viser fullskjerms **«Nå spilles»-HUD** med stort albumcover, ambient bakgrunn og sanntids låtmetadata på TV-en når radio, podkast, AirPlay eller Spotify spiller, og går automatisk tilbake til brenningsbeskyttet velkomstskjerm når musikken stopper. Automatisk HDMI EDID hotplug-deteksjon og trygg 1080p60-modus på 4K/120Hz TV-er.
-- **Direkte Møteroms-Wi-Fi (USB-dongle + Zero Trust Internett):** Plugg inn en ekstern USB Wi-Fi-dongle for å opprette et dedikert **5 GHz** møteroms-AP (velger automatisk ikke-DFS kanal uten konflikt med uplink, med 2,4 GHz fallback; rører aldri innebygd `wlan0`). Deler Internett og `midio.local`, viser **skannbar Wi-Fi QR-kode** og lettlest WPA2-passord (`xxxx-xxxx`) rett på TV-en, og sperrer med **Zero Trust `nftables`-isolasjon** gjester fra å nå øvrige enheter på hjemme- eller bedriftsnettet.
-- **Tilpassbare tekster på TV-velkomstskjerm & `/cast` (Admin):** Rediger alle overskrifter, instruksjonskort, QR-/PIN-etiketter og bunntekster rett fra nettleseren (støtter `{room}` og `{url}`; la et felt stå tomt for å skjule linjen), med ett-klikks tilbakestilling til standard.
-- **Nettverkslås for bedriftsnett (PIN-beskyttelse for hovedsiden):** Under **Innstillinger &rarr; Sikkerhet** kan Admin låse hovedsiden (`/`) og spiller-API-et for klienter fra **kun `wlan0`**, **bedriftsnett (`wlan0` + `eth0`, unntatt lokalt USB Møteroms-Wi-Fi)** eller **alle nettverk** – med valgfri **separat Tilgangs-PIN** (vanlig bruk uten Admin-rettigheter, mens Admin-PIN alltid fungerer). Låste klienter møter en ren PIN-låseskjerm med direktelenke til møteromssiden (`/cast`), som fortsatt fungerer med TV-ens roterende 4-sifrede Rom-PIN.
+### Trådløs TV, HDMI-CEC Fjernkontroll, TV-kort & Møteroms-Wi-Fi
+- **HDMI-CEC TV-fjernkontroll inn:** Bruk TV-ens egen fjernkontroll over HDMI-kabelen uten ekstra mottaker (`cec-ctl` på `/dev/cec0`):
+  - **Piltaster** åpner en elegant **6-sekunders favoritt-kanalstripe** nederst på TV-en; **`OK / Select`** starter valgt kanal.
+  - **`CH+ / CH−`** zapper direkte mellom favorittkanaler.
+  - **`Play / Pause / Stop / Tilbake`** styrer radio, podkast og video – og avslutter aktiv skjermdeling ved *Stop*.
+  - Valgfri **CEC-volumsynkronisering** (`Vol+ / Vol− / Mute`) som kan skrus av/på i *Innstillinger &rarr; Maskinvare* dersom du foretrekker at TV-fjernkontrollen kun styrer forsterkeren/TV-høyttaleren lokalt.
+- **Tre levende TV-hvileskjerm-kort (fungerer i både Hjemmemodus og Møteromsmodus):**
+  - **Været fra Yr / MET Norway:** Temperatur, vind og skarpe vektor-værikoner for 36 innebygde norske byer/kommuner eller valgfrie koordinater (45 min skånsom mellomlagring).
+  - **iCal-kalender (`.ics`):** Koble til en privat `https://`-kalenderlenke (Google, Outlook/M365, Nextcloud, Apple iCloud) for sanntids møteroms- eller familiestatus (*`LEDIG`*, *`LEDIG TIL 14:00 · Neste: ...`* eller *`OPPTATT NÅ`*).
+  - **1080p Fotokarusell + USB `MidioPhotos` Plug-and-Play:** Last opp bilder rett fra mobilen/PC-en (skaleres automatisk til knivskarpe 1920×1080 JPEG lokalt med 16:9-forhåndsvisning i Admin), eller stikk inn en vanlig USB-minnepenn med en mappe kalt **`MidioPhotos`** for øyeblikkelig bildevisning med myk tekstkontrast og OLED-pikselshift.
+- **Sanntids LAN WebRTC (`/cast`), AirPlay TV & Miracast / MS-MICE:** Maskinvareakselerert/flertrådet `H.264` WebRTC direkte til DRM/KMS (`kmssink`) med automatisk HTTP-fallback og *Frys bilde*, AirPlay TV med kjernebasert BLE-nærhetsfyr (`0x004C`) og Windows/Linux Miracast (`Win + K`).
+- **3-lags Midio Oppstarts- og Vedlikeholdsskjerm:** Viser Midios mørke Hi-Fi-velkomstskjerm på **HDMI (`/dev/fb0`)** allerede sekunder etter strømtilkobling, i **nettleseren via Nginx** under tjenesteomstart/OTA-oppdatering (med automatisk videresending så snart `/healthz` svarer), og som **PWA-oppstartsskjerm** på mobil.
+- **Direkte 5 GHz Møteroms-Wi-Fi (WPA2 eller Åpent gjestenett + Zero Trust):** Ekstern USB Wi-Fi-dongle oppretter et dedikert 5 GHz AP (2,4 GHz fallback) med valg mellom **WPA2-passord (`xxxx-xxxx`)** og **Åpent møteromsnett** – komplett med skannbar Wi-Fi QR-kode på TV-en og kjernebasert **`nftables` Zero Trust LAN-isolasjon**.
+- **Tilpassbare TV-tekster & Nettverkslås for bedriftsnett:** Skreddersy alle tekster på TV-en og `/cast`, og lås hovedsiden på bedriftsnett (`wlan0` / `eth0`) med separat Tilgangs-PIN og progressiv brute-force-sperre mens `/cast` forblir tilgjengelig via TV-ens roterende 4-sifrede Rom-PIN.
 
-### Hjemmeautomasjon, Vekkerklokke & Drift
-- **Vekkerklokke med Rom-valg & Offline-reserve:** Planlegg alarmer per ukedag med myk volum-opptoning (*fade-in*) til valgt radiokanal og rom-scene (inkludert kombinerte AirPlay + Bluetooth-rom). Skulle internett falle ut om natten, slår en innebygd lokal vekketone automatisk inn etter 10 sekunder.
-- **Sleep-timer:** Innsovningstimer (15–90 min) som fader lyden mykt ned før den stopper.
-- **Apple HomeKit, HDMI-CEC & Fysisk volumhjul:** Eksponerer favorittkanaler som brytere i Apple Hjem, kan vekke TV/forsterker automatisk over HDMI-CEC, og støtter fysiske USB-/Bluetooth-volumhjul og GPIO dreiehjul (rotary encoder).
-- **Ett-klikks OTA-oppgradering med automatisk Rollback:** Sjekk og installer nye versjoner direkte fra GitHub under *Innstillinger* (eller aktiver nattlig auto-oppdatering kl. 04:10). Systemet tar automatisk sikkerhetskopi og ruller tilbake dersom helsesjekken (`/healthz`) ikke består.
+### Enhetsidentitet, Backup/Kloning, Automasjon & Drift
+- **Endre `.local`-enhetsnavn rett fra Admin:** Bytt vertsnavn (f.eks. fra `midio.local` til `stue.local` eller `kieran.local`) og visningsnavn atomisk på tvers av Avahi/mDNS, AirPlay, Spotify Connect, DLNA, OwnTone, oppstartsskjerm og lokalt selvsignert TLS-sertifikat (uten å røre aktive Let's Encrypt- eller MDM-sertifikater), med automatisk omdirigering til ny adresse.
+- **Ett-klikks Backup (`.json`) & Direkte LAN-kloning:** Eksporter eller importer hele oppsettet som én fil, eller klon valgte kategorier (*Radiokanaler + egne logoer*, *Podkaster + lytteposisjon*, *10-bånds EQ-kurver*, *Vekkerklokker & Rom-scener*) direkte til en annen Midio-boks på nettverket.
+- **Vekkerklokke med Offline-reserve, Sleep-timer, Apple HomeKit & Fysisk volumhjul:** Planlegg ukedagsalarmer med *fade-in* og innebygd lokal vekketone ved nettbortfall, innsovningstimer, HomeKit-brytere og støtte for USB-/Bluetooth-/GPIO-volumhjul.
+- **Ett-klikks OTA-oppgradering med automatisk Rollback & Docker-opprydding:** Oppgrader direkte fra GitHub under *Innstillinger &rarr; System* (eller nattlig kl. 04:10) med automatisk sikkerhetskopi, `/healthz`-verifisering, rollback ved feil og automatisk opprydding av byggecache.
 
 ---
 
@@ -78,19 +93,19 @@ Du trenger **verken skjerm, mus eller tastatur** koblet til Raspberry Pi-en.
 
 ### Alternativ 1: Ferdig «Sett i strøm»-kort (Windows & Linux – anbefalt!)
 
-Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bit), forhåndskonfigurerer Wi-Fi, land/tidssone og legger inn hele Midio-oppsettet på kortet.
+Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bit), forhåndskonfigurerer unikt enhetsnavn (`.local`), Wi-Fi, land/tidssone og legger inn hele Midio-oppsettet på kortet.
 
 1. Sett et microSD-kort (minst 8 GB) i kortleseren på PC-en.
 2. Start veiviseren:
    - **Windows 10 / 11:** Dobbeltklikk på **`deploy\pi\prepare_sd_image.bat`** *(åpner PowerShell med administratorrettigheter)*.
    - **Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen.
 3. Svar på spørsmålene i veiviseren:
-   - Enhetsnavn (f.eks. `midio`, `stue` eller `kjokken` &rarr; gir adressen `http://navn.local`)
+   - Enhetsnavn (f.eks. `midio`, `kieran`, `stue` eller `kjokken` &rarr; gir adressen `http://navn.local` allerede fra første oppstart)
    - Landskode (f.eks. `NO`, `GB`, `US`, `AU`, `SE`, `DE` – setter riktig radiopakke, tidssone og Wi-Fi-frekvenser)
    - Wi-Fi-navn (SSID), Wi-Fi-passord og ønsket Admin-PIN
-   - *Innebygd skrivesikring:* Veiviseren blokkerer automatisk systemdisker og store USB-harddisker, og lar deg gjenkjenne riktig SD-kort ved innsetting.
+   - *Innebygd skrivesikring:* Veiviseren blokkerer automatisk systemdisker og store USB-harddisker, og synkroniserer alle partisjoner trygt før utløsing.
 4. Sett SD-kortet i Raspberry Pi-en og koble til strøm.
-   - Første gangs klargjøring tar ca. **6–10 minutter** i bakgrunnen.
+   - Midio viser oppstartsfremdriften direkte på HDMI-skjermen (hvis tilkoblet), og første gangs klargjøring tar ca. **6–10 minutter**.
 5. Åpne **`http://midio.local`** (eller navnet du valgte) på mobil, nettbrett eller PC!
 
 ---
@@ -99,7 +114,7 @@ Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bi
 
 1. Skriv **Raspberry Pi OS Lite (64-bit)** til SD-kortet med **[Raspberry Pi Imager](https://www.raspberrypi.com/software/)**.
 2. Velg **Edit Settings** før skriving:
-   - **Hostname:** `midio`
+   - **Hostname:** `midio` (eller ønsket romnavn – kan også endres når som helst senere i Midio Admin)
    - **Username:** `pi` + ønsket passord
    - **Wireless LAN:** Wi-Fi-navn, passord og landskode (f.eks. `NO`)
    - **Services:** Kryss av for **Enable SSH**
@@ -109,70 +124,63 @@ Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bi
    ```
 4. Åpne **`http://midio.local`** når installasjonen er fullført!
 
-> **Tips – få Midio som app på telefonen:** Åpne Midio i Safari (iOS) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»**. Da starter Midio i fullskjerm med eget Hi-Fi-ikon akkurat som en innebygd app.
+> **Tips – få Midio som app på telefonen:** Åpne Midio i Safari (iOS) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»**. Da starter Midio i fullskjerm med eget Hi-Fi-ikon og oppstartssplash akkurat som en innebygd app.
 
 ---
 
 ## Bruksguide – slik bruker du alle funksjonene
 
-### 1. Velge høyttalere, Multi-rom, Auto-Sync og Rom-scener
-- Trykk på **«Høyttalere»**-knappen nederst til høyre på det faste spillerpanelet – den er alltid ett trykk unna mens du blar.
-- Skru ønskede **AirPlay 2-rom**, **HDMI TV-lyd**, lokal DAC og/eller **Bluetooth-høyttalere** av eller på uten at musikken stopper, og finjuster volumet individuelt per høyttaler.
-- **Akustisk Auto-Sync (Mikrofonkalibrering):** Opplever du ørlite ekko mellom f.eks. TV/HDMI, en Bluetooth-høyttaler og et AirPlay 2-rom? Åpne synkroniseringsverktøyet i **Høyttalere**-menyen, hold mobilen (eller PC-en) mellom høyttalerne og start **Auto-Sync**. Midio sender korte testpulser, måler tidsforskjellen via mikrofonen (med sanntids dBFS-nivåmåler og justerbar forsterkning) og lagrer nøyaktig forsinkelseskompensasjon (ms) automatisk – eller du kan finjustere manuelt med ms-sliderne.
-- **Lagre en Rom-scene:** Når du har skrudd på en kombinasjon du liker (f.eks. *Kjøkken + Terrasse Bluetooth*), trykk **`+ Lagre aktive rom`** og gi den et navn. Da får du en hurtigknapp øverst i menyen (og kan bruke scenen i vekkerklokker!). Trykk **`Kun Pi`** for å samle lyden tilbake til selve boksen.
+### 1. Søke i og spille podkaster fra NRK og Apple Podcasts
+1. Åpne **`Podkast`**-fanen øverst.
+2. **Utforsk eller søk:**
+   - Bla direkte i **Utforsk populære fra NRK**, eller skriv et programnavn, tema eller lim inn en lenke fra **`radio.nrk.no`** / **Apple Podcasts** i søkefeltet.
+   - Bruk kildepillene (**`Alle kilder`**, **`NRK Radio & Podkast`**, **`Apple Podcasts`**) for å avgrense treffene.
+3. **Spill med ett klikk eller følg serien:**
+   - Treff på **enkeltepisoder fra NRK** kan spilles umiddelbart med **`▶ Spill nå`** uten at du trenger å abonnere først.
+   - På en **NRK-serie** kan du trykke **`Se episoder`** for å åpne hele episodelisten på stedet, eller **`+ Følg`** for å lagre serien fast under *Dine abonnementer* med synkronisert *«Fortsett der du slapp»*-fremdrift.
 
-### 2. Koble til en Bluetooth-høyttaler og knytte den til et rom
-1. Sett Bluetooth-høyttaleren (eller hodetelefonene) i **paringsmodus** (blinkende Bluetooth-lampe).
-2. Åpne **«Høyttalere»** nederst til høyre og trykk **`+ Koble til Bluetooth-høyttaler`**.
-3. Når høyttaleren dukker opp i listen:
-   - Velg gjerne **«Knytt til rom»** i nedtrekksmenyen (f.eks. *Kjøkken* eller *Soverom*) hvis du vil at Bluetooth-høyttaleren automatisk skal starte og stoppe sammen med AirPlay-høyttaleren i det rommet – eller la den stå som *Frittstående*.
-   - Trykk **`Koble til`**. Du kan når som helst endre rom-koblingen senere rett på høyttalerkortet.
+### 2. 10-bånds Studio-EQ per lydutgang & Automatisk Kvelds-Loudness
+1. Trykk på **`Lyd & Timer`** (lydikonet) på spillerpanelet nederst til høyre.
+2. Velg hvilken **lydutgang** du vil justere øverst i lydpanelet (aktiv utgang velges automatisk – f.eks. *TV (HDMI)*, *I2S Hi-Fi DAC* eller en tilkoblet *Bluetooth-høyttaler*).
+3. Velg en ferdig klangprofil (*Direkte*, *Varm*, *Tale*, *Natt*, *Fylde*) eller dra i de **10 vertikale frekvensspakene (`31 Hz – 16 kHz`)** mens du ser den akustiske responsgrafen oppdatere seg live og hører endringen umiddelbart uten lydkutt.
+4. Skru gjerne på **`Automatisk Kvelds-Loudness`** – da bevarer lyden fylde og varme når du spiller lavt om kvelden, mens kurven automatisk blir lineær ved normalt lyttevolum.
 
-### 3. Spille lyd *inn* til Midio fra mobil/PC (AirPlay 2, Spotify & Bluetooth)
-- **AirPlay 2 / Spotify Connect:** Velg **Midio** direkte i AirPlay-menyen på iPhone/iPad/Mac eller i enhetslisten i Spotify.
-- **Bluetooth fra telefon til Midio:** Første gang du skal pare en ny telefon, trykk på **Lyd & Timer &rarr; Bluetooth** (eller **Innstillinger &rarr; Lyd & Bluetooth &rarr; Start paring (2 min)**). Velg *Midio* på telefonen. Etter første paring er telefonen klarert og kan koble til når som helst, mens Bluetooth forblir usynlig for uvedkommende.
+### 3. Velge høyttalere, Multi-rom, Auto-Sync, Bluetooth & Lytt i nettleser
+- **Multi-rom & Rom-scener:** Trykk **`Høyttalere`** nederst til høyre for å aktivere **AirPlay 2-rom**, **HDMI TV-lyd**, lokal DAC og **Bluetooth-høyttalere** (knytt gjerne en Bluetooth-høyttaler fast til et AirPlay-rom, og lagre favorittkombinasjoner med **`+ Lagre aktive rom`**).
+- **Akustisk Auto-Sync:** Åpne synkroniseringsverktøyet i *Høyttalere*-menyen og hold mobilen mellom rommene – Midio måler og kompenserer forsinkelsen (ms) automatisk via mikrofonen.
+- **Lytt på telefonen/PC-en du holder i hånden:** Velg **`Kun her`** (demper anlegget) eller **`Begge`** under *Denne telefonen / PC-en* i *Høyttalere*-menyen.
+- **Spill lyd *inn* fra telefon/PC:** Velg Midio i AirPlay-menyen eller Spotify, eller åpne et 2-minutters Bluetooth-paringsvindu under *Lyd & Timer &rarr; Bluetooth*.
 
-### 4. Høre lyden på telefonen eller PC-en du bruker nå
-- Åpne **«Høyttalere»**-menyen nederst til høyre og se under **Denne telefonen / PC-en**:
-  - **`Av`:** Lyden spilles kun på Pi-en / valgte rom.
-  - **`Kun her`:** Demper Pi-en og spiller lyden direkte i nettleseren på mobilen/PC-en din.
-  - **`Begge`:** Spiller både på enheten du holder i hånden *og* på Pi-en / valgte rom.
+### 4. Flere Midio-bokser: Midio-flåte, `.local`-navnebytte & LAN-kloning
+- **Midio-flåte i topplinjen:** Så snart to eller flere Midio-bokser er på samme lokalnett, vises **Flåte-knappen** øverst i topplinjen:
+  - Klikk **`Koble til`** første gang og oppgi målboksens Admin-PIN for å opprette en kryptert HMAC-kobling mellom boksene.
+  - Bruk **`Spill også der`** / **`Flytt hit`** for å sende radiokanalen eller podkastepisoden (inkludert eksakt spilletidspunkt!) direkte over til en annen Midio-boks, eller juster volumet på tvers av etasjer/rom.
+- **Endre `.local`-adresse på en boks (f.eks. når du setter opp en ekstra Pi):**
+  1. Logg inn som Admin under **`Innstillinger`** og åpne **`System`**.
+  2. Under **Enhetsidentitet & `.local`-adresse** skriver du inn nytt vertsnavn (f.eks. `kieran` eller `hytta` &rarr; `kieran.local`) og visningsnavn, og klikker **`Bytt navn`**. Nettleseren videresendes automatisk til det nye `.local`-navnet i løpet av få sekunder.
+- **Backup til fil eller direkte Kloning over LAN:**
+  - Under **`Innstillinger &rarr; System &rarr; Sikkerhetskopi & Kloning`** kan du laste ned en komplett `.json`-sikkerhetskopi, gjenopprette fra fil eller velge en sammenkoblet Midio-boks og trykke **`Klon til valgt enhet`** – målboksens eget `.local`-navn, Admin-PIN og TLS-sertifikater beskyttes alltid automatisk.
 
-### 5. Bytte språk og radioland (Norge, UK, USA, Australia m.fl.)
-- **Språk (`NO | EN`):** Klikk **`NO`** eller **`EN`** øverst til høyre for å bytte hele brukergrensesnittet umiddelbart.
-- **Radioland & kanalsøk:** Hvis nettleseren din har et annet land enn boksen, foreslår Midio automatisk å bytte kanalpakke øverst på radiosiden. Du kan når som helst bytte land, søke i 30 000+ internasjonale kanaler eller legge inn egne strømme-URL-er under **Innstillinger &rarr; Kanaler & Import** – dine stjernemerkede favoritter og alarmer tas alltid vare på.
+### 5. TV-fjernkontroll (HDMI-CEC), Yr/Kalender/Foto-kort, WebRTC & Møteroms-Wi-Fi
+1. **Bruk TV-ens fjernkontroll til hverdagsradio (HDMI-CEC):**
+   - Pek med din vanlige TV-fjernkontroll mot TV-en og trykk **pil venstre / høyre** for å åpne **favoritt-kanalstripen** nederst på skjermen – trykk **`OK`** for å spille, eller bruk **`CH+ / CH−`** og **`Play / Pause / Stop`**.
+   - Under **`Innstillinger &rarr; Maskinvare &rarr; HDMI-CEC`** kan du slå fjernkontrollstyring og **CEC-volumsynk** av/på etter ønske.
+2. **Aktiver Vær fra Yr, Kalender og Fotokarusell på TV-en:**
+   - Gå til **`TV`**-fanen (som Admin) og finn kortet **TV-hvileskjerm: Vær, Kalender & Fotokarusell**:
+     - **Yr-vær:** Slå på og velg sted fra listen over norske byer (eller legg inn egne koordinater).
+     - **iCal-kalender:** Lim inn en privat `https://...ics`-adresse for å vise live *LEDIG / OPPTATT NÅ*-status og neste avtale på skjermen.
+     - **Fotokarusell:** Last opp bilder rett fra telefonen/PC-en, eller sett inn en USB-minnepenn med en mappe kalt **`MidioPhotos`** i Raspberry Pi-en – bildene vises automatisk i full 1080p med diskret kontrastslør bak klokke og tekst.
+3. **Trådløs skjermdeling & 5 GHz Møteroms-Wi-Fi:**
+   - Velg mellom **Hjemmemodus** (åpen deling + *Nå spilles*-kunstvisning) og **Møteromsmodus** (roterende 4-sifret Rom-PIN + QR-velkomstskjerm).
+   - Del skjerm og lyd via **AirPlay TV** (Mac/iPhone/iPad med BLE-nærhetsfyr), **Miracast / MS-MICE** (`Win + K` på Windows / Linux GNOME) eller **`https://midio.local/cast`** (sanntids `H.264` LAN WebRTC fra enhver nettleser, med *Frys bilde*).
+   - Med en ekstern USB Wi-Fi-dongle kan Admin aktivere **5 GHz Møteroms-Wi-Fi** under `TV`-fanen – velg mellom **WPA2-passord** eller **Åpent gjestenett**, begge med skannbar Wi-Fi QR-kode på TV-en og **Zero Trust `nftables` LAN-isolasjon**.
+4. **Nettverkslås for bedriftsnett & Tilpassbare TV-tekster:**
+   - Tilpass alle overskrifter og etiketter på TV-velkomstskjermen under `TV`-fanen, og aktiver om ønskelig **Nettverkslås** (*Innstillinger &rarr; Sikkerhet*) med egen Tilgangs-PIN og progressiv brute-force-sperre.
 
-### 6. TV, Møteromsmodus (Nærhet + PIN), WebRTC & Direkte Møteroms-Wi-Fi
-1. Koble Raspberry Pi til TV eller projektor med HDMI og trykk på **`TV`**-fanen øverst (HDMI EDID hotplug oppdages automatisk, og 4K/120Hz TV-er settes trygt til 1080p60 for stabil visning).
-2. **Bytt mellom Hjemmemodus og Møteromsmodus:**
-   - **Hjemmemodus (Uten PIN):** Åpen deling i stua for familiens enheter. Under musikk- og radioavspilling viser TV-en automatisk en fullskjerms **«Nå spilles»-HUD** med stort albumcover og låtinfo.
-   - **Møteromsmodus (Med PIN & Velkomstskjerm):** Viser en mørk, brenningsbeskyttet velkomstskjerm på HDMI-TV-en med romnavn, klokke, QR-kode(r) og en **4-sifret Rom-PIN** som byttes automatisk etter hver presentasjon (slik at kun personer som fysisk ser TV-skjermen i rommet kan starte visning via AirPlay eller `/cast`).
-3. **Tre måter å dele bilde + lyd uten ekstra programvare:**
-   - **Mac, iPhone & iPad:** Velg **`Midio TV`** i *Skjermdublering* – oppdages automatisk ved fysisk nærhet via det kjernebaserte **Bluetooth LE-fyrtårnet (`0x004C`)**, selv på gjestenett uten mDNS! Bevarer eksakt sideforhold og returnerer umiddelbart til velkomstskjermen når delingen avsluttes.
-   - **Windows 10/11 & Linux GNOME:** Trykk **`Win + K`** på Windows (eller åpne *Trådløse skjermer* i Linux) og velg **`Midio TV`** (lav-latens **Miracast / MS-MICE**).
-   - **Alle Linux (KDE/Sway/Hyprland/Wayland/X11), Windows & Mac:** Åpne **`https://midio.local/cast`** (eller skann QR-koden på TV-en), tast 4-sifret Rom-PIN og klikk **`Del skjerm nå`**. Bruker **sanntids LAN WebRTC** (GStreamer `webrtcbin`) med automatisk HTTP-fallback og inkluderer *«Frys bilde på TV»*-knapp mens du jobber privat på laptopen.
-4. **Direkte Møteroms-Wi-Fi med Zero Trust Internett (valgfritt via USB Wi-Fi-dongle):**
-   - Plugg en ekstern USB Wi-Fi-dongle (helst 5 GHz med AP-støtte) rett inn i Raspberry Pi-en – innebygd Wi-Fi (`wlan0`) forblir urørt som uplink.
-   - Under **`TV`**-fanen (som innlogget Admin) styrer du SSID, genererer nytt lettlest WPA2-passord (`Ny kode`) og lar **Zero Trust LAN-isolasjon** stå aktivert slik at gjester får Internett + Midio-tilgang (`midio.local`) uten å kunne nå resten av hjemme- eller bedriftsnettet.
-   - Når hotspoten er aktiv, vises en **skannbar Wi-Fi QR-kode** direkte på TV-ens velkomstskjerm slik at gjester kobler seg på med mobilkameraet på to sekunder.
-5. **Tilpass tekster på TV-velkomstskjerm og `/cast` (Admin):**
-   - Logg inn som Admin via **Innstillinger**, gå til **`TV`**-fanen og utvid **«Tilpass tekster på TV-velkomstskjerm og /cast (Admin)»** for å skreddersy overskrifter, korttekster, QR-/PIN-etiketter og bunntekst for møterommet eller stua (støtter `{room}` og `{url}`; tøm et felt for å skjule linjen helt).
-6. **Lås hovedsiden i et bedriftsnett (Nettverkslås & Brute-Force-vern):**
-   - Gå til **Innstillinger &rarr; Sikkerhet &rarr; Nettverkslås** og velg **Av**, **Kun `wlan0`**, **Bedriftsnett (`wlan0` + `eth0`, unntatt lokalt USB Møteroms-Wi-Fi)** eller **Alle nettverk**. Panelet viser aktive nettverksgrensesnitt og hvilket nettverk du selv er tilkoblet via.
-   - Sett eventuelt en egen **Tilgangs-PIN** (forskjellig fra Admin-PIN) dersom brukere skal kunne åpne hovedsiden uten full Admin-tilgang (**Admin-PIN fungerer alltid** som opplåsing). Opplåste brukere kan når som helst trykke **Lås side** i topplinjen.
-   - Klienter på det låste nettverket ser en ren PIN-låseskjerm med direktelenke til **`/cast`** (som fortsatt fungerer med TV-ens roterende 4-sifrede Rom-PIN), mens `/api/player/*` og øvrige ruter sperres med Zero Trust-vakt.
-   - Alle PIN-koder (Admin-PIN, Tilgangs-PIN og Rom-PIN) er beskyttet med **progressiv brute-force-sperre** lagret i PostgreSQL: **30 sek** etter 2 feil på rad, **1 min** etter 3 feil, **5 min** etter 4 feil og **10 min** etter 5+ feil – med live nedtelling i grensesnittet og automatisk nullstilling ved gyldig PIN.
-7. **YouTube / HLS / DLNA / Lokale filmer:** Lim inn en videolenke i adressefeltet og trykk **`Spill på TV`**, bruk DLNA fra VLC/Android, eller start lokale `.mp4` / `.mkv`-filer fra `/var/lib/midio/owntone-media`. All presentasjons- og videolyd spilles automatisk ut på rommets valgte høyttalere (HDMI, DAC, AirPlay 2 og/eller Bluetooth).
-
-### 7. Gyldig HTTPS-sertifikat med DNS-API (f.eks. Domeneshop.no eller Cloudflare)
-Vil du slippe nettleseradvarsel på lokal `https://` for PWA og skjermdeling – uten å åpne porter inn til hjemmenettet?
-1. Opprett en DNS `A`-peker for et underdomene du eier (f.eks. `midio.dittdomene.no`) som peker direkte til Pi-ens lokale LAN-IP (f.eks. `192.168.1.50`), enten hos DNS-leverandøren eller som *Local DNS Record* i ruteren/UniFi.
-2. Gå til **Innstillinger &rarr; Sikkerhet &rarr; HTTPS-sertifikat (Let's Encrypt DNS-API)**.
-3. Velg leverandør (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** eller **DuckDNS**), skriv inn domenenavn og API-nøkkel, og trykk **`Hent / Forny sertifikat nå`**. Midio bekrefter eierskapet via DNS TXT-post, laster inn sertifikatet i Nginx uten nedetid og fornyer det automatisk før utløp.
-
-### 8. Systemoppdatering & Egne mediefiler
-- **Oppdater fra nettleseren:** Gå til **Innstillinger &rarr; System &rarr; Sjekk oppdatering / Oppgrader nå**, eller slå på *Automatisk nattlig oppdatering*.
-- **Legg til egen musikk/video:** Kopier filer (eller monter en SMB/NFS-deling fra NAS) til `/var/lib/midio/owntone-media` og trykk **Skann bibliotek på nytt** under *Innstillinger*.
+### 6. Gyldig HTTPS-sertifikat med DNS-API (Domeneshop.no, Cloudflare m.fl.)
+Vil du slippe nettleseradvarsel på lokal `https://` for PWA og skjermdeling – uten å åpne porter i ruteren?
+1. Opprett en DNS `A`-peker for et underdomene du eier (f.eks. `midio.dittdomene.no`) mot Pi-ens lokale LAN-IP.
+2. Gå til **`Innstillinger &rarr; Sikkerhet &rarr; HTTPS-sertifikat (Let's Encrypt DNS-API)`**, velg leverandør (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC** eller **DuckDNS**), legg inn API-nøkkel og trykk **`Hent / Forny sertifikat nå`**.
 
 ---
 
@@ -182,25 +190,24 @@ Midio profilerer maskinvaren automatisk ved oppstart:
 
 | Modell | Trådløst nett (Wi-Fi) | Kapasitet i Midio |
 | :--- | :--- | :--- |
-| **Raspberry Pi 4 eller 5** (2–8 GB) | **2,4 GHz og 5 GHz** | Full pakke inkl. 1080p HDMI-video, AirPlay TV og raskest respons |
-| **Raspberry Pi 3 Model B+** (1 GB) | **2,4 GHz og 5 GHz** | All lyd, radio, podkast, AirPlay 2 + Bluetooth multi-rom og 720p TV |
-| **Raspberry Pi 3 Model B** *(2016)* **& Zero 2 W** | **Kun 2,4 GHz** *(WPA2)* | All lyd, radio, podkast, AirPlay 2 + Bluetooth multi-rom og 720p TV |
+| **Raspberry Pi 4 eller 5** (2–8 GB) | **2,4 GHz og 5 GHz** | Full pakke inkl. 1080p HDMI-video, 1080p fotokarusell, WebRTC/AirPlay TV, 10-bånds PipeWire-EQ og raskest respons |
+| **Raspberry Pi 3 Model B+** (1 GB) | **2,4 GHz og 5 GHz** | All lyd, radio, NRK/Apple podkast, 10-bånds EQ, AirPlay 2 + Bluetooth multi-rom og 720p TV |
+| **Raspberry Pi 3 Model B** *(2016)* **& Zero 2 W** | **Kun 2,4 GHz** *(WPA2)* | All lyd, radio, NRK/Apple podkast, 10-bånds EQ, AirPlay 2 + Bluetooth multi-rom og 720p TV |
 
-- **Støttede lydutganger på Pi:** I2S Hi-Fi DAC HAT (HiFiBerry, IQaudio, Allo), USB Audio DAC, HDMI til receiver/lydplanke/TV, 3,5 mm analog AUX og trådløs Bluetooth A2DP-høyttaler.
-- **Tips for eldre RPi 3 Model B (uten `+`):** Denne modellen har kun 2,4 GHz-radio. Bruk et 2,4 GHz Wi-Fi-nett (eller Ethernet-kabel) for best mulig samspill mellom Wi-Fi og Bluetooth.
+- **Støttede lydutganger på Pi (hver med sitt eget 10-bånds EQ-minne):** I2S Hi-Fi DAC HAT (HiFiBerry, IQaudio, Allo), USB Audio DAC, HDMI til receiver/lydplanke/TV, 3,5 mm analog AUX og trådløse Bluetooth A2DP-høyttalere.
 
 ---
 
 ## Test Midio lokalt på PC eller Mac (Simulator-modus)
 
-Med **Docker** installert kan du kjøre hele Midio – inkludert simulert AirPlay 2- og Bluetooth-multirom, landspakker og avspilling direkte i nettleseren – på din egen maskin på under ett minutt:
+Med **Docker** installert kan du kjøre hele Midio – inkludert NRK/Apple-podkastsøk, 10-bånds Studio-EQ, TV-kort, simulert AirPlay 2- og Bluetooth-multirom og avspilling direkte i nettleseren – på din egen maskin på under ett minutt:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
 - Åpne **`http://127.0.0.1:8080`** i nettleseren.
-- Åpne **Høyttalere** nederst til høyre og velg **`Kun her`** under *Denne telefonen / PC-en* for å lytte til ekte radiostrømmer og podkaster direkte på maskinen.
+- Åpne **Høyttalere** nederst til høyre og velg **`Kun her`** under *Denne telefonen / PC-en* for å lytte til ekte radiostrømmer og NRK-podkaster direkte på maskinen.
 - Standard Admin-PIN i utviklingsmodus er **`1234`**.
 - Stopp miljøet med `docker compose -f docker-compose.dev.yml down`.
 
@@ -208,8 +215,8 @@ docker compose -f docker-compose.dev.yml up -d --build
 
 ## Arkitektur, Personvern & Sikkerhet
 
-- **100 % selvhostet og offline-uavhengig UI:** Ingen skykontoer, ingen telemetri og null eksterne CDN-er, fonter eller tredjepartsskript – alt av Tailwind CSS, ikoner og kanallogoer bygges og caches lokalt.
+- **100 % selvhostet og offline-uavhengig UI:** Ingen skykontoer, ingen telemetri og null eksterne CDN-er, fonter eller tredjepartsskript – alt av Tailwind CSS, ikoner, kanallogoer og forhåndsvisninger bygges og leveres lokalt under streng `Content-Security-Policy` (`'self'`).
 - **Herdet Zero-Trust-design:**
-  - Isolerte, `read_only` Docker-containere uten root-rettigheter (`cap_drop: ALL`, `no-new-privileges`), adskilte interne Docker-nettverk (`db_net` uten internett-tilgang) og Nginx med streng `Content-Security-Policy` (`'self'`).
-  - Parameteriserte PostgreSQL-spørringer, CSRF-beskyttelse på alle endringer, SSRF-validering på eksterne strømmer, Fernet-krypterte DNS-API-nøkler, progressiv brute-force-sperre på alle PIN-koder (30 sek etter 2 feil, 1 min etter 3, 5 min etter 4, 10 min etter 5+) og kjernebasert **`nftables` Zero Trust LAN-isolasjon** (kompatibel med Docker `DOCKER-USER` / DNAT) for USB Møteroms-Wi-Fi via smal, root-eid sudoers-hook (`manage_hotspot.py`).
-  - Dedikert `midio-hostd` vertstjeneste som styrer PipeWire, BlueZ (`btmgmt` / A2DP / BLE-fyr), `mpv` IPC, `shairport-sync` (AirPlay 2), `librespot` (Spotify Connect), `OwnTone` (AirPlay 2 multi-rom master-klokke & utsender), GStreamer `webrtcbin`/`kmssink` (sanntids LAN WebRTC `/cast`), direkte `/dev/fb0` + DRM/KMS-koordinering, `UxPlay` / `gmediarender` (TV), `NetworkManager` USB Hotspot og `HAP-python` (HomeKit) over en lokal UNIX-socket.
+  - Isolerte, `read_only` Docker-containere uten root-rettigheter (`cap_drop: ALL`, `no-new-privileges`), adskilt internt databasenettverk (`db_net` uten internett-tilgang) og parameteriserte PostgreSQL-spørringer.
+  - CSRF-beskyttelse på alle tilstandsendringer, streng SSRF-validering på alle eksterne strømmer, iCal-kalendere og bilde-proxyer, HMAC-SHA256 med ±150 sekunders replay-vern for Midio-flåte på LAN, Fernet-krypterte DNS-API-nøkler, progressiv brute-force-sperre på alle PIN-koder og kjernebasert **`nftables` Zero Trust LAN-isolasjon** via smale, root-eide sudoers-hooks (`manage_hotspot.py`, `rename_device.py`) uten shell-ekspansjon.
+  - Dedikert `midio-hostd` vertstjeneste som styrer PipeWire (`libpipewire-module-filter-chain` 10-bånds biquad EQ & sanntidsruting), BlueZ (`btmgmt` / A2DP / BLE-fyr), `cec-ctl` (`/dev/cec0` TV-fjernkontroll inn & strømstyring), `mpv` IPC, `shairport-sync` (AirPlay 2), `librespot` (Spotify Connect), `OwnTone` (AirPlay 2 multi-rom master-klokke & utsender), GStreamer `webrtcbin`/`kmssink` (sanntids `H.264` LAN WebRTC `/cast`), direkte `/dev/fb0` + DRM/KMS-koordinering, `UxPlay` / `gmediarender` (TV), `NetworkManager` USB Hotspot, Avahi (`_midio._tcp`) og `HAP-python` (HomeKit) over en lokal UNIX-socket.

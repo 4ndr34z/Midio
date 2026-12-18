@@ -131,6 +131,22 @@ def verify_csrf_request() -> None:
         if (not sec_fetch_site or sec_fetch_site == "same-origin") and extract_verified_cast_token():
             return
 
+    # Tillat boks-til-boks Midio-flåtekall på privat LAN uten nettleser-cookie (sikret med 256-bit HMAC-SHA256 / Admin-PIN, blokkert for cross-origin nettlesere via Sec-Fetch-Site over)
+    if not sec_fetch_site and request.path in {
+        "/api/player/fleet/pair-accept",
+        "/api/player/fleet/remote-exec",
+        "/api/player/fleet/clone-receive",
+    }:
+        try:
+            rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
+            if rem_ip.is_private or rem_ip.is_loopback:
+                if request.path == "/api/player/fleet/pair-accept" and request.headers.get("X-Midio-Fleet-Pair") == "1":
+                    return
+                if request.headers.get("X-Midio-Fleet-Sig") and request.headers.get("X-Midio-Fleet-Id"):
+                    return
+        except ValueError:
+            pass
+
     abort(403, description="Ugyldig eller manglende CSRF-token.")
 
 
@@ -695,6 +711,10 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/player/tv/screencast/start",
     "/api/player/tv/screencast/chunk",
     "/api/player/tv/screencast/stop",
+    "/api/player/fleet/hello",
+    "/api/player/fleet/pair-accept",
+    "/api/player/fleet/remote-exec",
+    "/api/player/fleet/clone-receive",
 })
 
 

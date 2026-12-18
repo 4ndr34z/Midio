@@ -226,8 +226,8 @@
 
   function getDspLabel(prof) {
     const map = window.MidioI18n && window.MidioI18n.isEn()
-      ? { flat: "Direct", warm: "Warm", voice: "Voice", night: "Night", bass: "Bass" }
-      : { flat: "Direkte", warm: "Varm", voice: "Tale", night: "Nattmodus", bass: "Fylde" };
+      ? { flat: "Direct", warm: "Warm", voice: "Voice", night: "Night", bass: "Bass", custom: "Custom" }
+      : { flat: "Direkte", warm: "Varm", voice: "Tale", night: "Nattmodus", bass: "Fylde", custom: "Tilpasset" };
     return map[prof] || prof;
   }
 
@@ -899,9 +899,20 @@
       }
     }
 
-    // DSP / EQ aktiv profil
-    if (status.dsp && status.dsp.profile) {
-      renderDspState(status.dsp.profile);
+    // Enhetsidentitet (.local) i topplinje og Flåte-meny
+    if (status.device_identity) {
+      const hLoc = status.device_identity.hostname_local || "";
+      const pillLbl = document.getElementById("fleet-host-pill-label");
+      const selfHost = document.getElementById("fleet-self-host");
+      const selfTitle = document.getElementById("fleet-self-title");
+      if (pillLbl && hLoc) pillLbl.textContent = hLoc;
+      if (selfHost && hLoc) selfHost.textContent = hLoc;
+      if (selfTitle) selfTitle.textContent = status.device_name || status.device_identity.display_name || "Midio";
+    }
+
+    // DSP / 10-bånds EQ & Auto-Loudness
+    if (status.dsp) {
+      renderEqAndDspState(status.dsp);
     }
 
     // Lydsynk (HDMI ↔ AirPlay 2 / Bluetooth)
@@ -919,9 +930,12 @@
       renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
     }
 
-    // TV / Video-mottakere og HDMI-status
+    // TV / Video-mottakere, Hvileskjermkort og HDMI-status
     if (status.tv) {
       renderTvStatus(status.tv);
+      if (status.tv.widgets) {
+        renderTvWidgetsSummary(status.tv.widgets);
+      }
     }
 
     // Bluetooth-hurtigindikator nederst i Spiller-cockpit
@@ -1212,6 +1226,44 @@
     }
   }
 
+  let eqDraggingBandIdx = -1;
+  let eqUserSelectedOutputKey = "";
+  let eqPushDebounceTimer = null;
+  let latestEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let latestLoudnessEnabled = true;
+
+  function buildSmoothEqSvgPath(bands) {
+    const vals = Array.isArray(bands) && bands.length === 10 ? bands : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pts = vals.map((db, i) => {
+      const clamped = Math.max(-13.5, Math.min(13.5, Number(db) || 0));
+      const x = 18 + i * (324 / 9);
+      const y = 32 - clamped * 2.05;
+      return [x, y];
+    });
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[i + 1];
+      const mx = ((x0 + x1) / 2).toFixed(1);
+      d += ` C ${mx} ${y0.toFixed(1)}, ${mx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+    }
+    return { strokePath: d, fillPath: `${d} L 342 64 L 18 64 Z` };
+  }
+
+  function drawEqResponseSvg(baseBands, effectiveBands) {
+    const baseEl = document.getElementById("eq-curve-base");
+    const fillEl = document.getElementById("eq-curve-fill");
+    const effEl = document.getElementById("eq-curve-effective");
+    if (!baseEl || !fillEl) return;
+    const basePaths = buildSmoothEqSvgPath(baseBands);
+    baseEl.setAttribute("d", basePaths.strokePath);
+    fillEl.setAttribute("d", basePaths.fillPath);
+    if (effEl) {
+      const effPaths = buildSmoothEqSvgPath(effectiveBands || baseBands);
+      effEl.setAttribute("d", effPaths.strokePath);
+    }
+  }
+
   function renderDspState(activeProfile) {
     const label = document.getElementById("dsp-active-label");
     if (label) label.textContent = getDspLabel(activeProfile);
@@ -1222,6 +1274,75 @@
         ? "dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
         : "dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white";
     });
+  }
+
+  function renderEqAndDspState(dsp) {
+    if (!dsp || typeof dsp !== "object") return;
+    if (dsp.profile) renderDspState(dsp.profile);
+
+    const outSelect = document.getElementById("eq-output-select");
+    if (outSelect && Array.isArray(dsp.known_outputs) && dsp.known_outputs.length) {
+      const prevVal = eqUserSelectedOutputKey || dsp.output_key || outSelect.value;
+      const curKeys = Array.from(outSelect.options).map((o) => `${o.value}:${o.textContent}`).join("|");
+      const nextKeys = dsp.known_outputs.map((o) => `${o.key}:${o.label}`).join("|");
+      if (curKeys !== nextKeys) {
+        clearChildren(outSelect);
+        dsp.known_outputs.forEach((o) => {
+          const opt = document.createElement("option");
+          opt.value = o.key;
+          opt.textContent = trB(o.label);
+          outSelect.appendChild(opt);
+        });
+      }
+      if (prevVal && Array.from(outSelect.options).some((o) => o.value === prevVal)) {
+        outSelect.value = prevVal;
+      } else if (dsp.output_key) {
+        outSelect.value = dsp.output_key;
+      }
+    }
+
+    // Ikke overskriv faderne med en annen utgang hvis brukeren nettopp redigerer en bestemt utgang
+    if (eqUserSelectedOutputKey && dsp.output_key && dsp.output_key !== eqUserSelectedOutputKey) {
+      return;
+    }
+
+    if (Array.isArray(dsp.bands_db) && dsp.bands_db.length === 10) {
+      latestEqBands = dsp.bands_db.map((v) => Number(v) || 0);
+      latestEqBands.forEach((db, idx) => {
+        if (eqDraggingBandIdx === idx) return;
+        const input = document.querySelector(`input[data-eq-band="${idx}"]`);
+        const valSpan = document.querySelector(`span[data-eq-val="${idx}"]`);
+        if (input) input.value = String(db);
+        if (valSpan) {
+          const fmt = db > 0.05 ? `+${db.toFixed(db % 1 === 0 ? 0 : 1)}` : db < -0.05 ? db.toFixed(db % 1 === 0 ? 0 : 1) : "0";
+          valSpan.textContent = fmt;
+        }
+      });
+      drawEqResponseSvg(latestEqBands, dsp.effective_bands_db || latestEqBands);
+    }
+
+    const preampBadge = document.getElementById("eq-preamp-badge");
+    if (preampBadge && dsp.preamp_db != null) {
+      const pre = Number(dsp.preamp_db) || 0;
+      preampBadge.textContent = pre < -0.05 ? `${tx("Anti-klipp:", "Anti-clip:")} ${pre.toFixed(1)} dB` : "0.0 dB";
+    }
+
+    const loudCb = document.getElementById("eq-loudness-cb");
+    if (loudCb && dsp.loudness_enabled != null) {
+      latestLoudnessEnabled = Boolean(dsp.loudness_enabled);
+      loudCb.checked = latestLoudnessEnabled;
+    }
+    const loudBadge = document.getElementById("eq-loudness-badge");
+    if (loudBadge) {
+      loudBadge.classList.toggle("hidden", !dsp.loudness_active_now);
+    }
+    const engineSub = document.getElementById("eq-engine-sub");
+    if (engineSub && dsp.engine) {
+      engineSub.textContent =
+        dsp.engine === "pipewire_biquad"
+          ? tx("10-bånds PipeWire Sanntids-EQ (alle kilder)", "10-Band PipeWire Real-Time EQ (all sources)")
+          : tx("10-bånds Hi-Fi Equalizer", "10-Band Hi-Fi Equalizer");
+    }
   }
 
   function renderRoomPresetsBar(presets, multiroomActive) {
@@ -2423,6 +2544,11 @@
 
   async function loadTvOverview() {
     const wrap = document.getElementById("tv-local-videos-list");
+    if (isAdmin) {
+      loadAdminTvWidgets(false);
+    } else {
+      syncTvWidgetsAdminVisibility();
+    }
     try {
       const data = await apiRequest("/api/player/tv/videos");
       if (data.tv) renderTvStatus(data.tv);
@@ -2989,6 +3115,246 @@
     });
   }
 
+  let activePodcastSourceFilter = "all";
+  let podcastSearchDebounceTimer = null;
+
+  function makePodcastThumbElement(localArtworkUrl, title, sourceType) {
+    if (localArtworkUrl) {
+      const img = document.createElement("img");
+      img.src = localArtworkUrl;
+      img.alt = title || "Podkast";
+      img.loading = "lazy";
+      img.className = "h-12 w-12 shrink-0 rounded-xl border border-white/10 bg-zinc-900 object-cover shadow";
+      return img;
+    }
+    const mono = (title || "P").trim().slice(0, 2).toUpperCase();
+    return el(
+      "div",
+      sourceType === "nrk"
+        ? "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/15 font-mono text-xs font-black text-sky-200"
+        : "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-purple-400/35 bg-purple-500/15 font-mono text-xs font-black text-purple-200",
+      mono
+    );
+  }
+
+  async function subscribePodcastItem(item, btnEl) {
+    const isNrk = item.source === "nrk" || Boolean(item.nrk_series_id);
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = tx("Lagrer...", "Saving...");
+    }
+    try {
+      const payload = isNrk
+        ? {
+            feed_type: "nrk",
+            nrk_series_id: item.nrk_series_id,
+            nrk_kind: item.nrk_kind || "podcast",
+            title: item.title,
+            author: item.author || "NRK",
+            description: item.description || item.genre || "NRK Radio",
+            artwork_url: item.artwork_url || "",
+          }
+        : {
+            feed_type: "rss",
+            title: item.title,
+            author: item.author || "Apple Podcasts",
+            genre: item.genre || "",
+            description: item.description || item.genre || "",
+            rss_url: item.rss_url,
+            artwork_url: item.artwork_url || "",
+          };
+      const res = await apiRequest("/api/player/podcasts/subscribe", "POST", payload);
+      if (res.feed) {
+        item.saved_feed_id = res.feed.id;
+        await loadPodcastsOverview();
+        openPodcastFeed(res.feed.id);
+        showToast(tx(`Følger nå «${res.feed.title}»!`, `Now following "${res.feed.title}"!`));
+      }
+    } catch (err) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = tx("+ Følg", "+ Follow");
+      }
+      showToast(err.message, true);
+    }
+  }
+
+  async function openNrkSeriesPreview(item) {
+    if (item.saved_feed_id && Number(item.saved_feed_id) > 0) {
+      openPodcastFeed(Number(item.saved_feed_id));
+      return;
+    }
+    const panel = document.getElementById("podcast-episodes-panel");
+    const titleEl = document.getElementById("podcast-episodes-title");
+    const listEl = document.getElementById("podcast-episodes-list");
+    const unfollowBtn = document.getElementById("unfollow-podcast-btn");
+    if (!panel || !listEl) return;
+
+    currentOpenPodcastFeedId = 0;
+    currentOpenPodcastTitle = item.title || "NRK";
+    unfollowBtn?.classList.add("hidden");
+    panel.classList.remove("hidden");
+    if (titleEl) titleEl.textContent = `${item.title} (NRK)`;
+    clearChildren(listEl);
+    listEl.appendChild(el("p", "text-xs text-zinc-400", tx("Henter episoder fra NRK Radio...", "Fetching episodes from NRK Radio...")));
+    try {
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (_e) {}
+
+    try {
+      const kind = encodeURIComponent(item.nrk_kind || "podcast");
+      const data = await apiRequest(`/api/player/podcasts/nrk-preview/${encodeURIComponent(item.nrk_series_id)}?kind=${kind}`);
+      clearChildren(listEl);
+
+      // Hurtigrad øverst i forhåndsvisningen for å følge serien fast
+      const followBar = el(
+        "div",
+        "mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2"
+      );
+      followBar.appendChild(
+        el(
+          "span",
+          "text-xs text-sky-100",
+          tx("Forhåndsvisning fra NRK – spill direkte eller legg til i Dine podkaster.", "NRK Preview – play any episode directly or follow this show.")
+        )
+      );
+      const followNowBtn = el(
+        "button",
+        "rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+        tx("+ Følg serien", "+ Follow show")
+      );
+      followNowBtn.type = "button";
+      followNowBtn.addEventListener("click", () => subscribePodcastItem(item, followNowBtn));
+      followBar.appendChild(followNowBtn);
+      listEl.appendChild(followBar);
+
+      const episodes = data.episodes || [];
+      if (!episodes.length) {
+        listEl.appendChild(el("p", "text-xs text-zinc-500", tx("Fant ingen episoder i denne NRK-serien.", "No episodes found in this NRK series.")));
+        return;
+      }
+
+      episodes.forEach((ep) => {
+        const row = el(
+          "div",
+          "flex flex-col justify-between gap-2.5 rounded-2xl border border-white/[0.06] bg-white/[0.03] p-3.5 sm:flex-row sm:items-center"
+        );
+        const info = el("div", "min-w-0 flex-1");
+        info.appendChild(el("h4", "text-xs font-extrabold text-white sm:text-sm", ep.title));
+        if (ep.subtitle) {
+          info.appendChild(el("p", "mt-0.5 line-clamp-2 text-xs text-zinc-400", ep.subtitle));
+        }
+        const metaParts = [];
+        if (ep.published_at) metaParts.push(ep.published_at);
+        if (ep.duration_sec > 0) metaParts.push(formatCountdown(ep.duration_sec));
+        if (ep.position_sec > 10 && !ep.completed) metaParts.push(`${tx("Ved", "At")} ${formatCountdown(ep.position_sec)}`);
+        if (metaParts.length) {
+          info.appendChild(el("p", "mt-1 font-mono text-[11px] text-amber-300/90", metaParts.join(" • ")));
+        }
+
+        const hasResume = ep.position_sec > 10 && !ep.completed;
+        const playBtn = el(
+          "button",
+          "shrink-0 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+          hasResume ? `${tx("Fortsett", "Resume")} (${formatCountdown(ep.position_sec)})` : tx("▶ Spill nå", "▶ Play now")
+        );
+        playBtn.type = "button";
+        playBtn.addEventListener("click", async () => {
+          const orig = playBtn.textContent;
+          playBtn.disabled = true;
+          playBtn.textContent = tx("Starter...", "Starting...");
+          await playPodcastEpisode({
+            feed_id: 0,
+            feed_title: item.title,
+            episode_uid: ep.episode_uid,
+            title: ep.title,
+            subtitle: ep.subtitle || item.title,
+            nrk_series_id: ep.nrk_series_id || item.nrk_series_id,
+            nrk_episode_id: ep.nrk_episode_id,
+            nrk_kind: ep.nrk_kind || item.nrk_kind || "podcast",
+            artwork_url: item.artwork_url || "",
+            duration_sec: ep.duration_sec || 0,
+            resume: true,
+          });
+          playBtn.disabled = false;
+          playBtn.textContent = orig;
+        });
+
+        row.appendChild(info);
+        row.appendChild(playBtn);
+        listEl.appendChild(row);
+      });
+    } catch (err) {
+      clearChildren(listEl);
+      listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
+    }
+  }
+
+  async function loadNrkPopularPodcasts() {
+    const sec = document.getElementById("nrk-popular-section");
+    const grid = document.getElementById("nrk-popular-grid");
+    if (!sec || !grid) return;
+    try {
+      const data = await apiRequest("/api/player/podcasts/nrk-popular");
+      const items = Array.isArray(data.popular) ? data.popular : [];
+      clearChildren(grid);
+      if (!items.length) {
+        sec.classList.add("hidden");
+        return;
+      }
+      sec.classList.remove("hidden");
+      items.forEach((item) => {
+        const card = el(
+          "div",
+          "glass-card flex w-56 shrink-0 flex-col justify-between gap-2.5 rounded-2xl p-3 transition sm:w-60"
+        );
+        const top = el("div", "flex items-center gap-2.5");
+        top.appendChild(makePodcastThumbElement(item.local_artwork_url, item.title, "nrk"));
+        const txt = el("div", "min-w-0 flex-1");
+        txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-sky-300", "NRK Radio"));
+        txt.appendChild(el("h4", "truncate text-xs font-extrabold text-white sm:text-sm", item.title));
+        top.appendChild(txt);
+        card.appendChild(top);
+
+        if (item.description) {
+          card.appendChild(el("p", "line-clamp-2 text-[11px] leading-snug text-zinc-400", item.description));
+        }
+
+        const btnRow = el("div", "flex items-center gap-1.5 pt-0.5");
+        const prevBtn = el(
+          "button",
+          "flex-1 rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-100 hover:border-amber-400/50 hover:bg-white/15",
+          tx("Se episoder", "Browse episodes")
+        );
+        prevBtn.type = "button";
+        prevBtn.addEventListener("click", () => openNrkSeriesPreview(item));
+        btnRow.appendChild(prevBtn);
+
+        const followBtn = el(
+          "button",
+          item.saved_feed_id
+            ? "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-300"
+            : "shrink-0 rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400",
+          item.saved_feed_id ? "✓" : "+"
+        );
+        followBtn.type = "button";
+        followBtn.title = item.saved_feed_id ? tx("Følger allerede", "Already following") : tx("Følg podkast", "Follow podcast");
+        followBtn.addEventListener("click", () => {
+          if (item.saved_feed_id) {
+            openPodcastFeed(item.saved_feed_id);
+          } else {
+            subscribePodcastItem(item, followBtn);
+          }
+        });
+        btnRow.appendChild(followBtn);
+        card.appendChild(btnRow);
+        grid.appendChild(card);
+      });
+    } catch (_err) {
+      // Stille ved offline lokalnett
+    }
+  }
+
   async function loadPodcastsOverview() {
     try {
       const data = await apiRequest("/api/player/podcasts");
@@ -2996,6 +3362,7 @@
       if (Array.isArray(data.feeds)) {
         renderPodcastFeedsGrid(data.feeds);
       }
+      loadNrkPopularPodcasts();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -3003,8 +3370,10 @@
 
   async function searchApplePodcastsCatalog(query) {
     const box = document.getElementById("apple-podcast-results");
+    const clearBtn = document.getElementById("podcast-search-clear-btn");
     if (!box) return;
     const q = (query || "").trim();
+    clearBtn?.classList.toggle("hidden", !q);
     if (q.length < 2) {
       box.classList.add("hidden");
       clearChildren(box);
@@ -3012,77 +3381,170 @@
     }
     box.classList.remove("hidden");
     clearChildren(box);
-    box.appendChild(el("p", "py-2 text-xs text-zinc-400", tx("Søker i Apple Podcasts...", "Searching Apple Podcasts...")));
+    box.appendChild(
+      el(
+        "p",
+        "py-2 text-xs text-zinc-400",
+        tx("Søker i NRK Radio & Apple Podcasts...", "Searching NRK Radio & Apple Podcasts...")
+      )
+    );
 
     try {
-      const data = await apiRequest(`/api/player/podcasts/apple-search?q=${encodeURIComponent(q)}`);
+      const data = await apiRequest(
+        `/api/player/podcasts/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(activePodcastSourceFilter)}`
+      );
       clearChildren(box);
-      const results = data.results || [];
-      if (!results.length) {
+      const seriesList = Array.isArray(data.series) ? data.series : [];
+      const episodesList = Array.isArray(data.episodes) ? data.episodes : [];
+
+      if (!seriesList.length && !episodesList.length) {
         box.appendChild(
           el(
             "p",
             "py-2 text-xs text-zinc-400",
-            tx("Ingen åpne podkaststrømmer funnet på det søket i Apple Podcasts.", "No open podcast RSS feeds found for that query in Apple Podcasts.")
+            tx("Ingen treff i NRK eller Apple Podcasts på det søket.", "No matches in NRK or Apple Podcasts for that search.")
           )
         );
         return;
       }
 
-      results.forEach((item) => {
-        const row = el(
-          "div",
-          "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5"
+      // 1. Direkte-spillbare NRK-enkeltepisoder (1 klikk uten å måtte følge først!)
+      if (episodesList.length) {
+        const epWrap = el("div", "space-y-2");
+        epWrap.appendChild(
+          el(
+            "p",
+            "px-1 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300",
+            tx("Episoder fra NRK – spill direkte med 1 klikk", "NRK Episodes – 1-click direct play")
+          )
         );
-        const info = el("div", "min-w-0 flex-1");
-        info.appendChild(el("p", "truncate text-xs font-extrabold text-white sm:text-sm", item.title));
-        const metaParts = [item.author, item.genre];
-        if (item.episode_count > 0) metaParts.push(`${item.episode_count} ep.`);
-        info.appendChild(el("p", "truncate text-[11px] text-zinc-400", metaParts.filter(Boolean).join(" • ")));
-
-        const actionBtn = el(
-          "button",
-          item.saved_feed_id
-            ? "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
-            : "shrink-0 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          item.saved_feed_id ? tx("Åpne episoder", "Open episodes") : tx("+ Følg & åpne", "+ Follow & open")
-        );
-        actionBtn.type = "button";
-        actionBtn.addEventListener("click", async () => {
-          if (item.saved_feed_id) {
-            openPodcastFeed(item.saved_feed_id);
-            return;
+        episodesList.slice(0, 8).forEach((ep) => {
+          const row = el(
+            "div",
+            "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.04] px-3 py-2.5"
+          );
+          const left = el("div", "flex min-w-0 flex-1 items-center gap-3");
+          left.appendChild(makePodcastThumbElement(ep.local_artwork_url, ep.series_title || ep.title, "nrk"));
+          const info = el("div", "min-w-0 flex-1");
+          const badgeLine = el("div", "flex items-center gap-1.5");
+          badgeLine.appendChild(
+            el("span", "rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-sky-300", "NRK EPISODE")
+          );
+          badgeLine.appendChild(el("span", "truncate text-[11px] font-bold text-amber-300", ep.series_title || "NRK Radio"));
+          info.appendChild(badgeLine);
+          info.appendChild(el("p", "mt-0.5 truncate text-xs font-extrabold text-white sm:text-sm", ep.title));
+          if (ep.duration_sec > 0) {
+            info.appendChild(el("p", "font-mono text-[10px] text-zinc-400", formatCountdown(ep.duration_sec)));
           }
-          actionBtn.disabled = true;
-          actionBtn.textContent = tx("Henter...", "Fetching...");
-          try {
-            const res = await apiRequest("/api/player/podcasts/subscribe", "POST", {
-              title: item.title,
-              author: item.author,
-              genre: item.genre,
-              rss_url: item.rss_url,
-              artwork_url: item.artwork_url,
+          left.appendChild(info);
+
+          const playNowBtn = el(
+            "button",
+            "shrink-0 rounded-xl bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-emerald-300",
+            tx("▶ Spill nå", "▶ Play now")
+          );
+          playNowBtn.type = "button";
+          playNowBtn.addEventListener("click", async () => {
+            const orig = playNowBtn.textContent;
+            playNowBtn.disabled = true;
+            playNowBtn.textContent = tx("Starter...", "Starting...");
+            await playPodcastEpisode({
+              feed_id: 0,
+              feed_title: ep.series_title || "NRK Radio",
+              episode_uid: ep.episode_uid,
+              title: ep.title,
+              subtitle: ep.series_title || "NRK Radio",
+              nrk_series_id: ep.nrk_series_id,
+              nrk_episode_id: ep.nrk_episode_id,
+              nrk_kind: ep.nrk_kind || "podcast",
+              artwork_url: ep.artwork_url || "",
+              duration_sec: ep.duration_sec || 0,
+              resume: true,
             });
-            if (res.feed) {
-              item.saved_feed_id = res.feed.id;
-              actionBtn.textContent = tx("Åpne episoder", "Open episodes");
-              actionBtn.disabled = false;
-              actionBtn.className = "shrink-0 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-300";
-              await loadPodcastsOverview();
-              openPodcastFeed(res.feed.id);
-              showToast(tx(`La til «${res.feed.title}» fra Apple Podcasts!`, `Added "${res.feed.title}" from Apple Podcasts!`));
-            }
-          } catch (err) {
-            actionBtn.disabled = false;
-            actionBtn.textContent = tx("+ Følg & åpne", "+ Follow & open");
-            showToast(err.message, true);
-          }
-        });
+            playNowBtn.disabled = false;
+            playNowBtn.textContent = orig;
+          });
 
-        row.appendChild(info);
-        row.appendChild(actionBtn);
-        box.appendChild(row);
-      });
+          row.appendChild(left);
+          row.appendChild(playNowBtn);
+          epWrap.appendChild(row);
+        });
+        box.appendChild(epWrap);
+      }
+
+      // 2. Podkastserier & NRK Radioprogrammer
+      if (seriesList.length) {
+        const serWrap = el("div", "space-y-2");
+        serWrap.appendChild(
+          el(
+            "p",
+            "px-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-300",
+            tx("Podkastserier & Radioprogrammer", "Podcast Series & Radio Shows")
+          )
+        );
+        seriesList.forEach((item) => {
+          const isNrk = item.source === "nrk";
+          const row = el(
+            "div",
+            "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3 py-2.5"
+          );
+          const left = el("div", "flex min-w-0 flex-1 items-center gap-3");
+          left.appendChild(makePodcastThumbElement(item.local_artwork_url, item.title, item.source));
+
+          const info = el("div", "min-w-0 flex-1");
+          const topLine = el("div", "flex items-center gap-1.5");
+          topLine.appendChild(
+            el(
+              "span",
+              isNrk
+                ? "rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-sky-300"
+                : "rounded bg-purple-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-purple-300",
+              isNrk ? (item.nrk_kind === "series" ? "NRK SERIE" : "NRK PODKAST") : "APPLE"
+            )
+          );
+          topLine.appendChild(el("p", "truncate text-xs font-extrabold text-white sm:text-sm", item.title));
+          info.appendChild(topLine);
+
+          const metaParts = [item.author, item.description || item.genre];
+          if (item.episode_count > 0) metaParts.push(`${item.episode_count} ep.`);
+          info.appendChild(el("p", "mt-0.5 truncate text-[11px] text-zinc-400", metaParts.filter(Boolean).join(" • ")));
+          left.appendChild(info);
+
+          const actions = el("div", "flex shrink-0 items-center gap-1.5");
+          if (isNrk && !item.saved_feed_id) {
+            const previewBtn = el(
+              "button",
+              "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-100 hover:border-amber-400/50 hover:bg-white/15",
+              tx("Se episoder", "Browse episodes")
+            );
+            previewBtn.type = "button";
+            previewBtn.addEventListener("click", () => openNrkSeriesPreview(item));
+            actions.appendChild(previewBtn);
+          }
+
+          const actionBtn = el(
+            "button",
+            item.saved_feed_id
+              ? "rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
+              : "rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
+            item.saved_feed_id ? tx("✓ Åpne", "✓ Open") : tx("+ Følg", "+ Follow")
+          );
+          actionBtn.type = "button";
+          actionBtn.addEventListener("click", () => {
+            if (item.saved_feed_id) {
+              openPodcastFeed(item.saved_feed_id);
+            } else {
+              subscribePodcastItem(item, actionBtn);
+            }
+          });
+          actions.appendChild(actionBtn);
+
+          row.appendChild(left);
+          row.appendChild(actions);
+          serWrap.appendChild(row);
+        });
+        box.appendChild(serWrap);
+      }
     } catch (err) {
       clearChildren(box);
       box.appendChild(el("p", "py-2 text-xs text-rose-400", trB(err.message)));
@@ -3173,6 +3635,7 @@
     });
 
     panel.classList.remove("hidden");
+    document.getElementById("unfollow-podcast-btn")?.classList.remove("hidden");
     if (titleEl) titleEl.textContent = tx("Laster episoder...", "Loading episodes...");
     clearChildren(listEl);
     listEl.appendChild(el("p", "text-xs text-zinc-400", tx("Henter ferske episoder...", "Fetching latest episodes...")));
@@ -3391,12 +3854,16 @@
   function closeAllPopovers() {
     const spPop = document.getElementById("speakers-popover");
     const sndPop = document.getElementById("sound-popover");
+    const flPop = document.getElementById("fleet-popover");
     const spBtn = document.getElementById("toggle-speakers-popover-btn");
     const sndBtn = document.getElementById("toggle-sound-popover-btn");
+    const flBtn = document.getElementById("fleet-switcher-btn");
     spPop?.classList.add("hidden");
     sndPop?.classList.add("hidden");
+    flPop?.classList.add("hidden");
     spBtn?.setAttribute("aria-expanded", "false");
     sndBtn?.setAttribute("aria-expanded", "false");
+    flBtn?.setAttribute("aria-expanded", "false");
     if (sndBtn) {
       sndBtn.className =
         "inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500";
@@ -3421,6 +3888,9 @@
           sndBtn.className =
             "inline-flex items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500";
         }
+      } else if (popoverId === "fleet-popover") {
+        document.getElementById("fleet-switcher-btn")?.setAttribute("aria-expanded", "true");
+        loadFleetOverview(false);
       }
     }
   }
@@ -4477,11 +4947,26 @@
   function renderAdminCecAndKnob(cec, knob) {
     const cecBadge = document.getElementById("cec-status-badge");
     const cecAutoCb = document.getElementById("cec-autowake-cb");
+    const cecRemoteCb = document.getElementById("cec-remote-cb");
+    const cecVolCb = document.getElementById("cec-volsync-cb");
     if (cecBadge && cec) {
-      cecBadge.textContent = cec.available ? tx("CEC klar", "CEC ready") : tx("CEC (ingen adapter)", "CEC (no adapter)");
+      if (cec.listening) {
+        const lastKeyTxt = cec.last_key ? ` · ${cec.last_key}` : "";
+        cecBadge.textContent = `${tx("CEC Fjernkontroll aktiv", "CEC Remote active")}${lastKeyTxt}`;
+        cecBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+      } else {
+        cecBadge.textContent = cec.available ? tx("CEC klar", "CEC ready") : tx("CEC (ingen adapter)", "CEC (no adapter)");
+        cecBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
+      }
     }
-    if (cecAutoCb && cec) {
+    if (cecAutoCb && cec && cec.auto_wake != null) {
       cecAutoCb.checked = Boolean(cec.auto_wake);
+    }
+    if (cecRemoteCb && cec && cec.remote_enabled != null) {
+      cecRemoteCb.checked = Boolean(cec.remote_enabled);
+    }
+    if (cecVolCb && cec && cec.volume_sync != null) {
+      cecVolCb.checked = Boolean(cec.volume_sync);
     }
 
     const knobBadge = document.getElementById("knob-status-text");
@@ -5312,6 +5797,769 @@
     }
   }
 
+  // --- Midio-flåte, Enhetsidentitet (.local), 1-klikks Backup/Kloning & TV-hvileskjermkort ---
+  let latestFleetPeers = [];
+  let tvWidgetsFormDirty = false;
+
+  function syncTvWidgetsAdminVisibility() {
+    const form = document.getElementById("tv-widgets-form");
+    const unlockBtn = document.getElementById("tv-widgets-unlock-btn");
+    if (form) form.classList.toggle("hidden", !isAdmin);
+    if (unlockBtn) unlockBtn.classList.toggle("hidden", Boolean(isAdmin));
+  }
+
+  function renderTvWidgetsSummary(widgets) {
+    syncTvWidgetsAdminVisibility();
+    if (!widgets || typeof widgets !== "object") return;
+    const wPill = document.getElementById("tv-widget-weather-pill");
+    const cPill = document.getElementById("tv-widget-cal-pill");
+    const w = widgets.weather;
+    const c = widgets.calendar;
+    if (wPill) {
+      if (w && w.place != null && w.temp_c != null) {
+        wPill.textContent = `${w.place} ${Number(w.temp_c).toFixed(0)}°C · ${trB(w.summary || "")}`;
+        wPill.classList.remove("hidden");
+      } else {
+        wPill.classList.add("hidden");
+      }
+    }
+    if (cPill) {
+      if (c && c.status_label) {
+        cPill.textContent = `${trB(c.status_label)}${c.headline ? " · " + c.headline : ""}`;
+        cPill.classList.remove("hidden");
+      } else {
+        cPill.classList.add("hidden");
+      }
+    }
+    if (isAdmin && !tvWidgetsFormDirty) {
+      renderTvWidgetsAdminForm(widgets);
+    }
+  }
+
+  function renderTvWidgetsAdminForm(widgets) {
+    syncTvWidgetsAdminVisibility();
+    if (!widgets || typeof widgets !== "object") return;
+    const cfg = widgets.config || {};
+    const yrCb = document.getElementById("tv-yr-enabled-cb");
+    const yrSel = document.getElementById("tv-yr-city-select");
+    const yrCustomBox = document.getElementById("tv-yr-custom-coords");
+    const yrPlace = document.getElementById("tv-yr-place-name");
+    const yrLat = document.getElementById("tv-yr-lat");
+    const yrLon = document.getElementById("tv-yr-lon");
+    const calCb = document.getElementById("tv-cal-enabled-cb");
+    const calUrl = document.getElementById("tv-cal-url-input");
+    const calErr = document.getElementById("tv-cal-error-text");
+    const phCb = document.getElementById("tv-photos-enabled-cb");
+    const phInt = document.getElementById("tv-photos-interval");
+    const phSummary = document.getElementById("tv-photos-count-summary");
+    const phGrid = document.getElementById("tv-photos-grid");
+
+    if (Array.isArray(widgets.locations) && yrSel && yrSel.options.length < 32) {
+      clearChildren(yrSel);
+      widgets.locations.forEach((loc) => {
+        const opt = document.createElement("option");
+        opt.value = loc.name;
+        opt.textContent = loc.name;
+        yrSel.appendChild(opt);
+      });
+      const custOpt = document.createElement("option");
+      custOpt.value = "__custom__";
+      custOpt.textContent = tx("Egendefinerte koordinater...", "Custom coordinates...");
+      yrSel.appendChild(custOpt);
+    }
+
+    if (yrCb && cfg.weather_enabled != null) yrCb.checked = Boolean(cfg.weather_enabled);
+    if (yrSel && cfg.weather_place) {
+      const hasPreset = Array.from(yrSel.options).some((o) => o.value === cfg.weather_place);
+      yrSel.value = hasPreset ? cfg.weather_place : "__custom__";
+      if (yrCustomBox) {
+        yrCustomBox.classList.toggle("hidden", yrSel.value !== "__custom__");
+        yrCustomBox.classList.toggle("grid", yrSel.value === "__custom__");
+      }
+    }
+    if (yrPlace && cfg.weather_place) yrPlace.value = cfg.weather_place;
+    if (yrLat && cfg.weather_lat != null) yrLat.value = String(cfg.weather_lat);
+    if (yrLon && cfg.weather_lon != null) yrLon.value = String(cfg.weather_lon);
+
+    if (calCb && cfg.calendar_enabled != null) calCb.checked = Boolean(cfg.calendar_enabled);
+    if (calUrl && document.activeElement !== calUrl && cfg.calendar_ical_url != null) {
+      calUrl.value = cfg.calendar_ical_url;
+    }
+    if (calErr) {
+      const errTxt = widgets.calendar_error || "";
+      calErr.textContent = errTxt;
+      calErr.classList.toggle("hidden", !errTxt);
+    }
+
+    if (phCb && cfg.photos_enabled != null) phCb.checked = Boolean(cfg.photos_enabled);
+    if (phInt && cfg.photos_interval_sec) phInt.value = String(cfg.photos_interval_sec);
+
+    const phMeta = widgets.photos || {};
+    if (phSummary) {
+      const upCnt = Number(phMeta.uploaded_count || 0);
+      const usbCnt = Number(phMeta.usb_count || 0);
+      const usbPart = usbCnt > 0 ? ` · USB MidioPhotos: ${usbCnt}` : "";
+      phSummary.textContent = `${upCnt} / ${phMeta.max_uploaded || 100} ${tx("opplastet", "uploaded")}${usbPart}`;
+    }
+
+    if (phGrid && Array.isArray(phMeta.uploaded)) {
+      clearChildren(phGrid);
+      phMeta.uploaded.forEach((p) => {
+        const cell = el("div", "group relative overflow-hidden rounded-lg border border-white/10 bg-black/60");
+        const img = document.createElement("img");
+        img.src = `/api/admin/tv-widgets/photos/${encodeURIComponent(p.filename)}`;
+        img.alt = p.filename;
+        img.loading = "lazy";
+        img.className = "h-12 w-full object-cover";
+        cell.appendChild(img);
+
+        const delBtn = el(
+          "button",
+          "absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded bg-black/80 text-[11px] font-black text-rose-300 opacity-85 transition hover:bg-rose-500 hover:text-zinc-950",
+          "×"
+        );
+        delBtn.type = "button";
+        delBtn.title = tx("Slett bilde", "Delete photo");
+        delBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiRequest(`/api/admin/tv-widgets/photos/${encodeURIComponent(p.filename)}`, "DELETE");
+            if (res.widgets) renderTvWidgetsAdminForm(res.widgets);
+            showToast(tx("Bilde fjernet fra TV-karusellen.", "Photo removed from TV carousel."));
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        cell.appendChild(delBtn);
+        phGrid.appendChild(cell);
+      });
+    }
+  }
+
+  async function loadAdminTvWidgets(refresh = true) {
+    if (!isAdmin) {
+      syncTvWidgetsAdminVisibility();
+      return;
+    }
+    try {
+      const res = await apiRequest(`/api/admin/tv-widgets?refresh=${refresh ? "1" : "0"}`);
+      if (res.widgets) {
+        tvWidgetsFormDirty = false;
+        renderTvWidgetsSummary(res.widgets);
+        renderTvWidgetsAdminForm(res.widgets);
+      }
+    } catch (_err) {}
+  }
+
+  function renderAdminDeviceIdentity(identity) {
+    if (!identity || typeof identity !== "object") return;
+    const badge = document.getElementById("dev-id-current-badge");
+    const dispIn = document.getElementById("dev-id-display-input");
+    const hostIn = document.getElementById("dev-id-hostname-input");
+    const prevUrl = document.getElementById("dev-id-preview-url");
+    if (badge && identity.hostname_local) badge.textContent = identity.hostname_local;
+    if (dispIn && document.activeElement !== dispIn && identity.display_name) {
+      dispIn.value = identity.display_name;
+    }
+    if (hostIn && document.activeElement !== hostIn && identity.hostname) {
+      hostIn.value = identity.hostname;
+    }
+    if (prevUrl && identity.hostname_local) {
+      prevUrl.textContent = `https://${identity.hostname_local}`;
+    }
+  }
+
+  function getSelectedBackupCategories() {
+    const boxes = Array.from(document.querySelectorAll(".backup-cat-cb"));
+    return boxes.filter((cb) => cb.checked).map((cb) => cb.value);
+  }
+
+  async function loadFleetOverview(forceRefresh = false) {
+    try {
+      const data = await apiRequest(`/api/player/fleet${forceRefresh ? "?refresh=1" : ""}`);
+      if (data.identity) {
+        const hLoc = data.identity.hostname_local || "midio.local";
+        const pillLbl = document.getElementById("fleet-host-pill-label");
+        const selfHost = document.getElementById("fleet-self-host");
+        const selfTitle = document.getElementById("fleet-self-title");
+        if (pillLbl) pillLbl.textContent = hLoc;
+        if (selfHost) selfHost.textContent = hLoc;
+        if (selfTitle && data.identity.display_name) selfTitle.textContent = data.identity.display_name;
+      }
+      const peers = Array.isArray(data.peers) ? data.peers : [];
+      latestFleetPeers = peers;
+      renderFleetPopover(peers);
+
+      const cntBadge = document.getElementById("fleet-peer-count-badge");
+      if (cntBadge) {
+        if (peers.length > 0) {
+          cntBadge.textContent = String(peers.length);
+          cntBadge.classList.remove("hidden");
+        } else {
+          cntBadge.classList.add("hidden");
+        }
+      }
+
+      // Oppdater målvelger for 1-klikks LAN-kloning i Admin
+      const cloneSel = document.getElementById("fleet-clone-target-select");
+      if (cloneSel) {
+        const prev = cloneSel.value;
+        const pairedPeers = peers.filter((p) => p.paired && p.peer_id);
+        clearChildren(cloneSel);
+        if (!pairedPeers.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = tx("— Par en Midio-boks i toppmenyen først —", "— Pair a Midio box in the top menu first —");
+          cloneSel.appendChild(opt);
+        } else {
+          pairedPeers.forEach((p) => {
+            const opt = document.createElement("option");
+            opt.value = p.peer_id;
+            opt.textContent = `${p.display_name} (${p.hostname_local})`;
+            cloneSel.appendChild(opt);
+          });
+          if (prev && pairedPeers.some((p) => p.peer_id === prev)) {
+            cloneSel.value = prev;
+          }
+        }
+      }
+    } catch (_err) {}
+  }
+
+  function renderFleetPopover(peers) {
+    const list = document.getElementById("fleet-peers-list");
+    if (!list) return;
+    clearChildren(list);
+    if (!Array.isArray(peers) || !peers.length) {
+      list.appendChild(
+        el(
+          "p",
+          "rounded-2xl border border-white/5 bg-white/[0.02] p-3.5 text-center text-xs text-zinc-400",
+          tx("Ingen andre Midio-bokser oppdaget på lokalnettet akkurat nå.", "No other Midio devices discovered on your local network right now.")
+        )
+      );
+      return;
+    }
+
+    peers.forEach((peer) => {
+      const card = el("div", "glass-inset space-y-2.5 rounded-2xl border border-white/10 p-3.5");
+      const top = el("div", "flex items-start justify-between gap-2");
+      const left = el("div", "min-w-0 flex-1");
+
+      const titleRow = el("div", "flex items-center gap-1.5");
+      titleRow.appendChild(
+        el("span", peer.online ? "h-2 w-2 shrink-0 rounded-full bg-emerald-400" : "h-2 w-2 shrink-0 rounded-full bg-zinc-500")
+      );
+      titleRow.appendChild(el("p", "truncate text-sm font-extrabold text-white", peer.display_name || peer.hostname_local));
+      if (peer.paired) {
+        titleRow.appendChild(
+          el("span", "rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-emerald-300", tx("Paret", "Paired"))
+        );
+      }
+      left.appendChild(titleRow);
+      left.appendChild(el("p", "font-mono text-[11px] text-zinc-400", peer.hostname_local || peer.ip));
+
+      const statusText = peer.playing
+        ? `${peer.station_name || peer.track_artist || peer.source}${peer.track_title ? " – " + peer.track_title : ""}`
+        : tx("Klar", "Ready");
+      left.appendChild(
+        el("p", peer.playing ? "mt-1 truncate text-xs font-semibold text-amber-300" : "mt-1 text-xs text-zinc-500", statusText)
+      );
+
+      const openLink = document.createElement("a");
+      const proto = window.location.protocol === "http:" ? "http:" : "https:";
+      openLink.href = `${proto}//${peer.hostname_local || peer.ip}`;
+      openLink.target = "_blank";
+      openLink.rel = "noopener";
+      openLink.className = "shrink-0 rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-100 hover:border-amber-400/50 hover:text-amber-200";
+      openLink.textContent = tx("Åpne ↗", "Open ↗");
+
+      top.appendChild(left);
+      top.appendChild(openLink);
+      card.appendChild(top);
+
+      if (peer.paired && peer.peer_id) {
+        // Handoff + også spill der + stopp
+        const actRow = el("div", "flex flex-wrap items-center gap-1.5");
+        const moveBtn = el(
+          "button",
+          "flex-1 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400",
+          tx("Flytt hit", "Move here")
+        );
+        moveBtn.type = "button";
+        moveBtn.addEventListener("click", async () => {
+          moveBtn.disabled = true;
+          try {
+            const res = await apiRequest("/api/player/fleet/action", "POST", {
+              peer_id: peer.peer_id,
+              action: "handoff",
+              move: true,
+            });
+            if (res.status) renderStatus(res.status);
+            await loadFleetOverview(true);
+            showToast(tx(`Flyttet avspilling til ${peer.display_name}!`, `Moved playback to ${peer.display_name}!`));
+          } catch (err) {
+            showToast(err.message, true);
+          } finally {
+            moveBtn.disabled = false;
+          }
+        });
+        actRow.appendChild(moveBtn);
+
+        const copyBtn = el(
+          "button",
+          "rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25",
+          tx("Spill også der", "Play there too")
+        );
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", async () => {
+          copyBtn.disabled = true;
+          try {
+            await apiRequest("/api/player/fleet/action", "POST", {
+              peer_id: peer.peer_id,
+              action: "handoff",
+              move: false,
+            });
+            await loadFleetOverview(true);
+            showToast(tx(`Spiller nå også på ${peer.display_name}!`, `Now playing on ${peer.display_name} too!`));
+          } catch (err) {
+            showToast(err.message, true);
+          } finally {
+            copyBtn.disabled = false;
+          }
+        });
+        actRow.appendChild(copyBtn);
+
+        if (peer.playing) {
+          const stopPeerBtn = el(
+            "button",
+            "rounded-xl border border-rose-400/35 bg-rose-500/15 px-2.5 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/25",
+            "■"
+          );
+          stopPeerBtn.type = "button";
+          stopPeerBtn.title = tx("Stopp avspilling på boksen", "Stop playback on device");
+          stopPeerBtn.addEventListener("click", async () => {
+            try {
+              await apiRequest("/api/player/fleet/action", "POST", { peer_id: peer.peer_id, action: "stop" });
+              await loadFleetOverview(true);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          actRow.appendChild(stopPeerBtn);
+        }
+        card.appendChild(actRow);
+
+        // Volumslider for den sammenkoblede boksen
+        const volRow = el("div", "flex items-center gap-2 pt-0.5");
+        const volLabel = el("span", "w-9 shrink-0 font-mono text-[10px] font-bold text-amber-300", `${peer.volume ?? 55}%`);
+        const volRange = document.createElement("input");
+        volRange.type = "range";
+        volRange.min = "0";
+        volRange.max = "100";
+        volRange.value = String(peer.volume ?? 55);
+        volRange.className = "hifi-range flex-1";
+        let peerVolTimer = null;
+        volRange.addEventListener("input", () => {
+          const v = Number(volRange.value);
+          volLabel.textContent = `${v}%`;
+          if (peerVolTimer) clearTimeout(peerVolTimer);
+          peerVolTimer = setTimeout(() => {
+            apiRequest("/api/player/fleet/action", "POST", {
+              peer_id: peer.peer_id,
+              action: "set_volume",
+              volume: v,
+            }).catch(() => {});
+          }, 160);
+        });
+        volRow.appendChild(volRange);
+        volRow.appendChild(volLabel);
+        card.appendChild(volRow);
+      } else {
+        // Engangs sammenkobling med mål-boksens Admin-PIN
+        const pairForm = el("form", "flex items-center gap-1.5 pt-1");
+        const pinIn = document.createElement("input");
+        pinIn.type = "password";
+        pinIn.required = true;
+        pinIn.placeholder = tx("Admin-PIN på boksen...", "Target Admin PIN...");
+        pinIn.className = "min-w-0 flex-1 rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none";
+        const pairBtn = el(
+          "button",
+          "shrink-0 rounded-xl border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/30",
+          tx("Koble sammen", "Pair box")
+        );
+        pairBtn.type = "submit";
+        pairForm.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          if (!isAdmin) {
+            closeAllPopovers();
+            openModal("login-modal");
+            showToast(tx("Logg inn som Admin først for å pare en ny Midio-boks.", "Log in as Admin first to pair a new Midio box."));
+            return;
+          }
+          pairBtn.disabled = true;
+          try {
+            await apiRequest("/api/player/fleet/pair", "POST", {
+              host: peer.hostname_local || peer.ip,
+              admin_pin: pinIn.value.trim(),
+            });
+            await loadFleetOverview(true);
+            showToast(tx(`Koblet sammen med ${peer.display_name}!`, `Paired with ${peer.display_name}!`));
+          } catch (err) {
+            pairBtn.disabled = false;
+            showToast(err.message, true);
+          }
+        });
+        pairForm.appendChild(pinIn);
+        pairForm.appendChild(pairBtn);
+        card.appendChild(pairForm);
+      }
+
+      list.appendChild(card);
+    });
+  }
+
+  function bindExpansionPackageControls() {
+    // 1. Topplinje Midio-flåte popover
+    document.getElementById("fleet-switcher-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("fleet-popover");
+    });
+    document.getElementById("fleet-refresh-btn")?.addEventListener("click", () => {
+      loadFleetOverview(true);
+    });
+    document.getElementById("fleet-open-rename-btn")?.addEventListener("click", () => {
+      closeAllPopovers();
+      if (!isAdmin) {
+        openModal("login-modal");
+        return;
+      }
+      openModal("admin-modal");
+      loadAdminOverview();
+      document.querySelector('[data-admin-tab="tab-update"]')?.click();
+    });
+
+    // 2. 10-bånds EQ & Auto-Loudness Studio
+    document.querySelectorAll("input.eq-vertical-fader").forEach((slider) => {
+      const idx = Number(slider.getAttribute("data-eq-band") || "0");
+      slider.addEventListener("pointerdown", () => {
+        eqDraggingBandIdx = idx;
+      });
+      const clearDrag = () => {
+        if (eqDraggingBandIdx === idx) eqDraggingBandIdx = -1;
+      };
+      slider.addEventListener("pointerup", clearDrag);
+      slider.addEventListener("pointercancel", clearDrag);
+      slider.addEventListener("dblclick", () => {
+        slider.value = "0";
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      slider.addEventListener("input", () => {
+        const val = Number(slider.value) || 0;
+        latestEqBands[idx] = val;
+        const valSpan = document.querySelector(`span[data-eq-val="${idx}"]`);
+        if (valSpan) {
+          valSpan.textContent = val > 0.05 ? `+${val.toFixed(val % 1 === 0 ? 0 : 1)}` : val < -0.05 ? val.toFixed(val % 1 === 0 ? 0 : 1) : "0";
+        }
+        drawEqResponseSvg(latestEqBands, latestEqBands);
+        renderDspState("custom");
+
+        if (eqPushDebounceTimer) clearTimeout(eqPushDebounceTimer);
+        const outKey = document.getElementById("eq-output-select")?.value || "";
+        eqPushDebounceTimer = setTimeout(async () => {
+          try {
+            const res = await apiRequest("/api/player/eq", "POST", {
+              output_key: outKey || undefined,
+              bands: latestEqBands.slice(),
+            });
+            if (res.dsp) renderEqAndDspState(res.dsp);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }, 115);
+      });
+    });
+
+    document.getElementById("eq-output-select")?.addEventListener("change", async (ev) => {
+      eqUserSelectedOutputKey = ev.target.value || "";
+      try {
+        const res = await apiRequest(`/api/player/eq?output_key=${encodeURIComponent(eqUserSelectedOutputKey)}`);
+        if (res.dsp) renderEqAndDspState(res.dsp);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("eq-reset-btn")?.addEventListener("click", async () => {
+      const outKey = document.getElementById("eq-output-select")?.value || "";
+      try {
+        const res = await apiRequest("/api/player/eq", "POST", {
+          output_key: outKey || undefined,
+          reset: true,
+        });
+        if (res.dsp) renderEqAndDspState(res.dsp);
+        showToast(tx("Equalizer nullstilt til 0 dB Flat.", "Equalizer reset to 0 dB Flat."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("eq-loudness-cb")?.addEventListener("change", async (ev) => {
+      const outKey = document.getElementById("eq-output-select")?.value || "";
+      try {
+        const res = await apiRequest("/api/player/eq", "POST", {
+          output_key: outKey || undefined,
+          loudness_enabled: Boolean(ev.target.checked),
+        });
+        if (res.dsp) renderEqAndDspState(res.dsp);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 3. Samlet NRK + Apple Podkastsøk (kildefilter, live-skriving & tøm-knapp)
+    document.querySelectorAll(".pod-source-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        activePodcastSourceFilter = tab.getAttribute("data-pod-source") || "all";
+        document.querySelectorAll(".pod-source-tab").forEach((t) => {
+          const active = t === tab;
+          t.className = active
+            ? "pod-source-tab rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 shadow"
+            : "pod-source-tab rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white";
+        });
+        const q = document.getElementById("apple-podcast-query")?.value?.trim() || "";
+        if (q.length >= 2) searchApplePodcastsCatalog(q);
+      });
+    });
+
+    const podQueryEl = document.getElementById("apple-podcast-query");
+    podQueryEl?.addEventListener("input", () => {
+      const val = podQueryEl.value || "";
+      document.getElementById("podcast-search-clear-btn")?.classList.toggle("hidden", !val.trim());
+      if (podcastSearchDebounceTimer) clearTimeout(podcastSearchDebounceTimer);
+      if (val.trim().length < 2) {
+        if (!val.trim()) searchApplePodcastsCatalog("");
+        return;
+      }
+      podcastSearchDebounceTimer = setTimeout(() => {
+        searchApplePodcastsCatalog(val);
+      }, 340);
+    });
+
+    document.getElementById("podcast-search-clear-btn")?.addEventListener("click", () => {
+      if (podQueryEl) podQueryEl.value = "";
+      searchApplePodcastsCatalog("");
+    });
+
+    // 4. TV-hvileskjermkort (Yr, Kalender & Foto)
+    document.getElementById("tv-widgets-unlock-btn")?.addEventListener("click", () => {
+      openModal("login-modal");
+    });
+
+    document.getElementById("tv-yr-city-select")?.addEventListener("change", (ev) => {
+      tvWidgetsFormDirty = true;
+      const isCustom = ev.target.value === "__custom__";
+      const box = document.getElementById("tv-yr-custom-coords");
+      if (box) {
+        box.classList.toggle("hidden", !isCustom);
+        box.classList.toggle("grid", isCustom);
+      }
+    });
+
+    document.getElementById("tv-widgets-form")?.addEventListener("input", () => {
+      tvWidgetsFormDirty = true;
+    });
+
+    document.getElementById("tv-widgets-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cityVal = document.getElementById("tv-yr-city-select")?.value || "Oslo";
+      const cfg = {
+        weather_enabled: Boolean(document.getElementById("tv-yr-enabled-cb")?.checked),
+        calendar_enabled: Boolean(document.getElementById("tv-cal-enabled-cb")?.checked),
+        calendar_ical_url: (document.getElementById("tv-cal-url-input")?.value || "").trim(),
+        photos_enabled: Boolean(document.getElementById("tv-photos-enabled-cb")?.checked),
+        photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
+      };
+      if (cityVal === "__custom__") {
+        cfg.weather_place = (document.getElementById("tv-yr-place-name")?.value || "Egendefinert").trim();
+        cfg.weather_lat = Number(document.getElementById("tv-yr-lat")?.value || "59.9139");
+        cfg.weather_lon = Number(document.getElementById("tv-yr-lon")?.value || "10.7522");
+      } else {
+        cfg.weather_place = cityVal;
+      }
+
+      try {
+        const res = await apiRequest("/api/admin/tv-widgets", "POST", { config: cfg });
+        tvWidgetsFormDirty = false;
+        if (res.widgets) {
+          renderTvWidgetsSummary(res.widgets);
+          renderTvWidgetsAdminForm(res.widgets);
+        }
+        showToast(tx("TV-hvileskjermkort oppdatert!", "TV standby cards updated!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("tv-photo-upload-input")?.addEventListener("change", async (ev) => {
+      const files = Array.from(ev.target.files || []);
+      if (!files.length) return;
+      let uploadedOk = 0;
+      for (const file of files) {
+        const fd = new FormData();
+        fd.append("file", file);
+        try {
+          const resp = await fetch("/api/admin/tv-widgets/photos", {
+            method: "POST",
+            headers: { "X-CSRF-Token": getCsrfToken() },
+            body: fd,
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || "Upload failed");
+          uploadedOk += 1;
+          if (data.widgets) renderTvWidgetsAdminForm(data.widgets);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+      ev.target.value = "";
+      if (uploadedOk > 0) {
+        document.getElementById("tv-photos-enabled-cb").checked = true;
+        showToast(tx(`Lastet opp ${uploadedOk} bilde(r) til TV-karusellen!`, `Uploaded ${uploadedOk} photo(s) to TV carousel!`));
+      }
+    });
+
+    // 5. HDMI-CEC TV-fjernkontroll inn & Volum-synk
+    document.getElementById("cec-remote-cb")?.addEventListener("change", async (ev) => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { remote_enabled: Boolean(ev.target.checked) });
+        renderAdminCecAndKnob(res.cec, null);
+        showToast(
+          ev.target.checked
+            ? tx("TV-fjernkontroll via HDMI-CEC aktivert!", "TV remote via HDMI-CEC enabled!")
+            : tx("TV-fjernkontroll via HDMI-CEC deaktivert.", "TV remote via HDMI-CEC disabled.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("cec-volsync-cb")?.addEventListener("change", async (ev) => {
+      try {
+        const res = await apiRequest("/api/admin/cec", "POST", { volume_sync: Boolean(ev.target.checked) });
+        renderAdminCecAndKnob(res.cec, null);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 6. Enhetsidentitet (<navn>.local) i Admin
+    const hostInput = document.getElementById("dev-id-hostname-input");
+    hostInput?.addEventListener("input", () => {
+      const slug = (hostInput.value || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
+      const prev = document.getElementById("dev-id-preview-url");
+      if (prev) prev.textContent = `https://${slug || "midio"}.local`;
+    });
+
+    document.getElementById("device-identity-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const disp = (document.getElementById("dev-id-display-input")?.value || "").trim();
+      const host = (document.getElementById("dev-id-hostname-input")?.value || "").trim().toLowerCase();
+      if (!host) return;
+      const saveBtn = document.getElementById("dev-id-save-btn");
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/device-identity", "POST", {
+          hostname: host,
+          display_name: disp,
+        });
+        if (res.identity) renderAdminDeviceIdentity(res.identity);
+        await refreshPlayerStatus(true);
+        showToast(
+          tx(
+            `Enhetsnavn oppdatert til ${res.display_name} (${res.hostname_local})!`,
+            `Device renamed to ${res.display_name} (${res.hostname_local})!`
+          )
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+
+    // 7. 1-klikks Backup (.json), Fil-import & Flåte-kloning
+    document.getElementById("btn-backup-export")?.addEventListener("click", () => {
+      const cats = getSelectedBackupCategories();
+      if (!cats.length) {
+        showToast(tx("Velg minst én kategori å eksportere.", "Select at least one category to export."), true);
+        return;
+      }
+      window.location.href = `/api/admin/backup/export?download=1&categories=${encodeURIComponent(cats.join(","))}`;
+    });
+
+    document.getElementById("backup-import-file-input")?.addEventListener("change", async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const cats = getSelectedBackupCategories();
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("categories", cats.join(","));
+      try {
+        const resp = await fetch("/api/admin/backup/import", {
+          method: "POST",
+          headers: { "X-CSRF-Token": getCsrfToken() },
+          body: fd,
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || "Import failed");
+        const imp = data.imported || {};
+        await loadAdminOverview();
+        await refreshPlayerStatus(true);
+        showToast(
+          tx(
+            `Importert! Kanaler: ${imp.stations || 0}, Podkaster: ${imp.podcasts || 0}, Alarmer: ${imp.alarms || 0}`,
+            `Imported! Stations: ${imp.stations || 0}, Podcasts: ${imp.podcasts || 0}, Alarms: ${imp.alarms || 0}`
+          )
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        ev.target.value = "";
+      }
+    });
+
+    document.getElementById("btn-fleet-clone")?.addEventListener("click", async () => {
+      const peerId = document.getElementById("fleet-clone-target-select")?.value || "";
+      const cats = getSelectedBackupCategories();
+      if (!peerId) {
+        showToast(tx("Par en Midio-boks på LAN i toppmenyen først.", "Pair a LAN Midio box in the top menu first."), true);
+        return;
+      }
+      if (!cats.length) {
+        showToast(tx("Velg minst én kategori å klone.", "Select at least one category to clone."), true);
+        return;
+      }
+      const btn = document.getElementById("btn-fleet-clone");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/fleet/clone", "POST", {
+          peer_id: peerId,
+          categories: cats,
+        });
+        showToast(
+          tx(
+            `Klonet valgte innstillinger direkte til ${res.target_name} (uten å røre .local-navn eller Admin-PIN)!`,
+            `Cloned selected settings directly to ${res.target_name} (.local name and Admin PIN preserved)!`
+          )
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
   async function loadAdminOverview() {
     try {
       const data = await apiRequest("/api/admin/overview");
@@ -5340,6 +6588,9 @@
 
       renderAdminHardwareReport(data.hardware);
       renderAdminUpdater(data.updater);
+      if (data.device_identity) renderAdminDeviceIdentity(data.device_identity);
+      if (data.tv_widgets) renderTvWidgetsAdminForm(data.tv_widgets);
+      loadFleetOverview(false);
       renderAdminTls(data.tls);
       renderAdminAccessLock(data.access_lock);
       renderAdminAudioOutputs(data.audio_outputs);
@@ -5605,8 +6856,10 @@
     document.addEventListener("click", (ev) => {
       const spPop = document.getElementById("speakers-popover");
       const sndPop = document.getElementById("sound-popover");
+      const flPop = document.getElementById("fleet-popover");
       const spBtn = document.getElementById("toggle-speakers-popover-btn");
       const sndBtn = document.getElementById("toggle-sound-popover-btn");
+      const flBtn = document.getElementById("fleet-switcher-btn");
       const fsSpBtn = document.getElementById("fs-open-speakers-btn");
       const fsSndBtn = document.getElementById("fs-open-sound-btn");
 
@@ -5615,8 +6868,10 @@
       if (
         (spPop && path.includes(spPop)) ||
         (sndPop && path.includes(sndPop)) ||
+        (flPop && path.includes(flPop)) ||
         (spBtn && path.includes(spBtn)) ||
         (sndBtn && path.includes(sndBtn)) ||
+        (flBtn && path.includes(flBtn)) ||
         (fsSpBtn && path.includes(fsSpBtn)) ||
         (fsSndBtn && path.includes(fsSndBtn))
       ) {
@@ -5627,8 +6882,10 @@
         t &&
         (t.closest("#speakers-popover") ||
           t.closest("#sound-popover") ||
+          t.closest("#fleet-popover") ||
           t.closest("#toggle-speakers-popover-btn") ||
           t.closest("#toggle-sound-popover-btn") ||
+          t.closest("#fleet-switcher-btn") ||
           t.closest("#fs-open-speakers-btn") ||
           t.closest("#fs-open-sound-btn"))
       ) {
@@ -5636,7 +6893,8 @@
       }
       const spOpen = spPop && !spPop.classList.contains("hidden");
       const sndOpen = sndPop && !sndPop.classList.contains("hidden");
-      if (spOpen || sndOpen) {
+      const flOpen = flPop && !flPop.classList.contains("hidden");
+      if (spOpen || sndOpen || flOpen) {
         closeAllPopovers();
       }
     });
@@ -5644,7 +6902,8 @@
       if (ev.key === "Escape") {
         const spOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
         const sndOpen = !document.getElementById("sound-popover")?.classList.contains("hidden");
-        if (spOpen || sndOpen) {
+        const flOpen = !document.getElementById("fleet-popover")?.classList.contains("hidden");
+        if (spOpen || sndOpen || flOpen) {
           closeAllPopovers();
           return;
         }
@@ -5704,13 +6963,17 @@
       scanAndRenderBluetoothSpeakers();
     });
 
-    // DSP / EQ knapper
+    // DSP / 10-bånds EQ hurtigprofil-knapper
     document.querySelectorAll(".dsp-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const profile = btn.getAttribute("data-dsp-profile") || "flat";
+        const outKey = document.getElementById("eq-output-select")?.value || "";
         try {
-          const res = await apiRequest("/api/player/dsp", "POST", { profile });
-          if (res.dsp && res.dsp.profile) renderDspState(res.dsp.profile);
+          const res = await apiRequest("/api/player/eq", "POST", {
+            preset: profile,
+            output_key: outKey || undefined,
+          });
+          if (res.dsp) renderEqAndDspState(res.dsp);
           showToast(tx(`Lydprofil satt til ${getDspLabel(profile)}`, `Sound profile set to ${getDspLabel(profile)}`));
         } catch (err) {
           showToast(err.message, true);
@@ -6659,6 +7922,8 @@
     syncTlsProviderFields();
     evaluateCountrySuggestionBanner();
     bindMicSyncControls();
+    bindExpansionPackageControls();
+    setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android
     if ("serviceWorker" in navigator && window.isSecureContext) {
