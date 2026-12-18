@@ -2779,11 +2779,25 @@ class MidioStateEngine:
         return {"ok": True, "jukebox": self.jukebox_status()}
 
     def queue_play_next(self) -> dict[str, Any]:
+        cd_next_track: int | None = None
         with self._lock:
             if not self._play_queue:
-                return {"ok": False, "error": "Køen er tom.", "jukebox": self.jukebox_status()}
-            nxt = self._play_queue.pop(0)
-            self._bump_rev_locked()
+                if self.source == "cd" and self.playing:
+                    disc = self.usb_cd.get_current_disc() or {}
+                    tracks = list(disc.get("tracks") or [])
+                    ch_idx = self.backend.get_playback_chapter()
+                    if tracks and ch_idx is not None and (ch_idx + 1) < len(tracks):
+                        cd_next_track = int(tracks[ch_idx + 1].get("num") or (ch_idx + 2))
+                if cd_next_track is None:
+                    return {"ok": False, "error": "Køen er tom.", "jukebox": self.jukebox_status()}
+            else:
+                nxt = self._play_queue.pop(0)
+                self._bump_rev_locked()
+
+        if cd_next_track is not None:
+            res = self.play_cd_disc(track_num=cd_next_track, populate_queue=False)
+            res["jukebox"] = self.jukebox_status()
+            return res
 
         kind = nxt.get("kind")
         if kind == "nas":
@@ -2921,6 +2935,12 @@ class MidioStateEngine:
         cdda_target = str(self.fallback_wav) if self.backend.is_simulator else f"cdda://{cd_dev}#{t_no}"
 
         with self._lock:
+            was_cd_bridge = (
+                self.source == "cd"
+                and self.playing
+                and want_airplay
+                and self.inbound_airplay_bridge_active
+            )
             self._interrupt_previous_locked("cd")
             self.source = "cd"
             self.playing = True
@@ -2947,16 +2967,28 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         with self._playback_io_lock:
-            ok, bridge_on = self._start_internal_playback_io_locked(
-                ap_target=cdda_target,
-                loc_target=cdda_target,
-                want_airplay=want_airplay,
-                want_local=want_local,
-                vol=vol,
-                muted=muted,
-                start_sec=0,
-                active_src="cd",
-            )
+            # Dersom CD -> PipeWire -> OwnTone AirPlay 2-broen allerede spiller aktivt, bytt kun CD-kapittel i mpv
+            # uten å rive ned og gjenopprette AirPlay 2-strømmen til rommene
+            if (
+                was_cd_bridge
+                and want_airplay
+                and self.backend.is_inbound_pipe_feeder_active()
+                and self.airplay_sender.is_player_healthy()
+            ):
+                self._last_play_start_ts = time.time()
+                ok = self.backend.play_stream(cdda_target, volume=100, muted=False, loop=False, start_sec=0)
+                bridge_on = True
+            else:
+                ok, bridge_on = self._start_internal_playback_io_locked(
+                    ap_target=cdda_target,
+                    loc_target=cdda_target,
+                    want_airplay=want_airplay,
+                    want_local=want_local,
+                    vol=vol,
+                    muted=muted,
+                    start_sec=0,
+                    active_src="cd",
+                )
         with self._lock:
             self.inbound_airplay_bridge_active = bridge_on
         return {"ok": ok, "usb_cd": self.usb_cd.status(), "status": self.get_status()}

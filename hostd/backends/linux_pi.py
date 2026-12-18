@@ -363,6 +363,8 @@ class MpvIpcController:
                 "--audio-buffer=0.25",
                 "--cdda-device=/dev/sr0",
                 "--cdda-paranoia=0",
+                "--cdda-sector-size=8",
+                "--cdda-speed=4",
                 f"--audio-device={self._audio_device}",
                 "--demuxer-max-bytes=12MiB" if low_mem else "--demuxer-max-bytes=24MiB",
                 f"--input-ipc-server={self.ipc_sock}",
@@ -419,8 +421,29 @@ class MpvIpcController:
                 cd_dev = dev_part if dev_part.startswith("/dev/") else "/dev/sr0"
                 track_no = max(1, int(frag)) if frag.isdigit() else 1
                 cd_uri = f"cdda://{cd_dev}"
-            opts: dict[str, str] = {"start": f"#{track_no}"}
+
+            # Dersom samme CD allerede er åpen i mpv, bytt kapittel direkte uten å gjenåpne /dev/sr0
+            # (forhindrer SCSI/SG_IO-lås på eldre USB-PATA/IDE-broer som Super Top 14cd:6600)
+            if self.ipc_sock.exists():
+                cur_p = self.command(["get_property", "path"])
+                idle_r = self.command(["get_property", "idle-active"])
+                if cur_p.get("error") == "success" and cur_p.get("data") == cd_uri and idle_r.get("data") is False:
+                    ch_res = self.command(["set_property", "chapter", max(0, track_no - 1)])
+                    if ch_res.get("error") == "success":
+                        self.command(["set_property", "loop-file", "inf" if loop else "no"])
+                        self.command(["set_property", "af", af_filter])
+                        self.command(["set_property", "pause", False])
+                        return True
+
+            opts: dict[str, str] = {
+                "start": f"#{track_no}",
+                "cache-secs": "4",
+                "demuxer-readahead-secs": "3",
+                "demuxer-max-bytes": "2MiB",
+            }
             res = self.command(["loadfile", cd_uri, "replace", -1, opts])
+            if res.get("error") != "success":
+                res = self.command(["loadfile", cd_uri, "replace", -1, {"start": f"#{track_no}"}])
             if res.get("error") != "success":
                 res = self.command(["loadfile", cd_uri, "replace", f"start=#{track_no}"])
         elif start_sec > 0:
