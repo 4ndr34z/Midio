@@ -83,7 +83,9 @@ apt-get install "${APT_OPTS[@]}" \
 apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite 2>/dev/null || true
-systemctl disable --now squeezelite.service 2>/dev/null || true
+systemctl stop squeezelite.service 2>/dev/null || true
+systemctl disable squeezelite.service 2>/dev/null || true
+systemctl mask squeezelite.service 2>/dev/null || true
 printf "blacklist dvb_usb_rtl28xxu\nblacklist rtl2832\nblacklist rtl2830\n" >/etc/modprobe.d/midio-rtlsdr-blacklist.conf 2>/dev/null || true
 printf 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"\nSUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", MODE="0666"\n' >/etc/udev/rules.d/60-midio-rtlsdr.rules 2>/dev/null || true
 

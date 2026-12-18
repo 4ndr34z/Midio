@@ -172,7 +172,11 @@ if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends \
     libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite >/dev/null 2>&1 || true
-  systemctl disable --now squeezelite.service 2>/dev/null || true
+fi
+if systemctl is-active --quiet squeezelite.service 2>/dev/null || ! systemctl is-masked --quiet squeezelite.service 2>/dev/null; then
+  systemctl stop squeezelite.service 2>/dev/null || true
+  systemctl disable squeezelite.service 2>/dev/null || true
+  systemctl mask squeezelite.service 2>/dev/null || true
 fi
 for grp in cdrom plugdev; do
   getent group "${grp}" >/dev/null 2>&1 && usermod -aG "${grp}" pi 2>/dev/null || true
