@@ -820,18 +820,28 @@ class UsbCdController:
                         prev_discid,
                         verify_toc=(self._idle_toc_verify_ticks == 0),
                     )
-                    if disc_state == "ejected":
-                        with self._lock:
-                            self._disc_present = False
-                            self._current_disc = None
-                            self._cover_bytes = None
-                            changed = True
-                    elif disc_state == "changed":
-                        force_reprobe = True
+                    now_busy = bool(self._is_busy_cb()) if self._is_busy_cb is not None else False
+                    if not now_busy:
+                        if disc_state == "ejected":
+                            with self._lock:
+                                self._disc_present = False
+                                self._current_disc = None
+                                self._cover_bytes = None
+                                changed = True
+                        elif disc_state == "changed":
+                            force_reprobe = True
 
                 if drive_exists and not (play_busy or rip_busy) and not stalled and (not was_disc or force_reprobe):
+                    if self._is_busy_cb is not None and self._is_busy_cb():
+                        self._wake_event.wait(2.0)
+                        self._wake_event.clear()
+                        continue
                     t0 = time.monotonic()
                     toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=9.0)
+                    if self._is_busy_cb is not None and self._is_busy_cb():
+                        self._wake_event.wait(2.0)
+                        self._wake_event.clear()
+                        continue
                     dt_probe = time.monotonic() - t0
                     usb_brownout = toc is None and (timed_out or dt_probe >= 8.5 or self._check_recent_usb_overcurrent())
 

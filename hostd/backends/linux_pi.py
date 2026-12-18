@@ -441,6 +441,23 @@ class MpvIpcController:
                         self.command(["set_property", "pause", False])
                         return True
 
+            # Sett drevet til stillegående 4x via CDROM_SELECT_SPEED (0x5322) FØR mpv åpner enheten.
+            # Fordi --cdda-speed ikke gis til mpv, sender mpv heller aldri 24x (0xBB FFFF) ved kildebytte til radio!
+            raw_dev = cd_uri[len("cdda://") :]
+            if raw_dev.startswith("/dev/"):
+                fd_spd: int | None = None
+                try:
+                    fd_spd = os.open(raw_dev, os.O_RDONLY | os.O_NONBLOCK)
+                    fcntl.ioctl(fd_spd, 0x5322, 4)
+                except OSError:
+                    pass
+                finally:
+                    if fd_spd is not None:
+                        try:
+                            os.close(fd_spd)
+                        except OSError:
+                            pass
+
             opts: dict[str, str] = {
                 "start": f"#{track_no}",
                 "cache-secs": "4",

@@ -112,6 +112,31 @@ class LiveLyricsCache:
         return f"{artist.strip().lower()}::{title.strip().lower()}::{dur_bucket}"
 
     @staticmethod
+    def _titles_match(wanted_title: str, candidate_title: str) -> bool:
+        def _canon(s: str) -> str:
+            _, clean_t = normalize_artist_title("", s)
+            base = (clean_t or s).lower().replace("’", "'").replace("‘", "'")
+            return re.sub(r"[^a-z0-9æøåäöüß]+", " ", base).strip()
+
+        w = _canon(wanted_title)
+        c = _canon(candidate_title)
+        if not w or not c:
+            return False
+        return w == c
+
+    @staticmethod
+    def _artists_match(wanted_artist: str, candidate_artist: str) -> bool:
+        def _canon_a(s: str) -> str:
+            clean_a, _ = normalize_artist_title(s, "x")
+            base = (clean_a or s).lower().replace("’", "'").replace("‘", "'")
+            return re.sub(r"[^a-z0-9æøåäöüß]+", " ", base).strip()
+
+        w = _canon_a(wanted_artist)
+        c = _canon_a(candidate_artist)
+        if not w or not c:
+            return False
+        return w == c or w in c or c in w
+    @staticmethod
     def _clean_album_name(album: str) -> str:
         cleaned = re.sub(r"\s*\((?:spor|track)\s*\d+\s*/\s*\d+\)\s*$", "", (album or "").strip(), flags=re.IGNORECASE)
         return cleaned.strip()
@@ -226,6 +251,11 @@ class LiveLyricsCache:
             best_plain: dict[str, Any] | None = parsed if (parsed and not parsed.get("synced")) else None
             for cand in candidates[:15]:
                 if not isinstance(cand, dict) or cand.get("instrumental"):
+                    continue
+                cand_title = str(cand.get("trackName") or cand.get("name") or "")
+                cand_artist = str(cand.get("artistName") or "")
+                # Avvis fuzzy-feiltreff på andre låter (f.eks. «Min dag» når det spilles «Din dag»)
+                if not self._titles_match(title, cand_title) or not self._artists_match(artist, cand_artist):
                     continue
                 rec = self._extract_lrclib_record(cand)
                 if not rec:
