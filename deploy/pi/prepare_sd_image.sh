@@ -358,6 +358,22 @@ PY
 }
 
 if [[ "${MODE}" == "flash_only" ]]; then
+  if [[ -f "${INPUT_IMAGE}" ]]; then
+    BAKED_INFO="$(python3 - "${INPUT_IMAGE}" <<'PY' 2>/dev/null || true
+import mmap, re, sys
+with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+    m_h = re.search(rb'export MIDIO_HOSTNAME="([a-z0-9-]+)"', mm)
+    m_d = re.search(rb'export MIDIO_DEVICE_NAME="([^\n"]+)"', mm)
+    if m_h:
+        h = m_h.group(1).decode("utf-8", "replace")
+        d = m_d.group(1).decode("utf-8", "replace") if m_d else h.capitalize()
+        print(f"{h}.local (Visningsnavn: {d})")
+PY
+)"
+    if [[ -n "${BAKED_INFO}" ]]; then
+      echo "==> Bildefil (${INPUT_IMAGE}) har innbakt vertsnavn: http://${BAKED_INFO}"
+    fi
+  fi
   safe_flash_image "${INPUT_IMAGE}"
   exit 0
 fi
@@ -446,14 +462,36 @@ while [[ -z "${WIFI_PSK_HEX}" ]]; do
 done
 echo "  [OK] Wi-Fi-passord konvertert til 256-bit WPA-PSK hash."
 
-# --- 2. Nettverksinnstillinger (DHCP eller Statisk IP) & Vertsnavn ---
-read -r -p "Vertsnavn på nettverket [midio]: " PI_HOSTNAME
-PI_HOSTNAME="${PI_HOSTNAME:-midio}"
-PI_HOSTNAME="${PI_HOSTNAME,,}"
-if ! validate_hostname "${PI_HOSTNAME}"; then
-  echo "Ugyldig vertsnavn '${PI_HOSTNAME}'. Bruker 'midio'."
-  PI_HOSTNAME="midio"
-fi
+# --- 2. Nettverksinnstillinger (DHCP eller Statisk IP), Vertsnavn & Visningsnavn ---
+# Tøm eventuelle ekstra tastetrykk (Enter) fra tastaturbufferen etter skjult passord-input
+while read -r -t 0.05 -n 1000 _; do :; done 2>/dev/null || true
+
+PI_HOSTNAME=""
+while [[ -z "${PI_HOSTNAME}" ]]; do
+  read -r -p "Vertsnavn på nettverket (f.eks. kieran -> http://kieran.local) [midio]: " RAW_PI_HOSTNAME
+  CLEAN_HOST="${RAW_PI_HOSTNAME,,}"
+  CLEAN_HOST="${CLEAN_HOST#https://}"
+  CLEAN_HOST="${CLEAN_HOST#http://}"
+  CLEAN_HOST="${CLEAN_HOST%%/*}"
+  CLEAN_HOST="${CLEAN_HOST%.local}"
+  CLEAN_HOST="${CLEAN_HOST%.lan}"
+  CLEAN_HOST="${CLEAN_HOST//[ _]/-}"
+  # Trim ledende/etterfølgende bindestreker
+  while [[ "${CLEAN_HOST}" == -* ]]; do CLEAN_HOST="${CLEAN_HOST#-}"; done
+  while [[ "${CLEAN_HOST}" == *- ]]; do CLEAN_HOST="${CLEAN_HOST%-}"; done
+  CLEAN_HOST="${CLEAN_HOST:-midio}"
+  if validate_hostname "${CLEAN_HOST}"; then
+    PI_HOSTNAME="${CLEAN_HOST}"
+  else
+    echo "  -> Ugyldig vertsnavn '${RAW_PI_HOSTNAME}'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'kieran'."
+  fi
+done
+
+DEFAULT_DISPLAY_NAME="${PI_HOSTNAME^}"
+read -r -p "Visningsnavn for AirPlay, Web & TV [${DEFAULT_DISPLAY_NAME}]: " RAW_DISPLAY_NAME
+CLEAN_DISP="$(printf '%s' "${RAW_DISPLAY_NAME}" | tr -d '\r\n"`$\\' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+DISPLAY_DEVICE_NAME="${CLEAN_DISP:-${DEFAULT_DISPLAY_NAME}}"
+echo "  [OK] Enheten blir tilgjengelig på http://${PI_HOSTNAME}.local (Visningsnavn: ${DISPLAY_DEVICE_NAME})."
 
 read -r -p "IP-oppsett – bruk automatisk DHCP (anbefalt) eller Statisk IP? [D/s]: " NET_MODE_ANS
 USE_STATIC_IP="false"
@@ -865,8 +903,6 @@ tar -C "${MIDIO_ROOT}" \
 RAND_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 RAND_DBPASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
 
-DISPLAY_DEVICE_NAME="${PI_HOSTNAME^}"
-
 cat >"${MNT_ROOT}/opt/midio/.env" <<EOF
 MIDIO_DEVICE_NAME=${DISPLAY_DEVICE_NAME}
 MIDIO_COUNTRY=${MIDIO_COUNTRY}
@@ -932,9 +968,10 @@ cat >"${MNT_ROOT}/etc/systemd/system/midio-bootsplash.service" <<EOF
 [Unit]
 Description=Midio HDMI Framebuffer Boot Splash
 DefaultDependencies=no
-After=systemd-udev-settle.service local-fs.target
-Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service eph0-boot-splash.service eph0-room-signage.service midio-hostd.service
 ConditionPathExists=/dev/fb0
+ConditionPathExists=!/etc/systemd/system/eph0-boot-splash.service
 
 [Service]
 Type=oneshot
@@ -943,7 +980,7 @@ ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot
 RemainAfterExit=yes
 
 [Install]
-WantedBy=sysinit.target
+WantedBy=sysinit.target multi-user.target
 EOF
 
 mkdir -p "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants" "${MNT_ROOT}/etc/systemd/system/multi-user.target.wants"

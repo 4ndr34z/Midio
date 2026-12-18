@@ -804,13 +804,24 @@ while (-not $WifiPskHex) {
 }
 Write-Host "  [OK] Wi-Fi-passord konvertert til 256-bit WPA-PSK hash." -ForegroundColor Green
 
-$PiHostname = (Read-Host "Vertsnavn p${aa} nettverket [midio]").Trim().ToLowerInvariant()
-if (-not $PiHostname) { $PiHostname = "midio" }
-if ($PiHostname -notmatch "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$") {
-    Write-Host "  -> Ugyldig vertsnavn '$PiHostname'. Bruker 'midio'." -ForegroundColor Yellow
-    $PiHostname = "midio"
+try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch {}
+
+$PiHostname = ""
+while (-not $PiHostname) {
+    $rawHost = (Read-Host "Vertsnavn p${aa} nettverket (f.eks. kieran -> http://kieran.local) [midio]").Trim().ToLowerInvariant()
+    $cleanHost = $rawHost -replace "^https?://", "" -replace "/.*$", "" -replace "\.(local|lan)$", "" -replace "[\s_]+", "-"
+    $cleanHost = $cleanHost.Trim("-")
+    if (-not $cleanHost) { $cleanHost = "midio" }
+    if ($cleanHost -match "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$") {
+        $PiHostname = $cleanHost
+    } else {
+        Write-Host "  -> Ugyldig vertsnavn '$rawHost'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'kieran'." -ForegroundColor Yellow
+    }
 }
-$DisplayDeviceName = $PiHostname.Substring(0, 1).ToUpperInvariant() + $PiHostname.Substring(1)
+$defaultDisp = $PiHostname.Substring(0, 1).ToUpperInvariant() + $PiHostname.Substring(1)
+$rawDisp = (Read-Host "Visningsnavn for AirPlay, Web & TV [$defaultDisp]").Trim() -replace '[`"$\\]', ""
+$DisplayDeviceName = if ($rawDisp) { $rawDisp } else { $defaultDisp }
+Write-Host "  [OK] Enheten blir tilgjengelig p${aa} http://$PiHostname.local (Visningsnavn: $DisplayDeviceName)." -ForegroundColor Green
 
 $netModeAns = Read-Host "IP-oppsett - bruk automatisk DHCP (anbefalt) eller Statisk IP? [D/s]"
 $UseStaticIp = $false
@@ -1220,9 +1231,10 @@ if [[ -n "`${BOOT_DIR}" && -f "`${BOOT_DIR}/midio-payload/midio-app.tar" ]]; the
 [Unit]
 Description=Midio HDMI Framebuffer Boot Splash
 DefaultDependencies=no
-After=systemd-udev-settle.service local-fs.target
-Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service eph0-boot-splash.service eph0-room-signage.service midio-hostd.service
 ConditionPathExists=/dev/fb0
+ConditionPathExists=!/etc/systemd/system/eph0-boot-splash.service
 
 [Service]
 Type=oneshot
@@ -1231,7 +1243,7 @@ ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot
 RemainAfterExit=yes
 
 [Install]
-WantedBy=sysinit.target
+WantedBy=sysinit.target multi-user.target
 BSEOF
   rm -rf "`${BOOT_DIR}/midio-payload"
   sync

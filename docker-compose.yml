@@ -78,7 +78,14 @@ services:
       - ALL
     command: >
       sh -c "cp -r /app/app/static/* /srv/midio/static/ &&
-             cp -rn /app/tls-default/* /srv/midio/tls/ 2>/dev/null || true &&
+             if [ ! -s /srv/midio/tls/midio.crt ] || [ ! -s /srv/midio/tls/midio.key ]; then
+               SLUG=$$(printf '%s' \"$${MIDIO_DEVICE_NAME:-midio}\" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g; s/--*/-/g; s/^-//; s/-$$//');
+               [ -z \"$$SLUG\" ] && SLUG=midio;
+               SAN=\"DNS:$${SLUG}.local,DNS:midio.local,DNS:localhost,IP:127.0.0.1\";
+               [ \"$$SLUG\" = \"midio\" ] && SAN=\"DNS:midio.local,DNS:midio3.local,DNS:localhost,IP:127.0.0.1\";
+               RANDFILE=/tmp/.rnd openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -keyout /tmp/midio.key -out /tmp/midio.crt -subj \"/CN=$${SLUG}.local\" -addext \"subjectAltName=$$SAN\" >/dev/null 2>&1 && cp -f /tmp/midio.crt /srv/midio/tls/midio.crt && cp -f /tmp/midio.key /srv/midio/tls/midio.key && rm -f /tmp/midio.crt /tmp/midio.key /tmp/.rnd || cp -rn /app/tls-default/* /srv/midio/tls/ 2>/dev/null || true;
+               chmod 644 /srv/midio/tls/midio.crt /srv/midio/tls/midio.key 2>/dev/null || true;
+             fi &&
              exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-16} --timeout 60 wsgi:app"
 
   nginx:

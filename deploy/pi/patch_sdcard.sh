@@ -88,22 +88,25 @@ cp -f "${MIDIO_ROOT}/hostd/hooks/"*.py "${MNT_ROOT}/opt/midio/hostd/hooks/"
 cp -f "${MIDIO_ROOT}/app/static/icons/"* "${MNT_ROOT}/opt/midio/app/static/icons/"
 chmod +x "${MNT_ROOT}/opt/midio/deploy/pi/"*.sh "${MNT_ROOT}/opt/midio/hostd/hooks/"*.py
 
-cat >"${MNT_ROOT}/etc/systemd/system/midio-bootsplash.service" <<'EOF'
+PATCH_DISP="$(grep "^MIDIO_DEVICE_NAME=" "${MNT_ROOT}/opt/midio/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
+PATCH_DISP="${PATCH_DISP:-Midio}"
+cat >"${MNT_ROOT}/etc/systemd/system/midio-bootsplash.service" <<EOF
 [Unit]
 Description=Midio HDMI Framebuffer Boot Splash
 DefaultDependencies=no
-After=systemd-udev-settle.service local-fs.target
-Before=sysinit.target multi-user.target midio-hostd.service getty@tty1.service
+After=local-fs.target systemd-udevd.service
+Before=getty@tty1.service eph0-boot-splash.service eph0-room-signage.service midio-hostd.service
 ConditionPathExists=/dev/fb0
+ConditionPathExists=!/etc/systemd/system/eph0-boot-splash.service
 
 [Service]
 Type=oneshot
 User=root
-ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot
+ExecStart=/usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py --mode=boot --title="${PATCH_DISP}"
 RemainAfterExit=yes
 
 [Install]
-WantedBy=sysinit.target
+WantedBy=sysinit.target multi-user.target
 EOF
 mkdir -p "${MNT_ROOT}/etc/systemd/system/sysinit.target.wants"
 ln -sf /etc/systemd/system/midio-bootsplash.service \

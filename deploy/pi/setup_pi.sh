@@ -97,8 +97,15 @@ done
 loginctl enable-linger "${PI_USER}" || true
 
 echo "==> [2/7] Konfigurerer Avahi mDNS (http://${RAW_HOST}.local), SSH og Bluetooth Zero-Trust..."
-hostnamectl set-hostname "${RAW_HOST}" || true
+echo "${RAW_HOST}" >/etc/hostname
+hostnamectl set-hostname "${RAW_HOST}" || hostname "${RAW_HOST}" || true
+if grep -q '^127\.0\.1\.1' /etc/hosts 2>/dev/null; then
+  sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${RAW_HOST}/" /etc/hosts
+else
+  printf "127.0.1.1\t%s\n" "${RAW_HOST}" >>/etc/hosts
+fi
 systemctl enable --now avahi-daemon
+systemctl restart avahi-daemon 2>/dev/null || true
 systemctl enable --now ssh || true
 
 if [[ -f /etc/bluetooth/main.conf ]]; then
