@@ -227,11 +227,18 @@ class UsbCdController:
             }
 
     def rescan_now(self) -> dict[str, Any]:
+        self.stop_playback()
         with self._lock:
             self._power_stall_until = 0.0
+            self._power_warning = False
             self._force_reprobe = True
         self._wake_event.set()
-        time.sleep(0.6)
+        deadline = time.monotonic() + 5.5
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            with self._lock:
+                if not self._force_reprobe and not self._probe_inflight:
+                    break
         return self.status()
 
     def get_current_disc(self) -> dict[str, Any] | None:
@@ -507,19 +514,32 @@ class UsbCdController:
             def _pw_writer() -> None:
                 nonlocal q_bytes
                 pw_in = p_pw.stdin
+                last_byte_mono = time.monotonic()
                 try:
                     if pw_in is not None:
                         while not stop_ev.is_set():
                             with q_cond:
                                 while not pcm_q and not reader_done and not stop_ev.is_set():
-                                    q_cond.wait(timeout=0.2)
+                                    q_cond.wait(timeout=0.35)
+                                    # Drep cdparanoia automatisk dersom USB-enheten ble koblet om (/dev/sr1 -> /dev/sr0) eller stagnerte >11s
+                                    if not pcm_q and not reader_done and (
+                                        not Path(dev).exists() or (time.monotonic() - last_byte_mono) > 11.5
+                                    ):
+                                        try:
+                                            p_cd.kill()
+                                        except OSError:
+                                            pass
+                                        break
                                 if stop_ev.is_set():
                                     break
-                                if not pcm_q and reader_done:
+                                if not pcm_q and (reader_done or p_cd.poll() is not None):
                                     break
+                                if not pcm_q:
+                                    continue
                                 chunk = pcm_q.popleft()
                                 q_bytes -= len(chunk)
                                 q_cond.notify_all()
+                            last_byte_mono = time.monotonic()
                             pw_in.write(chunk)
                             pw_in.flush()
                             with self._lock:

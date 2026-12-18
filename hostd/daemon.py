@@ -4271,6 +4271,10 @@ class MidioStateEngine:
         if cmd == "cd_status":
             return {"ok": True, "usb_cd": self.usb_cd.status()}
         if cmd == "cd_rescan":
+            with self._lock:
+                was_cd = self.source == "cd" and self.playing
+            if was_cd:
+                self.stop_all()
             st_cd = self.usb_cd.rescan_now()
             with self._lock:
                 self._bump_rev_locked()
