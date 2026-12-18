@@ -28,6 +28,7 @@ logger = logging.getLogger("midio.usb_cd")
 # Linux CD-ROM ioctl-konstanter (<linux/cdrom.h>)
 _CDROMREADTOCHDR = 0x5305
 _CDROMREADTOCENTRY = 0x5306
+_CDROM_SELECT_SPEED = 0x5322
 _CDROM_MEDIA_CHANGED = 0x5325
 _CDROM_DRIVE_STATUS = 0x5326
 _CDROM_DISC_STATUS = 0x5327
@@ -462,6 +463,11 @@ class UsbCdController:
         fd: int | None = None
         try:
             fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                # Lås drevet til stillegående 4x straks det åpnes (lavt støynivå og minimalt USB-strømtrekk)
+                fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 4)
+            except OSError:
+                pass
             drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
             if drv_status != _CDS_DISC_OK:
                 return None
@@ -734,6 +740,11 @@ class UsbCdController:
         fd: int | None = None
         try:
             fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                # Lås drevet til stillegående 4x straks det åpnes (lavt støynivå og minimalt USB-strømtrekk)
+                fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 4)
+            except OSError:
+                pass
             drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
             if drv_status != _CDS_DISC_OK:
                 return "ejected"
