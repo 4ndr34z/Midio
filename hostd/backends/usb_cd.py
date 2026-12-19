@@ -725,23 +725,29 @@ class UsbCdController:
                     cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
                     wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
-                    # 8 sektorer = 18 816 B (< 32 KB USB max_sectors=64-grense på Super Top 14cd:6600)
-                    batch_frames = 8
-                    raw_buf = (ctypes.c_uint8 * (batch_frames * _CD_FRAMESIZE_RAW))()
+                    # 1 sektor (2352 B < 4096 B sidegrense) per ioctl unngår ikke-512-justert SG-DMA-frys på Super Top 14cd:6600!
+                    raw_buf = (ctypes.c_uint8 * _CD_FRAMESIZE_RAW)()
                     req = _CdromReadAudio()
                     req.addr_format = _CDROM_LBA
+                    req.nframes = 1
                     req.buf = ctypes.addressof(raw_buf)
                     zero_sector = b"\x00" * _CD_FRAMESIZE_RAW
+                    out_chunk = bytearray()
 
                     while cur_lba < end_lba and not stop_ev.is_set():
-                        nf = min(batch_frames, end_lba - cur_lba)
                         req.lba = cur_lba
-                        req.nframes = nf
+                        req.nframes = 1
                         try:
                             fcntl.ioctl(fd, _CDROMREADAUDIO, req)
-                            os.write(wfd, ctypes.string_at(raw_buf, nf * _CD_FRAMESIZE_RAW))
-                            cur_lba += nf
+                            out_chunk.extend(ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
+                            cur_lba += 1
+                            if len(out_chunk) >= 16 * _CD_FRAMESIZE_RAW or cur_lba >= end_lba:
+                                os.write(wfd, out_chunk)
+                                out_chunk.clear()
                         except OSError as exc:
+                            if out_chunk:
+                                os.write(wfd, out_chunk)
+                                out_chunk.clear()
                             if exc.errno == errno.ENODEV or stop_ev.is_set():
                                 break
                             try:
@@ -753,27 +759,8 @@ class UsbCdController:
                                 ejected_hot = True
                                 stop_ev.set()
                                 break
-                            # Ripe på enkeltsektor: les sektor-for-sektor gjennom blokken så låten aldri stopper
-                            for sub_lba in range(cur_lba, cur_lba + nf):
-                                if stop_ev.is_set():
-                                    break
-                                req.lba = sub_lba
-                                req.nframes = 1
-                                try:
-                                    fcntl.ioctl(fd, _CDROMREADAUDIO, req)
-                                    os.write(wfd, ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
-                                except OSError as sub_exc:
-                                    if sub_exc.errno == errno.ENODEV:
-                                        return
-                                    try:
-                                        if fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0) != _CDS_DISC_OK:
-                                            ejected_hot = True
-                                            stop_ev.set()
-                                            break
-                                    except OSError:
-                                        pass
-                                    os.write(wfd, zero_sector)
-                            cur_lba += nf
+                            os.write(wfd, zero_sector)
+                            cur_lba += 1
                 except OSError:
                     pass
                 finally:
@@ -1460,7 +1447,12 @@ class UsbCdController:
                     return "ejected"
                 try:
                     if fcntl.ioctl(fd, _CDROM_MEDIA_CHANGED, 0) == 1:
-                        return "changed"
+                        # Verifiser TOC-discid direkte på fd så en eventuell SCSI unit-attention aldri feiltolkes som platebytte
+                        span_chk = self._read_track_lba_span_from_fd(fd, 1)
+                        if span_chk is None:
+                            return "ejected"
+                        if not prev_discid or span_chk[2] != prev_discid:
+                            return "changed"
                 except OSError:
                     pass
             except OSError:
