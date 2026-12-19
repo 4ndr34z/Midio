@@ -273,7 +273,13 @@ fi
 echo "==> [5/7] Oppretter Python-miljø for midio-hostd, yt-dlp (TV/Video) og Apple HomeKit (HAP-python)..."
 python3 -m venv /opt/midio-hostd-venv
 /opt/midio-hostd-venv/bin/pip install --upgrade pip
-/opt/midio-hostd-venv/bin/pip install "HAP-python[QRCode]" yt-dlp
+/opt/midio-hostd-venv/bin/pip install "HAP-python[QRCode]" yt-dlp piper-tts
+apt-get install -y espeak-ng >/dev/null 2>&1 || true
+mkdir -p /var/lib/midio/tts
+curl -fsSL -o /var/lib/midio/tts/no_NO-talesyntese-medium.onnx \
+  "https://huggingface.co/rhasspy/piper-voices/resolve/main/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx" || true
+curl -fsSL -o /var/lib/midio/tts/no_NO-talesyntese-medium.onnx.json \
+  "https://huggingface.co/rhasspy/piper-voices/resolve/main/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx.json" || true
 
 # Konfigurer AirPlay TV / Skjermdeling (UxPlay) og DLNA/UPnP-mottaker (gmediarender)
 systemctl disable --now gmediarender.service 2>/dev/null || true

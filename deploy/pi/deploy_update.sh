@@ -50,6 +50,20 @@ PY
     if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/yt-dlp ]]; then
       sudo /opt/midio-hostd-venv/bin/pip install --quiet yt-dlp || true
     fi
+    if ! command -v espeak-ng >/dev/null 2>&1; then
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y espeak-ng >/dev/null 2>&1 || true
+    fi
+    if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/piper ]]; then
+      sudo /opt/midio-hostd-venv/bin/pip install --quiet piper-tts || true
+    fi
+    if [[ ! -s /var/lib/midio/tts/no_NO-talesyntese-medium.onnx ]]; then
+      sudo mkdir -p /var/lib/midio/tts
+      sudo curl -fsSL -o /var/lib/midio/tts/no_NO-talesyntese-medium.onnx \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/main/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx" || true
+      sudo curl -fsSL -o /var/lib/midio/tts/no_NO-talesyntese-medium.onnx.json \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/main/no/no_NO/talesyntese/medium/no_NO-talesyntese-medium.onnx.json" || true
+      sudo chown -R "$(whoami)":"$(whoami)" /var/lib/midio/tts || true
+    fi
     PI_U="$(whoami)"
     PI_ID="$(id -u "${PI_U}")"
     DISP_NAME="$(sudo grep "^MIDIO_DEVICE_NAME=" /opt/midio/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d "\r\n\"" || true)"

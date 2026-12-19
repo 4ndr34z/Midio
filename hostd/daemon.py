@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import array
 import base64
 import datetime as dt
+import io
 import ipaddress
 import json
 import logging
@@ -26,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.request
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +283,8 @@ class MidioStateEngine:
         self._fleet_peer_meta_active_until = 0.0
         self._announce_lock = threading.Lock()
         self._announce_active = False
+        self._piper_lock = threading.Lock()
+        self._piper_voice: Any = None
         self._load_track_history()
         self._start_avahi_fleet_publisher()
 
@@ -1951,7 +1955,7 @@ class MidioStateEngine:
             ok_ap = True
             if want_airplay and (not was_airplay or was_bridge) and ap_target:
                 ok_ap = self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
-                if ok_ap and pos > 5 and active_src in {"podcast", "library"}:
+                if ok_ap and pos > 5 and active_src in {"podcast", "library", "nas"}:
                     self.airplay_sender.seek_relative(pos)
                 elif not ok_ap:
                     logger.warning("OwnTone play_stream feilet under omruting; beholder lokal HDMI/BT-avspilling")
@@ -4609,6 +4613,164 @@ class MidioStateEngine:
                 buf.append(s)
         return buf.tobytes()
 
+    def _get_or_load_piper_voice(self) -> Any:
+        model_candidates = [
+            self.state_dir / "tts" / "no_NO-talesyntese-medium.onnx",
+            Path("/var/lib/midio/tts/no_NO-talesyntese-medium.onnx"),
+        ]
+        model_path = next((p for p in model_candidates if p.is_file() and p.stat().st_size > 100_000), None)
+        if model_path is None:
+            return None
+        with self._piper_lock:
+            if self._piper_voice is not None:
+                return self._piper_voice
+            try:
+                try:
+                    from piper_tts.voice import PiperVoice  # type: ignore[import-not-found]
+                except ImportError:
+                    from piper.voice import PiperVoice  # type: ignore[import-not-found]
+                self._piper_voice = PiperVoice.load(str(model_path))
+                logger.info("Lastet lokal norsk nevral talesyntese (Piper): %s", model_path)
+                return self._piper_voice
+            except Exception as exc:
+                logger.warning("Kunne ikke laste Piper norsk stemmemodell (%s): %s", model_path, exc)
+                return None
+
+    def _synthesize_norwegian_tts_s16le(self, raw_text: str) -> bytes:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return b""
+        normalized = str(raw_text or "").replace("–", ", ").replace("—", ", ")
+        tts_text = re.sub(r"[^\w\sæøåÆØÅ.,!?:;-]", " ", normalized)
+        tts_text = re.sub(r"\s+", " ", tts_text).strip(" ,.-")
+        if not tts_text:
+            return b""
+
+        wav_bytes = b""
+        # 1. Foretrekk 100 % lokal norsk nevral stemme (Piper ONNX: no_NO-talesyntese-medium)
+        voice = self._get_or_load_piper_voice()
+        if voice is not None:
+            try:
+                with self._piper_lock:
+                    buf = io.BytesIO()
+                    with wave.open(buf, "wb") as wf:
+                        if hasattr(voice, "synthesize_wav"):
+                            voice.synthesize_wav(tts_text, wf)
+                        else:
+                            voice.synthesize(tts_text, wf)
+                    wav_bytes = buf.getvalue()
+            except Exception as exc:
+                logger.warning("Piper nevral TTS-syntese feilet: %s", exc)
+                wav_bytes = b""
+
+        # 2. Fallback til lokal espeak-ng dersom Piper-modell ikke er tilgjengelig
+        if not wav_bytes:
+            espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+            if espeak:
+                try:
+                    p_tts = subprocess.run(
+                        [espeak, "-v", "nb", "-s", "148", "--stdout", tts_text],
+                        capture_output=True,
+                        timeout=4.0,
+                        check=False,
+                    )
+                    if p_tts.returncode == 0 and p_tts.stdout:
+                        wav_bytes = p_tts.stdout
+                except Exception:
+                    wav_bytes = b""
+
+        if not wav_bytes:
+            return b""
+
+        try:
+            p_ff = subprocess.run(
+                [
+                    ffmpeg,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-af",
+                    "highpass=f=85,volume=1.65,alimiter=limit=0.95",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "pipe:1",
+                ],
+                input=wav_bytes,
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+            if p_ff.returncode == 0 and p_ff.stdout:
+                return p_ff.stdout[:2_800_000]
+        except Exception as exc:
+            logger.warning("TTS PCM-konvertering feilet: %s", exc)
+        return b""
+
+    def _duck_pipewire_music_streams(self) -> list[int]:
+        """Demper aktive musikkstrømmer (CD pw-cat, mpv, Spotify, AirPlay, DAB) til 22 % uten å røre utgangs-loopback."""
+        pw_dump = shutil.which("pw-dump")
+        wpctl = shutil.which("wpctl")
+        if not pw_dump or not wpctl or self.backend.is_simulator:
+            return []
+        ducked: list[int] = []
+        music_bins = {"mpv", "pw-cat", "pw-play", "shairport-sync", "librespot", "dablin", "squeezelite", "ffmpeg"}
+        try:
+            res = subprocess.run([pw_dump], capture_output=True, text=True, timeout=1.2, check=False)
+            if res.returncode != 0 or not res.stdout:
+                return []
+            nodes = json.loads(res.stdout)
+            if not isinstance(nodes, list):
+                return []
+            for obj in nodes:
+                if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
+                    continue
+                nid = obj.get("id")
+                info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
+                props = info.get("props") if isinstance(info.get("props"), dict) else {}
+                if props.get("media.class") != "Stream/Output/Audio":
+                    continue
+                node_name = str(props.get("node.name") or "").lower()
+                app_bin = Path(str(props.get("application.process.binary") or "")).name.lower()
+                app_name = str(props.get("application.name") or "").lower()
+                if "loopback" in node_name or "loopback" in app_name:
+                    continue
+                if app_bin in music_bins or any(b in node_name or b in app_name for b in music_bins):
+                    if isinstance(nid, int) and nid > 0:
+                        subprocess.run(
+                            [wpctl, "set-volume", str(nid), "0.22"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=0.6,
+                            check=False,
+                        )
+                        ducked.append(nid)
+        except Exception:
+            pass
+        return ducked
+
+    def _restore_pipewire_music_streams(self, node_ids: list[int]) -> None:
+        wpctl = shutil.which("wpctl")
+        if not wpctl or not node_ids:
+            return
+        for nid in node_ids:
+            try:
+                subprocess.run(
+                    [wpctl, "set-volume", str(nid), "1.00"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=0.6,
+                    check=False,
+                )
+            except Exception:
+                pass
+
     def play_intercom_announcement(
         self,
         message: str = "",
@@ -4632,7 +4794,7 @@ class MidioStateEngine:
         if not skip_banner:
             self.video.show_announcement_banner(banner_msg, title="KUNNGJØRING", duration_sec=10.0)
 
-        # Dekod evt. innspilt mikrofon-lyd (WebM/Opus/MP4/WAV) eller TTS til 44.1 kHz 16-bit stereo PCM
+        # Dekod evt. innspilt mikrofon-lyd (WebM/Opus/MP4/WAV) ELLER syntetiser naturlig norsk tale (Piper / espeak-ng)
         voice_pcm = b""
         ffmpeg = shutil.which("ffmpeg")
         if audio_b64 and len(audio_b64) <= 3_800_000 and ffmpeg:
@@ -4668,50 +4830,12 @@ class MidioStateEngine:
                         voice_pcm = proc.stdout[:3_175_200]
             except Exception as exc:
                 logger.warning("Intercom lyddekoding feilet: %s", exc)
-        elif clean_msg and ffmpeg:
-            espeak = shutil.which("espeak-ng") or shutil.which("espeak")
-            tts_text = re.sub(r"[^\w\sæøåÆØÅ.,!?-]", " ", clean_msg).strip()
-            if espeak and tts_text:
-                try:
-                    p_tts = subprocess.run(
-                        [espeak, "-v", "nb", "-s", "148", "--stdout", tts_text],
-                        capture_output=True,
-                        timeout=4.0,
-                        check=False,
-                    )
-                    if p_tts.returncode == 0 and p_tts.stdout:
-                        p_ff = subprocess.run(
-                            [
-                                ffmpeg,
-                                "-nostdin",
-                                "-hide_banner",
-                                "-loglevel",
-                                "error",
-                                "-i",
-                                "pipe:0",
-                                "-af",
-                                "volume=1.35",
-                                "-f",
-                                "s16le",
-                                "-ar",
-                                "44100",
-                                "-ac",
-                                "2",
-                                "pipe:1",
-                            ],
-                            input=p_tts.stdout,
-                            capture_output=True,
-                            timeout=4.0,
-                            check=False,
-                        )
-                        if p_ff.returncode == 0 and p_ff.stdout:
-                            voice_pcm = p_ff.stdout[:2_500_000]
-                except Exception:
-                    pass
+        elif banner_msg:
+            voice_pcm = self._synthesize_norwegian_tts_s16le(banner_msg)
 
         chime_pcm = self._synthesize_chime_s16le(clean_preset)
-        pad_short = b"\x00" * (int(44100 * 0.16) * 4)
-        pad_tail = b"\x00" * (int(44100 * 0.25) * 4)
+        pad_short = b"\x00" * (int(44100 * 0.18) * 4)
+        pad_tail = b"\x00" * (int(44100 * 0.28) * 4)
         full_pcm = chime_pcm + (pad_short + voice_pcm if voice_pcm else b"") + pad_tail
 
         if also_peers and not self.backend.is_simulator:
@@ -4751,14 +4875,22 @@ class MidioStateEngine:
             self._announce_active = True
             temp_bridge_started = False
             ducked_mpv = False
+            ducked_pw_nodes: list[int] = []
+            orig_url = ""
+            orig_lib_uri = ""
+            orig_station_url = ""
             try:
                 want_airplay, _want_local = self._active_engine_targets()
                 with self._lock:
                     was_playing = bool(self.playing)
                     was_bridge = bool(self.inbound_airplay_bridge_active)
                     was_local = bool(self.using_local_backend)
-                    cur_vol = max(35, int(self.volume))
+                    cur_vol = max(38, int(self.volume))
                     is_muted = bool(self.muted)
+                    orig_url = str(self.active_stream_url or "")
+                    orig_lib_uri = str(self.current_library_uri or "")
+                    if isinstance(self.current_station, dict):
+                        orig_station_url = str(self.current_station.get("stream_url") or "")
 
                 if want_airplay and not was_bridge and not is_muted:
                     with self._playback_io_lock:
@@ -4769,11 +4901,13 @@ class MidioStateEngine:
                             else:
                                 self.backend.stop_inbound_pipe_feeder()
                     if temp_bridge_started:
-                        time.sleep(0.45)
+                        time.sleep(0.55)
 
-                if was_playing and was_local:
-                    self.backend.mpv.set_volume(24, False)
-                    ducked_mpv = True
+                if was_playing:
+                    if was_local:
+                        self.backend.mpv.set_volume(22, False)
+                        ducked_mpv = True
+                    ducked_pw_nodes = self._duck_pipewire_music_streams()
 
                 pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
                 if pw_cat and pw_cat.endswith("pw-cat"):
@@ -4797,28 +4931,66 @@ class MidioStateEngine:
                         input=full_pcm,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
-                        timeout=24.0,
+                        timeout=26.0,
                         check=False,
                     )
                 if temp_bridge_started:
-                    time.sleep(1.05)
+                    # La OwnTone sitt ~2.0s AirPlay 2 RAOP-buffer + FIFO tømmes helt ut i høyttalerne før strømmen byttes tilbake!
+                    time.sleep(2.55)
             except Exception as exc:
                 logger.warning("Intercom-avspilling feilet: %s", exc)
             finally:
+                if ducked_pw_nodes:
+                    self._restore_pipewire_music_streams(ducked_pw_nodes)
                 if ducked_mpv:
                     try:
                         self.backend.mpv.set_volume(100, False)
                     except Exception:
                         pass
                 if temp_bridge_started:
+                    still_playing = False
+                    resume_target = ""
+                    resume_pos = 0
+                    resume_src = "idle"
+                    resume_vol = 55
+                    resume_muted = False
                     with self._playback_io_lock:
                         self.backend.stop_inbound_pipe_feeder()
                         with self._lock:
                             still_playing = bool(self.playing)
+                            resume_src = str(self.source or "idle")
+                            resume_vol = int(self.volume)
+                            resume_muted = bool(self.muted)
+                            resume_pos = int(self.media_position_sec or 0) if resume_src in {"podcast", "library", "nas"} else 0
+                            resume_target = (
+                                (self.current_library_uri if resume_src in {"library", "nas"} else self.active_stream_url)
+                                or orig_lib_uri
+                                or orig_url
+                                or orig_station_url
+                            )
+                            if still_playing:
+                                # Nullstill using_airplay_sender slik at _reconcile_live_output_engines garantert starter hovedstrømmen på nytt i OwnTone!
+                                self.using_airplay_sender = False
+                                self.inbound_airplay_bridge_active = False
                         if not still_playing:
                             self.airplay_sender.stop()
                     if still_playing:
                         self._reconcile_live_output_engines()
+                        # Ekstra sikkerhetsnett: verifiser at OwnTone faktisk fikk strømmen tilbake dersom AirPlay 2 fortsatt er valgt
+                        want_ap_after, _ = self._active_engine_targets()
+                        with self._lock:
+                            ap_restored = bool(self.using_airplay_sender or self.inbound_airplay_bridge_active)
+                        if want_ap_after and not ap_restored and resume_target:
+                            ok_res = self.airplay_sender.play_stream(
+                                resume_target,
+                                volume=(0 if resume_muted else resume_vol),
+                            )
+                            if ok_res:
+                                if resume_pos > 5 and resume_src in {"podcast", "library", "nas"}:
+                                    self.airplay_sender.seek_relative(resume_pos)
+                                with self._lock:
+                                    self.using_airplay_sender = True
+                                    self._bump_rev_locked()
                 self._announce_active = False
                 self._announce_lock.release()
 
