@@ -3802,74 +3802,409 @@
     }
   }
 
-  // --- Lokalt FLAC / ALAC / MP3-musikkbibliotek ---
+  // --- Lokalt FLAC / ALAC / MP3-musikkbibliotek + Flerfil- & Mappeopplasting ---
+  let localLibraryAllTracks = [];
+  let activeLocalLibraryFolder = "";
+  let localLibraryPlayQueue = [];
+  let localLibraryPlayIndex = -1;
+  const libUploadState = {
+    running: false,
+    abortRequested: false,
+    activeUploadId: "",
+    activeAbortCtrl: null,
+    queue: [],
+    doneFiles: 0,
+    totalFiles: 0,
+    doneBytes: 0,
+    totalBytes: 0,
+  };
+
+  const ALLOWED_LIB_UPLOAD_EXT_RE = /\.(flac|mp3|m4a|wav|ogg|opus|aac|alac|aiff|aif|ape|wv|dsf|dff|lrc|jpg|jpeg|png|webp)$/i;
+  const IGNORED_LIB_FILE_RE = /^(\.|thumbs\.db$|desktop\.ini$|midio_live_bridge$)/i;
+
+  function formatBytesHuman(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
+    if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+    return `${b} B`;
+  }
+
+  function updateLibraryDiskBadge(disk) {
+    const badge = document.getElementById("lib-disk-free-badge");
+    if (!badge) return;
+    if (disk && Number(disk.total_gb) > 0) {
+      badge.textContent = `${disk.free_gb} GB ${tx("ledig", "free")}`;
+      badge.classList.remove("hidden");
+    }
+  }
+
+  async function playLocalLibraryTrackAt(queueList, idx) {
+    if (!Array.isArray(queueList) || idx < 0 || idx >= queueList.length) return;
+    localLibraryPlayQueue = queueList.slice();
+    localLibraryPlayIndex = idx;
+    const tr = localLibraryPlayQueue[idx];
+    try {
+      const res = await apiRequest("/api/player/library/play", "POST", tr);
+      if (res.status) renderStatus(res.status);
+      showToast(tx(`Spiller «${tr.title}»`, `Playing "${tr.title}"`));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderLocalLibraryList(tracks, folders) {
+    const wrap = document.getElementById("library-tracks-list");
+    const foldersBar = document.getElementById("library-folders-bar");
+    const playAllBtn = document.getElementById("lib-play-all-btn");
+    if (!wrap) return;
+
+    if (foldersBar) {
+      clearChildren(foldersBar);
+      if (Array.isArray(folders) && folders.length > 0) {
+        const makeFolderChip = (folderVal, labelText) => {
+          const act = activeLocalLibraryFolder === folderVal;
+          const chip = el(
+            "button",
+            act
+              ? "rounded-full bg-white/15 px-3 py-1 text-xs font-extrabold text-white shadow transition"
+              : "rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs font-semibold text-zinc-400 transition hover:bg-white/10 hover:text-white",
+            labelText
+          );
+          chip.type = "button";
+          chip.addEventListener("click", () => {
+            activeLocalLibraryFolder = folderVal;
+            renderLocalLibraryList(localLibraryAllTracks, folders);
+          });
+          return chip;
+        };
+        foldersBar.appendChild(makeFolderChip("", `${tx("Alle", "All")} (${tracks.length})`));
+        folders.forEach((f) => {
+          foldersBar.appendChild(makeFolderChip(f.name, `📁 ${f.name} (${f.count})`));
+        });
+      }
+    }
+
+    clearChildren(wrap);
+    const filtered = activeLocalLibraryFolder
+      ? tracks.filter((t) => (t.folder || "") === activeLocalLibraryFolder)
+      : tracks;
+
+    if (playAllBtn) {
+      playAllBtn.classList.toggle("hidden", filtered.length === 0);
+      playAllBtn.onclick = () => playLocalLibraryTrackAt(filtered, 0);
+    }
+
+    if (!filtered.length) {
+      wrap.appendChild(
+        el(
+          "p",
+          "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
+          tx(
+            "Ingen lokale lydfiler funnet ennå. Trykk «Velg filer» eller «Velg mappe» over (eller dra og slipp FLAC/MP3-mapper rett inn) for å laste opp musikk!",
+            "No local audio files found yet. Tap 'Select files' or 'Select folder' above (or drag and drop FLAC/MP3 folders) to upload music!"
+          )
+        )
+      );
+      return;
+    }
+
+    filtered.forEach((tr, idx) => {
+      const row = el(
+        "div",
+        "glass-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3 transition"
+      );
+      const left = el("div", "min-w-0 flex-1");
+      left.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
+      const subParts = [tr.artist, tr.album || tr.folder].filter(Boolean);
+      left.appendChild(el("p", "mt-0.5 truncate text-xs text-zinc-400", subParts.join(" • ")));
+
+      const right = el("div", "flex shrink-0 items-center gap-2.5");
+      right.appendChild(
+        el(
+          "span",
+          "hidden rounded-full border border-white/10 bg-black/40 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 sm:inline",
+          `${tr.codec || "FLAC"}${tr.duration_sec ? " • " + formatCountdown(tr.duration_sec) : ""}`
+        )
+      );
+      const playBtn = el(
+        "button",
+        "rounded-full border border-white/15 bg-white/[0.14] px-4 py-1.5 text-xs font-extrabold text-white shadow transition hover:bg-white/[0.22] active:scale-95",
+        tx("Spill", "Play")
+      );
+      playBtn.type = "button";
+      playBtn.addEventListener("click", () => playLocalLibraryTrackAt(filtered, idx));
+      right.appendChild(playBtn);
+
+      row.appendChild(left);
+      row.appendChild(right);
+      wrap.appendChild(row);
+    });
+  }
+
   async function loadLocalLibrary(query = "") {
     const wrap = document.getElementById("library-tracks-list");
     if (!wrap) return;
     try {
       const data = await apiRequest(`/api/player/library?q=${encodeURIComponent(query)}`);
-      clearChildren(wrap);
-      const tracks = data.tracks || [];
-      if (!tracks.length) {
-        wrap.appendChild(
-          el(
-            "p",
-            "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
-            tx(
-              "Ingen lokale lydfiler funnet ennå. Legg FLAC/ALAC/WAV/MP3 i /var/lib/midio/owntone-media (eller monter NAS) og trykk «Skann bibliotek på nytt» under Innstillinger.",
-              "No local audio files found yet. Place FLAC/ALAC/WAV/MP3 files in /var/lib/midio/owntone-media (or mount a NAS) and tap 'Rescan library' in Settings."
-            )
-          )
-        );
-        return;
+      localLibraryAllTracks = Array.isArray(data.tracks) ? data.tracks : [];
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      if (activeLocalLibraryFolder && !folders.some((f) => f.name === activeLocalLibraryFolder)) {
+        activeLocalLibraryFolder = "";
       }
-
-      tracks.forEach((tr) => {
-        const row = el(
-          "div",
-          "glass-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3 transition"
-        );
-        const left = el("div", "min-w-0 flex-1");
-        left.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
-        left.appendChild(
-          el(
-            "p",
-            "mt-0.5 truncate text-xs text-zinc-400",
-            `${tr.artist}${tr.album ? " • " + tr.album : ""}`
-          )
-        );
-
-        const right = el("div", "flex shrink-0 items-center gap-2.5");
-        right.appendChild(
-          el(
-            "span",
-            "hidden rounded-lg border border-white/10 bg-black/40 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 sm:inline",
-            `${tr.codec || "FLAC"}${tr.duration_sec ? " • " + formatCountdown(tr.duration_sec) : ""}`
-          )
-        );
-        const playBtn = el(
-          "button",
-          "rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400",
-          tx("Spill", "Play")
-        );
-        playBtn.type = "button";
-        playBtn.addEventListener("click", async () => {
-          try {
-            const res = await apiRequest("/api/player/library/play", "POST", tr);
-            if (res.status) renderStatus(res.status);
-            showToast(tx(`Spiller «${tr.title}»`, `Playing "${tr.title}"`));
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
-        right.appendChild(playBtn);
-
-        row.appendChild(left);
-        row.appendChild(right);
-        wrap.appendChild(row);
-      });
+      updateLibraryDiskBadge(data.disk);
+      renderLocalLibraryList(localLibraryAllTracks, folders);
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  function randomUploadId() {
+    const arr = new Uint8Array(9);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < arr.length; i += 1) arr[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function shouldAcceptLibraryFile(relPath, fileName) {
+    const cleanName = String(fileName || "").trim();
+    if (!cleanName || IGNORED_LIB_FILE_RE.test(cleanName)) return false;
+    const parts = String(relPath || cleanName).replace(/\\/g, "/").split("/").filter(Boolean);
+    if (parts.some((seg) => IGNORED_LIB_FILE_RE.test(seg))) return false;
+    return ALLOWED_LIB_UPLOAD_EXT_RE.test(cleanName);
+  }
+
+  async function collectDroppedEntries(dataTransfer) {
+    const out = [];
+    const items = Array.from(dataTransfer?.items || []);
+    const entries = items
+      .map((it) => (typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null))
+      .filter(Boolean);
+
+    if (!entries.length) {
+      Array.from(dataTransfer?.files || []).forEach((file) => {
+        const rel = file.webkitRelativePath || file.name;
+        if (shouldAcceptLibraryFile(rel, file.name)) {
+          out.push({ file, relPath: rel });
+        }
+      });
+      return out;
+    }
+
+    const walkEntry = async (entry, prefix) => {
+      if (entry.isFile) {
+        await new Promise((resolve) => {
+          entry.file(
+            (file) => {
+              const rel = prefix ? `${prefix}/${file.name}` : file.name;
+              if (shouldAcceptLibraryFile(rel, file.name)) {
+                out.push({ file, relPath: rel });
+              }
+              resolve();
+            },
+            () => resolve()
+          );
+        });
+      } else if (entry.isDirectory) {
+        if (IGNORED_LIB_FILE_RE.test(entry.name)) return;
+        const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const reader = entry.createReader();
+        while (true) {
+          // readEntries returnerer maks ~100 oppføringer per kall i Chromium/WebKit, så vi leser til tom liste
+          const batch = await new Promise((resolve) => {
+            reader.readEntries(
+              (res) => resolve(Array.isArray(res) ? res : []),
+              () => resolve([])
+            );
+          });
+          if (!batch.length) break;
+          for (const child of batch) {
+            await walkEntry(child, dirPrefix);
+          }
+        }
+      }
+    };
+
+    for (const ent of entries) {
+      await walkEntry(ent, "");
+    }
+    return out;
+  }
+
+  function updateLibUploadProgressUi(currentRelPath, currentUploadedInFile = 0) {
+    const box = document.getElementById("lib-upload-progress-box");
+    const titleEl = document.getElementById("lib-upload-status-title");
+    const subEl = document.getElementById("lib-upload-status-sub");
+    const barEl = document.getElementById("lib-upload-progress-bar");
+    if (!box) return;
+    box.classList.toggle("hidden", !libUploadState.running);
+    if (!libUploadState.running) return;
+
+    const totalB = Math.max(1, libUploadState.totalBytes);
+    const doneB = Math.min(totalB, libUploadState.doneBytes + currentUploadedInFile);
+    const pct = Math.max(0, Math.min(100, Math.round((doneB / totalB) * 100)));
+    if (barEl) barEl.value = pct;
+    if (titleEl) {
+      titleEl.textContent = tx(
+        `Laster opp fil ${Math.min(libUploadState.doneFiles + 1, libUploadState.totalFiles)} av ${libUploadState.totalFiles} (${pct}%)`,
+        `Uploading file ${Math.min(libUploadState.doneFiles + 1, libUploadState.totalFiles)} of ${libUploadState.totalFiles} (${pct}%)`
+      );
+    }
+    if (subEl) {
+      subEl.textContent = `${currentRelPath} • ${formatBytesHuman(doneB)} / ${formatBytesHuman(libUploadState.totalBytes)}`;
+    }
+  }
+
+  async function uploadSingleLibraryItem(item, subfolder) {
+    const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB binærblokker (0 tmpfs-press i Nginx/Flask)
+    const file = item.file;
+    const totalSize = file.size;
+    if (totalSize <= 0) return;
+    const totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+    const uploadId = randomUploadId();
+    libUploadState.activeUploadId = uploadId;
+
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      if (libUploadState.abortRequested) {
+        await apiRequest("/api/player/library/upload-abort", "POST", { upload_id: uploadId }).catch(() => {});
+        throw new Error("__ABORTED__");
+      }
+      const offset = idx * CHUNK_SIZE;
+      const slice = file.slice(offset, Math.min(totalSize, offset + CHUNK_SIZE));
+      const ctrl = new AbortController();
+      libUploadState.activeAbortCtrl = ctrl;
+
+      const resp = await fetch("/api/player/library/upload-chunk", {
+        method: "POST",
+        credentials: "same-origin",
+        signal: ctrl.signal,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-CSRF-Token": csrfToken,
+          "X-Upload-Id": uploadId,
+          "X-Rel-Path": encodeURIComponent(item.relPath),
+          "X-Subfolder": encodeURIComponent(subfolder || ""),
+          "X-Chunk-Index": String(idx),
+          "X-Total-Chunks": String(totalChunks),
+          "X-Total-Size": String(totalSize),
+          "X-Offset": String(offset),
+        },
+        body: slice,
+      });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok || payload.ok === false) {
+        await apiRequest("/api/player/library/upload-abort", "POST", { upload_id: uploadId }).catch(() => {});
+        throw new Error(payload.error || `HTTP ${resp.status}`);
+      }
+      updateLibUploadProgressUi(item.relPath, Math.min(totalSize, offset + slice.size));
+    }
+  }
+
+  async function enqueueLibraryUploads(items) {
+    const valid = (items || []).filter((it) => it && it.file && it.file.size > 0 && shouldAcceptLibraryFile(it.relPath, it.file.name));
+    if (!valid.length) {
+      showToast(
+        tx(
+          "Fant ingen støttede musikkfiler (FLAC, MP3, M4A, WAV, OGG, Opus, AIFF) i utvalget.",
+          "No supported audio files (FLAC, MP3, M4A, WAV, OGG, Opus, AIFF) found in selection."
+        ),
+        true
+      );
+      return;
+    }
+
+    const subfolder = (document.getElementById("lib-upload-subfolder")?.value || "").trim();
+    valid.forEach((it) => {
+      libUploadState.queue.push({ ...it, subfolder });
+      libUploadState.totalFiles += 1;
+      libUploadState.totalBytes += it.file.size;
+    });
+
+    if (libUploadState.running) {
+      showToast(tx(`La til ${valid.length} filer i pågående opplasting!`, `Added ${valid.length} files to active upload!`));
+      return;
+    }
+
+    libUploadState.running = true;
+    libUploadState.abortRequested = false;
+    let uploadedCount = 0;
+    let failedFirstMsg = "";
+
+    try {
+      while (libUploadState.queue.length > 0) {
+        if (libUploadState.abortRequested) break;
+        const nextItem = libUploadState.queue.shift();
+        updateLibUploadProgressUi(nextItem.relPath, 0);
+        try {
+          await uploadSingleLibraryItem(nextItem, nextItem.subfolder);
+          uploadedCount += 1;
+        } catch (err) {
+          if (err && (err.message === "__ABORTED__" || err.name === "AbortError" || libUploadState.abortRequested)) {
+            if (libUploadState.activeUploadId) {
+              await apiRequest("/api/player/library/upload-abort", "POST", { upload_id: libUploadState.activeUploadId }).catch(() => {});
+            }
+            break;
+          }
+          if (!failedFirstMsg) failedFirstMsg = err.message || "Opplastingsfeil";
+          // Stopp resten dersom disken er full
+          if (String(failedFirstMsg).includes("lagringsplass")) {
+            libUploadState.queue.length = 0;
+            break;
+          }
+        }
+        libUploadState.doneFiles += 1;
+        libUploadState.doneBytes += nextItem.file.size;
+      }
+    } finally {
+      const wasAborted = libUploadState.abortRequested;
+      libUploadState.running = false;
+      libUploadState.abortRequested = false;
+      libUploadState.activeAbortCtrl = null;
+      libUploadState.activeUploadId = "";
+      libUploadState.queue = [];
+      libUploadState.doneFiles = 0;
+      libUploadState.totalFiles = 0;
+      libUploadState.doneBytes = 0;
+      libUploadState.totalBytes = 0;
+      updateLibUploadProgressUi("", 0);
+
+      if (uploadedCount > 0) {
+        const fin = await apiRequest("/api/player/library/upload-complete", "POST", {}).catch(() => null);
+        if (fin && Array.isArray(fin.tracks)) {
+          localLibraryAllTracks = fin.tracks;
+          updateLibraryDiskBadge(fin.disk);
+          renderLocalLibraryList(fin.tracks, fin.folders || []);
+        } else {
+          await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        }
+        // Oppdater en gang til etter 2.2s når OwnTone har lest ferdig ID3/FLAC-taggene i bakgrunnen
+        setTimeout(() => {
+          if (activeMainView === "library") {
+            loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+          }
+        }, 2200);
+      }
+
+      if (wasAborted) {
+        showToast(tx("Opplasting avbrutt.", "Upload cancelled."));
+      } else if (failedFirstMsg) {
+        showToast(
+          uploadedCount > 0
+            ? `${tx(`Lastet opp ${uploadedCount} filer, men fikk feil:`, `Uploaded ${uploadedCount} files, with error:`)} ${failedFirstMsg}`
+            : failedFirstMsg,
+          true
+        );
+      } else if (uploadedCount > 0) {
+        showToast(
+          tx(
+            `Lastet opp ${uploadedCount} ${uploadedCount === 1 ? "fil" : "filer"} til musikkbiblioteket!`,
+            `Uploaded ${uploadedCount} ${uploadedCount === 1 ? "file" : "files"} to the music library!`
+          )
+        );
+      }
     }
   }
 
@@ -8574,7 +8909,7 @@
       switchLibrarySubtab("local");
     });
 
-    // 4. Forrige / Neste på flytende spillerpille (CD-spor eller -15s / +30s spoling)
+    // 4. Forrige / Neste på flytende spillerpille (CD-spor, lokalt biblioteksutvalg eller -15s / +30s spoling)
     const stepOrSeekFromPill = async (dir) => {
       const st = lastKnownStatus;
       if (st?.source === "cd" && lastUsbCdStateCache?.disc) {
@@ -8590,8 +8925,82 @@
         }
         return;
       }
+      if (st?.source === "library" && localLibraryPlayQueue.length > 1 && localLibraryPlayIndex >= 0) {
+        const nextIdx = Math.max(0, Math.min(localLibraryPlayQueue.length - 1, localLibraryPlayIndex + dir));
+        if (nextIdx !== localLibraryPlayIndex) {
+          await playLocalLibraryTrackAt(localLibraryPlayQueue, nextIdx);
+          return;
+        }
+      }
       seekMedia(dir < 0 ? -15 : 30);
     };
+
+    // 4B. Flerfil- og Mappeopplasting til Lokalt Musikkbibliotek (Velg filer + Velg mappe + Drag & Drop)
+    const filesInp = document.getElementById("lib-upload-files-input");
+    const folderInp = document.getElementById("lib-upload-folder-input");
+    const dropzone = document.getElementById("lib-upload-dropzone");
+    const cancelUpBtn = document.getElementById("lib-upload-cancel-btn");
+
+    filesInp?.addEventListener("change", () => {
+      const picked = Array.from(filesInp.files || []).map((f) => ({
+        file: f,
+        relPath: f.webkitRelativePath || f.name,
+      }));
+      filesInp.value = "";
+      if (picked.length) enqueueLibraryUploads(picked);
+    });
+
+    folderInp?.addEventListener("change", () => {
+      const picked = Array.from(folderInp.files || []).map((f) => ({
+        file: f,
+        relPath: f.webkitRelativePath || f.name,
+      }));
+      folderInp.value = "";
+      if (picked.length) enqueueLibraryUploads(picked);
+    });
+
+    cancelUpBtn?.addEventListener("click", () => {
+      libUploadState.abortRequested = true;
+      if (libUploadState.activeAbortCtrl) {
+        try {
+          libUploadState.activeAbortCtrl.abort();
+        } catch (_e) {}
+      }
+    });
+
+    if (dropzone) {
+      let dragDepth = 0;
+      const setDropHighlight = (on) => {
+        dropzone.classList.toggle("border-amber-400/70", on);
+        dropzone.classList.toggle("bg-amber-500/10", on);
+        dropzone.classList.toggle("border-white/15", !on);
+      };
+      dropzone.addEventListener("dragenter", (ev) => {
+        ev.preventDefault();
+        dragDepth += 1;
+        setDropHighlight(true);
+      });
+      dropzone.addEventListener("dragover", (ev) => {
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+      });
+      dropzone.addEventListener("dragleave", (ev) => {
+        ev.preventDefault();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) setDropHighlight(false);
+      });
+      dropzone.addEventListener("drop", async (ev) => {
+        ev.preventDefault();
+        dragDepth = 0;
+        setDropHighlight(false);
+        const collected = await collectDroppedEntries(ev.dataTransfer);
+        if (collected.length) {
+          enqueueLibraryUploads(collected);
+        } else {
+          showToast(tx("Fant ingen musikkfiler i det du slapp.", "No music files found in dropped items."), true);
+        }
+      });
+    }
     document.getElementById("pill-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
     document.getElementById("pill-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
 

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import threading
@@ -1191,12 +1192,233 @@ def player_seek():
     return jsonify({"ok": True, "status": st})
 
 
-# --- 3. Lokalt FLAC/MP3-musikkbibliotek (OwnTone / NAS / USB) ---
+# --- 3. Lokalt FLAC/MP3-musikkbibliotek (OwnTone / NAS / USB & Flerfil-/Mappeopplasting) ---
+LIBRARY_MEDIA_ROOT = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
+LIBRARY_MIN_FREE_BYTES = 512 * 1024 * 1024  # Hold alltid minst 512 MB ledig på SD-kortet
+UPLOAD_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,48}$")
+UNSAFE_PATH_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+ALLOWED_LIBRARY_UPLOAD_EXTS = frozenset({
+    ".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus",
+    ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv",
+    ".dsf", ".dff", ".lrc", ".jpg", ".jpeg", ".png", ".webp",
+})
+IGNORED_UPLOAD_FILENAMES = frozenset({
+    ".ds_store", "thumbs.db", "desktop.ini", "midio_live_bridge",
+})
+
+
+def _library_disk_summary() -> dict[str, float]:
+    try:
+        if LIBRARY_MEDIA_ROOT.exists():
+            usage = shutil.disk_usage(LIBRARY_MEDIA_ROOT)
+            return {
+                "free_gb": round(usage.free / (1024 ** 3), 1),
+                "total_gb": round(usage.total / (1024 ** 3), 1),
+                "free_bytes": int(usage.free),
+            }
+    except OSError:
+        pass
+    return {"free_gb": 0.0, "total_gb": 0.0, "free_bytes": 0}
+
+
+def _library_folders_summary(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    counts: collections.Counter[str] = collections.Counter()
+    for tr in tracks:
+        if not isinstance(tr, dict):
+            continue
+        fld = str(tr.get("folder") or "").strip()
+        if not fld and tr.get("path"):
+            hp = str(tr.get("path") or "")
+            if hp.startswith("/var/lib/midio/owntone-media/"):
+                sub = hp[len("/var/lib/midio/owntone-media/"):]
+                if "/" in sub:
+                    fld = sub.rsplit("/", 1)[0]
+        if fld:
+            counts[fld] += 1
+    return [{"name": k, "count": counts[k]} for k in sorted(counts.keys(), key=str.lower)]
+
+
+def _sanitize_library_upload_path(raw_rel_path: str, raw_subfolder: str = "") -> tuple[Path, Path, str]:
+    """Validerer og sanerer relativ fil-/mappesti mot path traversal, symlinker og ulovlige filtyper."""
+    if not LIBRARY_MEDIA_ROOT.is_dir():
+        raise ValidationError("Biblioteksmappen /var/lib/midio/owntone-media er ikke tilgjengelig.")
+    media_root = LIBRARY_MEDIA_ROOT.resolve()
+
+    decoded_rel = urllib.parse.unquote(str(raw_rel_path or "")).replace("\\", "/").strip("/")
+    decoded_sub = urllib.parse.unquote(str(raw_subfolder or "")).replace("\\", "/").strip("/")
+    raw_parts = [p.strip() for p in f"{decoded_sub}/{decoded_rel}".split("/") if p.strip()]
+    if not raw_parts:
+        raise ValidationError("Mangler filnavn.")
+    if len(raw_parts) > 6:
+        # Slå sammen ekstra dype undermapper slik at vi maks har 4 mappenivåer + filnavn
+        raw_parts = [*raw_parts[:3], " - ".join(raw_parts[3:-1]), raw_parts[-1]]
+
+    clean_parts: list[str] = []
+    for idx, part in enumerate(raw_parts):
+        if part in {".", ".."} or part.lower() in IGNORED_UPLOAD_FILENAMES or part.startswith("."):
+            raise ValidationError("Skjulte systemfiler eller ugyldig mappesti avvist.")
+        cleaned = UNSAFE_PATH_CHARS_RE.sub("-", part).strip(" .")
+        if not cleaned:
+            raise ValidationError("Ugyldig tegn i fil- eller mappenavn.")
+        max_len = 140 if idx == len(raw_parts) - 1 else 80
+        clean_parts.append(cleaned[:max_len])
+
+    filename = clean_parts[-1]
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in ALLOWED_LIBRARY_UPLOAD_EXTS:
+        raise ValidationError(f"Filtypen «{ext or 'ukjent'}» støttes ikke i musikkbiblioteket.")
+
+    cur_dir = media_root
+    for folder_seg in clean_parts[:-1]:
+        cur_dir = cur_dir / folder_seg
+        if cur_dir.exists() and cur_dir.is_symlink():
+            raise ValidationError("Symlinker er ikke tillatt i biblioteksmappen.")
+
+    target_path = cur_dir / filename
+    resolved_parent = cur_dir.resolve(strict=False)
+    resolved_target = target_path.resolve(strict=False)
+    if not resolved_parent.is_relative_to(media_root) or not resolved_target.is_relative_to(media_root):
+        raise ValidationError("Ugyldig målsti utenfor musikkbiblioteket.")
+    if target_path.exists() and (target_path.is_symlink() or target_path.is_dir()):
+        raise ValidationError("Kan ikke overskrive mappe eller symlink.")
+
+    rel_display = "/".join(clean_parts)
+    return media_root, target_path, rel_display
+
+
 @player_api_bp.get("/library")
 def player_list_library():
     q = str(request.args.get("q") or "").strip()[:100]
     resp = hostd_rpc({"cmd": "library_list", "query": q})
-    return jsonify({"ok": True, "tracks": resp.get("tracks", []) if resp.get("ok") else []})
+    tracks = resp.get("tracks", []) if resp.get("ok") else []
+    return jsonify({
+        "ok": True,
+        "tracks": tracks,
+        "folders": _library_folders_summary(tracks),
+        "disk": _library_disk_summary(),
+    })
+
+
+@player_api_bp.post("/library/upload-chunk")
+@lan_session_required
+def player_upload_library_chunk():
+    upload_id = str(request.headers.get("X-Upload-Id") or "").strip()
+    if not UPLOAD_ID_RE.match(upload_id):
+        return jsonify({"ok": False, "error": "Ugyldig opplastings-ID."}), 400
+
+    raw_rel = str(request.headers.get("X-Rel-Path") or "").strip()
+    raw_sub = str(request.headers.get("X-Subfolder") or "").strip()
+    try:
+        chunk_idx = int(request.headers.get("X-Chunk-Index") or "0")
+        total_chunks = int(request.headers.get("X-Total-Chunks") or "1")
+        total_size = int(request.headers.get("X-Total-Size") or "0")
+        expected_offset = int(request.headers.get("X-Offset") or "0")
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig chunk-metadata."}), 400
+
+    if chunk_idx < 0 or total_chunks < 1 or chunk_idx >= total_chunks or total_chunks > 4096:
+        return jsonify({"ok": False, "error": "Chunk-indeks utenfor gyldig område."}), 400
+    if total_size < 1 or total_size > 4 * 1024 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "Filstørrelsen må være mellom 1 byte og 4 GB."}), 400
+
+    try:
+        media_root, target_path, rel_display = _sanitize_library_upload_path(raw_rel, raw_sub)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    chunk_bytes = request.get_data(cache=False)
+    if not chunk_bytes and total_size > 0:
+        return jsonify({"ok": False, "error": "Tom datablokk mottatt."}), 400
+
+    try:
+        free_now = shutil.disk_usage(media_root).free
+    except OSError:
+        return jsonify({"ok": False, "error": "Kunne ikke lese ledig lagringsplass."}), 500
+    remaining_needed = max(len(chunk_bytes), total_size - expected_offset)
+    if free_now - remaining_needed < LIBRARY_MIN_FREE_BYTES:
+        return jsonify({
+            "ok": False,
+            "error": "Ikke nok ledig lagringsplass på Midio (holder alltid minst 512 MB i reserve).",
+        }), 507
+
+    parent_dir = target_path.parent
+    try:
+        cur_walk = media_root
+        for rel_seg in parent_dir.relative_to(media_root).parts:
+            cur_walk = cur_walk / rel_seg
+            if not cur_walk.exists():
+                cur_walk.mkdir(mode=0o777, exist_ok=True)
+                try:
+                    os.chmod(cur_walk, 0o777)
+                except OSError:
+                    pass
+    except OSError as exc:
+        return jsonify({"ok": False, "error": f"Kunne ikke opprette undermappe: {exc}"}), 500
+
+    part_path = parent_dir / f".{target_path.name[:90]}.{upload_id}.midio_part"
+    try:
+        if chunk_idx == 0:
+            with open(part_path, "wb") as fh:
+                fh.write(chunk_bytes)
+        else:
+            if not part_path.is_file():
+                return jsonify({"ok": False, "error": "Midlertidig opplastingsfil mangler."}), 409
+            cur_len = part_path.stat().st_size
+            if cur_len != expected_offset:
+                return jsonify({"ok": False, "error": "Uventet filposisjon under chunk-opplasting."}), 409
+            with open(part_path, "ab") as fh:
+                fh.write(chunk_bytes)
+
+        completed = chunk_idx == (total_chunks - 1)
+        if completed:
+            final_size = part_path.stat().st_size
+            if final_size != total_size:
+                part_path.unlink(missing_ok=True)
+                return jsonify({"ok": False, "error": "Filstørrelsen stemte ikke etter siste blokk."}), 400
+            try:
+                os.chmod(part_path, 0o666)
+            except OSError:
+                pass
+            os.replace(part_path, target_path)
+    except OSError as exc:
+        part_path.unlink(missing_ok=True)
+        return jsonify({"ok": False, "error": f"Skrivefeil til biblioteket: {exc}"}), 500
+
+    return jsonify({
+        "ok": True,
+        "completed": completed,
+        "rel_path": rel_display,
+        "chunk_index": chunk_idx,
+    })
+
+
+@player_api_bp.post("/library/upload-abort")
+@lan_session_required
+def player_abort_library_upload():
+    body = request.get_json(silent=True) or {}
+    upload_id = str(body.get("upload_id") or "").strip()
+    if UPLOAD_ID_RE.match(upload_id) and LIBRARY_MEDIA_ROOT.is_dir():
+        for p in LIBRARY_MEDIA_ROOT.rglob(f"*.{upload_id}.midio_part"):
+            try:
+                if not p.is_symlink():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return jsonify({"ok": True})
+
+
+@player_api_bp.post("/library/upload-complete")
+@lan_session_required
+def player_complete_library_upload():
+    hostd_rpc({"cmd": "library_rescan"}, timeout=5.0)
+    resp = hostd_rpc({"cmd": "library_list", "query": ""}, timeout=5.0)
+    tracks = resp.get("tracks", []) if resp.get("ok") else []
+    return jsonify({
+        "ok": True,
+        "tracks": tracks,
+        "folders": _library_folders_summary(tracks),
+        "disk": _library_disk_summary(),
+    })
 
 
 @player_api_bp.post("/library/play")

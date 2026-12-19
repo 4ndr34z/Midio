@@ -1804,8 +1804,8 @@ class MidioStateEngine:
     ) -> tuple[bool, bool]:
         """Starter intern avspilling. Når både AirPlay 2 og HDMI/BT er aktive brukes én felles PCM-klokke (midio_input_bus)."""
         self._last_play_start_ts = time.time()
-        # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth): én lokal mpv -> midio_input_bus -> pw-loopback (--delay) + OwnTone PCM FIFO
-        if want_airplay and want_local and loc_target:
+        # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth), ELLER direkte lokal fil før OwnTone har indeksert URI:
+        if want_airplay and loc_target and (want_local or ap_target.startswith("file://")):
             ok_loc = self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=start_sec)
             pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
             ok_bridge = False
@@ -2094,12 +2094,52 @@ class MidioStateEngine:
             self.inbound_airplay_bridge_active = bridge_on
         return {"ok": ok, "status": self.get_status()}
 
+    def _resolve_library_track_artwork(self, local_path: str) -> str:
+        """Henter cover.jpg / folder.jpg fra mappen eller innebygd FLAC/MP3-omslag til /run/midio."""
+        if not local_path or not os.path.isfile(local_path):
+            return ""
+        run_dir = Path("/run/midio")
+        if not run_dir.is_dir():
+            return ""
+        out_file = run_dir / f"lib_cover_{int(time.time() * 1000) % 100000}.jpg"
+        track_dir = Path(local_path).parent
+        for cand_name in ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "front.jpg", "album.jpg"):
+            cand = track_dir / cand_name
+            if cand.is_file() and cand.stat().st_size <= 8 * 1024 * 1024:
+                out_ext = cand.suffix.lower() or ".jpg"
+                dst = out_file.with_suffix(out_ext)
+                try:
+                    for old in run_dir.glob("lib_cover_*"):
+                        old.unlink(missing_ok=True)
+                    shutil.copyfile(cand, dst)
+                    return str(dst)
+                except OSError:
+                    break
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            try:
+                for old in run_dir.glob("lib_cover_*"):
+                    old.unlink(missing_ok=True)
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-loglevel", "error", "-i", local_path, "-an", "-vframes", "1", str(out_file)],
+                    timeout=2.5,
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if out_file.is_file() and out_file.stat().st_size > 256:
+                    return str(out_file)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return ""
+
     def play_library_track(self, track: dict[str, Any]) -> dict[str, Any]:
         uri = str(track.get("uri") or "").strip()
         local_path = str(track.get("path") or "").strip()
         if not uri and not local_path:
             return {"ok": False, "error": "Mangler filsti eller biblioteks-URI."}
 
+        art_path = self._resolve_library_track_artwork(local_path)
         want_airplay, want_local = self._active_engine_targets()
         if not local_path and self.airplay_sender.is_available():
             want_airplay = True
@@ -2120,7 +2160,7 @@ class MidioStateEngine:
             self.track_artist = str(track.get("artist") or "Lokalt Bibliotek")
             self.track_title = str(track.get("title") or "Lydspor")
             self.track_album = str(track.get("album") or track.get("codec") or "FLAC")
-            self.artwork_file = ""
+            self.artwork_file = art_path
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 

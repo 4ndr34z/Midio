@@ -671,9 +671,99 @@
             </div>
           </div>
 
-          <!-- 3A. Lokalt FLAC-bibliotek -->
-          <div id="lib-pane-local" class="mt-4">
-            <p class="mb-2 text-xs text-zinc-400"><span data-i18n="lib_sub_prefix">{{ t.lib_sub_prefix }}</span> <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">/var/lib/midio/owntone-media</code></p>
+          <!-- 3A. Lokalt FLAC / MP3-bibliotek med Flerfil- og Mappeopplasting -->
+          <div id="lib-pane-local" class="mt-4 space-y-4">
+            <!-- Spatial Glass Opplastings- og Drag & Drop-sone (støtter både enkeltfiler, flere filer og hele mappetrær) -->
+            <div
+              id="lib-upload-dropzone"
+              class="glass-inset rounded-3xl border border-dashed border-white/15 p-4 transition duration-200 sm:p-5"
+            >
+              <div class="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+                <div class="flex min-w-0 items-start gap-3.5">
+                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400/20 via-rose-500/15 to-zinc-900 text-amber-300 ring-1 ring-white/15">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" />
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <h3 class="text-sm font-extrabold text-white">Last opp musikkfiler og mapper</h3>
+                      <span id="lib-disk-free-badge" class="hidden rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200"></span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-zinc-400">
+                      Marker flere filer eller hele artist-/albummapper (FLAC, MP3, M4A/ALAC, WAV, OGG, Opus + cover.jpg / .lrc), eller dra og slipp mapper og filer rett hit.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <input
+                    id="lib-upload-subfolder"
+                    type="text"
+                    maxlength="120"
+                    placeholder="Valgfri målmappe (f.eks. Artist/Album)"
+                    class="w-full rounded-full border border-white/10 bg-black/40 px-3.5 py-2 text-xs font-semibold text-zinc-100 placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:w-56"
+                  />
+
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.14] px-4 py-2 text-xs font-extrabold text-white shadow transition hover:bg-white/[0.22] active:scale-95">
+                    <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+                      <path stroke-linecap="round" d="M12 5v14M5 12h14" />
+                    </svg>
+                    <span>Velg filer</span>
+                    <input
+                      id="lib-upload-files-input"
+                      type="file"
+                      multiple
+                      accept=".flac,.mp3,.m4a,.wav,.ogg,.opus,.aac,.alac,.aiff,.aif,.ape,.wv,.dsf,.dff,.lrc,.jpg,.jpeg,.png,.webp,audio/*"
+                      class="hidden"
+                    />
+                  </label>
+
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-100 shadow transition hover:bg-amber-500/25 active:scale-95">
+                    <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                    </svg>
+                    <span>Velg mappe</span>
+                    <input
+                      id="lib-upload-folder-input"
+                      type="file"
+                      webkitdirectory
+                      directory
+                      multiple
+                      class="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Sanntids fremdriftslinje under opplasting av filer/mapper -->
+              <div id="lib-upload-progress-box" class="mt-4 hidden rounded-2xl border border-amber-400/30 bg-black/50 p-3.5">
+                <div class="flex items-center justify-between gap-2">
+                  <p id="lib-upload-status-title" class="truncate text-xs font-extrabold text-amber-200">Laster opp...</p>
+                  <button
+                    type="button"
+                    id="lib-upload-cancel-btn"
+                    class="shrink-0 rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500/25"
+                  >Avbryt</button>
+                </div>
+                <progress id="lib-upload-progress-bar" max="100" value="0" class="midio-progress mt-2 h-2 w-full"></progress>
+                <p id="lib-upload-status-sub" class="mt-1.5 truncate font-mono text-[11px] text-zinc-400"></p>
+              </div>
+            </div>
+
+            <!-- Mappefilter + Spill alle i utvalg -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div id="library-folders-bar" class="flex flex-wrap items-center gap-1.5"></div>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  id="lib-play-all-btn"
+                  class="hidden rounded-full border border-white/15 bg-white/[0.12] px-3.5 py-1.5 text-xs font-extrabold text-white transition hover:bg-white/20"
+                >▶ Spill alle</button>
+                <p class="hidden text-[11px] text-zinc-500 sm:block"><span data-i18n="lib_sub_prefix">{{ t.lib_sub_prefix }}</span> <code class="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">/var/lib/midio/owntone-media</code></p>
+              </div>
+            </div>
+
             <div id="library-tracks-list" class="space-y-2"></div>
           </div>
 

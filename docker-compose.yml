@@ -61,7 +61,7 @@ services:
       MIDIO_TLS_DIR: /srv/midio/tls
     volumes:
       - /run/midio:/run/midio
-      - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media:ro
+      - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
       - midio_tls:/srv/midio/tls

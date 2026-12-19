@@ -156,6 +156,7 @@ class OwnToneMultiroomController:
         ]
         self._sim_playing_url = ""
         media_dir = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
+        self.media_dir = media_dir
         self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
         self.sync_out_fifo_path = Path(os.environ.get("MIDIO_OWNTONE_SYNC_FIFO", SYNC_OUT_FIFO_HOST_DEFAULT))
         self._bridge_pipe_uri_cache = ""
@@ -753,16 +754,30 @@ class OwnToneMultiroomController:
 
         if cleaned_q:
             enc = urllib.parse.quote(cleaned_q, safe="")
-            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=120", timeout=3.0)
+            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=400", timeout=3.0)
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
         else:
             code, data = self._api(
-                "/api/search?type=tracks&expression=media_kind+is+music&limit=120",
+                "/api/search?type=tracks&expression=media_kind+is+music&limit=400",
                 timeout=3.0,
             )
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
 
+        media_root_str = str(self.media_dir.resolve()) if self.media_dir.exists() else "/var/lib/midio/owntone-media"
+
+        def _rel_folder_for(hp: str) -> str:
+            if not hp:
+                return ""
+            try:
+                rel = os.path.relpath(os.path.dirname(os.path.abspath(hp)), media_root_str)
+                if rel in (".", "") or rel.startswith(".."):
+                    return ""
+                return rel.replace("\\", "/")[:160]
+            except ValueError:
+                return ""
+
         results: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
         if isinstance(items, list):
             for tr in items:
                 if not isinstance(tr, dict):
@@ -776,19 +791,67 @@ class OwnToneMultiroomController:
                 # Map OwnTone container /srv/media til vertens /var/lib/midio/owntone-media for lokal mpv
                 if host_path.startswith("/srv/media/"):
                     host_path = "/var/lib/midio/owntone-media/" + host_path[len("/srv/media/"):]
+                if host_path and not os.path.isfile(host_path):
+                    continue
+                if host_path:
+                    seen_paths.add(os.path.abspath(host_path))
+                rel_folder = _rel_folder_for(host_path)
+                folder_parts = [p for p in rel_folder.split("/") if p]
                 raw_artist = str(tr.get("artist") or "").strip()
                 if not raw_artist or raw_artist == "Unknown artist":
-                    raw_artist = "Lokalt Bibliotek"
+                    raw_artist = folder_parts[0] if len(folder_parts) >= 2 else "Lokalt Bibliotek"
                 raw_album = str(tr.get("album") or "").strip()
                 if raw_album == "Unknown album":
                     raw_album = ""
+                if not raw_album and folder_parts:
+                    raw_album = folder_parts[-1]
                 results.append({
                     "uri": uri,
                     "path": host_path,
+                    "folder": rel_folder,
                     "title": str(tr.get("title") or "Ukjent spor")[:200],
                     "artist": raw_artist[:160],
                     "album": raw_album[:160],
                     "duration_sec": max(0, int(tr.get("length_ms") or 0) // 1000),
                     "codec": str(tr.get("type") or "FLAC").upper()[:20],
                 })
+
+        # Direkte filsystem-fallback: viser nyopplastede filer og mapper på 0 ms selv før OwnTone har ferdigindeksert
+        audio_exts = {
+            ".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus",
+            ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv", ".dsf", ".dff",
+        }
+        q_low = cleaned_q.lower()
+        if self.media_dir.is_dir():
+            for root_dir, dirs, files in os.walk(self.media_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                for fname in sorted(files):
+                    if fname.startswith(".") or fname.endswith(".midio_part") or fname == BRIDGE_FIFO_NAME:
+                        continue
+                    ext = os.path.splitext(fname)[1].lower()
+                    if ext not in audio_exts:
+                        continue
+                    full_p = os.path.abspath(os.path.join(root_dir, fname))
+                    if full_p in seen_paths:
+                        continue
+                    rel_folder = _rel_folder_for(full_p)
+                    stem = os.path.splitext(fname)[0]
+                    clean_title = re.sub(r"^\s*\d{1,3}\s*[-._)]\s*", "", stem).strip() or stem
+                    folder_parts = [p for p in rel_folder.split("/") if p]
+                    inferred_artist = folder_parts[0] if len(folder_parts) >= 2 else "Lokalt Bibliotek"
+                    inferred_album = folder_parts[-1] if folder_parts else ""
+                    if q_low and q_low not in f"{clean_title} {inferred_artist} {inferred_album} {rel_folder} {fname}".lower():
+                        continue
+                    results.append({
+                        "uri": f"file://{full_p}",
+                        "path": full_p,
+                        "folder": rel_folder,
+                        "title": clean_title[:200],
+                        "artist": inferred_artist[:160],
+                        "album": inferred_album[:160],
+                        "duration_sec": 0,
+                        "codec": ext.lstrip(".").upper()[:20],
+                    })
+                    if len(results) >= 600:
+                        return results
         return results
