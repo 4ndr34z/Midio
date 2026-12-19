@@ -841,12 +841,14 @@ class MidioStateEngine:
         if key in {"stop", "back"}:
             self._cancel_cec_num_timer()
             self._cec_num_buf = ""
-            if self.video.clear_channel_strip():
-                return
+            strip_closed = self.video.clear_channel_strip()
             if key == "stop":
                 self._paused_cd_state = None
                 self.stop_all()
-            elif cur_src in {"video", "screencast", "webrtc", "miracast"}:
+                return
+            if strip_closed:
+                return
+            if cur_src in {"video", "screencast", "webrtc", "miracast"}:
                 self.stop_all()
             return
 
