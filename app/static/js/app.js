@@ -6546,6 +6546,12 @@
       }, 260);
     });
 
+    document.getElementById("tv-cal-url-input")?.addEventListener("input", (ev) => {
+      const v = (ev.target?.value || "").trim();
+      const cb = document.getElementById("tv-cal-enabled-cb");
+      if (v && cb && !cb.checked) cb.checked = true;
+    });
+
     document.getElementById("tv-widgets-form")?.addEventListener("input", (ev) => {
       if (ev.target && ev.target.id === "tv-yr-search-input") return;
       tvWidgetsFormDirty = true;
@@ -6555,10 +6561,14 @@
       ev.preventDefault();
       const selEl = document.getElementById("tv-yr-city-select");
       const cityVal = selEl?.value || "Namsos";
+      let rawCalUrl = (document.getElementById("tv-cal-url-input")?.value || "").trim();
+      if (/^webcals?:\/\//i.test(rawCalUrl)) {
+        rawCalUrl = "https://" + rawCalUrl.replace(/^webcals?:\/\//i, "");
+      }
       const cfg = {
         weather_enabled: Boolean(document.getElementById("tv-yr-enabled-cb")?.checked),
         calendar_enabled: Boolean(document.getElementById("tv-cal-enabled-cb")?.checked),
-        calendar_ical_url: (document.getElementById("tv-cal-url-input")?.value || "").trim(),
+        calendar_ical_url: rawCalUrl,
         photos_enabled: Boolean(document.getElementById("tv-photos-enabled-cb")?.checked),
         photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
         now_playing_viz: document.getElementById("tv-np-viz-select")?.value || "cover",

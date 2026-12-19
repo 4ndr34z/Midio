@@ -935,10 +935,13 @@
                     <input type="checkbox" id="tv-cal-enabled-cb" class="mt-0.5 h-4 w-4 rounded accent-amber-500" />
                   </div>
                   <div class="mt-3 space-y-2">
-                    <label for="tv-cal-url-input" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">HTTPS .ics URL</label>
+                    <label for="tv-cal-url-input" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">HTTPS / WEBCAL .ics URL</label>
                     <input
                       id="tv-cal-url-input"
-                      type="url"
+                      type="text"
+                      inputmode="url"
+                      autocomplete="off"
+                      spellcheck="false"
                       data-i18n-placeholder="tv_cal_url_ph"
                       placeholder="{{ t.tv_cal_url_ph }}"
                       class="w-full rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none"

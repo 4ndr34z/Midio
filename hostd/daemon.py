@@ -4671,7 +4671,10 @@ class MidioStateEngine:
             cfg_in = req.get("config")
             if not isinstance(cfg_in, dict):
                 return {"ok": False, "error": "Ugyldig widget-konfigurasjon"}
-            self.video.tv_widgets.configure(cfg_in)
+            try:
+                self.video.tv_widgets.configure(cfg_in)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             with self.video._lock:
                 self.video._last_hud_signature = ""
             self._invalidate_aux_cache()

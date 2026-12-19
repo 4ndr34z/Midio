@@ -165,14 +165,24 @@ def render_weather_icon_svg(kind: str, x: int, y: int, size: int = 38) -> str:
     )
 
 
+def normalize_ical_url(raw_url: str) -> str:
+    """Normaliserer Apple/iCloud/Google webcal:// og webcals:// til https://."""
+    u = (raw_url or "").strip()
+    if u.lower().startswith("webcal://"):
+        u = "https://" + u[9:]
+    elif u.lower().startswith("webcals://"):
+        u = "https://" + u[10:]
+    return u
+
+
 def _assert_public_https_host(url: str) -> str:
-    """Streng SSRF-validering for eksterne kalender- og vær-kall (kun https:// mot offentlige IP-er)."""
-    cleaned = (url or "").strip()
+    """Streng SSRF-validering for eksterne kalender- og vær-kall (kun https:// / webcal:// mot offentlige IP-er)."""
+    cleaned = normalize_ical_url(url)
     if not cleaned or len(cleaned) > 1024:
         raise ValueError("Tom eller for lang URL.")
     parsed = urlparse(cleaned)
     if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError("Kun https://-adresser er tillatt.")
+        raise ValueError("Kun https:// eller webcal://-adresser er tillatt.")
     host = parsed.hostname.strip().lower().rstrip(".")
     if host in {"localhost", "ip6-localhost"} or host.endswith((".local", ".lan", ".internal", ".localhost")):
         raise ValueError("Lokale adresser er ikke tillatt.")
@@ -217,10 +227,36 @@ def _fetch_https_bytes(url: str, timeout: float = 6.0, max_bytes: int = 524_288)
     return data
 
 
-def _parse_ics_datetime(raw_val: str, raw_key: str, local_tz: dt.tzinfo) -> dt.datetime | None:
+_ICAL_WDAY_MAP: dict[str, int] = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+_NO_SHORT_WDAYS: tuple[str, ...] = ("MAN", "TIR", "ONS", "TOR", "FRE", "LØR", "SØN")
+
+
+def _unescape_ics_text(raw: str) -> str:
+    return (
+        (raw or "")
+        .replace("\\,", ",")
+        .replace("\\;", ";")
+        .replace("\\n", " ")
+        .replace("\\N", " ")
+        .replace("\\\\", "\\")
+        .strip()
+    )
+
+
+def _parse_ics_datetime(raw_val: str, raw_key: str, local_tz: dt.tzinfo) -> tuple[dt.datetime | None, bool]:
     val = (raw_val or "").strip()
     if not val:
-        return None
+        return None, False
+    is_date_only = ("VALUE=DATE" in (raw_key or "").upper() and "DATE-TIME" not in (raw_key or "").upper()) or (
+        len(val) == 8 and val.isdigit()
+    )
+    if is_date_only and len(val) >= 8 and val[:8].isdigit():
+        try:
+            d = dt.datetime.strptime(val[:8], "%Y%m%d")
+            return d.replace(tzinfo=local_tz), True
+        except ValueError:
+            return None, False
+
     tz_match = re.search(r"TZID=([^:;]+)", raw_key or "", re.IGNORECASE)
     event_tz: dt.tzinfo = local_tz
     if tz_match:
@@ -231,25 +267,175 @@ def _parse_ics_datetime(raw_val: str, raw_key: str, local_tz: dt.tzinfo) -> dt.d
             event_tz = local_tz
 
     try:
-        if len(val) == 8 and val.isdigit():
-            d = dt.datetime.strptime(val, "%Y%m%d")
-            return d.replace(tzinfo=event_tz).astimezone(local_tz)
         if val.endswith("Z") and len(val) >= 16:
             d = dt.datetime.strptime(val[:15], "%Y%m%dT%H%M%S")
-            return d.replace(tzinfo=dt.timezone.utc).astimezone(local_tz)
+            return d.replace(tzinfo=dt.timezone.utc).astimezone(local_tz), False
         if "T" in val and len(val) >= 15:
             d = dt.datetime.strptime(val[:15], "%Y%m%dT%H%M%S")
-            return d.replace(tzinfo=event_tz).astimezone(local_tz)
+            return d.replace(tzinfo=event_tz).astimezone(local_tz), False
     except ValueError:
-        return None
-    return None
+        return None, False
+    return None, False
+
+
+def _expand_rrule_starts(
+    st: dt.datetime,
+    rrule_str: str,
+    win_start: dt.datetime,
+    win_end: dt.datetime,
+    local_tz: dt.tzinfo,
+) -> list[dt.datetime]:
+    """Utvider vanlige RFC-5545 RRULE-hendelser (YEARLY, MONTHLY, WEEKLY, DAILY) innenfor visningsvinduet."""
+    parts: dict[str, str] = {}
+    for tok in (rrule_str or "").split(";"):
+        if "=" in tok:
+            rk, rv = tok.split("=", 1)
+            parts[rk.strip().upper()] = rv.strip().upper()
+    freq = parts.get("FREQ", "")
+    if freq not in {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}:
+        return [st]
+    try:
+        interval = max(1, int(parts.get("INTERVAL", "1")))
+    except ValueError:
+        interval = 1
+    max_count = 0
+    if "COUNT" in parts:
+        try:
+            max_count = max(1, int(parts["COUNT"]))
+        except ValueError:
+            max_count = 0
+    until_dt: dt.datetime | None = None
+    if "UNTIL" in parts:
+        u_dt, u_all = _parse_ics_datetime(parts["UNTIL"], "", local_tz)
+        if u_dt is not None:
+            until_dt = (u_dt + dt.timedelta(days=1)) if u_all else u_dt
+            if until_dt < win_start:
+                return []
+
+    out: list[dt.datetime] = []
+    if freq == "YEARLY":
+        if max_count > 0:
+            y_min, y_max = st.year, min(win_end.year, st.year + (max_count - 1) * interval)
+        else:
+            y_min = max(st.year, win_start.year - 1)
+            y_max = win_end.year + 1
+        by_month = int(parts["BYMONTH"].split(",")[0]) if parts.get("BYMONTH", "").split(",")[0].isdigit() else st.month
+        by_day = parts.get("BYDAY", "")
+        for yr in range(y_min, y_max + 1):
+            if (yr - st.year) % interval != 0:
+                continue
+            cand: dt.datetime | None = None
+            m_nth = re.fullmatch(r"([+-]?\d)([A-Z]{2})", by_day)
+            if m_nth and m_nth.group(2) in _ICAL_WDAY_MAP:
+                nth = int(m_nth.group(1))
+                wd = _ICAL_WDAY_MAP[m_nth.group(2)]
+                days_in_m = [
+                    dt.date(yr, by_month, d_i)
+                    for d_i in range(1, 32)
+                    if d_i <= 28 or _valid_ymd(yr, by_month, d_i)
+                ]
+                matching = [d_o for d_o in days_in_m if d_o.weekday() == wd]
+                if matching:
+                    idx = (nth - 1) if nth > 0 else (len(matching) + nth)
+                    if 0 <= idx < len(matching):
+                        picked = matching[idx]
+                        cand = st.replace(year=picked.year, month=picked.month, day=picked.day)
+            else:
+                day_num = min(st.day, 28 if (by_month == 2 and not _valid_ymd(yr, 2, st.day)) else st.day)
+                if _valid_ymd(yr, by_month, day_num):
+                    cand = st.replace(year=yr, month=by_month, day=day_num)
+            if cand is not None and cand >= st and (until_dt is None or cand <= until_dt):
+                if win_start <= cand <= win_end:
+                    out.append(cand)
+        return out
+
+    if freq == "DAILY":
+        if max_count == 0 and st < win_start:
+            skip_days = ((win_start.date() - st.date()).days // interval) * interval
+            cur_d = st + dt.timedelta(days=max(0, skip_days - interval))
+            cnt = 0
+        else:
+            cur_d = st
+            cnt = 0
+        while cur_d <= win_end and len(out) < 64:
+            if until_dt is not None and cur_d > until_dt:
+                break
+            cnt += 1
+            if max_count > 0 and cnt > max_count:
+                break
+            if cur_d >= win_start:
+                out.append(cur_d)
+            cur_d += dt.timedelta(days=interval)
+        return out
+
+    if freq == "WEEKLY":
+        bydays_raw = [x[-2:] for x in parts.get("BYDAY", "").split(",") if len(x) >= 2 and x[-2:] in _ICAL_WDAY_MAP]
+        target_wdays = [_ICAL_WDAY_MAP[x] for x in bydays_raw] if bydays_raw else [st.weekday()]
+        week_anchor = st.date() - dt.timedelta(days=st.weekday())
+        if max_count == 0 and st < win_start:
+            diff_weeks = max(0, ((win_start.date() - week_anchor).days // (7 * interval)) - 1)
+            cur_wk = week_anchor + dt.timedelta(weeks=diff_weeks * interval)
+        else:
+            cur_wk = week_anchor
+        cnt = 0
+        steps = 0
+        while cur_wk <= win_end.date() + dt.timedelta(days=7) and steps < 400:
+            steps += 1
+            for wd in sorted(set(target_wdays)):
+                d_cand = cur_wk + dt.timedelta(days=wd)
+                cand = st.replace(year=d_cand.year, month=d_cand.month, day=d_cand.day)
+                if cand < st:
+                    continue
+                if until_dt is not None and cand > until_dt:
+                    return out
+                cnt += 1
+                if max_count > 0 and cnt > max_count:
+                    return out
+                if win_start <= cand <= win_end:
+                    out.append(cand)
+            cur_wk += dt.timedelta(weeks=interval)
+        return out
+
+    if freq == "MONTHLY":
+        ym_start = st.year * 12 + (st.month - 1)
+        ym_min = ym_start if max_count > 0 else max(ym_start, win_start.year * 12 + win_start.month - 2)
+        ym_max = win_end.year * 12 + win_end.month
+        cnt = 0
+        for ym in range(ym_start if max_count > 0 else ym_min, ym_max + 1):
+            if (ym - ym_start) % interval != 0:
+                continue
+            yr, mo = ym // 12, (ym % 12) + 1
+            if not _valid_ymd(yr, mo, st.day):
+                continue
+            cand = st.replace(year=yr, month=mo, day=st.day)
+            if cand < st:
+                continue
+            if until_dt is not None and cand > until_dt:
+                break
+            cnt += 1
+            if max_count > 0 and cnt > max_count:
+                break
+            if win_start <= cand <= win_end:
+                out.append(cand)
+        return out
+
+    return [st]
+
+
+def _valid_ymd(y: int, m: int, d: int) -> bool:
+    try:
+        dt.date(y, m, d)
+        return True
+    except ValueError:
+        return False
 
 
 def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> dict[str, Any]:
-    """Ren stdlib RFC-5545 VEVENT-parser for møterom/hjemmekalender (i dag + neste avtale)."""
+    """Ren stdlib RFC-5545 VEVENT-parser for møterom/familiekalender (støtter iCloud webcal, heldags og RRULE)."""
     local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
     now = (now_local or dt.datetime.now(local_tz)).astimezone(local_tz)
-    end_horizon = now + dt.timedelta(hours=20)
+    win_start = now - dt.timedelta(days=2)
+    end_horizon = now + dt.timedelta(days=14)
 
     # Unfold RFC-5545 linjer (CRLF + mellomrom/tab)
     unfolded: list[str] = []
@@ -259,36 +445,71 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
         else:
             unfolded.append(raw_ln)
 
+    cal_name = ""
     events: list[dict[str, Any]] = []
     in_ev = False
-    cur: dict[str, str] = {}
+    sub_comp_depth = 0
+    cur: dict[str, Any] = {}
     for ln in unfolded:
         u = ln.strip()
-        if u == "BEGIN:VEVENT":
-            in_ev = True
-            cur = {}
+        if not in_ev:
+            if u == "BEGIN:VEVENT":
+                in_ev = True
+                sub_comp_depth = 0
+                cur = {"EXDATES": []}
+            elif u.upper().startswith("X-WR-CALNAME:") and not cal_name:
+                cal_name = _unescape_ics_text(ln.split(":", 1)[1])[:40]
             continue
+
+        if u.startswith("BEGIN:") and u != "BEGIN:VEVENT":
+            sub_comp_depth += 1
+            continue
+        if u.startswith("END:") and u != "END:VEVENT":
+            sub_comp_depth = max(0, sub_comp_depth - 1)
+            continue
+        if sub_comp_depth > 0:
+            # Ignorer VALARM-underelementer inne i VEVENT så deres egenskaper ikke overskriver hendelsen
+            continue
+
         if u == "END:VEVENT":
             in_ev = False
-            if cur.get("STATUS", "").upper() != "CANCELLED":
-                st = _parse_ics_datetime(cur.get("DTSTART_V", ""), cur.get("DTSTART_K", ""), local_tz)
-                en = _parse_ics_datetime(cur.get("DTEND_V", ""), cur.get("DTEND_K", ""), local_tz)
+            if str(cur.get("STATUS", "")).upper() != "CANCELLED":
+                st, is_all_day = _parse_ics_datetime(cur.get("DTSTART_V", ""), cur.get("DTSTART_K", ""), local_tz)
+                en, _en_all = _parse_ics_datetime(cur.get("DTEND_V", ""), cur.get("DTEND_K", ""), local_tz)
                 if st is not None:
-                    if en is None or en <= st:
-                        en = st + dt.timedelta(hours=1)
-                    if en > now and st <= end_horizon:
-                        summary = (
-                            cur.get("SUMMARY", "Reservert")
-                            .replace("\\,", ",")
-                            .replace("\\;", ";")
-                            .replace("\\n", " ")
-                            .strip()[:64]
-                            or "Reservert"
-                        )
-                        events.append({"start": st, "end": en, "summary": summary})
+                    default_dur = dt.timedelta(days=1) if is_all_day else dt.timedelta(hours=1)
+                    dur = (en - st) if (en is not None and en > st) else default_dur
+                    rrule_raw = str(cur.get("RRULE", "")).strip()
+                    ex_dates: set[dt.date] = set()
+                    for ex_k, ex_v in cur.get("EXDATES", []):
+                        for tok in str(ex_v).split(","):
+                            ex_dt, _ = _parse_ics_datetime(tok, ex_k, local_tz)
+                            if ex_dt is not None:
+                                ex_dates.add(ex_dt.date())
+
+                    occ_starts = (
+                        _expand_rrule_starts(st, rrule_raw, win_start, end_horizon, local_tz)
+                        if rrule_raw
+                        else ([st] if (st + dur) > now and st <= end_horizon else [])
+                    )
+                    summary = _unescape_ics_text(str(cur.get("SUMMARY", "")))[:64] or "Avtale"
+                    for occ_st in occ_starts:
+                        if occ_st.date() in ex_dates:
+                            continue
+                        occ_en = occ_st + dur
+                        if occ_en > now and occ_st <= end_horizon:
+                            events.append(
+                                {
+                                    "start": occ_st,
+                                    "end": occ_en,
+                                    "summary": summary,
+                                    "all_day": is_all_day,
+                                }
+                            )
             cur = {}
             continue
-        if in_ev and ":" in ln:
+
+        if ":" in ln:
             k_part, v_part = ln.split(":", 1)
             k_base = k_part.split(";", 1)[0].strip().upper()
             if k_base == "DTSTART":
@@ -297,33 +518,84 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
             elif k_base == "DTEND":
                 cur["DTEND_K"] = k_part
                 cur["DTEND_V"] = v_part
+            elif k_base == "RRULE":
+                cur["RRULE"] = v_part.strip()
+            elif k_base == "EXDATE":
+                cur["EXDATES"].append((k_part, v_part.strip()))
             elif k_base in {"SUMMARY", "STATUS"}:
                 cur[k_base] = v_part.strip()
 
-    events.sort(key=lambda e: e["start"])
-    current_ev = next((e for e in events if e["start"] <= now < e["end"]), None)
+    events.sort(key=lambda e: (e["start"], 0 if not e["all_day"] else 1))
+    today_d = now.date()
+    tomorrow_d = today_d + dt.timedelta(days=1)
+
+    timed_now = next((e for e in events if not e["all_day"] and e["start"] <= now < e["end"]), None)
+    allday_now = next((e for e in events if e["all_day"] and e["start"] <= now < e["end"]), None)
     next_ev = next((e for e in events if e["start"] > now), None)
 
-    if current_ev:
-        span = f"{current_ev['start'].strftime('%H:%M')}–{current_ev['end'].strftime('%H:%M')}"
-        nxt_txt = f" · Neste {next_ev['start'].strftime('%H:%M')}" if next_ev else ""
+    def _fmt_ev_when(ev: dict[str, Any]) -> tuple[str, str]:
+        d_ev = ev["start"].date()
+        if d_ev == today_d:
+            day_tag = "I DAG"
+        elif d_ev == tomorrow_d:
+            day_tag = "I MORGEN"
+        else:
+            day_tag = f"{_NO_SHORT_WDAYS[d_ev.weekday()]} {d_ev.day}.{d_ev.month:02d}"
+        if ev["all_day"]:
+            return day_tag, ev["summary"]
+        span = f"{ev['start'].strftime('%H:%M')}–{ev['end'].strftime('%H:%M')}"
+        badge_t = f"{day_tag} {ev['start'].strftime('%H:%M')}" if d_ev in {today_d, tomorrow_d} else day_tag
+        head_t = f"{ev['summary']} ({span})"
+        return badge_t, head_t
+
+    if timed_now:
+        span = f"{timed_now['start'].strftime('%H:%M')}–{timed_now['end'].strftime('%H:%M')}"
+        nxt_txt = f" · Neste {next_ev['start'].strftime('%H:%M')}" if (next_ev and next_ev["start"].date() == today_d and not next_ev["all_day"]) else ""
+        badge = "OPPTATT NÅ"
+        headline = f"{timed_now['summary']} ({span}){nxt_txt}"
         return {
             "busy": True,
-            "badge": "OPPTATT NÅ",
-            "headline": f"{current_ev['summary']} ({span}){nxt_txt}",
+            "badge": badge,
+            "status_label": badge,
+            "headline": headline,
+            "calendar_name": cal_name,
             "events_count": len(events),
         }
-    if next_ev:
+
+    if allday_now:
+        nxt_part = ""
+        if next_ev and next_ev["start"].date() in {today_d, tomorrow_d}:
+            nb, nh = _fmt_ev_when(next_ev)
+            nxt_part = f" · {nb.title()}: {next_ev['summary']}"
+        badge = "I DAG"
+        headline = f"{allday_now['summary']}{nxt_part}"[:76]
         return {
             "busy": False,
-            "badge": f"LEDIG TIL {next_ev['start'].strftime('%H:%M')}",
-            "headline": f"Neste: {next_ev['summary']} ({next_ev['start'].strftime('%H:%M')}–{next_ev['end'].strftime('%H:%M')})",
+            "badge": badge,
+            "status_label": f"📅 {cal_name or badge}",
+            "headline": headline,
+            "calendar_name": cal_name,
             "events_count": len(events),
         }
+
+    if next_ev:
+        badge, headline = _fmt_ev_when(next_ev)
+        return {
+            "busy": False,
+            "badge": badge,
+            "status_label": f"{cal_name + ' · ' if cal_name else ''}{badge}",
+            "headline": headline,
+            "calendar_name": cal_name,
+            "events_count": len(events),
+        }
+
+    idle_badge = cal_name.upper()[:22] if cal_name else "KALENDER"
     return {
         "busy": False,
-        "badge": "LEDIG",
-        "headline": "Ingen planlagte møter de neste timene",
+        "badge": idle_badge,
+        "status_label": cal_name or "LEDIG",
+        "headline": "Ingen planlagte avtaler de neste 14 dagene",
+        "calendar_name": cal_name,
         "events_count": 0,
     }
 
@@ -428,7 +700,7 @@ class TvWidgetsManager:
         if "calendar_enabled" in raw:
             self._cfg["calendar_enabled"] = bool(raw["calendar_enabled"])
         if "calendar_ical_url" in raw:
-            u = str(raw.get("calendar_ical_url") or "").strip()[:900]
+            u = normalize_ical_url(str(raw.get("calendar_ical_url") or ""))[:900]
             if not u:
                 self._cfg["calendar_ical_url"] = ""
             else:
@@ -478,8 +750,14 @@ class TvWidgetsManager:
         if new_loc != prev_loc and new_loc[2]:
             self._weather_fetched_ts = 0.0
             self.get_weather_snapshot(force=True)
-        if new_cal != prev_cal and new_cal[1] and new_cal[0]:
-            self._calendar_fetched_ts = 0.0
+        if new_cal != prev_cal:
+            with self._lock:
+                if new_cal[0] != prev_cal[0] or not new_cal[1]:
+                    self._calendar_data = None
+                    self._calendar_last_err = ""
+                self._calendar_fetched_ts = 0.0
+            if new_cal[1] and new_cal[0]:
+                self.get_calendar_snapshot(force=True)
             self.get_calendar_snapshot(force=True)
         return self.status()
 
@@ -703,8 +981,11 @@ class TvWidgetsManager:
             return cached
 
         try:
-            raw = _fetch_https_bytes(ical_url, timeout=6.0, max_bytes=786_432)
-            agenda = parse_ical_agenda(raw.decode("utf-8", errors="replace"))
+            raw = _fetch_https_bytes(ical_url, timeout=12.0, max_bytes=8_388_608)
+            txt = raw.decode("utf-8", errors="replace")
+            if "BEGIN:VCALENDAR" not in txt.upper():
+                raise ValueError("Lenken returnerte ikke en gyldig iCal (.ics)-kalender.")
+            agenda = parse_ical_agenda(txt)
             with self._lock:
                 self._calendar_data = agenda
                 self._calendar_fetched_ts = time.monotonic()

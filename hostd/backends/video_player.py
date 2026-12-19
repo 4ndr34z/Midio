@@ -2110,7 +2110,7 @@ class VideoController:
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
                 f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
                 f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
-                f"{np_display.get('multiroom_label','')}|{w_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{lyr_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
+                f"{np_display.get('multiroom_label','')}|{w_sig}|{c_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{lyr_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
             )
         else:
             sig = (
@@ -2151,6 +2151,7 @@ class VideoController:
                     target_w=fb_target_w,
                     target_h=fb_target_h,
                     weather_info=w_info,
+                    calendar_info=c_info,
                     channel_strip=svg_strip,
                     viz_mode=np_viz_mode,
                     viz_data=viz_snap,

@@ -447,6 +447,30 @@ def _render_weather_pill_svg(weather_info: dict[str, Any] | None, x: int = 620, 
     )
 
 
+def _render_np_calendar_pill_svg(calendar_info: dict[str, Any] | None, x: int = 604, y: int = 79) -> str:
+    """Kompakt kalenderpille i topplinjen på «Spiller nå»-skjermen når en iCal-kalender har avtaler."""
+    if not isinstance(calendar_info, dict) or not calendar_info.get("badge"):
+        return ""
+    if int(calendar_info.get("events_count") or 0) <= 0 and not calendar_info.get("busy"):
+        return ""
+    busy = bool(calendar_info.get("busy"))
+    badge = str(calendar_info.get("badge") or "KALENDER").strip()[:20]
+    headline = str(calendar_info.get("headline") or "").strip()[:36]
+    bg_col = "#2a1018" if busy else "#0c1b22"
+    stroke_col = "#fb7185" if busy else "#34d399"
+    dot_col = "#f43f5e" if busy else "#34d399"
+    txt_col = "#fda4af" if busy else "#6ee7b7"
+    pill_w = min(532, max(250, 74 + max(len(badge) * 9, len(headline) * 8)))
+    return (
+        "<g>"
+        f'<rect x="{x}" y="{y}" width="{pill_w}" height="52" rx="26" fill="{bg_col}" fill-opacity="0.88" stroke="{stroke_col}" stroke-opacity="0.42" stroke-width="1.4"/>'
+        f'<circle cx="{x + 22}" cy="{y + 26}" r="5.5" fill="{dot_col}"/>'
+        f'<text x="{x + 38}" y="{y + 22}" fill="{txt_col}" font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="800">{html.escape(badge)}</text>'
+        f'<text x="{x + 38}" y="{y + 41}" fill="#e2e8f0" font-family="DejaVu Sans, sans-serif" font-size="14" font-weight="600">{html.escape(headline)}</text>'
+        "</g>"
+    )
+
+
 def _render_calendar_pill_svg(calendar_info: dict[str, Any] | None, y_pos: int = 282) -> str:
     if not isinstance(calendar_info, dict) or not calendar_info.get("badge"):
         return ""
@@ -1470,6 +1494,7 @@ def build_now_playing_hud_svg(
     target_w: int = 0,
     target_h: int = 0,
     weather_info: dict[str, Any] | None = None,
+    calendar_info: dict[str, Any] | None = None,
     channel_strip: dict[str, Any] | None = None,
     viz_mode: str = "cover",
     viz_data: dict[str, Any] | None = None,
@@ -1797,6 +1822,7 @@ def build_now_playing_hud_svg(
       <text x="1680" y="14" text-anchor="end" fill="#71717a" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="600">{cast_hint_svg}</text>
     </g>
     {_render_jukebox_qr_card_svg(jukebox_info, x=1364, y=754)}
+    {_render_np_calendar_pill_svg(calendar_info, x=604, y=79)}
     {_render_weather_pill_svg(weather_info, x=1160, y=79)}
     {_render_channel_strip_svg(channel_strip)}
   </g>
