@@ -497,11 +497,12 @@ def _render_channel_strip_svg(channel_strip: dict[str, Any] | None) -> str:
         sw = "2.8" if is_sel else "1.4"
         num_fill = "#f59e0b" if is_sel else "#1e293b"
         num_txt = "#090a10" if is_sel else "#cbd5e1"
+        badge_txt = html.escape(str(st.get("badge") or (abs_i + 1))[:3])
         cards_svg.append(
             f"<g>"
             f'<rect x="{cx}" y="904" width="{card_w}" height="104" rx="22" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>'
             f'<rect x="{cx + 16}" y="924" width="44" height="44" rx="13" fill="{num_fill}"/>'
-            f'<text x="{cx + 38}" y="953" text-anchor="middle" fill="{num_txt}" font-family="DejaVu Sans Mono, monospace" font-size="19" font-weight="900">{abs_i + 1}</text>'
+            f'<text x="{cx + 38}" y="953" text-anchor="middle" fill="{num_txt}" font-family="DejaVu Sans Mono, monospace" font-size="19" font-weight="900">{badge_txt}</text>'
             f'<text x="{cx + 74}" y="948" fill="#ffffff" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="21" font-weight="800">{name}</text>'
             f'<text x="{cx + 74}" y="974" fill="#94a3b8" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="13" font-weight="700" letter-spacing="1.1">{sub}</text>'
             f"</g>"

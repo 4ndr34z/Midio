@@ -185,6 +185,10 @@ class MidioStateEngine:
 
         self._cec_cfg_file = self.state_dir / "cec_remote_config.json"
         self._cec_strip_index = 0
+        self._cec_strip_mode = "channels"  # "channels" | "cd_tracks"
+        self._paused_cd_state: dict[str, Any] | None = None
+        self._cec_num_buf = ""
+        self._cec_num_timer: threading.Timer | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -431,12 +435,112 @@ class MidioStateEngine:
             [s for s in all_stations if s.get("is_favorite")],
             key=lambda x: int(x.get("favorite_order", 100)),
         )
-        if favs:
-            return favs
-        return sorted(
+        base = favs if favs else sorted(
             all_stations,
             key=lambda x: (int(x.get("favorite_order", 999)), str(x.get("name") or "")),
         )[:12]
+        disc = self.usb_cd.get_current_disc()
+        if disc:
+            tr_cnt = len(disc.get("tracks") or [])
+            cd_card = {
+                "kind": "cd_source",
+                "slug": "__usb_cd__",
+                "badge": "CD",
+                "name": str(disc.get("album") or "USB CD-Spiller"),
+                "region": f"{disc.get('artist') or 'Lyd-CD'} ({tr_cnt} spor)"[:22],
+            }
+            return [cd_card] + base
+        return base
+
+    @staticmethod
+    def _build_cec_cd_track_items(disc: dict[str, Any]) -> list[dict[str, Any]]:
+        tracks = list(disc.get("tracks") or [])
+        total = max(1, len(tracks))
+        items: list[dict[str, Any]] = []
+        for idx, tr in enumerate(tracks):
+            t_no = int(tr.get("num") or (idx + 1))
+            dur = max(0, int(tr.get("duration_sec") or 0))
+            mm, ss = dur // 60, dur % 60
+            items.append(
+                {
+                    "kind": "cd_track",
+                    "track_num": t_no,
+                    "badge": str(t_no),
+                    "name": str(tr.get("title") or f"Spor {t_no:02d}"),
+                    "region": f"SPOR {t_no:02d}/{total} · {mm}:{ss:02d}",
+                }
+            )
+        return items
+
+    def _current_cd_track_idx_and_pos(self, disc: dict[str, Any]) -> tuple[int, float]:
+        tracks = list(disc.get("tracks") or [])
+        if not tracks:
+            return 0, 0.0
+        prog = self.usb_cd.get_playback_progress()
+        if prog is not None:
+            return max(0, min(len(tracks) - 1, int(prog[0]))), max(0.0, float(prog[1]))
+        paused = self._paused_cd_state
+        if paused and paused.get("discid") == disc.get("discid"):
+            p_no = int(paused.get("track_num") or 1)
+            for idx, tr in enumerate(tracks):
+                if int(tr.get("num") or (idx + 1)) == p_no:
+                    return idx, max(0.0, float(paused.get("offset_sec") or 0.0))
+        return 0, 0.0
+
+    def _cancel_cec_num_timer(self) -> None:
+        t = self._cec_num_timer
+        self._cec_num_timer = None
+        if t is not None:
+            t.cancel()
+
+    def _commit_cec_cd_number(self) -> None:
+        self._cancel_cec_num_timer()
+        raw = self._cec_num_buf
+        self._cec_num_buf = ""
+        if not raw or not raw.isdigit():
+            return
+        want_no = int(raw)
+        disc = self.usb_cd.get_current_disc()
+        if not disc or want_no < 1:
+            return
+        items = self._build_cec_cd_track_items(disc)
+        if not items:
+            return
+        idx = max(0, min(len(items) - 1, want_no - 1))
+        t_no = int(items[idx]["track_num"])
+        self._cec_strip_mode = "cd_tracks"
+        self._cec_strip_index = idx
+        self.play_cd_disc(track_num=t_no)
+        self.video.show_channel_strip(
+            items,
+            idx,
+            duration_sec=4.0,
+            hint=f"CD DIREKTEVALG · SPOR {t_no}/{len(items)}",
+        )
+
+    def _cec_step_cd_track(self, step: int, restart_threshold_sec: float = 0.0) -> bool:
+        disc = self.usb_cd.get_current_disc()
+        if not disc:
+            return False
+        items = self._build_cec_cd_track_items(disc)
+        if not items:
+            return False
+        cur_idx, rel_pos = self._current_cd_track_idx_and_pos(disc)
+        if step < 0 and restart_threshold_sec > 0.0 and rel_pos >= restart_threshold_sec:
+            target_idx = cur_idx
+        else:
+            target_idx = (cur_idx + step) % len(items)
+        t_no = int(items[target_idx]["track_num"])
+        self._cec_strip_mode = "cd_tracks"
+        self._cec_strip_index = target_idx
+        self.play_cd_disc(track_num=t_no)
+        self.video.show_channel_strip(
+            items,
+            target_idx,
+            duration_sec=4.0,
+            hint=f"CD-SPOR {t_no}/{len(items)}  ·  PIL VENSTRE/HØYRE FOR SPORLISTE  ·  PIL OPP FOR RADIO",
+        )
+        return True
 
     def _cec_toggle_play_pause(self) -> None:
         with self._lock:
@@ -448,47 +552,252 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return
+        disc = self.usb_cd.get_current_disc()
+        if src == "cd" and is_playing:
+            if disc:
+                c_idx, rel_pos = self._current_cd_track_idx_and_pos(disc)
+                tracks = list(disc.get("tracks") or [])
+                t_no = int(tracks[c_idx].get("num") or (c_idx + 1)) if tracks else 1
+                self._paused_cd_state = {
+                    "discid": disc.get("discid"),
+                    "track_num": t_no,
+                    "offset_sec": rel_pos,
+                }
+                mm, ss = int(rel_pos) // 60, int(rel_pos) % 60
+                items = self._build_cec_cd_track_items(disc)
+                self.stop_all()
+                if items:
+                    self._cec_strip_mode = "cd_tracks"
+                    self._cec_strip_index = c_idx
+                    self.video.show_channel_strip(
+                        items,
+                        c_idx,
+                        duration_sec=4.5,
+                        hint=f"CD PAUSET ({mm}:{ss:02d})  ·  TRYKK OK ELLER PLAY FOR Å FORTSETTE",
+                    )
+                return
+            self.stop_all()
+            return
         if is_playing:
             self.stop_all()
+        elif disc and self._paused_cd_state and self._paused_cd_state.get("discid") == disc.get("discid"):
+            st = dict(self._paused_cd_state)
+            self.play_cd_disc(track_num=int(st.get("track_num") or 1), start_offset_sec=float(st.get("offset_sec") or 0.0))
         elif cur_st and cur_st.get("stream_url"):
             self.play_station(cur_st)
+        elif disc:
+            self.play_cd_disc(track_num=1)
         else:
             chans = self._ordered_cec_channels()
-            if chans:
-                self.play_station(chans[0])
+            radio_chans = [c for c in chans if c.get("kind") != "cd_source"]
+            if radio_chans:
+                self.play_station(radio_chans[0])
 
     def _handle_cec_remote_key(self, key: str) -> None:
         if hasattr(self, "mqtt"):
             self.mqtt.publish_event("cec", {"key": key})
+        disc = self.usb_cd.get_current_disc()
+        cd_items = self._build_cec_cd_track_items(disc) if disc else []
         chans = self._ordered_cec_channels()
         with self._lock:
-            cur_slug = str((self.current_station or {}).get("slug") or "")
+            cur_slug = "__usb_cd__" if self.source == "cd" else str((self.current_station or {}).get("slug") or "")
             cur_src = self.source
             is_playing = self.playing
 
+        # Talltaster 0–9: direkte sporvalg på CD (1–2 siffer, f.eks. 1 + 4 -> Spor 14) eller hurtigvalg av favorittkanal
+        if key.startswith("num_"):
+            digit = key[-1]
+            strip_open = self.video.is_channel_strip_open()
+            in_cd_ctx = bool(
+                cd_items
+                and (
+                    cur_src == "cd"
+                    or (strip_open and self._cec_strip_mode == "cd_tracks")
+                    or (not is_playing and self._paused_cd_state and disc and self._paused_cd_state.get("discid") == disc.get("discid"))
+                )
+            )
+            if in_cd_ctx:
+                self._cancel_cec_num_timer()
+                if not self._cec_num_buf and digit == "0":
+                    return
+                self._cec_num_buf = (self._cec_num_buf + digit)[:2]
+                val = int(self._cec_num_buf)
+                if len(self._cec_num_buf) >= 2 or (val * 10) > len(cd_items):
+                    self._commit_cec_cd_number()
+                else:
+                    preview_idx = max(0, min(len(cd_items) - 1, val - 1))
+                    self._cec_strip_mode = "cd_tracks"
+                    self._cec_strip_index = preview_idx
+                    self.video.show_channel_strip(
+                        cd_items,
+                        preview_idx,
+                        duration_sec=4.0,
+                        hint=f"CD DIREKTEVALG: SPOR {self._cec_num_buf}_  ·  TAST NESTE SIFFER ELLER TRYKK OK",
+                    )
+                    tmr = threading.Timer(1.3, self._commit_cec_cd_number)
+                    tmr.daemon = True
+                    self._cec_num_timer = tmr
+                    tmr.start()
+                return
+            if digit != "0" and chans:
+                pick_i = int(digit) - 1
+                if 0 <= pick_i < len(chans):
+                    chosen = chans[pick_i]
+                    if chosen.get("kind") == "cd_source":
+                        self.play_cd_disc(track_num=1)
+                    else:
+                        self.play_station(chosen)
+                    self._cec_strip_mode = "channels"
+                    self._cec_strip_index = pick_i
+                    self.video.show_channel_strip(chans, pick_i, duration_sec=4.0)
+            return
+
+        if key == "eject":
+            self._cancel_cec_num_timer()
+            self._cec_num_buf = ""
+            self._paused_cd_state = None
+            self.video.clear_channel_strip()
+            self.usb_cd.eject_disc()
+            return
+
+        if key in {"f_green", "f_yellow", "f_blue"}:
+            if key == "f_green" and disc:
+                if cur_src != "cd" or not is_playing:
+                    self.play_cd_disc(track_num=1)
+                if cd_items:
+                    c_idx, _ = self._current_cd_track_idx_and_pos(disc)
+                    self._cec_strip_mode = "cd_tracks"
+                    self._cec_strip_index = c_idx
+                    self.video.show_channel_strip(
+                        cd_items,
+                        c_idx,
+                        duration_sec=6.0,
+                        hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
+                    )
+                return
+            if key == "f_blue" and chans:
+                slugs = [str(c.get("slug") or "") for c in chans]
+                self._cec_strip_mode = "channels"
+                self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+                self.video.show_channel_strip(
+                    chans,
+                    self._cec_strip_index,
+                    duration_sec=6.0,
+                    hint="KILDE & RADIO · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                )
+                return
+
         if key in {"up", "down", "left", "right"}:
+            strip_open = self.video.is_channel_strip_open()
+            has_paused_cd = bool(
+                disc and not is_playing and self._paused_cd_state and self._paused_cd_state.get("discid") == disc.get("discid")
+            )
+            if not strip_open:
+                want_cd_strip = bool(cd_items and (cur_src == "cd" or has_paused_cd or (key == "down" and not is_playing)))
+                if want_cd_strip and disc:
+                    c_idx, _ = self._current_cd_track_idx_and_pos(disc)
+                    self._cec_strip_mode = "cd_tracks"
+                    self._cec_strip_index = c_idx
+                    self.video.show_channel_strip(
+                        cd_items,
+                        c_idx,
+                        duration_sec=6.0,
+                        hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
+                    )
+                    return
+                if not chans:
+                    return
+                slugs = [str(c.get("slug") or "") for c in chans]
+                self._cec_strip_mode = "channels"
+                self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+                self.video.show_channel_strip(
+                    chans,
+                    self._cec_strip_index,
+                    duration_sec=6.0,
+                    hint="TV-FJERNKONTROLL · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                )
+                return
+
+            # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom CD-spor og Radio/Kilder når en CD står i!
+            if self._cec_strip_mode == "cd_tracks" and cd_items:
+                if key == "up" and chans:
+                    slugs = [str(c.get("slug") or "") for c in chans]
+                    self._cec_strip_mode = "channels"
+                    self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+                    self.video.show_channel_strip(
+                        chans,
+                        self._cec_strip_index,
+                        duration_sec=6.0,
+                        hint="KILDE & RADIO · PIL VENSTRE/HØYRE + OK  ·  PIL NED FOR CD-SPOR",
+                    )
+                    return
+                step = -1 if key in {"left", "up"} else 1
+                self._cec_strip_index = (self._cec_strip_index + step) % len(cd_items)
+                self.video.show_channel_strip(
+                    cd_items,
+                    self._cec_strip_index,
+                    duration_sec=6.0,
+                    hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
+                )
+                return
+
             if not chans:
                 return
-            slugs = [str(c.get("slug") or "") for c in chans]
-            if self.video.is_channel_strip_open():
-                step = -1 if key in {"left", "up"} else 1
-                self._cec_strip_index = (self._cec_strip_index + step) % len(chans)
-            else:
-                self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
-            self.video.show_channel_strip(chans, self._cec_strip_index, duration_sec=6.0)
+            if key == "down" and cd_items and disc:
+                c_idx, _ = self._current_cd_track_idx_and_pos(disc)
+                self._cec_strip_mode = "cd_tracks"
+                self._cec_strip_index = c_idx
+                self.video.show_channel_strip(
+                    cd_items,
+                    c_idx,
+                    duration_sec=6.0,
+                    hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
+                )
+                return
+            step = -1 if key in {"left", "up"} else 1
+            self._cec_strip_index = (self._cec_strip_index + step) % len(chans)
+            self.video.show_channel_strip(
+                chans,
+                self._cec_strip_index,
+                duration_sec=6.0,
+                hint="TV-FJERNKONTROLL · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+            )
             return
 
         if key == "select":
-            if self.video.is_channel_strip_open() and chans:
-                idx = self._cec_strip_index % len(chans)
-                chosen = chans[idx]
-                self.video.clear_channel_strip()
-                self.play_station(chosen)
-            else:
-                self._cec_toggle_play_pause()
+            if self._cec_num_buf:
+                self._commit_cec_cd_number()
+                return
+            if self.video.is_channel_strip_open():
+                if self._cec_strip_mode == "cd_tracks" and cd_items:
+                    idx = self._cec_strip_index % len(cd_items)
+                    t_no = int(cd_items[idx]["track_num"])
+                    self.video.clear_channel_strip()
+                    self.play_cd_disc(track_num=t_no)
+                    return
+                if chans:
+                    idx = self._cec_strip_index % len(chans)
+                    chosen = chans[idx]
+                    self.video.clear_channel_strip()
+                    if chosen.get("kind") == "cd_source":
+                        if disc and self._paused_cd_state and self._paused_cd_state.get("discid") == disc.get("discid"):
+                            st = dict(self._paused_cd_state)
+                            self.play_cd_disc(
+                                track_num=int(st.get("track_num") or 1),
+                                start_offset_sec=float(st.get("offset_sec") or 0.0),
+                            )
+                        else:
+                            self.play_cd_disc(track_num=1)
+                    else:
+                        self.play_station(chosen)
+                    return
+            self._cec_toggle_play_pause()
             return
 
         if key in {"channel_up", "channel_down"}:
+            if cur_src == "cd" and cd_items:
+                self._cec_step_cd_track(1 if key == "channel_up" else -1)
+                return
             if not chans:
                 return
             slugs = [str(c.get("slug") or "") for c in chans]
@@ -498,12 +807,16 @@ class MidioStateEngine:
             else:
                 self._cec_strip_index = 0 if step > 0 else (len(chans) - 1)
             chosen = chans[self._cec_strip_index]
-            self.play_station(chosen)
+            self._cec_strip_mode = "channels"
+            if chosen.get("kind") == "cd_source":
+                self.play_cd_disc(track_num=1)
+            else:
+                self.play_station(chosen)
             self.video.show_channel_strip(
                 chans,
                 self._cec_strip_index,
                 duration_sec=4.0,
-                hint="Direkte kanalvalg (CH+/CH−)  ·  Piltaster for oversikt",
+                hint="Direkte kilde-/kanalvalg (CH+/CH−)  ·  Piltaster for oversikt",
             )
             return
 
@@ -518,7 +831,7 @@ class MidioStateEngine:
             if cur_src in {"video", "webrtc", "screencast"} and is_playing:
                 self.video.toggle_pause()
             elif is_playing:
-                self.stop_all()
+                self._cec_toggle_play_pause()
             return
 
         if key == "play_pause":
@@ -526,18 +839,30 @@ class MidioStateEngine:
             return
 
         if key in {"stop", "back"}:
+            self._cancel_cec_num_timer()
+            self._cec_num_buf = ""
             if self.video.clear_channel_strip():
                 return
-            if key == "stop" or cur_src in {"video", "screencast", "webrtc", "miracast"}:
+            if key == "stop":
+                self._paused_cd_state = None
+                self.stop_all()
+            elif cur_src in {"video", "screencast", "webrtc", "miracast"}:
                 self.stop_all()
             return
 
         if key in {"next", "prev", "forward", "rewind"}:
-            if cur_src in {"podcast", "library", "video"} and is_playing:
+            if cur_src == "cd" and (is_playing or disc):
+                if key in {"next", "prev"}:
+                    self._cec_step_cd_track(
+                        1 if key == "next" else -1,
+                        restart_threshold_sec=(5.0 if key == "prev" and is_playing else 0.0),
+                    )
+                elif is_playing:
+                    self.seek_media(15 if key == "forward" else -15)
+                return
+            if cur_src in {"podcast", "library", "nas", "video"} and is_playing:
                 delta = 30 if key in {"next", "forward"} else -15
-                with self._lock:
-                    target_pos = max(0, int(self.media_position_sec) + delta)
-                self.seek_media(target_pos)
+                self.seek_media(delta)
             elif chans:
                 self._handle_cec_remote_key("channel_up" if key in {"next", "forward"} else "channel_down")
             return
@@ -2965,8 +3290,10 @@ class MidioStateEngine:
         cd_st = self.usb_cd.status()
         stop_cd_now = False
         with self._lock:
-            if self.source == "cd" and self.playing and not cd_st.get("disc_present"):
-                stop_cd_now = True
+            if not cd_st.get("disc_present"):
+                self._paused_cd_state = None
+                if self.source == "cd" and self.playing:
+                    stop_cd_now = True
             self._bump_rev_locked()
         if stop_cd_now:
             threading.Thread(target=self.stop_all, name="cd-hot-eject-stop", daemon=True).start()
@@ -2984,7 +3311,12 @@ class MidioStateEngine:
         with self._lock:
             self._bump_rev_locked()
 
-    def play_cd_disc(self, track_num: int = 1, populate_queue: bool = True) -> dict[str, Any]:
+    def play_cd_disc(
+        self,
+        track_num: int = 1,
+        populate_queue: bool = True,
+        start_offset_sec: float = 0.0,
+    ) -> dict[str, Any]:
         disc = self.usb_cd.get_current_disc()
         if not disc:
             return {"ok": False, "error": "Ingen lyd-CD er satt inn i USB CD-spilleren."}
@@ -2992,12 +3324,14 @@ class MidioStateEngine:
         t_idx = max(0, min(len(tracks) - 1, int(track_num) - 1)) if tracks else 0
         tr = tracks[t_idx] if tracks else {"num": 1, "title": "Spor 01", "artist": "Lyd-CD", "duration_sec": 0}
         t_no = int(tr.get("num") or (t_idx + 1))
+        off_f = max(0.0, float(start_offset_sec))
 
         want_airplay, _want_local = self._active_engine_targets()
         with self._lock:
+            self._paused_cd_state = None
             self._interrupt_previous_locked("cd")
 
-        ok_cd, cd_err = self.usb_cd.start_playback(track_num=t_no)
+        ok_cd, cd_err = self.usb_cd.start_playback(track_num=t_no, start_offset_sec=off_f)
         if not ok_cd:
             return {"ok": False, "error": cd_err or "Kunne ikke starte CD-avspilling."}
 
@@ -3014,13 +3348,15 @@ class MidioStateEngine:
                 "bitrate": 1411,
                 "accent_color": "#38bdf8",
             }
-            self.media_position_sec = 0
+            self.media_position_sec = int(off_f)
+            self._media_pos_float = off_f
+            self._media_pos_sampled_ts = time.time()
             self.media_duration_sec = int(tr.get("duration_sec") or 0)
             self.track_artist = str(tr.get("artist") or disc.get("artist") or "Lyd-CD")[:140]
             self.track_title = str(tr.get("title") or f"Spor {t_no:02d}")[:160]
             self.track_album = f"{disc.get('album') or 'Lyd-CD'} (Spor {t_no}/{max(1, len(tracks))})"[:160]
             self.artwork_file = str(disc.get("artwork_file") or "")
-            self.track_started_ts = time.time()
+            self.track_started_ts = max(0.0, time.time() - off_f)
             if populate_queue:
                 self._play_queue = [q for q in self._play_queue if q.get("kind") != "cd"]
             vol, muted = self.volume, self.muted

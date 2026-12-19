@@ -76,12 +76,77 @@ _KEY_ALIASES: dict[str, str] = {
     "0x4b": "next",
     "backward": "prev",
     "0x4c": "prev",
+    "eject": "eject",
+    "0x4a": "eject",
+    "f1-blue": "f_blue",
+    "blue": "f_blue",
+    "0x71": "f_blue",
+    "f2-red": "f_red",
+    "red": "f_red",
+    "0x72": "f_red",
+    "f3-green": "f_green",
+    "green": "f_green",
+    "0x73": "f_green",
+    "f4-yellow": "f_yellow",
+    "yellow": "f_yellow",
+    "0x74": "f_yellow",
+    "number-0": "num_0",
+    "number-0-or-number-10": "num_0",
+    "0": "num_0",
+    "0x20": "num_0",
+    "number-1": "num_1",
+    "1": "num_1",
+    "0x21": "num_1",
+    "number-2": "num_2",
+    "2": "num_2",
+    "0x22": "num_2",
+    "number-3": "num_3",
+    "3": "num_3",
+    "0x23": "num_3",
+    "number-4": "num_4",
+    "4": "num_4",
+    "0x24": "num_4",
+    "number-5": "num_5",
+    "5": "num_5",
+    "0x25": "num_5",
+    "number-6": "num_6",
+    "6": "num_6",
+    "0x26": "num_6",
+    "number-7": "num_7",
+    "7": "num_7",
+    "0x27": "num_7",
+    "number-8": "num_8",
+    "8": "num_8",
+    "0x28": "num_8",
+    "number-9": "num_9",
+    "9": "num_9",
+    "0x29": "num_9",
 }
 
 # Linux input-event-codes.h (EV_KEY = 0x01) fra kjerne-driveren vc4_hdmi (rc_core CEC passthrough)
 _EV_KEY = 0x01
 _EVDEV_KEY_MAP: dict[int, str] = {
+    2: "num_1",          # KEY_1
+    3: "num_2",          # KEY_2
+    4: "num_3",          # KEY_3
+    5: "num_4",          # KEY_4
+    6: "num_5",          # KEY_5
+    7: "num_6",          # KEY_6
+    8: "num_7",          # KEY_7
+    9: "num_8",          # KEY_8
+    10: "num_9",         # KEY_9
+    11: "num_0",         # KEY_0
     28: "select",        # KEY_ENTER
+    71: "num_7",         # KEY_KP7
+    72: "num_8",         # KEY_KP8
+    73: "num_9",         # KEY_KP9
+    75: "num_4",         # KEY_KP4
+    76: "num_5",         # KEY_KP5
+    77: "num_6",         # KEY_KP6
+    79: "num_1",         # KEY_KP1
+    80: "num_2",         # KEY_KP2
+    81: "num_3",         # KEY_KP3
+    82: "num_0",         # KEY_KP0
     96: "select",        # KEY_KPENTER
     352: "select",       # KEY_OK
     353: "select",       # KEY_SELECT
@@ -106,10 +171,26 @@ _EVDEV_KEY_MAP: dict[int, str] = {
     164: "play_pause",   # KEY_PLAYPAUSE
     128: "stop",         # KEY_STOP
     166: "stop",         # KEY_STOPCD
+    161: "eject",        # KEY_EJECTCD
+    162: "eject",        # KEY_EJECTCLOSECD
     163: "next",         # KEY_NEXTSONG
     165: "prev",         # KEY_PREVIOUSSONG
     208: "forward",      # KEY_FASTFORWARD
     168: "rewind",       # KEY_REWIND
+    398: "f_red",        # KEY_RED
+    399: "f_green",      # KEY_GREEN
+    400: "f_yellow",     # KEY_YELLOW
+    401: "f_blue",       # KEY_BLUE
+    512: "num_0",        # KEY_NUMERIC_0
+    513: "num_1",        # KEY_NUMERIC_1
+    514: "num_2",        # KEY_NUMERIC_2
+    515: "num_3",        # KEY_NUMERIC_3
+    516: "num_4",        # KEY_NUMERIC_4
+    517: "num_5",        # KEY_NUMERIC_5
+    518: "num_6",        # KEY_NUMERIC_6
+    519: "num_7",        # KEY_NUMERIC_7
+    520: "num_8",        # KEY_NUMERIC_8
+    521: "num_9",        # KEY_NUMERIC_9
 }
 _INPUT_EVENT_STRUCT = struct.Struct("llHHi")
 
@@ -322,7 +403,7 @@ class CecRemoteListener:
             if key in {"volume_up", "volume_down", "mute"} and not self._volume_sync_enabled:
                 return
             # Dedupliserer hendelser mellom kjerne-evdev og cec-follower + debouncer raske TV-fjernkontroll-repetisjoner
-            min_gap = 0.17 if key in {"up", "down", "left", "right", "volume_up", "volume_down"} else 0.28
+            min_gap = 0.17 if (key in {"up", "down", "left", "right", "volume_up", "volume_down"} or key.startswith("num_")) else 0.28
             if key == self._last_key and (now - self._last_key_ts) < min_gap:
                 return
             self._last_key = key
