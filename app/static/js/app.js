@@ -8620,6 +8620,20 @@
     const icModal = document.getElementById("intercom-modal");
     const icRecBtn = document.getElementById("intercom-rec-btn");
     const icRecStatus = document.getElementById("intercom-rec-status");
+    const icVolSlider = document.getElementById("intercom-vol-slider");
+    const icVolLabel = document.getElementById("intercom-vol-label");
+    if (icVolSlider) {
+      const savedVol = Number(localStorage.getItem("midio_intercom_vol") || "72");
+      if (Number.isFinite(savedVol) && savedVol >= 40 && savedVol <= 95) {
+        icVolSlider.value = String(savedVol);
+        if (icVolLabel) icVolLabel.textContent = `${savedVol}%`;
+      }
+      icVolSlider.addEventListener("input", () => {
+        const v = Math.max(40, Math.min(95, Number(icVolSlider.value) || 72));
+        if (icVolLabel) icVolLabel.textContent = `${v}%`;
+        try { localStorage.setItem("midio_intercom_vol", String(v)); } catch (_) {}
+      });
+    }
     let icRecorder = null;
     let icStream = null;
     let icChunks = [];
@@ -8650,12 +8664,14 @@
     };
     const sendIntercomPayload = async ({ message = "", preset = "chime", audio_b64 = "" }) => {
       const alsoPeers = Boolean(document.getElementById("intercom-also-peers-cb")?.checked);
+      const annVol = Math.max(40, Math.min(95, Number(document.getElementById("intercom-vol-slider")?.value || "72")));
       try {
         const res = await apiRequest("/api/player/intercom", "POST", {
           message,
           preset,
           audio_b64,
           also_peers: alsoPeers,
+          announce_volume: annVol,
         });
         showToast(`📢 ${res.message || tx("Kunngjøring sendt!", "Announcement sent!")}`);
       } catch (err) {

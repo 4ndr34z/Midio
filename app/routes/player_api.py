@@ -3425,6 +3425,10 @@ def player_intercom_announce():
     if len(audio_b64) > 2_400_000:
         return jsonify({"ok": False, "error": "Taleopptaket er for langt (maks ~15 sekunder)."}), 400
     also_peers = bool(body.get("also_peers", False))
+    try:
+        announce_volume = max(40, min(95, int(body.get("announce_volume") or 70)))
+    except (TypeError, ValueError):
+        announce_volume = 70
     resp = hostd_rpc(
         {
             "cmd": "intercom_announce",
@@ -3432,6 +3436,7 @@ def player_intercom_announce():
             "preset": preset,
             "audio_b64": audio_b64,
             "also_peers": also_peers,
+            "announce_volume": announce_volume,
         },
         timeout=12.0,
     )
@@ -3484,6 +3489,7 @@ def player_fleet_sync_meta():
             "duration_sec": max(3.0, min(20.0, float(ann_in.get("duration_sec") or 10.0))),
             "play_local": bool(ann_in.get("play_local", False)),
             "preset": str(ann_in.get("preset") or "chime")[:24],
+            "announce_volume": max(40, min(95, int(ann_in.get("announce_volume") or 70))),
             "audio_b64": ann_audio if len(ann_audio) <= 1_800_000 else "",
         }
     resp = hostd_rpc(rpc_payload, timeout=8.0)

@@ -4509,6 +4509,7 @@ class MidioStateEngine:
                     audio_b64=str(ann.get("audio_b64") or ""),
                     also_peers=False,
                     skip_banner=True,
+                    announce_volume=int(ann.get("announce_volume") or 70),
                 )
             if not payload.get("title") and not payload.get("clear"):
                 return {"ok": True}
@@ -4607,7 +4608,7 @@ class MidioStateEngine:
             for i in range(n_frames):
                 t_sec = i / rate
                 env = (i / attack) if i < attack else math.exp(-4.2 * t_sec / max(0.18, dur))
-                val = (0.76 * math.sin(w1 * i) + 0.24 * math.sin(w2 * i)) * env * 18500.0
+                val = (0.76 * math.sin(w1 * i) + 0.24 * math.sin(w2 * i)) * env * 13500.0
                 s = max(-32000, min(32000, int(val)))
                 buf.append(s)
                 buf.append(s)
@@ -4683,6 +4684,8 @@ class MidioStateEngine:
             return b""
 
         try:
+            # Opp-miks mono -> stereo FØR kompressor/limiter (unngår ffmpeg sin -3 dB pan-demping etter limiter)
+            # + 2.6 kHz taletydelighet (presence EQ) + kringkastingskompressor så talen høres krystallklart i hele rommet!
             p_ff = subprocess.run(
                 [
                     ffmpeg,
@@ -4693,7 +4696,7 @@ class MidioStateEngine:
                     "-i",
                     "pipe:0",
                     "-af",
-                    "highpass=f=85,volume=1.65,alimiter=limit=0.95",
+                    "aformat=channel_layouts=stereo,highpass=f=95,equalizer=f=2600:t=q:w=1.1:g=3.5,acompressor=threshold=-28dB:ratio=5:attack=3:release=55:makeup=13dB,volume=2.4,alimiter=limit=0.97:level=false",
                     "-f",
                     "s16le",
                     "-ar",
@@ -4714,7 +4717,7 @@ class MidioStateEngine:
         return b""
 
     def _duck_pipewire_music_streams(self) -> list[int]:
-        """Demper aktive musikkstrømmer (CD pw-cat, mpv, Spotify, AirPlay, DAB) til 22 % uten å røre utgangs-loopback."""
+        """Demper aktive musikkstrømmer (CD pw-cat, mpv, Spotify, AirPlay, DAB) til 12 % uten å røre utgangs-loopback."""
         pw_dump = shutil.which("pw-dump")
         wpctl = shutil.which("wpctl")
         if not pw_dump or not wpctl or self.backend.is_simulator:
@@ -4744,7 +4747,7 @@ class MidioStateEngine:
                 if app_bin in music_bins or any(b in node_name or b in app_name for b in music_bins):
                     if isinstance(nid, int) and nid > 0:
                         subprocess.run(
-                            [wpctl, "set-volume", str(nid), "0.22"],
+                            [wpctl, "set-volume", str(nid), "0.12"],
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             timeout=0.6,
@@ -4771,6 +4774,59 @@ class MidioStateEngine:
             except Exception:
                 pass
 
+    def _boost_speakers_for_intercom(self, min_vol: int = 70) -> list[tuple[str, int]]:
+        """Løfter valgte høyttalere midlertidig opp til kunngjøringsvolum dersom de står lavt på bakgrunnsmusikk."""
+        if self.backend.is_simulator:
+            return []
+        target = max(40, min(95, int(min_vol)))
+        saved: list[tuple[str, int]] = []
+        try:
+            speakers = self.list_all_speakers()
+            selected = [sp for sp in speakers if sp.get("selected")]
+            for sp in selected:
+                sid = str(sp.get("id") or "").strip()
+                if not sid:
+                    continue
+                cur_v = max(0, min(100, int(sp.get("volume", 50))))
+                if cur_v >= target:
+                    continue
+                if sid.lower() == "local_hdmi":
+                    ok, _ = self.backend.set_hdmi_speaker_state(volume=target)
+                elif sid.lower().startswith("bt_"):
+                    ok, _ = self.backend.set_bluetooth_speaker_state(sid, volume=target)
+                else:
+                    ok, _ = self.airplay_sender.set_speaker_state(sid, volume=target)
+                if ok:
+                    saved.append((sid, cur_v))
+            if not selected:
+                with self._lock:
+                    cur_master = int(self.volume)
+                    is_muted = bool(self.muted)
+                if not is_muted and cur_master < target:
+                    self.backend.set_master_volume(target, False)
+                    saved.append(("__master__", cur_master))
+        except Exception as exc:
+            logger.debug("Intercom høyttalerboost advarsel: %s", exc)
+        return saved
+
+    def _restore_speakers_after_intercom(self, saved: list[tuple[str, int]]) -> None:
+        if not saved or self.backend.is_simulator:
+            return
+        for sid, orig_v in saved:
+            try:
+                if sid == "__master__":
+                    with self._lock:
+                        is_muted = bool(self.muted)
+                    self.backend.set_master_volume(orig_v, is_muted)
+                elif sid.lower() == "local_hdmi":
+                    self.backend.set_hdmi_speaker_state(volume=orig_v)
+                elif sid.lower().startswith("bt_"):
+                    self.backend.set_bluetooth_speaker_state(sid, volume=orig_v)
+                else:
+                    self.airplay_sender.set_speaker_state(sid, volume=orig_v)
+            except Exception:
+                pass
+
     def play_intercom_announcement(
         self,
         message: str = "",
@@ -4778,7 +4834,9 @@ class MidioStateEngine:
         audio_b64: str = "",
         also_peers: bool = False,
         skip_banner: bool = False,
+        announce_volume: int = 70,
     ) -> dict[str, Any]:
+        target_ann_vol = max(40, min(95, int(announce_volume or 70)))
         clean_preset = str(preset or "chime").strip().lower()
         if clean_preset not in {"dinner", "doorbell", "alert", "chime"}:
             clean_preset = "chime"
@@ -4811,7 +4869,7 @@ class MidioStateEngine:
                             "-i",
                             "pipe:0",
                             "-af",
-                            "highpass=f=90,volume=1.55,alimiter=limit=0.95",
+                            "aformat=channel_layouts=stereo,highpass=f=95,equalizer=f=2600:t=q:w=1.1:g=3.0,acompressor=threshold=-28dB:ratio=5:attack=3:release=55:makeup=12dB,volume=2.2,alimiter=limit=0.97:level=false",
                             "-f",
                             "s16le",
                             "-ar",
@@ -4853,6 +4911,7 @@ class MidioStateEngine:
                         "duration_sec": 10.0,
                         "play_local": (p_ip not in grouped_ips),
                         "preset": clean_preset,
+                        "announce_volume": target_ann_vol,
                     }
                     if p_ip not in grouped_ips and audio_b64 and len(audio_b64) <= 1_800_000:
                         ann_obj["audio_b64"] = audio_b64
@@ -4866,6 +4925,7 @@ class MidioStateEngine:
                 "message": banner_msg,
                 "preset": clean_preset,
                 "has_voice": bool(voice_pcm),
+                "announce_volume": target_ann_vol,
                 "duration_sec": round(len(full_pcm) / (44100.0 * 4.0), 2),
             }
 
@@ -4876,6 +4936,7 @@ class MidioStateEngine:
             temp_bridge_started = False
             ducked_mpv = False
             ducked_pw_nodes: list[int] = []
+            boosted_speakers: list[tuple[str, int]] = []
             orig_url = ""
             orig_lib_uri = ""
             orig_station_url = ""
@@ -4885,7 +4946,7 @@ class MidioStateEngine:
                     was_playing = bool(self.playing)
                     was_bridge = bool(self.inbound_airplay_bridge_active)
                     was_local = bool(self.using_local_backend)
-                    cur_vol = max(38, int(self.volume))
+                    cur_vol = max(target_ann_vol, int(self.volume))
                     is_muted = bool(self.muted)
                     orig_url = str(self.active_stream_url or "")
                     orig_lib_uri = str(self.current_library_uri or "")
@@ -4901,13 +4962,18 @@ class MidioStateEngine:
                             else:
                                 self.backend.stop_inbound_pipe_feeder()
                     if temp_bridge_started:
-                        time.sleep(0.55)
+                        time.sleep(0.45)
 
                 if was_playing:
                     if was_local:
-                        self.backend.mpv.set_volume(22, False)
+                        self.backend.mpv.set_volume(12, False)
                         ducked_mpv = True
                     ducked_pw_nodes = self._duck_pipewire_music_streams()
+
+                if not is_muted:
+                    boosted_speakers = self._boost_speakers_for_intercom(min_vol=target_ann_vol)
+                    if boosted_speakers and temp_bridge_started:
+                        time.sleep(0.15)
 
                 pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
                 if pw_cat and pw_cat.endswith("pw-cat"):
@@ -4935,11 +5001,15 @@ class MidioStateEngine:
                         check=False,
                     )
                 if temp_bridge_started:
-                    # La OwnTone sitt ~2.0s AirPlay 2 RAOP-buffer + FIFO tømmes helt ut i høyttalerne før strømmen byttes tilbake!
+                    # La OwnTone sitt ~2.0s AirPlay 2 RAOP-buffer + FIFO tømmes helt ut i høyttalerne før volum og strøm byttes tilbake!
                     time.sleep(2.55)
             except Exception as exc:
                 logger.warning("Intercom-avspilling feilet: %s", exc)
             finally:
+                # 1. Gjenopprett nøyaktig opprinnelig romvolum (f.eks. 34 % / 49 %) FØR musikken skrus opp eller radiostrømmen gjenopptas!
+                if boosted_speakers:
+                    self._restore_speakers_after_intercom(boosted_speakers)
+                # 2. Skru opp evt. duckede lokale musikkstrømmer tilbake til 100 %
                 if ducked_pw_nodes:
                     self._restore_pipewire_music_streams(ducked_pw_nodes)
                 if ducked_mpv:
@@ -4947,6 +5017,7 @@ class MidioStateEngine:
                         self.backend.mpv.set_volume(100, False)
                     except Exception:
                         pass
+                # 3. Sett hovedstrømmen (radio/podkast/bibliotek) tilbake i OwnTone ved det opprinnelige bakgrunnsvolumet
                 if temp_bridge_started:
                     still_playing = False
                     resume_target = ""
@@ -5995,6 +6066,7 @@ class MidioStateEngine:
                 preset=str(req.get("preset") or "chime"),
                 audio_b64=str(req.get("audio_b64") or ""),
                 also_peers=bool(req.get("also_peers", False)),
+                announce_volume=int(req.get("announce_volume") or 70),
             )
         if cmd == "tv_night_dim":
             raw_m = str(req.get("mode") or "cycle").strip().lower()
