@@ -281,6 +281,13 @@ class MidioStateEngine:
         )
         self._live_meta_thread.start()
 
+        self._tv_viz_thread = threading.Thread(
+            target=self._tv_viz_render_loop,
+            name="midio-tv-viz-fps",
+            daemon=True,
+        )
+        self._tv_viz_thread.start()
+
         threading.Thread(
             target=self._init_sync_bus_worker,
             name="midio-init-sync-bus",
@@ -429,6 +436,123 @@ class MidioStateEngine:
         except OSError:
             pass
 
+    _TV_VIZ_MODES: tuple[tuple[str, str, str, str], ...] = (
+        ("cover", "COVER", "Stort Albumcover", "Standard plateomslag"),
+        ("vu", "VU", "Analog Stereo VU", "Tandberg / McIntosh"),
+        ("spectrum", "24-RTA", "24-Bånds RTA", "Sanntids frekvens"),
+        ("spectrum3d", "3D", "3D Spektrum Graf", "Isometrisk Waterfall"),
+        ("lyrics", "TEKST", "Live Sangtekst", "Synkronisert tekst"),
+    )
+
+    @classmethod
+    def _build_cec_tv_viz_items(cls, active_mode: str = "") -> list[dict[str, Any]]:
+        cur = (active_mode or "cover").strip().lower()
+        items: list[dict[str, Any]] = []
+        for mode_id, badge, title, sub in cls._TV_VIZ_MODES:
+            is_act = mode_id == cur
+            items.append(
+                {
+                    "kind": "tv_viz_option",
+                    "viz_mode": mode_id,
+                    "badge": f"✓ {badge}" if is_act else badge,
+                    "name": title,
+                    "region": ("AKTIV PÅ TV · " + sub)[:24] if is_act else sub,
+                }
+            )
+        return items
+
+    def _resolve_audio_meter_target_sink(self) -> str:
+        """Velger PipeWire-buss som bærer den faktiske hørbare lyden (inkludert OwnTone Master-synk)."""
+        if getattr(self.backend, "_use_owntone_sync_bus", False):
+            return "midio_owntone_out"
+        with self._lock:
+            use_loc = bool(self.using_local_backend)
+            use_ap = bool(self.using_airplay_sender)
+            bridge_on = bool(self.inbound_airplay_bridge_active)
+            cur_src = str(self.source or "idle")
+            is_muted = bool(self.muted)
+            is_playing = bool(self.playing)
+        if (
+            is_playing
+            and not use_loc
+            and use_ap
+            and not bridge_on
+            and cur_src in {"radio", "podcast", "library", "nas", "alarm"}
+            and self.airplay_sender.is_available()
+            and self.airplay_sender.has_local_sync_output()
+        ):
+            # Aktiver lydløs PipeWire-tapping av OwnTone-utgangen når kun AirPlay 2-høyttalere spiller intern strøm
+            if self.backend.set_owntone_sync_bus_active(True):
+                sync_cfg = self.backend.get_audio_sync_config()
+                self.airplay_sender.set_local_sync_output(
+                    selected=True,
+                    volume=(0 if is_muted else 100),
+                    offset_ms=int(sync_cfg.get("owntone_offset_ms", 0)),
+                )
+                return "midio_owntone_out"
+        return "midio_input_bus"
+
+    def set_tv_now_playing_viz(self, mode: str) -> dict[str, Any]:
+        clean = (mode or "cover").strip().lower()
+        if clean not in {"cover", "vu", "spectrum", "spectrum3d", "lyrics"}:
+            return {"ok": False, "error": "Ugyldig TV-visningsmodus."}
+        self.video.tv_widgets.configure({"now_playing_viz": clean})
+        self._invalidate_aux_cache()
+        with self._lock:
+            playing_now = bool(self.playing)
+            self._bump_rev_locked()
+
+        is_live = clean in {"vu", "spectrum", "spectrum3d"}
+        if playing_now and is_live:
+            cap_sink = self._resolve_audio_meter_target_sink()
+            self.audio_meter.set_playback_state(True, tv_viz_active=True, capture_target=cap_sink)
+            snap = self.audio_meter.get_snapshot(mark_subscriber=False)
+            if self.video.blit_live_visualizer_frame(snap):
+                return {"ok": True, "mode": clean, "status": self.get_status()}
+
+        with self.video._lock:
+            self.video._last_hud_signature = ""
+        threading.Thread(
+            target=self.video._refresh_standby_hud_if_idle,
+            kwargs={"force": True},
+            name="tv-viz-switch",
+            daemon=True,
+        ).start()
+        return {"ok": True, "mode": clean, "status": self.get_status()}
+
+    def _tv_viz_render_loop(self) -> None:
+        """Sanntids ~12 FPS oppdatering av Analog VU, 24-bånds RTA og 3D Spektrum direkte til /dev/fb0."""
+        last_seq = -1
+        last_mode = ""
+        while not self._stop_event.is_set():
+            with self._lock:
+                playing_now = bool(self.playing)
+            if not playing_now:
+                last_seq = -1
+                time.sleep(0.30)
+                continue
+            np_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+            if np_viz not in {"vu", "spectrum", "spectrum3d"}:
+                last_seq = -1
+                last_mode = np_viz
+                time.sleep(0.30)
+                continue
+
+            t0 = time.monotonic()
+            try:
+                cap_sink = self._resolve_audio_meter_target_sink()
+                self.audio_meter.set_playback_state(True, tv_viz_active=True, capture_target=cap_sink)
+                snap = self.audio_meter.get_snapshot(mark_subscriber=False)
+                cur_seq = int(snap.get("seq", 0))
+                if cur_seq != last_seq or np_viz != last_mode:
+                    if self.video.blit_live_visualizer_frame(snap):
+                        last_seq = cur_seq
+                        last_mode = np_viz
+            except Exception as exc:
+                logger.debug("TV-viz 12fps feil: %s", exc)
+            elapsed = time.monotonic() - t0
+            time.sleep(max(0.025, 0.085 - elapsed))
+
     def _ordered_cec_channels(self) -> list[dict[str, Any]]:
         with self._lock:
             all_stations = list(self.stations_by_slug.values())
@@ -440,6 +564,15 @@ class MidioStateEngine:
             all_stations,
             key=lambda x: (int(x.get("favorite_order", 999)), str(x.get("name") or "")),
         )[:12]
+        cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+        viz_lbl = next((m[2] for m in self._TV_VIZ_MODES if m[0] == cur_viz), "Albumcover")
+        viz_card = {
+            "kind": "tv_viz_picker",
+            "slug": "__tv_viz__",
+            "badge": "3D/VU",
+            "name": "TV-Visning (VU / RTA / 3D)",
+            "region": f"Aktiv: {viz_lbl}"[:22],
+        }
         disc = self.usb_cd.get_current_disc()
         if disc:
             tr_cnt = len(disc.get("tracks") or [])
@@ -450,8 +583,8 @@ class MidioStateEngine:
                 "name": str(disc.get("album") or "USB CD-Spiller"),
                 "region": f"{disc.get('artist') or 'Lyd-CD'} ({tr_cnt} spor)"[:22],
             }
-            return [cd_card] + base
-        return base
+            return [cd_card] + base + [viz_card]
+        return base + [viz_card]
 
     @staticmethod
     def _build_cec_cd_track_items(disc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -674,9 +807,10 @@ class MidioStateEngine:
                     tmr.start()
                 return
             if digit != "0" and chans:
+                audio_chans = [c for c in chans if c.get("kind") != "tv_viz_picker"]
                 pick_i = int(digit) - 1
-                if 0 <= pick_i < len(chans):
-                    chosen = chans[pick_i]
+                if 0 <= pick_i < len(audio_chans):
+                    chosen = audio_chans[pick_i]
                     if chosen.get("kind") == "cd_source":
                         self.play_cd_disc(track_num=1)
                     else:
@@ -694,7 +828,23 @@ class MidioStateEngine:
             self.usb_cd.eject_disc()
             return
 
-        if key in {"f_green", "f_yellow", "f_blue"}:
+        if key in {"f_red", "f_green", "f_yellow", "f_blue"}:
+            if key in {"f_red", "f_yellow"}:
+                cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                order = [m[0] for m in self._TV_VIZ_MODES]
+                next_idx = (order.index(cur_viz) + 1) % len(order) if cur_viz in order else 1
+                next_mode = order[next_idx]
+                self.set_tv_now_playing_viz(next_mode)
+                v_items = self._build_cec_tv_viz_items(next_mode)
+                self._cec_strip_mode = "tv_viz"
+                self._cec_strip_index = next_idx
+                self.video.show_channel_strip(
+                    v_items,
+                    next_idx,
+                    duration_sec=4.5,
+                    hint="TV-VISNING (VU / 24-RTA / 3D SPEKTRUM) · RØD/GUL ELLER PIL VENSTRE/HØYRE + OK",
+                )
+                return
             if key == "f_green" and disc:
                 if cur_src != "cd" or not is_playing:
                     self.play_cd_disc(track_num=1)
@@ -752,7 +902,32 @@ class MidioStateEngine:
                 )
                 return
 
-            # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom CD-spor og Radio/Kilder når en CD står i!
+            # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom visninger, CD-spor og Radio/Kilder!
+            if self._cec_strip_mode == "tv_viz":
+                v_items = self._build_cec_tv_viz_items(
+                    str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                )
+                if key == "up" and chans:
+                    slugs = [str(c.get("slug") or "") for c in chans]
+                    self._cec_strip_mode = "channels"
+                    self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+                    self.video.show_channel_strip(
+                        chans,
+                        self._cec_strip_index,
+                        duration_sec=6.0,
+                        hint="KILDE & RADIO · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                    )
+                    return
+                step = -1 if key in {"left", "up"} else 1
+                self._cec_strip_index = (self._cec_strip_index + step) % len(v_items)
+                self.video.show_channel_strip(
+                    v_items,
+                    self._cec_strip_index,
+                    duration_sec=5.5,
+                    hint="TV-VISNING · TRYKK OK FOR Å VELGE  ·  PIL OPP FOR RADIO/KILDER",
+                )
+                return
+
             if self._cec_strip_mode == "cd_tracks" and cd_items:
                 if key == "up" and chans:
                     slugs = [str(c.get("slug") or "") for c in chans]
@@ -803,6 +978,13 @@ class MidioStateEngine:
                 self._commit_cec_cd_number()
                 return
             if self.video.is_channel_strip_open():
+                if self._cec_strip_mode == "tv_viz":
+                    v_items = self._build_cec_tv_viz_items()
+                    idx = self._cec_strip_index % len(v_items)
+                    chosen_mode = str(v_items[idx]["viz_mode"])
+                    self.video.clear_channel_strip()
+                    self.set_tv_now_playing_viz(chosen_mode)
+                    return
                 if self._cec_strip_mode == "cd_tracks" and cd_items:
                     idx = self._cec_strip_index % len(cd_items)
                     t_no = int(cd_items[idx]["track_num"])
@@ -812,6 +994,19 @@ class MidioStateEngine:
                 if chans:
                     idx = self._cec_strip_index % len(chans)
                     chosen = chans[idx]
+                    if chosen.get("kind") == "tv_viz_picker":
+                        cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                        v_items = self._build_cec_tv_viz_items(cur_viz)
+                        order = [m[0] for m in self._TV_VIZ_MODES]
+                        self._cec_strip_mode = "tv_viz"
+                        self._cec_strip_index = order.index(cur_viz) if cur_viz in order else 0
+                        self.video.show_channel_strip(
+                            v_items,
+                            self._cec_strip_index,
+                            duration_sec=6.0,
+                            hint="VELG TV-VISNING (VU / 24-RTA / 3D SPEKTRUM) · PIL VENSTRE/HØYRE + OK",
+                        )
+                        return
                     self.video.clear_channel_strip()
                     if chosen.get("kind") == "cd_source":
                         if disc and self._paused_cd_state and self._paused_cd_state.get("discid") == disc.get("discid"):
@@ -833,15 +1028,17 @@ class MidioStateEngine:
             if cur_src == "cd" and cd_items:
                 self._cec_step_cd_track(1 if key == "channel_up" else -1)
                 return
-            if not chans:
+            audio_chans = [c for c in chans if c.get("kind") != "tv_viz_picker"]
+            if not audio_chans:
                 return
-            slugs = [str(c.get("slug") or "") for c in chans]
+            slugs = [str(c.get("slug") or "") for c in audio_chans]
             step = 1 if key == "channel_up" else -1
             if cur_slug in slugs:
-                self._cec_strip_index = (slugs.index(cur_slug) + step) % len(chans)
+                next_a_idx = (slugs.index(cur_slug) + step) % len(audio_chans)
             else:
-                self._cec_strip_index = 0 if step > 0 else (len(chans) - 1)
-            chosen = chans[self._cec_strip_index]
+                next_a_idx = 0 if step > 0 else (len(audio_chans) - 1)
+            chosen = audio_chans[next_a_idx]
+            self._cec_strip_index = chans.index(chosen) if chosen in chans else next_a_idx
             self._cec_strip_mode = "channels"
             self.video.show_channel_strip(
                 chans,
@@ -2572,8 +2769,9 @@ class MidioStateEngine:
                 w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
-                tv_viz_on = playing_now and np_viz in {"vu", "spectrum"}
-                self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on)
+                tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
+                cap_sink = self._resolve_audio_meter_target_sink() if playing_now else ""
+                self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on, capture_target=cap_sink)
                 if tv_viz_on:
                     with self.video._lock:
                         self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
@@ -2902,6 +3100,7 @@ class MidioStateEngine:
                 "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
                 "audio_sync": self.backend.get_audio_sync_config(),
+                "tv_now_playing_viz": str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover"),
                 "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()},
                 "device_identity": {
                     "hostname": socket.gethostname().split(".")[0].strip().lower() or "midio",
@@ -4545,11 +4744,17 @@ class MidioStateEngine:
             )
         if cmd == "get_audio_viz":
             with self._lock:
-                self.audio_meter.set_playback_state(
-                    bool(self.playing),
-                    tv_viz_active=(self.playing and str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover") in {"vu", "spectrum"}),
-                )
+                playing_now = bool(self.playing)
+            cap_sink = self._resolve_audio_meter_target_sink() if playing_now else ""
+            np_viz_cur = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+            self.audio_meter.set_playback_state(
+                playing_now,
+                tv_viz_active=(playing_now and np_viz_cur in {"vu", "spectrum", "spectrum3d"}),
+                capture_target=cap_sink,
+            )
             return {"ok": True, "viz": self.audio_meter.get_snapshot(mark_subscriber=True)}
+        if cmd == "set_tv_viz":
+            return self.set_tv_now_playing_viz(str(req.get("mode") or "cover"))
         if cmd == "trueroom_start":
             out_k = str(req.get("output_key") or "").strip() or None
             return self.start_trueroom_calibration(output_key=out_k)

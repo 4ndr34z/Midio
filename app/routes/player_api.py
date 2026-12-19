@@ -2574,11 +2574,27 @@ def player_tv_screencast_stop():
 @player_api_bp.get("/viz")
 @lan_session_required
 def player_audio_viz():
-    """Returnerer sanntids venstre/høyre VU (dB + peak) og 24-bånds frekvensspekter fra PipeWire-bussen."""
+    """Returnerer sanntids venstre/høyre VU (dB + peak), 24-bånds frekvensspekter og 3D-historikk fra PipeWire-bussen."""
     resp = hostd_rpc({"cmd": "get_audio_viz"}, timeout=1.8)
     if not resp.get("ok"):
         return jsonify({"ok": False, "viz": {"active": False, "vu_l_db": -45.0, "vu_r_db": -45.0, "spectrum": [0.0] * 24}})
     return jsonify({"ok": True, "viz": resp.get("viz", {})})
+
+
+@player_api_bp.post("/tv/viz")
+@lan_session_required
+def player_set_tv_viz():
+    """Hurtigbytte av TV «Nå spilles»-visualisering (cover, vu, spectrum, spectrum3d, lyrics) direkte fra spilleren."""
+    body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode") or "cover").strip().lower()
+    if mode not in {"cover", "vu", "spectrum", "spectrum3d", "lyrics"}:
+        return jsonify({"ok": False, "error": "Ugyldig TV-visningsmodus."}), 400
+    resp = hostd_rpc({"cmd": "set_tv_viz", "mode": mode}, timeout=3.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke endre TV-visning.")}), 502
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
 
 
 @player_api_bp.post("/eq/trueroom/start")

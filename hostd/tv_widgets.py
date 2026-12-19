@@ -445,7 +445,7 @@ class TvWidgetsManager:
                 pass
         if "now_playing_viz" in raw:
             vm = str(raw.get("now_playing_viz") or "cover").strip().lower()
-            if vm in {"cover", "vu", "spectrum", "lyrics"}:
+            if vm in {"cover", "vu", "spectrum", "spectrum3d", "lyrics"}:
                 self._cfg["now_playing_viz"] = vm
         if "tv_lyrics_enabled" in raw and raw["tv_lyrics_enabled"] is not None:
             self._cfg["tv_lyrics_enabled"] = bool(raw["tv_lyrics_enabled"])

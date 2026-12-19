@@ -552,6 +552,9 @@
   function renderStatus(status) {
     if (!status) return;
     lastKnownStatus = status;
+    if (status.tv_now_playing_viz) {
+      syncTvVizUiState(String(status.tv_now_playing_viz));
+    }
 
     const devTitle = document.getElementById("device-title");
     if (devTitle && status.device_name) devTitle.textContent = status.device_name;
@@ -5948,7 +5951,10 @@
     if (phCb && cfg.photos_enabled != null) phCb.checked = Boolean(cfg.photos_enabled);
     if (phInt && cfg.photos_interval_sec) phInt.value = String(cfg.photos_interval_sec);
     const npVizSel = document.getElementById("tv-np-viz-select");
-    if (npVizSel && cfg.now_playing_viz) npVizSel.value = String(cfg.now_playing_viz);
+    if (npVizSel && cfg.now_playing_viz) {
+      npVizSel.value = String(cfg.now_playing_viz);
+      syncTvVizUiState(String(cfg.now_playing_viz));
+    }
     const tvLyrCb = document.getElementById("tv-lyrics-enable-cb");
     if (tvLyrCb && cfg.tv_lyrics_enabled != null) tvLyrCb.checked = Boolean(cfg.tv_lyrics_enabled);
 
@@ -6806,8 +6812,9 @@
     }
   }
 
-  // --- Utvidelsespakke 5–7: Analoge VU / 24-Bånds RTA, TrueRoom, NRK Fra Start, Platespiller, MQTT & Flåte-Synk ---
-  let fsVizMode = "cover"; // "cover" | "vu" | "spectrum"
+  // --- Utvidelsespakke 5–7: Analoge VU / 24-Bånds RTA / 3D Spektrum, TrueRoom, NRK Fra Start, Platespiller, MQTT & Flåte-Synk ---
+  let fsVizMode = "cover"; // "cover" | "vu" | "spectrum" | "spectrum3d" | "lyrics"
+  let currentTvVizMode = "cover";
   let fsVizTargetVuL = -42;
   let fsVizTargetVuR = -42;
   let fsVizAnimVuL = -42;
@@ -6817,16 +6824,65 @@
   const fsVizTargetSpec = new Float32Array(24);
   const fsVizAnimSpec = new Float32Array(24);
   const fsVizPeakSpec = new Float32Array(24);
+  let fsVizHistory = Array.from({ length: 18 }, () => new Float32Array(24));
+  let fsViz3dPushTick = 0;
   let fsVizPollTimer = null;
   let fsVizRafStarted = false;
   let trueRoomAbort = null;
+
+  const SPEC3D_COLORS = [
+    "#38bdf8", "#fb923c", "#f59e0b", "#eab308", "#84cc16", "#34d399",
+    "#10b981", "#14b8a6", "#06b6d4", "#0ea5e9", "#3b82f6", "#6366f1",
+    "#7c3aed", "#8b5cf6", "#9333ea", "#7e22ce", "#6b21a8", "#4c1d95"
+  ];
+
+  function getVizModeShortLabel(mode) {
+    if (mode === "vu") return tx("Analog VU", "Analog VU");
+    if (mode === "spectrum") return tx("24-Bånds RTA", "24-Band RTA");
+    if (mode === "spectrum3d") return tx("3D Spektrum", "3D Spectrum");
+    if (mode === "lyrics") return tx("Sangtekst", "Lyrics");
+    return tx("Cover", "Cover");
+  }
+
+  function syncTvVizUiState(mode) {
+    const clean = ["cover", "vu", "spectrum", "spectrum3d", "lyrics"].includes(mode) ? mode : "cover";
+    currentTvVizMode = clean;
+    const npVizSel = document.getElementById("tv-np-viz-select");
+    if (npVizSel && document.activeElement !== npVizSel) npVizSel.value = clean;
+    document.querySelectorAll(".tv-quick-viz-pill").forEach((btn) => {
+      const act = btn.getAttribute("data-tv-viz-pick") === clean;
+      btn.className = act
+        ? "tv-quick-viz-pill rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+        : "tv-quick-viz-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
+    });
+    const fsTvBtn = document.getElementById("fs-tv-viz-btn");
+    if (fsTvBtn) {
+      const same = fsVizMode === clean;
+      fsTvBtn.textContent = `📺 TV: ${getVizModeShortLabel(clean)}`;
+      fsTvBtn.className = same
+        ? "rounded-2xl border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
+        : "rounded-2xl border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-extrabold text-sky-200 transition hover:border-sky-300 hover:bg-sky-500/25";
+    }
+  }
+
+  async function applyTvVizMode(nextMode) {
+    const clean = ["cover", "vu", "spectrum", "spectrum3d", "lyrics"].includes(nextMode) ? nextMode : "cover";
+    syncTvVizUiState(clean);
+    try {
+      const res = await apiRequest("/api/player/tv/viz", "POST", { mode: clean });
+      if (res && res.status) renderStatus(res.status);
+      showToast(tx(`TV-skjerm viser nå: ${getVizModeShortLabel(clean)}`, `TV screen now showing: ${getVizModeShortLabel(clean)}`));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
 
   function syncFullscreenVizStageVisibility() {
     const cv = document.getElementById("fs-viz-canvas");
     const lyrBox = document.getElementById("fs-lyrics-box");
     const fsImg = document.getElementById("fs-now-img");
     const fsPh = document.getElementById("fs-now-placeholder");
-    const showCanvas = fsVizMode === "vu" || fsVizMode === "spectrum";
+    const showCanvas = fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d";
     const showLyrics = fsVizMode === "lyrics";
     if (cv) cv.classList.toggle("hidden", !showCanvas);
     if (lyrBox) {
@@ -6840,13 +6896,14 @@
     document.querySelectorAll(".fs-viz-pill").forEach((btn) => {
       const act = btn.getAttribute("data-fs-viz") === fsVizMode;
       btn.className = act
-        ? "fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
-        : "fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white";
+        ? "fs-viz-pill rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+        : "fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white";
     });
+    syncTvVizUiState(currentTvVizMode);
   }
 
   function setFullscreenVizMode(nextMode) {
-    fsVizMode = ["cover", "vu", "spectrum", "lyrics"].includes(nextMode) ? nextMode : "cover";
+    fsVizMode = ["cover", "vu", "spectrum", "spectrum3d", "lyrics"].includes(nextMode) ? nextMode : "cover";
     syncFullscreenVizStageVisibility();
     if (fsVizMode === "lyrics") {
       fetchAndRenderLiveLyrics(true);
@@ -6946,10 +7003,175 @@
     ctx.restore();
   }
 
+  function drawFsSpectrum3D(ctx, W, H) {
+    const nSlices = 18;
+    const ox = 40;
+    const oy = H - 78;
+    const frontW = W - 186;
+    const depthDx = 110;
+    const depthDy = -204;
+    const tiltDy = -18;
+
+    const proj = (b, d, amp) => {
+      const t = d / (nSlices - 1);
+      const u = b / 23;
+      const persp = 1.0 - 0.16 * t;
+      const bx = ox + t * depthDx + u * (frontW * persp);
+      const by = oy + t * depthDy + u * (tiltDy * persp);
+      return [bx, by - amp * 224 * persp];
+    };
+
+    const glow = ctx.createRadialGradient(W * 0.52, H * 0.45, 20, W * 0.52, H * 0.48, W * 0.62);
+    glow.addColorStop(0, "rgba(56,189,248,0.18)");
+    glow.addColorStop(0.55, "rgba(124,58,237,0.10)");
+    glow.addColorStop(1, "rgba(6,9,19,0)");
+    ctx.fillStyle = "#060913";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold 16px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("3D SPECTRUM • WATERFALL", 32, 44);
+    ctx.fillStyle = "#38bdf8";
+    ctx.textAlign = "right";
+    ctx.fillText(`L ${fsVizAnimVuL.toFixed(1)} / R ${fsVizAnimVuR.toFixed(1)} VU`, W - 32, 44);
+
+    // 3D gulv og bakvegg-rutenett
+    const [flx, fly] = proj(0, 0, 0);
+    const [frx, fry] = proj(23, 0, 0);
+    const [blx, bly] = proj(0, nSlices - 1, 0);
+    const [brx, bry] = proj(23, nSlices - 1, 0);
+    ctx.beginPath();
+    ctx.moveTo(flx, fly);
+    ctx.lineTo(frx, fry);
+    ctx.lineTo(brx, bry);
+    ctx.lineTo(blx, bly);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(15,23,42,0.48)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(56,189,248,0.22)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    [[0.25, "-36"], [0.5, "-24"], [0.75, "-12"], [1.0, "0dB"]].forEach(([frac, lbl]) => {
+      const [gx0, gy0] = proj(0, nSlices - 1, frac);
+      const [gx1, gy1] = proj(23, nSlices - 1, frac);
+      ctx.beginPath();
+      ctx.setLineDash([3, 4]);
+      ctx.moveTo(gx0, gy0);
+      ctx.lineTo(gx1, gy1);
+      ctx.strokeStyle = "rgba(148,163,184,0.16)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#64748b";
+      ctx.font = "bold 11px monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(lbl, gx1 + 7, gy1 + 4);
+    });
+
+    const freqAxes = [[0, "32Hz"], [5, "125"], [11, "500"], [16, "2k"], [20, "8k"], [23, "16k"]];
+    freqAxes.forEach(([bi]) => {
+      const [fx0, fy0] = proj(bi, 0, 0);
+      const [fx1, fy1] = proj(bi, nSlices - 1, 0);
+      ctx.beginPath();
+      ctx.moveTo(fx0, fy0);
+      ctx.lineTo(fx1, fy1);
+      ctx.strokeStyle = "rgba(56,189,248,0.14)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
+
+    const frontGrad = ctx.createLinearGradient(flx, 0, frx, 0);
+    frontGrad.addColorStop(0, "#22d3ee");
+    frontGrad.addColorStop(0.36, "#34d399");
+    frontGrad.addColorStop(0.72, "#fbbf24");
+    frontGrad.addColorStop(1, "#fb7185");
+
+    for (let d = nSlices - 1; d >= 0; d--) {
+      const row = d === 0 ? fsVizAnimSpec : (fsVizHistory[d] || fsVizAnimSpec);
+      const [b0x, b0y] = proj(0, d, 0);
+      const [b23x, b23y] = proj(23, d, 0);
+      const pts = [];
+      for (let b = 0; b < 24; b++) pts.push(proj(b, d, Math.max(0.02, row[b] || 0.02)));
+
+      ctx.beginPath();
+      ctx.moveTo(b0x, b0y);
+      pts.forEach(([px, py]) => ctx.lineTo(px, py));
+      ctx.lineTo(b23x, b23y);
+      ctx.closePath();
+      ctx.fillStyle = d === 0 ? "rgba(7,11,21,0.93)" : "rgba(7,11,21,0.88)";
+      ctx.fill();
+
+      if (d === 0) {
+        const curt = ctx.createLinearGradient(0, oy - 220, 0, oy);
+        curt.addColorStop(0, "rgba(56,189,248,0.36)");
+        curt.addColorStop(1, "rgba(14,165,233,0.04)");
+        ctx.fillStyle = curt;
+        ctx.fill();
+
+        for (let b = 0; b < 24; b++) {
+          const [bx, by] = proj(b, 0, 0);
+          const [px, py] = pts[b];
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(px, py);
+          ctx.strokeStyle = "rgba(56,189,248,0.42)";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+
+      ctx.beginPath();
+      pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      if (d > 0) {
+        ctx.globalAlpha = Math.max(0.28, 0.94 - (d / nSlices) * 0.62);
+        ctx.strokeStyle = SPEC3D_COLORS[Math.min(d, SPEC3D_COLORS.length - 1)];
+        ctx.lineWidth = Math.max(1.3, 2.7 - d * 0.08);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.globalAlpha = 0.28;
+        ctx.strokeStyle = frontGrad;
+        ctx.lineWidth = 8.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = frontGrad;
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+        for (let b = 0; b < 24; b++) {
+          if ((row[b] || 0) > 0.12) {
+            ctx.beginPath();
+            ctx.arc(pts[b][0], pts[b][1], 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = "#fef08a";
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#cbd5e1";
+    freqAxes.forEach(([bi, lbl]) => {
+      const [lx, ly] = proj(bi, 0, 0);
+      ctx.fillText(lbl, lx, ly + 22);
+    });
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText("LIVE", frx + 10, fry + 4);
+    ctx.fillStyle = "#8b5cf6";
+    ctx.fillText("-1.0s", brx + 8, bry + 18);
+  }
+
   function renderFsVizFrame() {
     const modal = document.getElementById("fullscreen-player-modal");
     const cv = document.getElementById("fs-viz-canvas");
-    if (modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum")) {
+    if (modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d")) {
       const ctx = cv.getContext("2d");
       const W = cv.width;
       const H = cv.height;
@@ -6959,6 +7181,15 @@
 
       fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
       fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
+      for (let i = 0; i < 24; i++) {
+        fsVizAnimSpec[i] += (fsVizTargetSpec[i] - fsVizAnimSpec[i]) * 0.34;
+        fsVizPeakSpec[i] = Math.max(fsVizAnimSpec[i], fsVizPeakSpec[i] - 0.011);
+      }
+      fsViz3dPushTick = (fsViz3dPushTick + 1) % 3;
+      if (fsViz3dPushTick === 0) {
+        fsVizHistory.pop();
+        fsVizHistory.unshift(Float32Array.from(fsVizAnimSpec));
+      }
 
       if (fsVizMode === "vu") {
         drawFsAnalogVuDial(ctx, 26, 26, W - 52, 274, "LEFT CHANNEL", fsVizAnimVuL, fsVizPeakL);
@@ -6967,6 +7198,8 @@
         ctx.font = "bold 13px monospace";
         ctx.textAlign = "center";
         ctx.fillText("MIDIO STEREO REFERENCE", W / 2, H - 14);
+      } else if (fsVizMode === "spectrum3d") {
+        drawFsSpectrum3D(ctx, W, H);
       } else {
         const gx = 32;
         const gy = 72;
@@ -6999,8 +7232,6 @@
         const step = gw / 24;
         const bw = Math.max(8, step - 5);
         for (let i = 0; i < 24; i++) {
-          fsVizAnimSpec[i] += (fsVizTargetSpec[i] - fsVizAnimSpec[i]) * 0.34;
-          fsVizPeakSpec[i] = Math.max(fsVizAnimSpec[i], fsVizPeakSpec[i] - 0.011);
           const bh = Math.max(6, fsVizAnimSpec[i] * gh);
           const bx = gx + i * step + 2;
           const by = gy + gh - bh;
@@ -7145,15 +7376,27 @@
   }
 
   function bindSeventhGenerationControls() {
-    // 1. Fullskjerm Cover / Analog VU / 24-Bånds Spektrumanalysator
+    // 1. Fullskjerm Cover / Analog VU / 24-Bånds RTA / 3D Spektrum + direkte 1-klikks TV-velger
     document.querySelectorAll(".fs-viz-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         setFullscreenVizMode(btn.getAttribute("data-fs-viz") || "cover");
       });
     });
+    document.querySelectorAll(".tv-quick-viz-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTvVizMode(btn.getAttribute("data-tv-viz-pick") || "cover");
+      });
+    });
+    document.getElementById("fs-tv-viz-btn")?.addEventListener("click", () => {
+      const order = ["cover", "vu", "spectrum", "spectrum3d", "lyrics"];
+      const next = fsVizMode !== currentTvVizMode
+        ? fsVizMode
+        : order[(order.indexOf(currentTvVizMode) + 1) % order.length];
+      applyTvVizMode(next);
+    });
     document.getElementById("fs-artwork-frame")?.addEventListener("click", (ev) => {
       if (ev.target.closest("#fs-lyr-minus-btn, #fs-lyr-plus-btn")) return;
-      const order = ["cover", "vu", "spectrum", "lyrics"];
+      const order = ["cover", "vu", "spectrum", "spectrum3d", "lyrics"];
       const next = order[(order.indexOf(fsVizMode) + 1) % order.length];
       setFullscreenVizMode(next);
     });

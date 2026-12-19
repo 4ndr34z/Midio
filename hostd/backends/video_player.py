@@ -11,6 +11,7 @@ import ctypes
 import datetime as dt
 import json
 import logging
+import mmap
 import os
 import queue
 import secrets
@@ -28,6 +29,8 @@ from hostd.backends.ble_proximity import AirPlayBleProximityBeacon, detect_prima
 from hostd.backends.hdmi_hud import (
     DEFAULT_CONFERENCE_TEXTS,
     build_channel_strip_band_svg,
+    build_now_playing_viz_card_svg,
+    compute_oled_pixel_shift,
     render_qr_svg,
     sanitize_conference_texts,
     write_conference_hud_atomic,
@@ -499,6 +502,9 @@ class VideoController:
         self._channel_strip_until = 0.0
         self._fb0_blit_lock = threading.Lock()
         self._saved_fb0_strip_bg: tuple[int, bytes] | None = None
+        self._saved_fb0_viz_bg: tuple[tuple[int, int, int, int, int], bytes] | None = None
+        self._full_hud_rendering = False
+        self._last_np_meta: dict[str, str] = {"source": "radio", "accent_color": ""}
         self._fast_svg_libs: tuple[Any, Any, Any] | None | bool = None
         self._live_viz_snapshot: dict[str, Any] = {}
 
@@ -897,6 +903,7 @@ class VideoController:
             cairo.cairo_image_surface_get_stride.argtypes = [ctypes.c_void_p]
             cairo.cairo_image_surface_get_stride.restype = ctypes.c_int
             cairo.cairo_surface_flush.argtypes = [ctypes.c_void_p]
+            cairo.cairo_surface_mark_dirty.argtypes = [ctypes.c_void_p]
             cairo.cairo_scale.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
             cairo.cairo_destroy.argtypes = [ctypes.c_void_p]
             cairo.cairo_surface_destroy.argtypes = [ctypes.c_void_p]
@@ -1013,6 +1020,145 @@ class VideoController:
                 return True
             except OSError:
                 return False
+
+    def _fast_blit_viz_card_to_fb0(
+        self,
+        viz_mode: str,
+        viz_data: dict[str, Any],
+        accent_color: str = "",
+        source: str = "radio",
+    ) -> bool:
+        """Tegner KUN 568x568-visualiseringskortet (Analog VU, 24-bånds RTA eller 3D Spektrum) direkte til /dev/fb0 (~25–45 ms)."""
+        if self.is_simulator or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            return False
+        if self._full_hud_rendering:
+            return False
+        with self._lock:
+            if (
+                not self._show_standby_hud
+                or self._active_media_kind != "hud"
+                or self._hud_display_mode != "now_playing"
+                or self._uxplay_client_connected
+            ):
+                return False
+        geom = self._read_fb0_geometry()
+        if geom is None:
+            return False
+        fb_w, fb_h, pix_fmt = geom
+        if pix_fmt not in {"rgb565le", "bgra"}:
+            return False
+        libs = self._load_fast_svg_libs()
+        if libs is None:
+            return False
+        svg_str = build_now_playing_viz_card_svg(viz_mode, viz_data, accent_color=accent_color, source=source)
+        if not svg_str:
+            return False
+        svg_bytes = svg_str.encode("utf-8")
+
+        cairo, rsvg, gobj = libs
+        cairo_fmt = 4 if pix_fmt == "rgb565le" else 0
+        bpp = 2 if pix_fmt == "rgb565le" else 4
+        try:
+            fb_stride = int(Path("/sys/class/graphics/fb0/stride").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            fb_stride = fb_w * bpp
+
+        shift_x, shift_y = compute_oled_pixel_shift()
+        ux = 116 + shift_x
+        uy = 236 + shift_y
+        uw = 568
+        uh = 568
+        box_x = max(0, int(round(fb_w * (ux / 1920.0))))
+        box_y = max(0, int(round(fb_h * (uy / 1080.0))))
+        box_w = max(64, min(fb_w - box_x, int(round(fb_w * (uw / 1920.0)))))
+        box_h = max(64, min(fb_h - box_y, int(round(fb_h * (uh / 1080.0)))))
+        copy_row_bytes = min(fb_stride - box_x * bpp, box_w * bpp)
+        if copy_row_bytes <= 0:
+            return False
+
+        with self._fb0_blit_lock:
+            if self._full_hud_rendering:
+                return False
+            surf = cairo.cairo_image_surface_create(cairo_fmt, box_w, box_h)
+            if not surf:
+                return False
+            cr = None
+            h = None
+            try:
+                surf_ptr = cairo.cairo_image_surface_get_data(surf)
+                surf_stride = int(cairo.cairo_image_surface_get_stride(surf))
+                if not surf_ptr or surf_stride <= 0:
+                    return False
+                copy_bytes = min(copy_row_bytes, surf_stride)
+                map_size = fb_h * fb_stride
+                fb_fd = os.open("/dev/fb0", os.O_RDWR)
+                try:
+                    mm = mmap.mmap(fb_fd, map_size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                    try:
+                        fb_arr = (ctypes.c_uint8 * map_size).from_buffer(mm)
+                        fb_base = ctypes.addressof(fb_arr)
+                        bg_key = (box_x, box_y, box_w, box_h, surf_stride)
+                        if self._saved_fb0_viz_bg is None or self._saved_fb0_viz_bg[0] != bg_key:
+                            bg_buf = (ctypes.c_uint8 * (box_h * surf_stride))()
+                            bg_addr = ctypes.addressof(bg_buf)
+                            for r in range(box_h):
+                                ctypes.memmove(
+                                    bg_addr + r * surf_stride,
+                                    fb_base + (box_y + r) * fb_stride + box_x * bpp,
+                                    copy_bytes,
+                                )
+                            self._saved_fb0_viz_bg = (bg_key, bytes(bg_buf))
+
+                        saved_bg_bytes = self._saved_fb0_viz_bg[1]
+                        ctypes.memmove(surf_ptr, saved_bg_bytes, len(saved_bg_bytes))
+                        cairo.cairo_surface_mark_dirty(surf)
+
+                        cr = cairo.cairo_create(surf)
+                        cairo.cairo_scale(cr, box_w / float(uw), box_h / float(uh))
+                        h = rsvg.rsvg_handle_new_from_data(svg_bytes, len(svg_bytes), None)
+                        if not h:
+                            del fb_arr
+                            return False
+                        rsvg.rsvg_handle_render_cairo(h, cr)
+                        cairo.cairo_surface_flush(surf)
+
+                        dst_row0 = fb_base + box_y * fb_stride + box_x * bpp
+                        for r in range(box_h):
+                            ctypes.memmove(
+                                dst_row0 + r * fb_stride,
+                                surf_ptr + r * surf_stride,
+                                copy_bytes,
+                            )
+                        del fb_arr
+                    finally:
+                        mm.close()
+                finally:
+                    os.close(fb_fd)
+                return True
+            except OSError:
+                return False
+            finally:
+                if h:
+                    gobj.g_object_unref(h)
+                if cr:
+                    cairo.cairo_destroy(cr)
+                if surf:
+                    cairo.cairo_surface_destroy(surf)
+
+    def blit_live_visualizer_frame(self, viz_snap: dict[str, Any]) -> bool:
+        """Oppdaterer aktiv TV-visualisering (VU, 24-bånds RTA eller 3D Spektrum) med ~10–14 FPS uten fullskjerms ffmpeg."""
+        np_viz_mode = str(self.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+        if np_viz_mode not in {"vu", "spectrum", "spectrum3d"}:
+            return False
+        with self._lock:
+            self._live_viz_snapshot = dict(viz_snap)
+            meta = dict(self._last_np_meta)
+        return self._fast_blit_viz_card_to_fb0(
+            np_viz_mode,
+            viz_snap,
+            accent_color=meta.get("accent_color", ""),
+            source=meta.get("source", "radio"),
+        )
 
     def is_channel_strip_open(self) -> bool:
         with self._lock:
@@ -1190,6 +1336,7 @@ class VideoController:
             except OSError:
                 pass
 
+        self._full_hud_rendering = True
         try:
             res = subprocess.run(
                 [
@@ -1226,6 +1373,7 @@ class VideoController:
                 return False
             with self._fb0_blit_lock:
                 self._saved_fb0_strip_bg = None
+                self._saved_fb0_viz_bg = None
             return True
         except subprocess.TimeoutExpired:
             logger.warning("HUD-rendering til /dev/fb0 fikk tidsavbrudd (12s)")
@@ -1233,6 +1381,8 @@ class VideoController:
         except (OSError, subprocess.SubprocessError) as exc:
             logger.warning("HUD-rendering til /dev/fb0 feilet: %s", exc)
             return False
+        finally:
+            self._full_hud_rendering = False
 
     def _ensure_mpv_video(self, low_latency: bool = False, static_image: bool = False, raw_mpegts: bool = False) -> bool:
         if self.is_simulator:
@@ -1818,9 +1968,16 @@ class VideoController:
         c_sig = f"{c_info.get('status_label','')}:{c_info.get('headline','')}" if isinstance(c_info, dict) else ""
         p_sig = f"{len(photo_uri)}:{photo_uri[-32:]}" if photo_uri else ""
 
+        is_live_viz = np_viz_mode in {"vu", "spectrum", "spectrum3d"}
+        can_fast_blit = bool(
+            not self.is_simulator
+            and not os.environ.get("DISPLAY")
+            and not os.environ.get("WAYLAND_DISPLAY")
+            and self._load_fast_svg_libs() is not None
+        )
         with self._lock:
-            viz_snap = dict(self._live_viz_snapshot) if np_viz_mode in {"vu", "spectrum"} else {}
-            viz_seq = int(viz_snap.get("seq", 0)) // 18 if np_viz_mode in {"vu", "spectrum"} else 0
+            viz_snap = dict(self._live_viz_snapshot) if is_live_viz else {}
+            viz_seq = 0 if can_fast_blit else (int(viz_snap.get("seq", 0)) // 18 if is_live_viz else 0)
             if self._channel_strip and time.monotonic() < self._channel_strip_until:
                 active_strip: dict[str, Any] | None = dict(self._channel_strip)
             else:
@@ -1845,8 +2002,14 @@ class VideoController:
 
         show_now_playing = bool(np_display.get("active"))
         if show_now_playing:
-            # Avrund posisjon til 5 sek så fremdriftslinjen oppdateres jevnt uten unødvendige ffmpeg-kall
-            pos_bucket = (int(np_display.get("position_sec") or 0) // 5) * 5
+            with self._lock:
+                self._last_np_meta = {
+                    "source": str(np_display.get("source") or "radio"),
+                    "accent_color": str(np_display.get("accent_color") or ""),
+                }
+            # Når sanntids 12 FPS visualisering kjører direkte på fb0, oppdater fullskjerms-fremdrift roligere (15s vs 5s)
+            pos_div = 15 if (is_live_viz and can_fast_blit) else 5
+            pos_bucket = (int(np_display.get("position_sec") or 0) // pos_div) * pos_div
             dur_val = int(np_display.get("duration_sec") or 0)
             sig = (
                 f"np|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|"
@@ -1951,6 +2114,14 @@ class VideoController:
                     self._last_hud_signature = sig
                     if self._active_media_kind in {"idle", "hud"}:
                         self._active_media_kind = "hud"
+                    latest_viz = dict(self._live_viz_snapshot)
+                if show_now_playing and is_live_viz and latest_viz:
+                    self._fast_blit_viz_card_to_fb0(
+                        np_viz_mode,
+                        latest_viz,
+                        accent_color=str(np_display.get("accent_color") or ""),
+                        source=str(np_display.get("source") or "radio"),
+                    )
                 return
             if self._read_fb0_geometry() is not None:
                 # /dev/fb0 er tilgjengelig, men ffmpeg feilet midlertidig – ikke start konkurrerende mpv over UxPlay DRM

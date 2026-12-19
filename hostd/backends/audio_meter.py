@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+from collections import deque
 import logging
 import math
 import os
@@ -17,6 +18,7 @@ logger = logging.getLogger("midio.audio_meter")
 SAMPLE_RATE = 16000
 FFT_SIZE = 512
 NUM_BANDS = 24
+HISTORY_FRAMES = 18
 
 # 24 logaritmisk fordelte frekvensbånd fra ~35 Hz til ~7600 Hz (Nyquist ved 16 kHz = 8000 Hz, dekker 99 % av musikkenergi)
 _HANN_WIN: tuple[float, ...] = tuple(
@@ -105,6 +107,7 @@ class PipeWireAudioMeter:
         self._playing_hint = False
         self._last_subscriber_ts = 0.0
         self._tv_viz_active = False
+        self._capture_target = "midio_input_bus"
 
         # Ballistiske tilstander (-45 .. +3 VU dB)
         self._vu_l_db = -45.0
@@ -112,18 +115,28 @@ class PipeWireAudioMeter:
         self._peak_l_db = -45.0
         self._peak_r_db = -45.0
         self._spectrum: list[float] = [0.0] * NUM_BANDS
+        self._peak_spectrum: list[float] = [0.0] * NUM_BANDS
+        self._spectrum_history: deque[list[float]] = deque(
+            [[0.0] * NUM_BANDS for _ in range(HISTORY_FRAMES)],
+            maxlen=HISTORY_FRAMES,
+        )
         self._frame_seq = 0
 
         self._thread = threading.Thread(target=self._capture_loop, name="midio-pw-vu-meter", daemon=True)
         self._thread.start()
 
-    def set_playback_state(self, playing: bool, tv_viz_active: bool = False) -> None:
+    def set_playback_state(self, playing: bool, tv_viz_active: bool = False, capture_target: str = "") -> None:
+        restart_proc = False
         with self._lock:
             self._playing_hint = bool(playing)
             self._tv_viz_active = bool(tv_viz_active)
+            clean_target = (capture_target or "").strip()
+            if clean_target and clean_target != self._capture_target:
+                self._capture_target = clean_target
+                restart_proc = True
             should_run = self._is_wanted_locked()
             proc = self._proc
-        if not should_run and proc is not None and proc.poll() is None:
+        if (not should_run or restart_proc) and proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
             except OSError:
@@ -149,6 +162,8 @@ class PipeWireAudioMeter:
                 self._peak_l_db = max(-45.0, self._peak_l_db - 3.0)
                 self._peak_r_db = max(-45.0, self._peak_r_db - 3.0)
                 self._spectrum = [max(0.0, round(v * 0.68, 3)) for v in self._spectrum]
+                self._peak_spectrum = [max(self._spectrum[i], round(self._peak_spectrum[i] * 0.82, 3)) for i in range(NUM_BANDS)]
+                self._spectrum_history.appendleft(list(self._spectrum))
             return {
                 "active": playing,
                 "seq": self._frame_seq,
@@ -157,6 +172,8 @@ class PipeWireAudioMeter:
                 "peak_l_db": round(self._peak_l_db, 2),
                 "peak_r_db": round(self._peak_r_db, 2),
                 "spectrum": [round(v, 3) for v in self._spectrum],
+                "peak_spectrum": [round(v, 3) for v in self._peak_spectrum],
+                "history": [list(row) for row in self._spectrum_history],
             }
 
     def _step_simulator_locked(self, t: float) -> None:
@@ -173,8 +190,11 @@ class PipeWireAudioMeter:
             pos = b / float(NUM_BANDS - 1)
             envelope = math.exp(-1.7 * pos) * (0.65 + 0.35 * abs(math.sin(t * (1.8 + b * 0.31) + b)))
             val = min(1.0, max(0.03, envelope * (0.5 + 0.5 * beat)))
-            spec.append(0.45 * self._spectrum[b] + 0.55 * val)
+            sm = 0.45 * self._spectrum[b] + 0.55 * val
+            spec.append(sm)
+            self._peak_spectrum[b] = max(sm, self._peak_spectrum[b] - 0.018)
         self._spectrum = spec
+        self._spectrum_history.appendleft([round(v, 3) for v in spec])
         self._frame_seq += 1
 
     def _process_pcm_block(self, raw_bytes: bytes) -> None:
@@ -243,7 +263,10 @@ class PipeWireAudioMeter:
                 nv = band_vals[b]
                 cur = self._spectrum[b]
                 alpha = 0.62 if nv > cur else 0.30
-                self._spectrum[b] = cur + alpha * (nv - cur)
+                sm = cur + alpha * (nv - cur)
+                self._spectrum[b] = sm
+                self._peak_spectrum[b] = max(sm, self._peak_spectrum[b] - 0.018)
+            self._spectrum_history.appendleft([round(v, 3) for v in self._spectrum])
             self._frame_seq += 1
 
     def _capture_loop(self) -> None:
@@ -258,9 +281,10 @@ class PipeWireAudioMeter:
         while not self._stop_event.is_set():
             with self._lock:
                 want = self._is_wanted_locked()
+                target_sink = self._capture_target
             pw_rec = shutil.which("pw-record")
             if not want or not pw_rec:
-                self._stop_event.wait(0.35)
+                self._stop_event.wait(0.25)
                 continue
 
             cmd = [
@@ -272,8 +296,10 @@ class PipeWireAudioMeter:
                 "--latency=45ms",
                 "-P",
                 "stream.capture.sink=true",
-                "-",
             ]
+            if target_sink:
+                cmd.extend(["--target", target_sink])
+            cmd.append("-")
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -288,7 +314,7 @@ class PipeWireAudioMeter:
                 if out is not None:
                     while not self._stop_event.is_set():
                         with self._lock:
-                            if not self._is_wanted_locked():
+                            if not self._is_wanted_locked() or self._capture_target != target_sink:
                                 break
                         buf = out.read(chunk_bytes)
                         if not buf or len(buf) < FFT_SIZE * 4:

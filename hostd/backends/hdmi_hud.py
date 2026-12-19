@@ -564,9 +564,7 @@ def build_conference_hud_svg(
     clock_date_str = f"{now.strftime('%H:%M')}  ·  {_NO_WDAYS[now.weekday()]} {now.day}. {_NO_MONTHS[now.month]}"
 
     # Subtil pikselforskyvning hvert minutt for å beskytte TV/OLED-paneler mot innbrenning
-    minute_idx = now.hour * 60 + now.minute
-    shift_x = ((minute_idx % 7) - 3) * 3
-    shift_y = (((minute_idx // 7) % 5) - 2) * 3
+    shift_x, shift_y = compute_oled_pixel_shift(now)
 
     host_clean = (hostname_local or "midio.local").strip()[:64] or "midio.local"
     room_raw = (room_name or "Midio TV").strip()[:48] or "Midio TV"
@@ -1105,26 +1103,36 @@ def _render_tv_analog_vu_card_svg(x: int, y: int, sz: int, viz_data: dict[str, A
 def _render_tv_spectrum_card_svg(x: int, y: int, sz: int, viz_data: dict[str, Any] | None, accent: str) -> str:
     vd = viz_data or {}
     raw_spec = vd.get("spectrum") if isinstance(vd.get("spectrum"), list) else []
+    raw_peaks = vd.get("peak_spectrum") if isinstance(vd.get("peak_spectrum"), list) else []
     bands = [max(0.03, min(1.0, float(raw_spec[i]) if i < len(raw_spec) else 0.04)) for i in range(24)]
+    peaks = [
+        max(bands[i], min(1.0, float(raw_peaks[i]) if i < len(raw_peaks) else bands[i]))
+        for i in range(24)
+    ]
     vu_l = float(vd.get("vu_l_db", -42.0))
     vu_r = float(vd.get("vu_r_db", -42.0))
 
-    gx = x + 32
-    gy = y + 72
-    gw = sz - 64
-    gh = 408
+    gx = x + 28
+    gy = y + 74
+    gw = sz - 78
+    gh = 406
     bars_svg: list[str] = []
-    for g in range(1, 5):
-        ly = gy + int(gh * (g / 5.0))
-        bars_svg.append(f'<line x1="{gx}" y1="{ly}" x2="{gx + gw}" y2="{ly}" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>')
+    db_marks = ((0.0, "0dB"), (0.25, "-12"), (0.50, "-24"), (0.75, "-36"))
+    for frac, db_lbl in db_marks:
+        ly = gy + int(gh * frac)
+        bars_svg.append(
+            f'<line x1="{gx}" y1="{ly}" x2="{gx + gw}" y2="{ly}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>'
+            f'<text x="{gx + gw + 8}" y="{ly + 4}" fill="#52525b" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="700">{db_lbl}</text>'
+        )
 
     step = gw / 24.0
     bw = max(8, int(step - 5))
     for i, val in enumerate(bands):
         bh = max(8, int(round(val * gh)))
+        pk_h = max(bh, int(round(peaks[i] * gh)))
         bx = int(round(gx + i * step + 2))
         by = gy + gh - bh
-        cap_y = max(gy, by - 7)
+        cap_y = max(gy, gy + gh - pk_h - 6)
         bars_svg.append(
             f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="4" fill="url(#specBarGrad)"/>'
             f'<rect x="{bx}" y="{cap_y}" width="{bw}" height="4" rx="2" fill="#fef08a"/>'
@@ -1132,8 +1140,8 @@ def _render_tv_spectrum_card_svg(x: int, y: int, sz: int, viz_data: dict[str, An
 
     freq_labels = ((0, "32"), (5, "125"), (11, "500"), (16, "2k"), (20, "8k"), (23, "16k"))
     lbl_svg = "".join(
-        f'<text x="{int(gx + idx * step + bw / 2)}" y="{gy + gh + 26}" text-anchor="middle" fill="#71717a" '
-        f'font-family="DejaVu Sans Mono, monospace" font-size="14" font-weight="700">{txt}</text>'
+        f'<text x="{int(gx + idx * step + bw / 2)}" y="{gy + gh + 28}" text-anchor="middle" fill="#a1a1aa" '
+        f'font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="700">{txt}</text>'
         for idx, txt in freq_labels
     )
 
@@ -1141,15 +1149,190 @@ def _render_tv_spectrum_card_svg(x: int, y: int, sz: int, viz_data: dict[str, An
         "<defs>"
         f'<linearGradient id="specBarGrad" x1="0" y1="1" x2="0" y2="0">'
         f'<stop offset="0%" stop-color="#10b981"/>'
-        f'<stop offset="68%" stop-color="{accent}"/>'
+        f'<stop offset="62%" stop-color="{accent}"/>'
         f'<stop offset="100%" stop-color="#fb7185"/>'
         "</linearGradient>"
         "</defs>"
         f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="#0c0f19" stroke="rgba(255,255,255,0.16)" stroke-width="2.5"/>'
-        f'<text x="{x + 34}" y="{y + 44}" fill="#e4e4e7" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="2">24-BAND REALTIME RTA</text>'
-        f'<text x="{x + sz - 34}" y="{y + 44}" text-anchor="end" fill="{accent}" font-family="DejaVu Sans Mono, monospace" font-size="15" font-weight="700">L {vu_l:+.1f} / R {vu_r:+.1f} VU</text>'
+        f'<text x="{x + 30}" y="{y + 44}" fill="#e4e4e7" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="1.8">24-BAND REALTIME RTA</text>'
+        f'<text x="{x + sz - 30}" y="{y + 44}" text-anchor="end" fill="{accent}" font-family="DejaVu Sans Mono, monospace" font-size="15" font-weight="700">L {vu_l:+.1f} / R {vu_r:+.1f} VU</text>'
         f'{"".join(bars_svg)}'
         f"{lbl_svg}"
+        f'<text x="{x + sz // 2}" y="{y + sz - 18}" text-anchor="middle" fill="#52525b" font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="700" letter-spacing="2.2">1/3-OCTAVE LOGARITHMIC ANALYZER</text>'
+    )
+
+
+_SPEC3D_DEPTH_COLORS: tuple[str, ...] = (
+    "#38bdf8",  # d=0 (overstyres av spec3dFrontGrad)
+    "#fb923c",  # d=1
+    "#f59e0b",  # d=2
+    "#eab308",  # d=3
+    "#84cc16",  # d=4
+    "#34d399",  # d=5
+    "#10b981",  # d=6
+    "#14b8a6",  # d=7
+    "#06b6d4",  # d=8
+    "#0ea5e9",  # d=9
+    "#3b82f6",  # d=10
+    "#6366f1",  # d=11
+    "#7c3aed",  # d=12
+    "#8b5cf6",  # d=13
+    "#9333ea",  # d=14
+    "#7e22ce",  # d=15
+    "#6b21a8",  # d=16
+    "#4c1d95",  # d=17
+)
+
+
+def _render_tv_spectrum_3d_card_svg(x: int, y: int, sz: int, viz_data: dict[str, Any] | None, accent: str) -> str:
+    """Isometrisk 3D-spektrumgraf (Waterfall / Acoustic Terrain) med ekte skjult-flate-okklusjon og neonglød."""
+    vd = viz_data or {}
+    raw_spec = vd.get("spectrum") if isinstance(vd.get("spectrum"), list) else []
+    front_bands = [max(0.02, min(1.0, float(raw_spec[i]) if i < len(raw_spec) else 0.02)) for i in range(24)]
+    raw_hist = vd.get("history") if isinstance(vd.get("history"), list) else []
+    vu_l = float(vd.get("vu_l_db", -42.0))
+    vu_r = float(vd.get("vu_r_db", -42.0))
+
+    n_slices = 18
+    slices: list[list[float]] = []
+    for d in range(n_slices):
+        if d == 0:
+            slices.append(front_bands)
+        elif d < len(raw_hist) and isinstance(raw_hist[d], list):
+            row = raw_hist[d]
+            slices.append([max(0.015, min(1.0, float(row[i]) if i < len(row) else 0.015)) for i in range(24)])
+        else:
+            decay = math.pow(0.84, d)
+            slices.append([max(0.015, v * decay) for v in front_bands])
+
+    # 3D isometrisk kamera med perspektivforkortning innover i tidsdybden
+    ox = x + 36.0
+    oy = y + 488.0
+    front_w = 398.0
+    depth_dx = 96.0
+    depth_dy = -178.0
+    tilt_dy = -16.0
+
+    def _proj(band_idx: float, depth_idx: float, amp: float) -> tuple[float, float]:
+        t = depth_idx / float(n_slices - 1)
+        u = band_idx / 23.0
+        persp = 1.0 - 0.16 * t
+        bx = ox + t * depth_dx + u * (front_w * persp)
+        by = oy + t * depth_dy + u * (tilt_dy * persp)
+        max_h = 198.0 * persp
+        return (bx, by - amp * max_h)
+
+    grid_parts: list[str] = []
+    # Bakvegg dB-høydelinjer (25 %, 50 %, 75 %, 100 %)
+    for frac, db_txt in ((0.25, "-36"), (0.50, "-24"), (0.75, "-12"), (1.0, "0dB")):
+        gx0, gy0 = _proj(0, n_slices - 1, frac)
+        gx1, gy1 = _proj(23, n_slices - 1, frac)
+        grid_parts.append(
+            f'<line x1="{gx0:.1f}" y1="{gy0:.1f}" x2="{gx1:.1f}" y2="{gy1:.1f}" stroke="rgba(148,163,184,0.14)" stroke-width="1" stroke-dasharray="3 4"/>'
+            f'<text x="{gx1 + 7:.1f}" y="{gy1 + 4:.1f}" fill="#64748b" font-family="DejaVu Sans Mono, monospace" font-size="10" font-weight="700">{db_txt}</text>'
+        )
+
+    # 3D gulvramme + frekvensstråler innover i dybden
+    fl_x, fl_y = _proj(0, 0, 0.0)
+    fr_x, fr_y = _proj(23, 0, 0.0)
+    bl_x, bl_y = _proj(0, n_slices - 1, 0.0)
+    br_x, br_y = _proj(23, n_slices - 1, 0.0)
+    grid_parts.append(
+        f'<polygon points="{fl_x:.1f},{fl_y:.1f} {fr_x:.1f},{fr_y:.1f} {br_x:.1f},{br_y:.1f} {bl_x:.1f},{bl_y:.1f}" '
+        f'fill="rgba(15,23,42,0.48)" stroke="rgba(56,189,248,0.22)" stroke-width="1.2"/>'
+    )
+    freq_axes = ((0, "32Hz"), (5, "125"), (11, "500"), (16, "2k"), (20, "8k"), (23, "16k"))
+    for b_i, _lbl in freq_axes:
+        fx0, fy0 = _proj(b_i, 0, 0.0)
+        fx1, fy1 = _proj(b_i, n_slices - 1, 0.0)
+        grid_parts.append(
+            f'<line x1="{fx0:.1f}" y1="{fy0:.1f}" x2="{fx1:.1f}" y2="{fy1:.1f}" stroke="rgba(56,189,248,0.14)" stroke-width="1"/>'
+        )
+
+    # Malers algoritme (bakfra d=17 frem til live front d=0) for ekte 3D-fjellokklusjon
+    ridges_svg: list[str] = []
+    for d in range(n_slices - 1, -1, -1):
+        vals = slices[d]
+        b0x, b0y = _proj(0, d, 0.0)
+        b23x, b23y = _proj(23, d, 0.0)
+        pts = [_proj(b, d, vals[b]) for b in range(24)]
+        ridge_pts_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+        poly_pts_str = f"{b0x:.1f},{b0y:.1f} {ridge_pts_str} {b23x:.1f},{b23y:.1f}"
+
+        if d > 0:
+            col = _SPEC3D_DEPTH_COLORS[min(d, len(_SPEC3D_DEPTH_COLORS) - 1)]
+            op = max(0.28, 0.94 - (d / float(n_slices)) * 0.62)
+            sw = max(1.3, 2.7 - d * 0.08)
+            ridges_svg.append(
+                f'<polygon points="{poly_pts_str}" fill="#070b15" fill-opacity="0.88"/>'
+                f'<polyline points="{ridge_pts_str}" fill="none" stroke="{col}" stroke-width="{sw:.1f}" '
+                f'stroke-opacity="{op:.2f}" stroke-linejoin="round" stroke-linecap="round"/>'
+            )
+        else:
+            # Front-raden (LIVE): glødende gardin, 24 vertikale 3D-lasersøyler, neon-halo og toppnoder
+            pillars: list[str] = []
+            for b in range(24):
+                bx_i, by_i = _proj(b, 0, 0.0)
+                px_i, py_i = pts[b]
+                pillars.append(
+                    f'<line x1="{bx_i:.1f}" y1="{by_i:.1f}" x2="{px_i:.1f}" y2="{py_i:.1f}" '
+                    f'stroke="url(#spec3dFrontGrad)" stroke-width="2.2" stroke-opacity="0.46"/>'
+                )
+                if vals[b] > 0.12:
+                    pillars.append(f'<circle cx="{px_i:.1f}" cy="{py_i:.1f}" r="3.1" fill="#fef08a"/>')
+            ridges_svg.append(
+                f'<polygon points="{poly_pts_str}" fill="#070b15" fill-opacity="0.92"/>'
+                f'<polygon points="{poly_pts_str}" fill="url(#spec3dCurtainGrad)"/>'
+                f'{"".join(pillars)}'
+                f'<polyline points="{ridge_pts_str}" fill="none" stroke="url(#spec3dFrontGrad)" stroke-width="8.0" '
+                f'stroke-opacity="0.26" stroke-linejoin="round" stroke-linecap="round"/>'
+                f'<polyline points="{ridge_pts_str}" fill="none" stroke="url(#spec3dFrontGrad)" stroke-width="3.4" '
+                f'stroke-linejoin="round" stroke-linecap="round"/>'
+            )
+
+    axis_lbl_svg: list[str] = []
+    for b_i, lbl in freq_axes:
+        lx, ly = _proj(b_i, 0, 0.0)
+        axis_lbl_svg.append(
+            f'<text x="{lx:.1f}" y="{ly + 21:.1f}" text-anchor="middle" fill="#cbd5e1" '
+            f'font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="700">{lbl}</text>'
+        )
+    axis_lbl_svg.append(
+        f'<text x="{fr_x + 12:.1f}" y="{fr_y + 4:.1f}" fill="#38bdf8" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="800">LIVE</text>'
+        f'<text x="{br_x + 8:.1f}" y="{br_y + 18:.1f}" fill="#8b5cf6" font-family="DejaVu Sans Mono, monospace" font-size="10" font-weight="700">-1.0s</text>'
+    )
+
+    clip_id = f"spec3dClip_{x}_{y}"
+    return (
+        "<defs>"
+        f'<clipPath id="{clip_id}"><rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38"/></clipPath>'
+        '<radialGradient id="spec3dStageGlow" cx="0.52" cy="0.46" r="0.62">'
+        '<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.20"/>'
+        '<stop offset="55%" stop-color="#7c3aed" stop-opacity="0.11"/>'
+        '<stop offset="100%" stop-color="#060913" stop-opacity="0"/>'
+        "</radialGradient>"
+        '<linearGradient id="spec3dFrontGrad" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0%" stop-color="#22d3ee"/>'
+        '<stop offset="36%" stop-color="#34d399"/>'
+        '<stop offset="72%" stop-color="#fbbf24"/>'
+        '<stop offset="100%" stop-color="#fb7185"/>'
+        "</linearGradient>"
+        '<linearGradient id="spec3dCurtainGrad" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.38"/>'
+        '<stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.04"/>'
+        "</linearGradient>"
+        "</defs>"
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="#060913" stroke="rgba(56,189,248,0.38)" stroke-width="2.5"/>'
+        f'<g clip-path="url(#{clip_id})">'
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" fill="url(#spec3dStageGlow)"/>'
+        f'<text x="{x + 30}" y="{y + 44}" fill="#f8fafc" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="1.6">3D SPECTRUM • WATERFALL</text>'
+        f'<text x="{x + sz - 30}" y="{y + 44}" text-anchor="end" fill="#38bdf8" font-family="DejaVu Sans Mono, monospace" font-size="15" font-weight="700">L {vu_l:+.1f} / R {vu_r:+.1f} VU</text>'
+        f'{"".join(grid_parts)}'
+        f'{"".join(ridges_svg)}'
+        f'{"".join(axis_lbl_svg)}'
+        f'<text x="{x + sz // 2}" y="{y + sz - 16}" text-anchor="middle" fill="#64748b" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="700" letter-spacing="2.2">MIDIO 3D ACOUSTIC TERRAIN</text>'
+        "</g>"
+        f'<rect x="{x}" y="{y}" width="{sz}" height="{sz}" rx="38" fill="none" stroke="rgba(56,189,248,0.34)" stroke-width="2.2"/>'
     )
 
 
@@ -1230,6 +1413,41 @@ def _format_mmss(seconds: int) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def compute_oled_pixel_shift(now: dt.datetime | None = None) -> tuple[int, int]:
+    """Subtil pikselforskyvning hvert minutt for å beskytte TV/OLED-paneler mot innbrenning."""
+    ts = now or dt.datetime.now()
+    minute_idx = ts.hour * 60 + ts.minute
+    shift_x = ((minute_idx % 7) - 3) * 3
+    shift_y = (((minute_idx // 7) % 5) - 2) * 3
+    return shift_x, shift_y
+
+
+def build_now_playing_viz_card_svg(
+    viz_mode: str,
+    viz_data: dict[str, Any] | None,
+    accent_color: str = "",
+    source: str = "radio",
+) -> str:
+    """Frittstående 568x568 SVG av venstre visualiseringskort (VU, 24-bånds RTA, 3D Spektrum) for <25 ms direkte /dev/fb0-blit."""
+    src_key = (source or "radio").strip().lower()
+    _src_badge, src_default_accent = _SOURCE_META.get(src_key, ("AVSPILLING", "#f59e0b"))
+    accent = accent_color.strip() if _HEX_COLOR_RE.match((accent_color or "").strip()) else src_default_accent
+    art_x, art_y, art_sz = 120, 240, 560
+    mode = (viz_mode or "vu").strip().lower()
+    if mode == "vu":
+        inner = _render_tv_analog_vu_card_svg(art_x, art_y, art_sz, viz_data)
+    elif mode == "spectrum":
+        inner = _render_tv_spectrum_card_svg(art_x, art_y, art_sz, viz_data, accent)
+    elif mode == "spectrum3d":
+        inner = _render_tv_spectrum_3d_card_svg(art_x, art_y, art_sz, viz_data, accent)
+    else:
+        return ""
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{art_x - 4} {art_y - 4} {art_sz + 8} {art_sz + 8}" '
+        f'width="{art_sz + 8}" height="{art_sz + 8}">{inner}</svg>'
+    )
+
+
 def build_now_playing_hud_svg(
     room_name: str,
     source: str,
@@ -1268,9 +1486,7 @@ def build_now_playing_hud_svg(
     date_str = now.strftime("%d.%m.%Y")
 
     # Subtil pikselforskyvning hvert minutt for å beskytte TV/OLED-paneler mot innbrenning
-    minute_idx = now.hour * 60 + now.minute
-    shift_x = ((minute_idx % 7) - 3) * 3
-    shift_y = (((minute_idx // 7) % 5) - 2) * 3
+    shift_x, shift_y = compute_oled_pixel_shift(now)
 
     src_key = (source or "radio").strip().lower()
     src_badge, src_default_accent = _SOURCE_META.get(src_key, ("AVSPILLING", "#f59e0b"))
@@ -1355,6 +1571,8 @@ def build_now_playing_hud_svg(
         artwork_card = _render_tv_analog_vu_card_svg(art_x, art_y, art_sz, viz_data)
     elif clean_viz_mode == "spectrum":
         artwork_card = _render_tv_spectrum_card_svg(art_x, art_y, art_sz, viz_data, accent)
+    elif clean_viz_mode == "spectrum3d":
+        artwork_card = _render_tv_spectrum_3d_card_svg(art_x, art_y, art_sz, viz_data, accent)
     elif clean_viz_mode == "lyrics":
         artwork_card = _render_tv_lyrics_card_svg(art_x, art_y, art_sz, lyrics_info, accent)
     elif hero_uri:

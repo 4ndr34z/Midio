@@ -828,6 +828,18 @@
               </div>
             </div>
 
+            <!-- Direkte 1-klikks hurtigvelger for TV-skjermens «Spiller nå»-visning (krever ikke Admin-PIN) -->
+            <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-zinc-950/60 px-3 py-2.5">
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300" data-i18n="tv_np_viz_label">{{ t.tv_np_viz_label }}</span>
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-tv-viz-pick="cover" data-i18n="viz_mode_cover" class="tv-quick-viz-pill rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
+                <button type="button" data-tv-viz-pick="vu" data-i18n="viz_mode_vu" class="tv-quick-viz-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">{{ t.viz_mode_vu }}</button>
+                <button type="button" data-tv-viz-pick="spectrum" data-i18n="viz_mode_spectrum" class="tv-quick-viz-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">{{ t.viz_mode_spectrum }}</button>
+                <button type="button" data-tv-viz-pick="spectrum3d" data-i18n="viz_mode_spectrum3d" class="tv-quick-viz-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">{{ t.viz_mode_spectrum3d }}</button>
+                <button type="button" data-tv-viz-pick="lyrics" data-i18n="viz_mode_lyrics" class="tv-quick-viz-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">{{ t.viz_mode_lyrics }}</button>
+              </div>
+            </div>
+
             <form id="tv-widgets-form" class="mt-4 hidden space-y-4 border-t border-white/[0.07] pt-4">
               <div class="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
                 <!-- 1. Yr / MET Norway -->
@@ -971,6 +983,7 @@
                     <option value="cover" data-i18n="tv_np_viz_cover">{{ t.tv_np_viz_cover }}</option>
                     <option value="vu" data-i18n="tv_np_viz_vu">{{ t.tv_np_viz_vu }}</option>
                     <option value="spectrum" data-i18n="tv_np_viz_spectrum">{{ t.tv_np_viz_spectrum }}</option>
+                    <option value="spectrum3d" data-i18n="tv_np_viz_spectrum3d">{{ t.tv_np_viz_spectrum3d }}</option>
                     <option value="lyrics" data-i18n="tv_np_viz_lyrics">{{ t.tv_np_viz_lyrics }}</option>
                   </select>
                   <label class="ml-2 inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-zinc-300">
@@ -1929,14 +1942,21 @@
         />
       </div>
 
-      <!-- Hurtigvelger mellom Cover, Klassisk Analog VU, 24-Bånds Spektrumanalysator og Live Lyrics -->
+      <!-- Hurtigvelger mellom Cover, Klassisk Analog VU, 24-Bånds RTA, 3D Spektrum og Live Lyrics + direkte TV-knapp -->
       <div class="mt-3.5 flex flex-wrap items-center justify-center gap-2">
-        <div class="glass-inset inline-flex items-center gap-1 rounded-2xl p-1">
-          <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
-          <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_vu }}</button>
-          <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
-          <button type="button" data-fs-viz="lyrics" data-i18n="viz_mode_lyrics" class="fs-viz-pill rounded-xl px-3 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_lyrics }}</button>
+        <div class="glass-inset inline-flex flex-wrap items-center justify-center gap-1 rounded-2xl p-1">
+          <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.viz_mode_cover }}</button>
+          <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_vu }}</button>
+          <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
+          <button type="button" data-fs-viz="spectrum3d" data-i18n="viz_mode_spectrum3d" class="fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_spectrum3d }}</button>
+          <button type="button" data-fs-viz="lyrics" data-i18n="viz_mode_lyrics" class="fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white">{{ t.viz_mode_lyrics }}</button>
         </div>
+        <button
+          type="button"
+          id="fs-tv-viz-btn"
+          title="Vis valgt modus på TV-skjermen"
+          class="rounded-2xl border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-extrabold text-sky-200 transition hover:border-sky-300 hover:bg-sky-500/25"
+        >📺 TV: Cover</button>
         <button
           type="button"
           id="fs-vinyl-id-btn"
