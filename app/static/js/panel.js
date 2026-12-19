@@ -253,6 +253,14 @@
   function renderStatus(st) {
     if (!st) return;
     curStatus = st;
+    if (
+      st.ui_theme &&
+      st.ui_theme !== document.documentElement.dataset.theme &&
+      Date.now() - lastPanelThemePickTs > 3500
+    ) {
+      syncPanelThemeUi(st.ui_theme);
+      document.cookie = `midio_theme=${encodeURIComponent(st.ui_theme)}; path=/; max-age=31536000; SameSite=Lax`;
+    }
     const playing = Boolean(st.playing);
     const src = (st.source || "idle").toUpperCase();
     const tr = st.track || {};
@@ -425,10 +433,13 @@
     return found;
   }
 
+  let lastPanelThemePickTs = 0;
+
   document.getElementById("panel-theme-btn")?.addEventListener("click", () => {
     const curId = document.documentElement.dataset.theme || "spatial";
     const curIdx = Math.max(0, PANEL_THEMES.findIndex((t) => t.id === curId));
     const next = PANEL_THEMES[(curIdx + 1) % PANEL_THEMES.length];
+    lastPanelThemePickTs = Date.now();
     syncPanelThemeUi(next.id);
     document.cookie = `midio_theme=${encodeURIComponent(next.id)}; path=/; max-age=31536000; SameSite=Lax`;
     api("/api/player/theme", "POST", { theme: next.id }).catch(() => {});

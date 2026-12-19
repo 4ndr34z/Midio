@@ -182,7 +182,23 @@ def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
             "enabled": status["homekit"].get("enabled", True),
             "paired": status["homekit"].get("paired", False),
         }
+    status["ui_theme"] = _read_persisted_ui_theme()
     return status
+
+
+_VALID_UI_THEMES = {"nordic", "spatial", "hifi", "roon", "bento"}
+
+
+def _read_persisted_ui_theme() -> str:
+    theme_file = current_app.config["LOGOS_DIR"] / "ui_theme.json"
+    try:
+        if theme_file.is_file():
+            saved = str(json.loads(theme_file.read_text(encoding="utf-8")).get("theme") or "").strip().lower()
+            if saved in _VALID_UI_THEMES:
+                return saved
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "spatial"
 
 
 @player_api_bp.post("/theme")
@@ -191,7 +207,7 @@ def player_set_ui_theme():
     """Lagrer valgt UI-tema (blant de 5 Midio-mockupene) for huset + i klient-cookie."""
     body = request.get_json(silent=True) or {}
     theme = str(body.get("theme") or "").strip().lower()
-    if theme not in {"nordic", "spatial", "hifi", "roon", "bento"}:
+    if theme not in _VALID_UI_THEMES:
         return jsonify({"ok": False, "error": "Ugyldig tema-ID."}), 400
 
     logos_dir: Path = current_app.config["LOGOS_DIR"]

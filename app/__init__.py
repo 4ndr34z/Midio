@@ -54,17 +54,17 @@ def create_app() -> Flask:
     valid_themes = {"nordic", "spatial", "hifi", "roon", "bento"}
 
     def _active_ui_theme() -> str:
-        cookie_theme = (request.cookies.get("midio_theme") or "").strip().lower()
-        if cookie_theme in valid_themes:
-            return cookie_theme
         theme_file = app.config["LOGOS_DIR"] / "ui_theme.json"
         try:
             if theme_file.is_file():
-                saved = json.loads(theme_file.read_text(encoding="utf-8")).get("theme", "")
+                saved = str(json.loads(theme_file.read_text(encoding="utf-8")).get("theme") or "").strip().lower()
                 if saved in valid_themes:
-                    return str(saved)
+                    return saved
         except (OSError, ValueError, AttributeError):
             pass
+        cookie_theme = (request.cookies.get("midio_theme") or "").strip().lower()
+        if cookie_theme in valid_themes:
+            return cookie_theme
         return "spatial"
 
     @app.context_processor
@@ -86,6 +86,9 @@ def create_app() -> Flask:
             "Permissions-Policy",
             "geolocation=(), microphone=(self), camera=(), fullscreen=(self), display-capture=(self), screen-wake-lock=(self)",
         )
+        if response.mimetype == "text/html" and not request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     @app.errorhandler(HTTPException)

@@ -6296,7 +6296,8 @@
     if (yrSelectedBadge) yrSelectedBadge.textContent = activePlaceName;
     if (yrCoordsBadge && Number.isFinite(activeLat) && Number.isFinite(activeLon)) {
       const ns = activeLat >= 0 ? "N" : "S";
-      const ew = activeLon >= 0 ? (currentLang() === "en" ? "E" : "Ø") : "V";
+      const isEnLang = Boolean(window.MidioI18n && window.MidioI18n.isEn());
+      const ew = activeLon >= 0 ? (isEnLang ? "E" : "Ø") : "V";
       yrCoordsBadge.textContent = `${Math.abs(activeLat).toFixed(2)}°${ns}, ${Math.abs(activeLon).toFixed(2)}°${ew}`;
     }
 
@@ -7613,7 +7614,7 @@
     );
     const hifiRackActive =
       document.documentElement.dataset.theme === "hifi" &&
-      !document.getElementById("view-listen")?.classList.contains("hidden");
+      Boolean(document.getElementById("hifi-rack-vu-canvas"));
 
     if (fsActive || hifiRackActive) {
       fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
@@ -9287,6 +9288,7 @@
 
   let latestBentoWidgetsCache = null;
   let lastBentoRoomsSignature = "";
+  let lastLocalThemePickTs = 0;
 
   function syncThemePickerBadges(activeId) {
     const allRingClasses = [
@@ -9321,21 +9323,24 @@
       metaColor.setAttribute("content", UI_THEMES_META[id].themeColor);
     }
     syncThemePickerBadges(id);
-
-    if (id === "hifi") {
-      drawHifiRackVuMeters();
-      if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
-    } else if (id === "bento") {
-      updateBentoClock();
-      if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
-      lastBentoRoomsSignature = "";
-      if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
-    }
+    document.cookie = `midio_theme=${encodeURIComponent(id)}; path=/; max-age=31536000; SameSite=Lax`;
 
     if (persist) {
-      document.cookie = `midio_theme=${encodeURIComponent(id)}; path=/; max-age=31536000; SameSite=Lax`;
+      lastLocalThemePickTs = Date.now();
       apiRequest("/api/player/theme", "POST", { theme: id }).catch(() => {});
     }
+
+    try {
+      if (id === "hifi") {
+        drawHifiRackVuMeters();
+        if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
+      } else if (id === "bento") {
+        updateBentoClock();
+        if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
+        lastBentoRoomsSignature = "";
+        if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
+      }
+    } catch (_e) {}
   }
 
   function updateBentoClock() {
@@ -9347,7 +9352,8 @@
     const mm = String(now.getMinutes()).padStart(2, "0");
     if (clockEl) clockEl.textContent = `${hh}:${mm}`;
     if (dateEl) {
-      const locale = currentLang() === "en" ? "en-GB" : "nb-NO";
+      const isEnLang = Boolean(window.MidioI18n && window.MidioI18n.isEn());
+      const locale = isEnLang ? "en-GB" : "nb-NO";
       try {
         const formatted = now.toLocaleDateString(locale, {
           weekday: "long",
@@ -9392,6 +9398,14 @@
 
   function syncThemeLivePanels(status) {
     if (!status) return;
+    if (
+      status.ui_theme &&
+      Object.prototype.hasOwnProperty.call(UI_THEMES_META, status.ui_theme) &&
+      status.ui_theme !== document.documentElement.dataset.theme &&
+      Date.now() - lastLocalThemePickTs > 3500
+    ) {
+      applyUiTheme(status.ui_theme, false);
+    }
     const readoutEl = document.getElementById("hifi-rack-readout");
     if (readoutEl) {
       if (!status.playing) {
