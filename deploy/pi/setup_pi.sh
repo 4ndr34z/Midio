@@ -498,8 +498,78 @@ WantedBy=multi-user.target
 EOF
 
 loginctl enable-linger "${PI_USER}" || true
+
+# Aktiver BCM2711/BCM2835 maskinvare-watchdog (automatisk omstart ved 5V USB-strømfall/frys),
+# 32 MB begrenset persistent journald (så journalctl -b -1 alltid er tilgjengelig uten å fylle SD-kortet),
+# og Wi-Fi selvreparasjon dersom wlan0 mister ruter/aksesspunkt om natten.
+mkdir -p /etc/systemd/system.conf.d /etc/systemd/journald.conf.d /var/log/journal
+cat >/etc/systemd/system.conf.d/midio-watchdog.conf <<'EOF'
+[Manager]
+RuntimeWatchdogSec=15s
+RebootWatchdogSec=2min
+EOF
+
+cat >/etc/systemd/journald.conf.d/midio.conf <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=32M
+RuntimeMaxUse=32M
+MaxRetentionSec=14day
+EOF
+systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true
+systemctl restart systemd-journald 2>/dev/null || true
+
+cat >/usr/local/sbin/midio-wifi-watchdog.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+# Hopp over dersom kablet Ethernet har aktiv link
+if [[ -f /sys/class/net/eth0/carrier ]] && [[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" == "1" ]]; then
+  exit 0
+fi
+[[ -d /sys/class/net/wlan0 ]] || exit 0
+GW="$(ip -4 route show default dev wlan0 2>/dev/null | awk '/default/ {print $3; exit}')"
+if [[ -n "${GW}" ]] && ping -c 1 -W 2 "${GW}" >/dev/null 2>&1; then
+  exit 0
+fi
+sleep 5
+GW="$(ip -4 route show default dev wlan0 2>/dev/null | awk '/default/ {print $3; exit}')"
+if [[ -n "${GW}" ]] && ping -c 1 -W 3 "${GW}" >/dev/null 2>&1; then
+  exit 0
+fi
+logger -t midio-wifi-watchdog "wlan0 mistet kontakt med gateway (${GW:-ingen}) – kobler til Wi-Fi på nytt..."
+ip link set wlan0 up 2>/dev/null || true
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli device connect wlan0 >/dev/null 2>&1 || { nmcli networking off && sleep 1 && nmcli networking on; } || true
+fi
+EOF
+chmod 0755 /usr/local/sbin/midio-wifi-watchdog.sh
+
+cat >/etc/systemd/system/midio-wifi-watchdog.service <<'EOF'
+[Unit]
+Description=Midio Wi-Fi Gateway Self-Healing Check
+After=network-online.target NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/midio-wifi-watchdog.sh
+EOF
+
+cat >/etc/systemd/system/midio-wifi-watchdog.timer <<'EOF'
+[Unit]
+Description=Run Midio Wi-Fi Gateway Watchdog every 60s
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
-systemctl enable --now midio-hostd.service
+systemctl daemon-reexec || true
+systemctl enable --now midio-wifi-watchdog.timer midio-hostd.service
 
 echo "==> [6/7] Klargjør .env med kryptografiske nøkler..."
 if [[ ! -f "${MIDIO_ROOT}/.env" ]]; then
