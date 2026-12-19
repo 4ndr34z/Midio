@@ -51,9 +51,25 @@ def create_app() -> Flask:
     app.before_request(verify_csrf_request)
     app.before_request(enforce_network_access_lock)
 
+    valid_themes = {"nordic", "spatial", "hifi", "roon", "bento"}
+
+    def _active_ui_theme() -> str:
+        cookie_theme = (request.cookies.get("midio_theme") or "").strip().lower()
+        if cookie_theme in valid_themes:
+            return cookie_theme
+        theme_file = app.config["LOGOS_DIR"] / "ui_theme.json"
+        try:
+            if theme_file.is_file():
+                saved = json.loads(theme_file.read_text(encoding="utf-8")).get("theme", "")
+                if saved in valid_themes:
+                    return str(saved)
+        except (OSError, ValueError, AttributeError):
+            pass
+        return "spatial"
+
     @app.context_processor
     def inject_globals():
-        return {"csrf_token": get_csrf_token()}
+        return {"csrf_token": get_csrf_token(), "ui_theme": _active_ui_theme()}
 
     @app.after_request
     def apply_security_headers(response):

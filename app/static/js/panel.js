@@ -407,6 +407,34 @@
     }
   });
 
+  const PANEL_THEMES = [
+    { id: "spatial", short: "Spatial", name: "Spatial Glass & Cover Glow", color: "#09080b" },
+    { id: "nordic", short: "Nordic", name: "Nordic Editorial", color: "#0d0e11" },
+    { id: "hifi", short: "Hi-Fi Rack", name: "Hi-Fi Studio Rack", color: "#08090c" },
+    { id: "roon", short: "Roon", name: "Roon Editorial Magazine", color: "#f5f2eb" },
+    { id: "bento", short: "Bento-Hub", name: "Familie Bento-Hub", color: "#0a0e17" },
+  ];
+
+  function syncPanelThemeUi(themeId) {
+    const found = PANEL_THEMES.find((t) => t.id === themeId) || PANEL_THEMES[0];
+    document.documentElement.dataset.theme = found.id;
+    const lbl = document.getElementById("panel-theme-label");
+    if (lbl) lbl.textContent = found.short;
+    const meta = document.getElementById("meta-theme-color");
+    if (meta) meta.setAttribute("content", found.color);
+    return found;
+  }
+
+  document.getElementById("panel-theme-btn")?.addEventListener("click", () => {
+    const curId = document.documentElement.dataset.theme || "spatial";
+    const curIdx = Math.max(0, PANEL_THEMES.findIndex((t) => t.id === curId));
+    const next = PANEL_THEMES[(curIdx + 1) % PANEL_THEMES.length];
+    syncPanelThemeUi(next.id);
+    document.cookie = `midio_theme=${encodeURIComponent(next.id)}; path=/; max-age=31536000; SameSite=Lax`;
+    api("/api/player/theme", "POST", { theme: next.id }).catch(() => {});
+    showPanelToast(`Tema: ${next.name}`);
+  });
+
   document.getElementById("panel-night-toggle")?.addEventListener("click", () => {
     manualNightDim = !manualNightDim;
     updateClockAndNightDim();
@@ -500,6 +528,7 @@
     if (r && r.status) renderStatus(r.status);
   });
 
+  syncPanelThemeUi(document.documentElement.dataset.theme || "spatial");
   dismissBootSplash();
   updateClockAndNightDim();
   refreshNrkGuide();

@@ -157,6 +157,314 @@
     inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
 }
 
+/* Temaspesifikke toppmoduler er skjult som standard og aktiveres av valgt tema */
+#theme-hifi-preamp-deck,
+#theme-bento-hub-deck {
+  display: none;
+}
+
+/* ==========================================================================
+   TEMA 1: NORDIC EDITORIAL (Bang & Olufsen – Matt obsidian, bronsegull & venstreskinne)
+   ========================================================================== */
+html[data-theme="nordic"] body.midio-mesh-bg {
+  background-color: #0d0e11;
+  background-image: linear-gradient(180deg, #121419 0%, #0b0c0f 100%);
+}
+
+html[data-theme="nordic"] .glass-panel,
+html[data-theme="nordic"] .spatial-source-card {
+  background: #15171c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(212, 163, 89, 0.14);
+  border-radius: 1.2rem;
+  box-shadow: 0 18px 44px -18px rgba(0, 0, 0, 0.78);
+}
+
+html[data-theme="nordic"] .glass-card {
+  background: #1a1d23;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 1.1rem;
+}
+
+html[data-theme="nordic"] .glass-inset {
+  background: #101216;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme="nordic"] .spatial-player-pill,
+html[data-theme="nordic"] .spatial-dock,
+html[data-theme="nordic"] .spatial-sheet {
+  background: rgba(22, 24, 29, 0.96);
+  border: 1px solid rgba(212, 163, 89, 0.24);
+}
+
+html[data-theme="nordic"] .spatial-dock .main-view-tab.bg-white\/15 {
+  background-color: #d4a359 !important;
+  color: #111110 !important;
+}
+
+@media (min-width: 1024px) {
+  html[data-theme="nordic"] #midio-page-shell {
+    padding-left: 6.75rem;
+  }
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock {
+    position: fixed;
+    left: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+    flex-direction: column;
+    width: 4.9rem;
+    max-width: 4.9rem;
+    border-radius: 1.35rem;
+    padding: 0.45rem;
+    gap: 0.35rem;
+  }
+}
+
+/* ==========================================================================
+   TEMA 3: HI-FI STUDIO RACK (McIntosh & Nagra – Børstet aluminium & Analog VU-forforsterker)
+   ========================================================================== */
+html[data-theme="hifi"] #theme-hifi-preamp-deck {
+  display: block;
+}
+
+html[data-theme="hifi"] body.midio-mesh-bg {
+  background-color: #08090c;
+  background-image:
+    radial-gradient(ellipse 70% 35% at 50% 0%, rgba(16, 185, 129, 0.10), transparent 65%),
+    linear-gradient(180deg, #0c0e13 0%, #07080b 100%);
+}
+
+html[data-theme="hifi"] .glass-panel,
+html[data-theme="hifi"] .spatial-source-card,
+html[data-theme="hifi"] .spatial-player-pill,
+html[data-theme="hifi"] .spatial-dock,
+html[data-theme="hifi"] .spatial-sheet {
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.014) 0px,
+      rgba(255, 255, 255, 0.014) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(180deg, #171a21 0%, #0d0f14 100%);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 0.9rem !important;
+  box-shadow:
+    0 22px 50px -14px rgba(0, 0, 0, 0.88),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8);
+}
+
+html[data-theme="hifi"] .glass-card {
+  background: linear-gradient(180deg, #15181f 0%, #0f1217 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 0.75rem !important;
+}
+
+html[data-theme="hifi"] .spatial-dock .main-view-tab.bg-white\/15 {
+  background: rgba(16, 185, 129, 0.18) !important;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7 !important;
+}
+
+/* ==========================================================================
+   TEMA 4: ROON EDITORIAL MAGAZINE (Varm Elfenben / Dagslys + Mørk Obsidiandokk)
+   ========================================================================== */
+html[data-theme="roon"] body.midio-mesh-bg {
+  background-color: #f5f2eb;
+  background-image:
+    radial-gradient(ellipse 85% 50% at 50% 0%, rgba(216, 199, 170, 0.42), transparent 70%),
+    linear-gradient(180deg, #f7f4ee 0%, #efeae0 100%);
+  color: #171614;
+}
+
+html[data-theme="roon"] h1,
+html[data-theme="roon"] h2,
+html[data-theme="roon"] #device-title,
+html[data-theme="roon"] #panel-track-title {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", ui-serif, serif;
+  letter-spacing: -0.015em;
+}
+
+html[data-theme="roon"] #midio-top-header-pill,
+html[data-theme="roon"] main .glass-panel,
+html[data-theme="roon"] #wall-panel-root > header.glass-panel {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(28, 25, 23, 0.10);
+  box-shadow: 0 18px 44px -18px rgba(28, 25, 23, 0.11);
+}
+
+html[data-theme="roon"] main .glass-card,
+html[data-theme="roon"] main .spatial-source-card,
+html[data-theme="roon"] main .panel-station-tile {
+  background: #ffffff;
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  box-shadow: 0 10px 26px -12px rgba(28, 25, 23, 0.10);
+}
+
+html[data-theme="roon"] main .glass-inset {
+  background: #ebe6dc;
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  box-shadow: inset 0 1px 3px rgba(28, 25, 23, 0.06);
+}
+
+html[data-theme="roon"] #midio-top-header-pill .text-white,
+html[data-theme="roon"] #midio-top-header-pill .text-zinc-100,
+html[data-theme="roon"] #midio-top-header-pill .text-zinc-200,
+html[data-theme="roon"] #wall-panel-root > header .text-white,
+html[data-theme="roon"] #wall-panel-root > header .text-zinc-200,
+html[data-theme="roon"] main :not(#panel-viz-stage):not(#panel-viz-stage *) > .text-white,
+html[data-theme="roon"] main h1.text-white,
+html[data-theme="roon"] main h2.text-white,
+html[data-theme="roon"] main h3.text-white,
+html[data-theme="roon"] main p.text-white,
+html[data-theme="roon"] main span.text-white,
+html[data-theme="roon"] main .text-zinc-50,
+html[data-theme="roon"] main .text-zinc-100,
+html[data-theme="roon"] main .text-zinc-200 {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #midio-top-header-pill .text-zinc-300,
+html[data-theme="roon"] #midio-top-header-pill .text-zinc-400,
+html[data-theme="roon"] #wall-panel-root > header .text-zinc-300\/85,
+html[data-theme="roon"] #wall-panel-root > header .text-zinc-400,
+html[data-theme="roon"] main .text-zinc-300,
+html[data-theme="roon"] main .text-zinc-300\/90,
+html[data-theme="roon"] main .text-zinc-400,
+html[data-theme="roon"] main .text-zinc-500 {
+  color: #57534e !important;
+}
+
+html[data-theme="roon"] main .text-amber-100,
+html[data-theme="roon"] main .text-amber-200,
+html[data-theme="roon"] main .text-amber-300,
+html[data-theme="roon"] main .text-amber-400,
+html[data-theme="roon"] #wall-panel-root > header .text-amber-300 {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] main .text-sky-100,
+html[data-theme="roon"] main .text-sky-200,
+html[data-theme="roon"] main .text-sky-300,
+html[data-theme="roon"] #wall-panel-root > header .text-sky-300 {
+  color: #0369a1 !important;
+}
+
+html[data-theme="roon"] main .text-emerald-100,
+html[data-theme="roon"] main .text-emerald-200,
+html[data-theme="roon"] main .text-emerald-300,
+html[data-theme="roon"] #wall-panel-root > header .text-emerald-300 {
+  color: #047857 !important;
+}
+
+html[data-theme="roon"] main .text-purple-100,
+html[data-theme="roon"] main .text-purple-200,
+html[data-theme="roon"] #wall-panel-root > header .text-indigo-300 {
+  color: #5b21b6 !important;
+}
+
+html[data-theme="roon"] #midio-top-header-pill button,
+html[data-theme="roon"] #wall-panel-root > header a,
+html[data-theme="roon"] #wall-panel-root > header button,
+html[data-theme="roon"] main .bg-white\/\[0\.04\],
+html[data-theme="roon"] main .bg-white\/\[0\.05\],
+html[data-theme="roon"] main .bg-white\/\[0\.06\],
+html[data-theme="roon"] main .bg-white\/\[0\.07\],
+html[data-theme="roon"] main .bg-white\/\[0\.08\] {
+  background-color: rgba(28, 25, 23, 0.06) !important;
+  border-color: rgba(28, 25, 23, 0.12) !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] main .bg-black\/40,
+html[data-theme="roon"] main .bg-black\/45,
+html[data-theme="roon"] main .bg-black\/50 {
+  background-color: #e4dfd4 !important;
+  border-color: rgba(28, 25, 23, 0.11) !important;
+}
+
+html[data-theme="roon"] main input:not([type="range"]):not([type="checkbox"]),
+html[data-theme="roon"] main select {
+  background-color: #ffffff !important;
+  color: #171614 !important;
+  border-color: rgba(28, 25, 23, 0.18) !important;
+}
+
+html[data-theme="roon"] main .bg-white\/15,
+html[data-theme="roon"] main .bg-white\/\[0\.12\],
+html[data-theme="roon"] main .bg-white\/\[0\.14\],
+html[data-theme="roon"] main .bg-white\/\[0\.15\] {
+  background-color: #1c1917 !important;
+  border-color: #1c1917 !important;
+  color: #faf8f5 !important;
+}
+
+html[data-theme="roon"] main .bg-white\/15 span,
+html[data-theme="roon"] main .bg-white\/\[0\.14\] span,
+html[data-theme="roon"] main .bg-white\/\[0\.15\] span {
+  color: #faf8f5 !important;
+}
+
+html[data-theme="roon"] .spatial-player-pill,
+html[data-theme="roon"] .spatial-dock,
+html[data-theme="roon"] .spatial-sheet {
+  background: rgba(20, 20, 23, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="roon"] #quick-prefs-popover .text-white,
+html[data-theme="roon"] #quick-prefs-popover .text-zinc-100,
+html[data-theme="roon"] #quick-prefs-popover a,
+html[data-theme="roon"] #quick-prefs-popover button:not(.bg-amber-500) {
+  color: #f4f4f5 !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+}
+
+html[data-theme="roon"] #quick-prefs-popover #open-admin-btn {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html[data-theme="roon"] #quick-prefs-popover .text-zinc-400 {
+  color: #a1a1aa !important;
+}
+
+/* ==========================================================================
+   TEMA 5: FAMILIE BENTO-HUB (Skiferblått Kjøkken- & Stue-oversiktsbrett)
+   ========================================================================== */
+html[data-theme="bento"] #theme-bento-hub-deck {
+  display: grid;
+}
+
+html[data-theme="bento"] body.midio-mesh-bg {
+  background-color: #0a0e17;
+  background-image:
+    radial-gradient(ellipse 68% 48% at 10% 8%, rgba(16, 185, 129, 0.15), transparent 62%),
+    radial-gradient(ellipse 65% 50% at 88% 18%, rgba(245, 158, 11, 0.13), transparent 62%),
+    linear-gradient(180deg, #0b101b 0%, #090c14 100%);
+}
+
+html[data-theme="bento"] .glass-panel,
+html[data-theme="bento"] .spatial-source-card,
+html[data-theme="bento"] .glass-card {
+  background: linear-gradient(165deg, rgba(22, 30, 46, 0.90) 0%, rgba(14, 20, 33, 0.94) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 1.5rem;
+}
+
+html[data-theme="bento"] .spatial-player-pill,
+html[data-theme="bento"] .spatial-dock,
+html[data-theme="bento"] .spatial-sheet {
+  background: rgba(15, 22, 36, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.20);
+}
+
 @keyframes slowDiscSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

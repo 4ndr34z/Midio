@@ -24,6 +24,17 @@
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
+          id="panel-theme-btn"
+          title="Bytt tema (1–5)"
+          class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+        >
+          <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.62-.23-1.2-.62-1.65a1.5 1.5 0 0 1 1.12-2.5H17a5 5 0 0 0 5-5c0-4.42-4.48-8.35-10-8.35Z" />
+          </svg>
+          <span id="panel-theme-label">Tema</span>
+        </button>
+        <button
+          type="button"
           id="panel-night-toggle"
           class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
         >
@@ -303,5 +314,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/panel.js', v='7.1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/panel.js', v='7.2') }}" defer></script>
 {% endblock %}

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="{{ lang|default('nb') }}" class="dark">
+<html lang="{{ lang|default('nb') }}" class="dark" data-theme="{{ ui_theme|default('spatial') }}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#06070b" />
+  <meta name="theme-color" id="meta-theme-color" content="{{ '#f5f2eb' if ui_theme == 'roon' else '#08070b' }}" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='icons/favicon-64.png') }}" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v='7.3') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v='7.4') }}" />
 </head>
 <body
   class="midio-mesh-bg min-h-screen text-zinc-100 antialiased selection:bg-amber-500 selection:text-zinc-950"
@@ -71,7 +71,7 @@
   <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v='5.9') }}" defer></script>
   {% block scripts %}
   <script src="{{ url_for('static', filename='js/trueroom-mic.js', v='6.3') }}" defer></script>
-  <script src="{{ url_for('static', filename='js/app.js', v='7.4') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js', v='7.5') }}" defer></script>
   {% endblock %}
 </body>
 </html>

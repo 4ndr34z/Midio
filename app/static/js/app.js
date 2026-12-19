@@ -1004,6 +1004,7 @@
     // Synkroniser etiketter og lokal lyd i nettleseren på denne enheten (hvis aktivert)
     updateBrowserAudioUi();
     syncEighthGenLiveStatus(status);
+    syncThemeLivePanels(status);
     syncBrowserAudioPlayback(status);
   }
 
@@ -6247,6 +6248,7 @@
     if (isAdmin && !tvWidgetsFormDirty) {
       renderTvWidgetsAdminForm(widgets);
     }
+    syncBentoWidgetsFromSummary(widgets);
   }
 
   function renderTvWidgetsAdminForm(widgets) {
@@ -7587,10 +7589,42 @@
     ctx.fillText("-1.0s", brx + 8, bry + 18);
   }
 
+  function drawHifiRackVuMeters() {
+    const rackCv = document.getElementById("hifi-rack-vu-canvas");
+    if (!rackCv) return;
+    const rctx = rackCv.getContext("2d");
+    if (!rctx) return;
+    const rw = rackCv.width;
+    const rh = rackCv.height;
+    rctx.clearRect(0, 0, rw, rh);
+    rctx.fillStyle = "#06080b";
+    rctx.fillRect(0, 0, rw, rh);
+    const meterW = Math.floor((rw - 36) / 2);
+    const meterH = rh - 20;
+    drawFsAnalogVuDial(rctx, 12, 10, meterW, meterH, "LEFT CH", fsVizAnimVuL, fsVizPeakL);
+    drawFsAnalogVuDial(rctx, 24 + meterW, 10, meterW, meterH, "RIGHT CH", fsVizAnimVuR, fsVizPeakR);
+  }
+
   function renderFsVizFrame() {
     const modal = document.getElementById("fullscreen-player-modal");
     const cv = document.getElementById("fs-viz-canvas");
-    if (modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d")) {
+    const fsActive = Boolean(
+      modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d")
+    );
+    const hifiRackActive =
+      document.documentElement.dataset.theme === "hifi" &&
+      !document.getElementById("view-listen")?.classList.contains("hidden");
+
+    if (fsActive || hifiRackActive) {
+      fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
+      fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
+    }
+
+    if (hifiRackActive) {
+      drawHifiRackVuMeters();
+    }
+
+    if (fsActive) {
       const ctx = cv.getContext("2d");
       const W = cv.width;
       const H = cv.height;
@@ -7598,8 +7632,6 @@
       ctx.fillStyle = "#090b12";
       ctx.fillRect(0, 0, W, H);
 
-      fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
-      fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
       for (let i = 0; i < 24; i++) {
         fsVizAnimSpec[i] += (fsVizTargetSpec[i] - fsVizAnimSpec[i]) * 0.34;
         fsVizPeakSpec[i] = Math.max(fsVizAnimSpec[i], fsVizPeakSpec[i] - 0.011);
@@ -7825,7 +7857,11 @@
       requestAnimationFrame(renderFsVizFrame);
       fsVizPollTimer = setInterval(async () => {
         const modal = document.getElementById("fullscreen-player-modal");
-        if (!modal || modal.classList.contains("hidden") || fsVizMode === "cover") return;
+        const fsActive = Boolean(modal && !modal.classList.contains("hidden") && fsVizMode !== "cover");
+        const hifiRackActive =
+          document.documentElement.dataset.theme === "hifi" &&
+          !document.getElementById("view-listen")?.classList.contains("hidden");
+        if (!fsActive && !hifiRackActive) return;
         if (!lastKnownStatus || !lastKnownStatus.playing) {
           fsVizTargetVuL = -42;
           fsVizTargetVuR = -42;
@@ -9145,17 +9181,317 @@
       if (ev.target === searchModal) closeGlobalSearch();
     });
     searchInput?.addEventListener("input", () => renderGlobalSearchHits(searchInput.value));
+
+    // 6. Temavelger-galleri (alle 5 Midio UX-konsepter: Nordic, Spatial, Hi-Fi Rack, Roon, Familie Bento)
+    const themeModal = document.getElementById("theme-picker-modal");
+    const openThemeModal = () => {
+      closeQuickPrefs();
+      if (!themeModal) return;
+      syncThemePickerBadges(document.documentElement.dataset.theme || "spatial");
+      themeModal.classList.remove("hidden");
+      themeModal.classList.add("flex");
+    };
+    const closeThemeModal = () => {
+      themeModal?.classList.add("hidden");
+      themeModal?.classList.remove("flex");
+    };
+    document.getElementById("open-theme-modal-btn")?.addEventListener("click", openThemeModal);
+    document.getElementById("quick-open-theme-btn")?.addEventListener("click", openThemeModal);
+    document.getElementById("close-theme-modal-btn")?.addEventListener("click", closeThemeModal);
+    themeModal?.addEventListener("click", (ev) => {
+      if (ev.target === themeModal) closeThemeModal();
+    });
+    document.querySelectorAll("[data-pick-theme]").forEach((cardBtn) => {
+      cardBtn.addEventListener("click", () => {
+        const picked = cardBtn.getAttribute("data-pick-theme") || "spatial";
+        applyUiTheme(picked, true);
+        closeThemeModal();
+        const meta = UI_THEMES_META[picked] || UI_THEMES_META.spatial;
+        showToast(tx(`Tema endret til «${meta.name}»`, `Theme changed to "${meta.name}"`));
+      });
+    });
+
+    // 7. Familie Bento-Hub hurtighandlinger (Romvolum & Hurtigrop / Intercom)
+    document.getElementById("bento-open-rooms-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("speakers-popover");
+    });
+    document.getElementById("bento-open-intercom-btn")?.addEventListener("click", () => {
+      document.getElementById("open-intercom-modal-btn")?.click();
+    });
+    document.querySelectorAll("[data-bento-intercom]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const preset = btn.getAttribute("data-bento-intercom") || "chime";
+        const msg = btn.getAttribute("data-bento-msg") || "";
+        try {
+          const alsoPeers = Boolean(document.getElementById("intercom-also-peers-cb")?.checked ?? true);
+          const res = await apiRequest("/api/player/intercom", "POST", {
+            message: msg,
+            preset,
+            also_peers: alsoPeers,
+          });
+          showToast(`📢 ${res.message || tx("Kunngjøring sendt!", "Announcement sent!")}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    applyUiTheme(document.documentElement.dataset.theme || "spatial", false);
+    updateBentoClock();
+    setInterval(updateBentoClock, 10000);
+
     document.addEventListener("keydown", (ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();
         openGlobalSearch();
       } else if (ev.key === "Escape") {
         closeQuickPrefs();
+        if (themeModal && !themeModal.classList.contains("hidden")) {
+          closeThemeModal();
+        }
         if (searchModal && !searchModal.classList.contains("hidden")) {
           closeGlobalSearch();
         }
       }
     });
+  }
+
+  const UI_THEMES_META = {
+    nordic: {
+      name: "Nordic Editorial",
+      themeColor: "#0d0e11",
+      ringCls: ["ring-2", "ring-amber-400/70", "border-amber-300/70"],
+    },
+    spatial: {
+      name: "Spatial Glass & Cover Glow",
+      themeColor: "#09080b",
+      ringCls: ["ring-2", "ring-amber-400/70", "border-amber-300/70"],
+    },
+    hifi: {
+      name: "Hi-Fi Studio Rack",
+      themeColor: "#08090c",
+      ringCls: ["ring-2", "ring-emerald-400/70", "border-emerald-300/70"],
+    },
+    roon: {
+      name: "Roon Editorial Magazine",
+      themeColor: "#f5f2eb",
+      ringCls: ["ring-2", "ring-amber-400/70", "border-amber-300/70"],
+    },
+    bento: {
+      name: "Familie Bento-Hub",
+      themeColor: "#0a0e17",
+      ringCls: ["ring-2", "ring-sky-400/70", "border-sky-300/70"],
+    },
+  };
+
+  let latestBentoWidgetsCache = null;
+  let lastBentoRoomsSignature = "";
+
+  function syncThemePickerBadges(activeId) {
+    const allRingClasses = [
+      "ring-2",
+      "ring-amber-400/70",
+      "border-amber-300/70",
+      "ring-emerald-400/70",
+      "border-emerald-300/70",
+      "ring-sky-400/70",
+      "border-sky-300/70",
+    ];
+    document.querySelectorAll("[data-pick-theme]").forEach((card) => {
+      const tid = card.getAttribute("data-pick-theme") || "";
+      const isSelected = tid === activeId;
+      card.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      allRingClasses.forEach((c) => card.classList.remove(c));
+      if (isSelected && UI_THEMES_META[tid]) {
+        UI_THEMES_META[tid].ringCls.forEach((c) => card.classList.add(c));
+      }
+    });
+    document.querySelectorAll("[data-theme-badge]").forEach((badge) => {
+      const tid = badge.getAttribute("data-theme-badge") || "";
+      badge.classList.toggle("hidden", tid !== activeId);
+    });
+  }
+
+  function applyUiTheme(themeId, persist = true) {
+    const id = Object.prototype.hasOwnProperty.call(UI_THEMES_META, themeId) ? themeId : "spatial";
+    document.documentElement.dataset.theme = id;
+    const metaColor = document.getElementById("meta-theme-color");
+    if (metaColor) {
+      metaColor.setAttribute("content", UI_THEMES_META[id].themeColor);
+    }
+    syncThemePickerBadges(id);
+
+    if (id === "hifi") {
+      drawHifiRackVuMeters();
+      if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
+    } else if (id === "bento") {
+      updateBentoClock();
+      if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
+      lastBentoRoomsSignature = "";
+      if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
+    }
+
+    if (persist) {
+      document.cookie = `midio_theme=${encodeURIComponent(id)}; path=/; max-age=31536000; SameSite=Lax`;
+      apiRequest("/api/player/theme", "POST", { theme: id }).catch(() => {});
+    }
+  }
+
+  function updateBentoClock() {
+    const clockEl = document.getElementById("bento-clock");
+    const dateEl = document.getElementById("bento-date");
+    if (!clockEl && !dateEl) return;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    if (clockEl) clockEl.textContent = `${hh}:${mm}`;
+    if (dateEl) {
+      const locale = currentLang() === "en" ? "en-GB" : "nb-NO";
+      try {
+        const formatted = now.toLocaleDateString(locale, {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+        });
+        dateEl.textContent = formatted.toUpperCase();
+      } catch (_e) {
+        dateEl.textContent = tx("FAMILIE-OVERSIKT", "FAMILY OVERVIEW");
+      }
+    }
+  }
+
+  function syncBentoWidgetsFromSummary(widgets) {
+    if (!widgets || typeof widgets !== "object") return;
+    latestBentoWidgetsCache = widgets;
+    const wEl = document.getElementById("bento-weather-pill");
+    const cEl = document.getElementById("bento-cal-line");
+    const w = widgets.weather;
+    const c = widgets.calendar;
+    if (wEl) {
+      if (w && w.place != null && w.temp_c != null) {
+        const sumPart = w.summary ? ` · ${trB(w.summary)}` : "";
+        wEl.textContent = `${w.place} · ${Number(w.temp_c).toFixed(0)}°C${sumPart}`;
+      } else {
+        wEl.textContent = tx("Yr Vær", "Yr Weather");
+      }
+    }
+    if (cEl) {
+      const upcoming = Array.isArray(c?.upcoming) ? c.upcoming : [];
+      if (upcoming.length > 0) {
+        const ev = upcoming[0];
+        const when = `${ev.day_label || ""} ${ev.time_label || ""}`.trim();
+        cEl.textContent = `${when ? when + " · " : ""}${ev.summary || tx("Avtale", "Appointment")}`;
+      } else if (c && (c.headline || c.status_label)) {
+        cEl.textContent = `${trB(c.status_label || "")}${c.headline ? " · " + c.headline : ""}`.trim();
+      } else {
+        cEl.textContent = tx("Ingen kommende avtaler registrert i dag", "No upcoming appointments today");
+      }
+    }
+  }
+
+  function syncThemeLivePanels(status) {
+    if (!status) return;
+    const readoutEl = document.getElementById("hifi-rack-readout");
+    if (readoutEl) {
+      if (!status.playing) {
+        readoutEl.textContent = "STANDBY • PCM 44.1 KHZ • 16-BIT • STEREO";
+      } else {
+        const src = String(status.source || "idle").toLowerCase();
+        const st = status.station || {};
+        const tr = status.track || {};
+        if (src === "cd") {
+          readoutEl.textContent = "CDDA 44.1 KHZ • 16-BIT • OPTISK STEREO";
+        } else if (src === "library") {
+          const codec = String(st.codec || tr.codec || "FLAC").toUpperCase();
+          readoutEl.textContent = `${codec} • HI-RES LOSSLESS • STEREO`;
+        } else if (src === "radio") {
+          const codec = String(st.codec || "AAC").toUpperCase();
+          const br = st.bitrate ? `${st.bitrate} KBPS` : "LIVE";
+          readoutEl.textContent = `${codec} • ${br} • DIREKTESTRØM`;
+        } else if (src === "podcast") {
+          readoutEl.textContent = "PODKAST • 44.1 KHZ • STEREO";
+        } else if (src === "linein") {
+          readoutEl.textContent = "USB PHONO ADC • 48 KHZ • 24-BIT";
+        } else if (src === "rtlsdr") {
+          readoutEl.textContent = "DAB+ / FM TUNER • STEREO";
+        } else {
+          readoutEl.textContent = "PCM 44.1 KHZ • 16-BIT • STEREO";
+        }
+      }
+    }
+
+    const roomsStrip = document.getElementById("bento-rooms-strip");
+    if (roomsStrip && Array.isArray(status.airplay_speakers)) {
+      const speakers = status.airplay_speakers;
+      const sig = speakers
+        .map((s) => `${s.id}:${s.selected ? 1 : 0}:${s.volume ?? ""}:${pendingSpeakerOps.get(s.id) || ""}`)
+        .join("|");
+      if (sig !== lastBentoRoomsSignature) {
+        lastBentoRoomsSignature = sig;
+        clearChildren(roomsStrip);
+        if (!speakers.length) {
+          roomsStrip.appendChild(el("span", "text-xs text-zinc-400", tx("Kun lokal lydutgang", "Local output only")));
+        } else {
+          speakers.forEach((sp) => {
+            const pending = pendingSpeakerOps.get(sp.id);
+            const active = Boolean(sp.selected);
+            const dName = trB(sp.name || sp.id);
+            const btn = el(
+              "button",
+              active
+                ? "inline-flex items-center gap-2 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-extrabold text-emerald-100 shadow transition hover:bg-emerald-500/30"
+                : "inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.05] px-3.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-white/25 hover:bg-white/10"
+            );
+            btn.type = "button";
+            const dotCls = pending
+              ? "h-2 w-2 animate-ping rounded-full bg-amber-300"
+              : active
+                ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                : "h-2 w-2 rounded-full bg-zinc-500";
+            btn.appendChild(el("span", dotCls));
+            const volSuffix = active && sp.volume != null ? ` · ${sp.volume}%` : "";
+            btn.appendChild(el("span", "truncate max-w-[11rem]", `${dName}${volSuffix}`));
+            btn.addEventListener("click", async () => {
+              if (pendingSpeakerOps.has(sp.id) || pendingRoomPresetId !== null) return;
+              const targetSelected = !sp.selected;
+              pendingSpeakerOps.set(sp.id, targetSelected ? "connecting" : "disconnecting");
+              lastSpeakersSignature = "";
+              lastBentoRoomsSignature = "";
+              renderMultiroomSpeakers(latestSpeakersCache, latestMultiroomActive);
+              syncThemeLivePanels(lastKnownStatus);
+              showProgressToast(
+                targetSelected
+                  ? tx(`Kobler til «${dName}»...`, `Connecting to "${dName}"...`)
+                  : tx(`Kobler fra «${dName}»...`, `Disconnecting "${dName}"...`)
+              );
+              try {
+                const res = await apiRequest("/api/player/speakers", "POST", {
+                  speaker_id: sp.id,
+                  selected: targetSelected,
+                });
+                pendingSpeakerOps.delete(sp.id);
+                lastSpeakersSignature = "";
+                lastBentoRoomsSignature = "";
+                if (res.status) renderStatus(res.status);
+                showToast(
+                  targetSelected
+                    ? tx(`Koblet til «${dName}»`, `Connected to "${dName}"`)
+                    : tx(`Koblet fra «${dName}»`, `Disconnected "${dName}"`)
+                );
+              } catch (err) {
+                pendingSpeakerOps.delete(sp.id);
+                lastSpeakersSignature = "";
+                lastBentoRoomsSignature = "";
+                if (lastKnownStatus) renderStatus(lastKnownStatus);
+                showToast(err.message, true);
+              }
+            });
+            roomsStrip.appendChild(btn);
+          });
+        }
+      }
+    }
   }
 
   function bindEighthGenerationControls() {
@@ -10015,6 +10351,7 @@
           t.closest("#toggle-speakers-popover-btn") ||
           t.closest("#toggle-sound-popover-btn") ||
           t.closest("#fleet-switcher-btn") ||
+          t.closest("#bento-open-rooms-btn") ||
           t.closest("#fs-open-speakers-btn") ||
           t.closest("#fs-open-sound-btn"))
       ) {

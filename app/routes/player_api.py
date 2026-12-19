@@ -185,6 +185,38 @@ def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
     return status
 
 
+@player_api_bp.post("/theme")
+@lan_session_required
+def player_set_ui_theme():
+    """Lagrer valgt UI-tema (blant de 5 Midio-mockupene) for huset + i klient-cookie."""
+    body = request.get_json(silent=True) or {}
+    theme = str(body.get("theme") or "").strip().lower()
+    if theme not in {"nordic", "spatial", "hifi", "roon", "bento"}:
+        return jsonify({"ok": False, "error": "Ugyldig tema-ID."}), 400
+
+    logos_dir: Path = current_app.config["LOGOS_DIR"]
+    theme_file = logos_dir / "ui_theme.json"
+    try:
+        logos_dir.mkdir(parents=True, exist_ok=True)
+        tmp = theme_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"theme": theme}), encoding="utf-8")
+        os.replace(tmp, theme_file)
+    except OSError:
+        pass
+
+    resp = jsonify({"ok": True, "theme": theme})
+    resp.set_cookie(
+        "midio_theme",
+        theme,
+        max_age=365 * 24 * 3600,
+        httponly=False,
+        samesite="Lax",
+        secure=bool(current_app.config.get("SESSION_COOKIE_SECURE", False)),
+        path="/",
+    )
+    return resp
+
+
 @player_api_bp.get("/status")
 def player_status():
     resp = hostd_rpc({"cmd": "status"})
