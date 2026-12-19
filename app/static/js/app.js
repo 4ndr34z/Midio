@@ -12,7 +12,9 @@
   let currentVolume = 55;
   let currentMuted = false;
   let activeCategory = "all";
-  let activeMainView = "radio";
+  let activeMainView = "listen";
+  let lastUsbCdStateCache = null;
+  let lastGlowArtKey = "";
   let currentPlayingSlug = "";
   let currentOpenPodcastFeedId = 0;
   let currentOpenPodcastTitle = "";
@@ -810,8 +812,9 @@
 
     if (seekBox) {
       seekBox.classList.toggle("hidden", !isSeekable);
-      seekBox.classList.toggle("flex", isSeekable);
+      seekBox.classList.toggle("xl:flex", isSeekable);
     }
+    updateSpatialListenView(status, mediaArtUrl);
     if (fsSeekLeft && fsSeekRight) {
       fsSeekLeft.classList.toggle("hidden", !isSeekable);
       fsSeekLeft.classList.toggle("flex", isSeekable);
@@ -2342,16 +2345,17 @@
     }
   }
 
-  // --- Hovedvisning: Direkteradio / Podkaster / Lokalt Bibliotek / TV ---
+  // --- Hovedvisning: Lytt nå / Direkteradio / Podkaster / Kilder / TV ---
   function switchMainView(viewName) {
     activeMainView = viewName;
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
       const v = tab.getAttribute("data-main-view");
       const active = v === viewName;
       tab.className = active
-        ? "main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-1.5 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow-md sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
-        : "main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs";
+        ? "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow transition"
+        : "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white";
     });
+    document.getElementById("view-listen")?.classList.toggle("hidden", viewName !== "listen");
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
     document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
@@ -7830,6 +7834,7 @@
 
   function renderUsbCdView(usbCd) {
     if (!usbCd || typeof usbCd !== "object") return;
+    lastUsbCdStateCache = usbCd;
     const hasDrive = Boolean(usbCd.drive_present);
     const hasDisc = Boolean(usbCd.disc_present && usbCd.disc);
     const hasPwrWarn = Boolean(usbCd.power_warning);
@@ -7838,6 +7843,40 @@
       "USB-strømvarsel: CD-drevet trekker mer strøm ved spinn-opp enn Pi USB-porten leverer (over-current / USB-reset). Koble CD-spilleren via en USB-hub med egen strøm eller 5V Y-kabel, og trykk «Les CD».",
       "USB power warning: The CD drive draws more spin-up current than the Pi USB port supplies (over-current / USB reset). Connect via a powered USB hub or 5V Y-cable, then click 'Read CD'."
     );
+
+    // 0. Oppdater Spatial «Lytt nå» CD-kortet med plateinfo / «Fortsett Spor X»
+    const spCdSub = document.getElementById("spatial-cd-sub");
+    const spCdPlayBtn = document.getElementById("spatial-cd-play-btn");
+    const spCdDiscSvg = document.getElementById("spatial-cd-disc-svg");
+    if (spCdDiscSvg) {
+      spCdDiscSvg.classList.toggle("cd-disc-spinning", Boolean(usbCd.playing));
+    }
+    if (spCdSub) {
+      if (hasDisc) {
+        const d = usbCd.disc;
+        const resInfo = usbCd.resume;
+        if (usbCd.playing && Number(usbCd.current_track) >= 1) {
+          spCdSub.textContent = `${tx("Spiller spor", "Playing track")} ${usbCd.current_track} • ${d.album || "Lyd-CD"}`;
+        } else if (resInfo && Number(resInfo.track_num) >= 1) {
+          spCdSub.textContent = `${tx("Fortsett Spor", "Resume Track")} ${resInfo.track_num} (${resInfo.mmss || "00:00"})`;
+        } else {
+          spCdSub.textContent = `${d.artist ? d.artist + " – " : ""}${d.album || "Lyd-CD"}`;
+        }
+      } else if (usbCd.probing) {
+        spCdSub.textContent = tx("Leser CD-plate...", "Reading disc...");
+      } else if (hasDrive) {
+        spCdSub.textContent = tx("Klar – sett inn lyd-CD", "Ready – insert audio CD");
+      } else {
+        spCdSub.textContent = tx("Red Book 16-bit • Kilder", "Red Book 16-bit • Sources");
+      }
+    }
+    if (spCdPlayBtn) {
+      const hasResume = Boolean(hasDisc && usbCd.resume && Number(usbCd.resume.track_num) >= 1 && !usbCd.playing);
+      spCdPlayBtn.dataset.hasResume = hasResume ? "1" : "0";
+      spCdPlayBtn.dataset.hasDisc = hasDisc ? "1" : "0";
+      spCdPlayBtn.classList.toggle("hidden", !hasDisc);
+      spCdPlayBtn.classList.toggle("flex", hasDisc);
+    }
 
     // 1. Automatisk hurtigkort på hovedskjermen så snart et USB CD-drev står tilkoblet
     const homeCard = document.getElementById("usb-cd-home-card");
@@ -8279,18 +8318,435 @@
   }
 
   function switchLibrarySubtab(tab) {
-    activeLibSubtab = ["local", "nas", "cd"].includes(tab) ? tab : "local";
+    activeLibSubtab = ["local", "nas", "cd", "dab"].includes(tab) ? tab : "local";
     document.querySelectorAll(".lib-subtab-btn").forEach((b) => {
       const act = b.getAttribute("data-lib-subtab") === activeLibSubtab;
       b.className = act
-        ? "lib-subtab-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950"
-        : "lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+        ? "lib-subtab-btn rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-extrabold text-white shadow"
+        : "lib-subtab-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
     });
     document.getElementById("lib-pane-local")?.classList.toggle("hidden", activeLibSubtab !== "local");
     document.getElementById("lib-pane-nas")?.classList.toggle("hidden", activeLibSubtab !== "nas");
     document.getElementById("lib-pane-cd")?.classList.toggle("hidden", activeLibSubtab !== "cd");
-    document.getElementById("lib-search-wrap")?.classList.toggle("hidden", activeLibSubtab === "cd");
+    document.getElementById("lib-pane-dab")?.classList.toggle("hidden", activeLibSubtab !== "dab");
+    document.getElementById("lib-search-wrap")?.classList.toggle("hidden", activeLibSubtab === "cd" || activeLibSubtab === "dab");
     if (activeLibSubtab === "nas") loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+  }
+
+  function applySpatialAmbientGlowColors(r1, g1, b1, r2, g2, b2) {
+    const root = document.documentElement;
+    if (!root) return;
+    const clampGlow = (v, lo = 26, hi = 212) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+    root.style.setProperty("--glow-r1", String(clampGlow(r1)));
+    root.style.setProperty("--glow-g1", String(clampGlow(g1)));
+    root.style.setProperty("--glow-b1", String(clampGlow(b1)));
+    root.style.setProperty("--glow-r2", String(clampGlow(r2)));
+    root.style.setProperty("--glow-g2", String(clampGlow(g2)));
+    root.style.setProperty("--glow-b2", String(clampGlow(b2)));
+  }
+
+  function hexToRgbTuple(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function extractArtworkGlowFromImg(imgEl, fallbackHex) {
+    try {
+      if (imgEl && imgEl.complete && imgEl.naturalWidth > 0 && !imgEl.classList.contains("hidden")) {
+        const cv = document.createElement("canvas");
+        cv.width = 16;
+        cv.height = 16;
+        const ctx = cv.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(imgEl, 0, 0, 16, 16);
+          const data = ctx.getImageData(0, 0, 16, 16).data;
+          let best1 = null;
+          let bestScore1 = -1;
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          let count = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            const a = data[i + 3];
+            if (a < 140) continue;
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const maxC = Math.max(r, g, b);
+            const minC = Math.min(r, g, b);
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum < 22 || lum > 240) continue;
+            const sat = maxC === 0 ? 0 : (maxC - minC) / maxC;
+            const score = sat * 1.45 + (1 - Math.abs(lum - 128) / 128) * 0.45;
+            if (score > bestScore1) {
+              bestScore1 = score;
+              best1 = [r, g, b];
+            }
+            sumR += r;
+            sumG += g;
+            sumB += b;
+            count += 1;
+          }
+          if (best1 && count > 0) {
+            const avg = [sumR / count, sumG / count, sumB / count];
+            applySpatialAmbientGlowColors(best1[0], best1[1], best1[2], avg[0], avg[1], avg[2]);
+            return;
+          }
+        }
+      }
+    } catch (_err) {
+      // Samme-opprinnelse / SVG fallback håndteres under
+    }
+    const rgb = hexToRgbTuple(fallbackHex);
+    if (rgb) {
+      applySpatialAmbientGlowColors(rgb[0], rgb[1], rgb[2], rgb[0] * 0.72 + 45, rgb[1] * 0.65 + 28, rgb[2] * 0.55 + 20);
+    } else {
+      applySpatialAmbientGlowColors(162, 42, 38, 204, 112, 36);
+    }
+  }
+
+  function updateSpatialListenView(status, mediaArtUrl) {
+    if (!status) return;
+    const playing = Boolean(status.playing);
+    const src = String(status.source || "idle");
+
+    // Aktiv kilde-utheving på de 4 Spatial Glass-kortene på «Lytt nå»
+    document.getElementById("spatial-card-cd")?.classList.toggle("is-active-source", playing && src === "cd");
+    document.getElementById("spatial-card-vinyl")?.classList.toggle("is-active-source", playing && src === "line_in");
+    document.getElementById("spatial-card-dab")?.classList.toggle("is-active-source", playing && (src === "dab" || src === "fm" || src === "rtlsdr"));
+    document.getElementById("spatial-card-flac")?.classList.toggle("is-active-source", playing && (src === "library" || src === "nas"));
+
+    // Vinyl / Line-In status på Spatial-kortet
+    const vinylSub = document.getElementById("spatial-vinyl-sub");
+    const vinylPlayBtn = document.getElementById("spatial-vinyl-play-btn");
+    if (vinylSub) {
+      if (playing && src === "line_in") {
+        const vidTitle = status.vinyl_id?.last_match?.title;
+        vinylSub.textContent = vidTitle ? `Spiller • ${vidTitle}` : tx("Spiller nå • Line-In aktiv", "Playing • Line-In active");
+      } else if (status.line_in?.available) {
+        vinylSub.textContent = tx("Klar • USB Phono / Line-In", "Ready • USB Phono / Line-In");
+      } else {
+        vinylSub.textContent = tx("Line-In • Auto Vinyl-ID", "Line-In • Auto Vinyl-ID");
+      }
+    }
+    if (vinylPlayBtn) {
+      const showVinylBtn = Boolean(status.line_in?.available);
+      vinylPlayBtn.classList.toggle("hidden", !showVinylBtn);
+      vinylPlayBtn.classList.toggle("flex", showVinylBtn);
+    }
+
+    // DAB+ / FM status på Spatial-kortet
+    const dabSub = document.getElementById("spatial-dab-sub");
+    if (dabSub && status.rtlsdr) {
+      if (status.rtlsdr.playing && status.rtlsdr.label) {
+        dabSub.textContent = status.rtlsdr.label;
+      } else if (status.rtlsdr.dongle_present) {
+        dabSub.textContent = tx("RTL-SDR klar • DAB+ & FM", "RTL-SDR ready • DAB+ & FM");
+      }
+    }
+
+    // Forrige/Neste knapper på flytende spillerpille: synlige på sm+ når CD eller spolbar kilde spiller
+    const canStepOrSeek = Boolean(
+      playing && (src === "cd" || src === "podcast" || src === "library" || src === "nas" || Number(status.media_duration_sec) > 0)
+    );
+    const prevBtn = document.getElementById("pill-prev-btn");
+    const nextBtn = document.getElementById("pill-next-btn");
+    if (prevBtn) {
+      prevBtn.classList.toggle("sm:inline-flex", canStepOrSeek);
+    }
+    if (nextBtn) {
+      nextBtn.classList.toggle("sm:inline-flex", canStepOrSeek);
+    }
+
+    // Dynamisk Ambient Cover-glød når kunstverk eller kanal endres
+    const fallbackHex = status.station?.accent_color || "";
+    const glowKey = `${playing ? "1" : "0"}|${src}|${mediaArtUrl || ""}|${fallbackHex}`;
+    if (glowKey !== lastGlowArtKey) {
+      lastGlowArtKey = glowKey;
+      if (!playing) {
+        applySpatialAmbientGlowColors(162, 42, 38, 204, 112, 36);
+      } else {
+        const npImg = document.getElementById("now-playing-img");
+        if (npImg && !npImg.complete) {
+          npImg.addEventListener("load", () => extractArtworkGlowFromImg(npImg, fallbackHex), { once: true });
+        } else {
+          extractArtworkGlowFromImg(npImg, fallbackHex);
+        }
+      }
+    }
+  }
+
+  function bindSpatialGlassControls() {
+    // 1. Hurtigmeny ( Tannhjul -> Språk / Kiosk / Admin )
+    const prefsBtn = document.getElementById("toggle-quick-prefs-btn");
+    const prefsPop = document.getElementById("quick-prefs-popover");
+    const closeQuickPrefs = () => {
+      prefsPop?.classList.add("hidden");
+      prefsBtn?.setAttribute("aria-expanded", "false");
+    };
+    prefsBtn?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!prefsPop) return;
+      const willOpen = prefsPop.classList.contains("hidden");
+      prefsPop.classList.toggle("hidden", !willOpen);
+      prefsBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.getElementById("open-admin-btn")?.addEventListener("click", closeQuickPrefs);
+    prefsPop?.querySelectorAll("[data-set-lang]").forEach((b) => b.addEventListener("click", closeQuickPrefs));
+    document.addEventListener("click", (ev) => {
+      if (prefsPop && !prefsPop.classList.contains("hidden")) {
+        if (!prefsPop.contains(ev.target) && !prefsBtn?.contains(ev.target)) {
+          closeQuickPrefs();
+        }
+      }
+    });
+
+    // 2. Snarveier fra «Lytt nå» («Se alle ->» og Podkast-fliser)
+    document.querySelectorAll("[data-jump-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-jump-view");
+        if (target) switchMainView(target);
+      });
+    });
+    document.querySelectorAll("[data-spatial-podcast-id]").forEach((tile) => {
+      tile.addEventListener("click", () => {
+        const fid = Number(tile.getAttribute("data-spatial-podcast-id") || 0);
+        switchMainView("podcasts");
+        if (fid > 0) openPodcastFeed(fid);
+      });
+    });
+
+    // 3. De 4 Spatial Glass Kilde-kortene på «Lytt nå»
+    const cdCard = document.getElementById("spatial-card-cd");
+    const cdPlayBtn = document.getElementById("spatial-cd-play-btn");
+    cdPlayBtn?.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const useResume = cdPlayBtn.dataset.hasResume === "1";
+      try {
+        const payload = useResume ? { resume: true } : { track_num: 1 };
+        const res = await apiRequest("/api/player/cd/play", "POST", payload);
+        if (res.usb_cd) renderUsbCdView(res.usb_cd);
+        if (res.status) renderStatus(res.status);
+        showToast(useResume ? tx("Fortsetter CD der du slapp!", "Resuming CD where you left off!") : tx("Starter lyd-CD...", "Starting audio CD..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    const openCdPane = () => {
+      switchMainView("library");
+      switchLibrarySubtab("cd");
+    };
+    cdCard?.addEventListener("click", openCdPane);
+    cdCard?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openCdPane();
+      }
+    });
+
+    const vinylCard = document.getElementById("spatial-card-vinyl");
+    const vinylPlayBtn = document.getElementById("spatial-vinyl-play-btn");
+    const triggerVinyl = (ev) => {
+      ev.stopPropagation();
+      if (lastKnownStatus?.line_in?.available) {
+        startLineInNow();
+      } else {
+        showToast(tx("Koble til en USB Phono / Line-In-forsterker for å spille vinyl.", "Connect a USB Phono / Line-In preamp to play vinyl."));
+      }
+    };
+    vinylPlayBtn?.addEventListener("click", triggerVinyl);
+    vinylCard?.addEventListener("click", triggerVinyl);
+    vinylCard?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        triggerVinyl(ev);
+      }
+    });
+
+    document.getElementById("spatial-card-dab")?.addEventListener("click", () => {
+      switchMainView("library");
+      switchLibrarySubtab("dab");
+    });
+    document.getElementById("spatial-card-flac")?.addEventListener("click", () => {
+      switchMainView("library");
+      switchLibrarySubtab("local");
+    });
+
+    // 4. Forrige / Neste på flytende spillerpille (CD-spor eller -15s / +30s spoling)
+    const stepOrSeekFromPill = async (dir) => {
+      const st = lastKnownStatus;
+      if (st?.source === "cd" && lastUsbCdStateCache?.disc) {
+        const cur = Number(lastUsbCdStateCache.current_track || 1);
+        const total = Math.max(1, Number(lastUsbCdStateCache.disc.track_count || 1));
+        const nextTrack = Math.max(1, Math.min(total, cur + dir));
+        try {
+          const res = await apiRequest("/api/player/cd/play", "POST", { track_num: nextTrack });
+          if (res.usb_cd) renderUsbCdView(res.usb_cd);
+          if (res.status) renderStatus(res.status);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+      seekMedia(dir < 0 ? -15 : 30);
+    };
+    document.getElementById("pill-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
+    document.getElementById("pill-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
+
+    // 5. Globalt Spotlight-søk (🔍 i topplinjen + Cmd/Ctrl+K)
+    const searchModal = document.getElementById("global-search-modal");
+    const searchInput = document.getElementById("global-search-input");
+    const searchResults = document.getElementById("global-search-results");
+    let cachedHistoryForSearch = [];
+
+    const closeGlobalSearch = () => {
+      searchModal?.classList.add("hidden");
+      searchModal?.classList.remove("flex");
+    };
+    const renderGlobalSearchHits = (rawQ) => {
+      if (!searchResults) return;
+      clearChildren(searchResults);
+      const q = String(rawQ || "").trim().toLowerCase();
+
+      const hits = [];
+      const seenSlugs = new Set();
+      document.querySelectorAll("[data-station-card][data-slug]").forEach((card) => {
+        const slug = card.getAttribute("data-slug") || "";
+        if (!slug || seenSlugs.has(slug)) return;
+        const name = (card.getAttribute("data-station-name") || card.textContent || "").trim();
+        const hay = `${name} ${slug}`.toLowerCase();
+        if (!q || hay.includes(q)) {
+          seenSlugs.add(slug);
+          hits.push({
+            badge: "RADIO",
+            badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/30",
+            title: card.getAttribute("data-station-name") || slug,
+            sub: card.getAttribute("data-category")?.toUpperCase() || "Direkteradio",
+            onPick: () => {
+              closeGlobalSearch();
+              playStation(slug);
+            },
+          });
+        }
+      });
+
+      document.querySelectorAll("[data-spatial-podcast-id]").forEach((tile) => {
+        const fid = Number(tile.getAttribute("data-spatial-podcast-id") || 0);
+        const title = (tile.querySelector("p")?.textContent || "").trim();
+        if (fid > 0 && title && (!q || title.toLowerCase().includes(q))) {
+          hits.push({
+            badge: "PODKAST",
+            badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
+            title,
+            sub: tx("Åpne episodeliste", "Open episodes"),
+            onPick: () => {
+              closeGlobalSearch();
+              switchMainView("podcasts");
+              openPodcastFeed(fid);
+            },
+          });
+        }
+      });
+
+      if (lastUsbCdStateCache?.disc?.tracks) {
+        const d = lastUsbCdStateCache.disc;
+        d.tracks.forEach((tr) => {
+          const tTitle = tr.title || `Spor ${tr.number}`;
+          const hay = `${tTitle} ${d.artist || ""} ${d.album || ""}`.toLowerCase();
+          if (q && hay.includes(q)) {
+            hits.push({
+              badge: "CD",
+              badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/30",
+              title: `${tr.number}. ${tTitle}`,
+              sub: `${d.artist || "Lyd-CD"} – ${d.album || ""}`,
+              onPick: async () => {
+                closeGlobalSearch();
+                const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.number }).catch(() => null);
+                if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+                if (res?.status) renderStatus(res.status);
+              },
+            });
+          }
+        });
+      }
+
+      cachedHistoryForSearch.forEach((it) => {
+        const hay = `${it.title || ""} ${it.artist || ""} ${it.station_or_album || ""}`.toLowerCase();
+        if (q && hay.includes(q)) {
+          hits.push({
+            badge: "HISTORIKK",
+            badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
+            title: `${it.artist ? it.artist + " – " : ""}${it.title || ""}`,
+            sub: it.station_or_album || it.source || "",
+            onPick: () => {
+              closeGlobalSearch();
+              document.getElementById("open-history-modal-btn")?.click();
+            },
+          });
+        }
+      });
+
+      const capped = hits.slice(0, q ? 24 : 10);
+      if (!capped.length) {
+        searchResults.appendChild(
+          el("p", "py-6 text-center text-xs text-zinc-400", tx("Ingen treff – prøv et annet søkeord.", "No matches – try another search term."))
+        );
+        return;
+      }
+
+      capped.forEach((h) => {
+        const btn = el(
+          "button",
+          "flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5 text-left transition hover:bg-white/[0.09]"
+        );
+        btn.type = "button";
+        const left = el("div", "min-w-0 flex-1");
+        left.appendChild(el("p", "truncate text-xs font-extrabold text-white sm:text-sm", h.title));
+        if (h.sub) left.appendChild(el("p", "truncate text-[11px] text-zinc-400", h.sub));
+        const badge = el("span", `shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${h.badgeCls}`, h.badge);
+        btn.appendChild(left);
+        btn.appendChild(badge);
+        btn.addEventListener("click", h.onPick);
+        searchResults.appendChild(btn);
+      });
+    };
+
+    const openGlobalSearch = async () => {
+      closeQuickPrefs();
+      if (!searchModal) return;
+      searchModal.classList.remove("hidden");
+      searchModal.classList.add("flex");
+      if (searchInput) {
+        searchInput.value = "";
+        renderGlobalSearchHits("");
+        setTimeout(() => searchInput.focus(), 30);
+      }
+      const histRes = await apiRequest("/api/player/history").catch(() => null);
+      if (Array.isArray(histRes?.items)) {
+        cachedHistoryForSearch = histRes.items;
+        if (searchInput?.value) renderGlobalSearchHits(searchInput.value);
+      }
+    };
+
+    document.getElementById("open-global-search-btn")?.addEventListener("click", openGlobalSearch);
+    document.getElementById("global-search-close-btn")?.addEventListener("click", closeGlobalSearch);
+    searchModal?.addEventListener("click", (ev) => {
+      if (ev.target === searchModal) closeGlobalSearch();
+    });
+    searchInput?.addEventListener("input", () => renderGlobalSearchHits(searchInput.value));
+    document.addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        openGlobalSearch();
+      } else if (ev.key === "Escape") {
+        closeQuickPrefs();
+        if (searchModal && !searchModal.classList.contains("hidden")) {
+          closeGlobalSearch();
+        }
+      }
+    });
   }
 
   function bindEighthGenerationControls() {
@@ -10189,6 +10645,7 @@
     bindExpansionPackageControls();
     bindSeventhGenerationControls();
     bindEighthGenerationControls();
+    bindSpatialGlassControls();
     setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android

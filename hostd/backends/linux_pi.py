@@ -1042,12 +1042,12 @@ class LinuxPiBackend:
     @staticmethod
     def _classify_sink(name: str, desc: str) -> str:
         combined = f"{name} {desc}".lower()
+        if any(k in combined for k in ("hdmi", "vc4hdmi", "fef00700", "fef05700", "107c701400", "107c706400")):
+            return "hdmi"
         if any(k in combined for k in ("hifiberry", "iqaudio", "allo", "dac", "i2s")):
             return "i2s_dac"
         if "usb" in combined:
             return "usb_dac"
-        if "hdmi" in combined:
-            return "hdmi"
         if any(k in combined for k in ("headphone", "bcm2835", "analog", "3.5")):
             return "minijack"
         return "audio"
@@ -1396,9 +1396,20 @@ class LinuxPiBackend:
                 continue
         return ports
 
-    def _activate_hdmi_card_profiles(self) -> None:
+    @staticmethod
+    def _hdmi_card_matches_drm_port(device_name: str, port_idx: int) -> bool:
+        low = device_name.lower()
+        if port_idx == 0:
+            return any(tok in low for tok in ("fef00700", "107c701400", "hdmi-0", "hdmi.0", "vc4hdmi0"))
+        if port_idx == 1:
+            return any(tok in low for tok in ("fef05700", "107c706400", "hdmi-1", "hdmi.1", "vc4hdmi1"))
+        return True
+
+    def _activate_hdmi_card_profiles(self, allow_pro_audio_fallback: bool = False) -> None:
         """Aktiverer HDMI-lydprofil i PipeWire/WirePlumber dersom kortet startet som 'off' før TV-ens ELD var klar."""
         need_wp_rescan = False
+        conn_ports = self._connected_drm_hdmi_ports()
+        pro_fallback_candidates: list[tuple[int, str, int]] = []
         if shutil.which("pw-dump") and shutil.which("wpctl"):
             raw_pw = self._run_capture(["pw-dump"], timeout=3.5)
             if raw_pw:
@@ -1416,18 +1427,21 @@ class LinuxPiBackend:
                         ddesc = str(props.get("device.description") or "")
                         if "hdmi" not in f"{dname} {ddesc}".lower():
                             continue
+                        if conn_ports and not any(self._hdmi_card_matches_drm_port(dname, p) for p in conn_ports):
+                            continue
                         params = info.get("params") if isinstance(info.get("params"), dict) else {}
                         cur_profs = params.get("Profile") if isinstance(params.get("Profile"), list) else []
                         cur_name = str((cur_profs[0] or {}).get("name") or "").lower() if cur_profs and isinstance(cur_profs[0], dict) else ""
-                        if cur_name and cur_name != "off" and "hdmi" in cur_name:
-                            continue
                         enum_profs = params.get("EnumProfile") if isinstance(params.get("EnumProfile"), list) else []
                         best_idx: int | None = None
+                        pro_idx: int | None = None
                         for ep in enum_profs:
                             if not isinstance(ep, dict):
                                 continue
                             ep_name = str(ep.get("name") or "").lower()
                             ep_avail = str(ep.get("available") or "yes").lower()
+                            if ep_name == "pro-audio" and ep_avail != "no" and "index" in ep:
+                                pro_idx = int(ep["index"])
                             if ep_avail == "no" or not ep_name.startswith("output:") or "hdmi" not in ep_name:
                                 continue
                             if "hdmi-stereo" in ep_name:
@@ -1435,21 +1449,25 @@ class LinuxPiBackend:
                                 break
                             if best_idx is None and "index" in ep:
                                 best_idx = int(ep["index"])
+                        if cur_name and cur_name != "off" and "hdmi" in cur_name:
+                            continue
                         if best_idx is not None and o.get("id") is not None:
                             logger.info("Aktiverer PipeWire HDMI-profil #%d på %s", best_idx, dname)
                             self._run_quiet(["wpctl", "set-profile", str(o["id"]), str(best_idx)], timeout=3.0)
                         else:
                             need_wp_rescan = True
+                            if pro_idx is not None and o.get("id") is not None and cur_name != "pro-audio":
+                                pro_fallback_candidates.append((int(o["id"]), dname, pro_idx))
 
-        # Ved kald oppstart før HDMI CRTC/ELD ble vekket har WirePlumber kun 'off'/'pro-audio' uten ELD-profil:
+        # Ved kald oppstart eller mens TV våkner fra standby har WirePlumber kun 'off'/'pro-audio' uten ELD-profil:
         # En rask omstart av wireplumber (mens selve pipewire fortsetter uavbrutt!) laster inn TV-ens HDMI ELD-lyd!
-        if need_wp_rescan and self._connected_drm_hdmi_ports() and shutil.which("systemctl"):
+        if need_wp_rescan and conn_ports and shutil.which("systemctl"):
             probe_hook = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdmi.py"
             if probe_hook.is_file():
                 self._run_quiet(["sudo", "-n", "/usr/bin/python3", str(probe_hook)], timeout=4.0)
-            logger.info("Vekker WirePlumber HDMI ELD-skanning etter kald oppstart...")
+            logger.info("Vekker WirePlumber HDMI ELD-skanning etter kald oppstart/standby...")
             self._run_quiet(["systemctl", "--user", "restart", "wireplumber.service"], timeout=4.5)
-            for _ in range(10):
+            for _ in range(12):
                 time.sleep(0.25)
                 cur_sinks = self._get_pipewire_audio_sinks()
                 if any(
@@ -1460,6 +1478,33 @@ class LinuxPiBackend:
                 ):
                     self._ensure_input_bus_sink(cur_sinks)
                     return
+
+        # Fallback: hvis TV/skjerm faktisk er fysisk tilkoblet via DRM men bruker treg ELD eller DVI/HDMI-modus,
+        # aktiver PipeWire 'pro-audio' på den tilkoblede HDMI-porten slik at MAI PCM HDMI-lyd alltid fungerer.
+        if allow_pro_audio_fallback and conn_ports and shutil.which("pw-dump") and shutil.which("wpctl"):
+            raw_pw2 = self._run_capture(["pw-dump"], timeout=3.5)
+            if raw_pw2:
+                try:
+                    objs2 = json.loads(raw_pw2)
+                except ValueError:
+                    objs2 = []
+                if isinstance(objs2, list):
+                    for o in objs2:
+                        if not isinstance(o, dict) or o.get("type") != "PipeWire:Interface:Device":
+                            continue
+                        info = o.get("info") if isinstance(o.get("info"), dict) else {}
+                        props = info.get("props") if isinstance(info.get("props"), dict) else {}
+                        dname = str(props.get("device.name") or "")
+                        if "hdmi" not in dname.lower() or not any(self._hdmi_card_matches_drm_port(dname, p) for p in conn_ports):
+                            continue
+                        params = info.get("params") if isinstance(info.get("params"), dict) else {}
+                        enum_profs = params.get("EnumProfile") if isinstance(params.get("EnumProfile"), list) else []
+                        for ep in enum_profs:
+                            if isinstance(ep, dict) and str(ep.get("name") or "").lower() == "pro-audio" and "index" in ep and o.get("id") is not None:
+                                logger.info("Aktiverer PipeWire HDMI pro-audio fallback (#%s) på %s", ep["index"], dname)
+                                self._run_quiet(["wpctl", "set-profile", str(o["id"]), str(ep["index"])], timeout=3.0)
+                                time.sleep(0.3)
+                                return
 
         if not shutil.which("pactl"):
             return
@@ -1504,6 +1549,7 @@ class LinuxPiBackend:
         self,
         sinks: list[dict[str, Any]] | None = None,
         activate_profile: bool = False,
+        allow_pro_audio_fallback: bool = False,
     ) -> dict[str, Any] | None:
         all_sinks = sinks if sinks is not None else self._get_pipewire_audio_sinks()
         hdmi_sinks = [
@@ -1513,7 +1559,7 @@ class LinuxPiBackend:
             and self._classify_sink(s["name"], s["desc"]) == "hdmi"
         ]
         if not hdmi_sinks and activate_profile:
-            self._activate_hdmi_card_profiles()
+            self._activate_hdmi_card_profiles(allow_pro_audio_fallback=allow_pro_audio_fallback)
             time.sleep(0.35)
             all_sinks = self._get_pipewire_audio_sinks()
             hdmi_sinks = [
@@ -1530,8 +1576,11 @@ class LinuxPiBackend:
         # Hvis Pi 4/5 har både HDMI 0 og HDMI 1, velg porten som faktisk har TV tilkoblet via DRM
         conn_ports = self._connected_drm_hdmi_ports()
         if conn_ports:
+            for p in conn_ports:
+                for hs in hdmi_sinks:
+                    if self._hdmi_card_matches_drm_port(hs["name"], p):
+                        return hs
             target_idx = conn_ports[0]
-            # Sorter etter navn (fef00700 / 107c701400 / hdmi-0 kommer før fef05700 / 107c706400 / hdmi-1)
             ordered = sorted(hdmi_sinks, key=lambda x: x["name"].lower())
             if target_idx < len(ordered):
                 return ordered[target_idx]
@@ -1573,9 +1622,24 @@ class LinuxPiBackend:
             want_vol = self._hdmi_volume if volume is None else max(0, min(100, int(volume)))
 
         hdmi_sink: dict[str, Any] | None = None
+        cec_woken = False
         if want_sel:
-            hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=True)
+            if not prev_sel and self.cec_auto_wake:
+                self.cec_power(True)
+                cec_woken = True
+            hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=False)
             if hdmi_sink is None:
+                if not cec_woken and self.cec_auto_wake:
+                    self.cec_power(True)
+                    cec_woken = True
+                # Når TV-en vekkes fra standby via CEC kan ELD bruke 1-3 sekunder på å melde seg:
+                if cec_woken and self._connected_drm_hdmi_ports():
+                    time.sleep(1.1)
+                hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=True, allow_pro_audio_fallback=False)
+                if hdmi_sink is None and self._connected_drm_hdmi_ports():
+                    time.sleep(1.2)
+                    hdmi_sink = self._find_hdmi_pipewire_sink(activate_profile=True, allow_pro_audio_fallback=True)
+            if hdmi_sink is None and not self._connected_drm_hdmi_ports():
                 return False, "Fant ingen aktiv HDMI-lydutgang. Sjekk at TV-en er koblet til med HDMI-kabel."
 
         with self._bt_lock:
@@ -1590,7 +1654,7 @@ class LinuxPiBackend:
             return True, ""
 
         self._sync_pipewire_output_routing()
-        if want_sel and self.cec_auto_wake:
+        if want_sel and not cec_woken and self.cec_auto_wake:
             self.cec_power(True)
         return True, ""
 
@@ -1971,7 +2035,7 @@ class LinuxPiBackend:
 
         hdmi_sink: dict[str, Any] | None = None
         if hdmi_selected:
-            hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=True)
+            hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=True, allow_pro_audio_fallback=True)
             if hdmi_sink is not None and not any(s["id"] == hdmi_sink["id"] for s in sinks):
                 sinks = self._get_pipewire_audio_sinks()
             if hdmi_sink is not None and shutil.which("wpctl"):

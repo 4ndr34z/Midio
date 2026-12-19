@@ -1,307 +1,446 @@
 {% extends "base.html" %}
-{% from "macros.html" import favorite_card, station_item, conf_text_input %}
+{% from "macros.html" import favorite_card, spatial_favorite_tile, station_item, conf_text_input %}
 
 {% block content %}
-<div class="mx-auto max-w-7xl px-3.5 pb-36 pt-3 sm:px-6 lg:px-8 lg:pb-32 lg:pt-5">
+<div class="mx-auto max-w-7xl px-4 pb-48 pt-3.5 sm:px-6 lg:px-8 lg:pb-44 lg:pt-5">
 
-  <!-- Samlet Sticky Topplinje: Logo + Hovednavigasjon (Radio / Podkast / Bibliotek / TV) + Språk & Innstillinger -->
-  <header class="glass-panel sticky top-2.5 z-30 rounded-[1.5rem] px-3 py-2.5 sm:px-5 sm:py-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
-        <div class="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-amber-400/35 bg-zinc-950 shadow-[0_0_20px_rgba(245,158,11,0.3)] sm:h-11 sm:w-11">
-          <img
-            src="{{ url_for('static', filename='icons/midio-icon.svg', v='5.16') }}"
-            alt="Midio logo"
-            class="h-full w-full object-cover"
-          />
-        </div>
-        <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <h1 id="device-title" class="truncate bg-gradient-to-r from-white via-zinc-100 to-zinc-400 bg-clip-text text-base font-black tracking-tight text-transparent sm:text-xl">Midio</h1>
-          <button
-            type="button"
-            id="fleet-switcher-btn"
-            data-i18n-title="fleet_btn_title"
-            title="{{ t.fleet_btn_title }}"
-            class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-bold text-amber-200 transition hover:border-amber-300 hover:bg-amber-500/20 focus:outline-none focus:ring-2 focus:ring-amber-400"
-          >
-            <svg class="h-3 w-3 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <rect x="3" y="4" width="7" height="7" rx="1.5" />
-              <rect x="14" y="4" width="7" height="7" rx="1.5" />
-              <rect x="8.5" y="13" width="7" height="7" rx="1.5" />
-            </svg>
-            <span id="fleet-host-pill-label" class="hidden font-mono text-[10px] sm:inline">midio.local</span>
-            <span id="fleet-peer-count-badge" class="hidden rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-zinc-950">0</span>
-            <svg class="h-3 w-3 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
-          <span
-            id="active-source-badge"
-            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2 py-0.5 text-[11px] font-bold tracking-wide text-zinc-200 sm:px-2.5"
-          >
-            <span id="source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
-            <span id="source-label" data-i18n="header_ready">{{ t.header_ready }}</span>
-          </span>
-        </div>
-      </div>
-
-      <!-- Responsiv 4-felts Hovednavigasjon (4 like kolonner med ikon over tekst på mobil, rad på nettbrett/PC) -->
-      <nav data-i18n-aria="nav_aria" aria-label="{{ t.nav_aria }}" class="glass-inset order-3 grid w-full grid-cols-4 gap-1 rounded-2xl p-1 lg:order-2 lg:flex lg:w-auto">
-        <button
-          type="button"
-          data-main-view="radio"
-          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-1.5 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow-md sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
-        >
-          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-            <circle cx="12" cy="12" r="2" />
-            <path stroke-linecap="round" d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
+  <!-- Minimalistisk Spatial Topplinje (Alternativ 2: Midio bølgemerke + Enhet/Flåte til venstre, rene runde glass-ikoner til høyre) -->
+  <header class="sticky top-2.5 z-30 flex items-center justify-between gap-3 rounded-full border border-white/[0.08] bg-zinc-950/55 px-3.5 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:px-5 sm:py-2.5">
+    <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+      <button
+        type="button"
+        data-jump-view="listen"
+        class="flex shrink-0 items-center gap-2.5 text-left focus:outline-none"
+        title="Lytt nå"
+      >
+        <span class="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.08] text-white shadow-inner ring-1 ring-white/15">
+          <svg class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="10" x2="4" y2="14" />
+            <line x1="8" y1="6" x2="8" y2="18" />
+            <line x1="12" y1="3" x2="12" y2="21" />
+            <line x1="16" y1="7" x2="16" y2="17" />
+            <line x1="20" y1="10" x2="20" y2="14" />
           </svg>
-          <span class="truncate" data-i18n="nav_radio">{{ t.nav_radio }}</span>
-        </button>
-        <button
-          type="button"
-          data-main-view="podcasts"
-          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
-        >
-          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4m-4 0h8" />
-          </svg>
-          <span class="truncate" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</span>
-        </button>
-        <button
-          type="button"
-          data-main-view="library"
-          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
-        >
-          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-          <span class="truncate" data-i18n="nav_library">{{ t.nav_library }}</span>
-        </button>
-        <button
-          type="button"
-          data-main-view="tv"
-          class="main-view-tab flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
-        >
-          <svg class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="2" y="4" width="20" height="13" rx="2.5" />
-            <path stroke-linecap="round" d="M8 21h8M12 17v4" />
-          </svg>
-          <span class="truncate" data-i18n="nav_tv">{{ t.nav_tv }}</span>
-        </button>
-      </nav>
-
-      <div class="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
-        <span
-          id="sleep-badge"
-          class="hidden items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-bold text-amber-300 sm:px-2.5 sm:text-xs"
-        >
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-          </svg>
-          <span id="sleep-countdown">--:--</span>
         </span>
+        <h1 id="device-title" class="truncate text-lg font-black tracking-tight text-white sm:text-xl">Midio</h1>
+      </button>
 
-        <!-- Hurtigvelger for språk (NO / EN) -->
-        <div
-          class="glass-inset inline-flex items-center rounded-xl p-1"
-          role="group"
-          data-i18n-aria="lang_group_aria"
-          aria-label="{{ t.lang_group_aria }}"
-        >
-          <button
-            type="button"
-            data-set-lang="nb"
-            aria-pressed="{{ 'true' if lang == 'nb' else 'false' }}"
-            class="{{ 'lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'nb' else 'lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
-          >NO</button>
-          <button
-            type="button"
-            data-set-lang="en"
-            aria-pressed="{{ 'true' if lang == 'en' else 'false' }}"
-            class="{{ 'lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'en' else 'lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
-          >EN</button>
-        </div>
+      <button
+        type="button"
+        id="fleet-switcher-btn"
+        data-i18n-title="fleet_btn_title"
+        title="{{ t.fleet_btn_title }}"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-amber-400"
+      >
+        <span id="source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
+        <span id="fleet-host-pill-label" class="hidden font-mono text-[10px] text-zinc-300 sm:inline">midio.local</span>
+        <span id="source-label" class="max-w-[7rem] truncate text-[11px] text-zinc-200" data-i18n="header_ready">{{ t.header_ready }}</span>
+        <span id="fleet-peer-count-badge" class="hidden rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-zinc-950">0</span>
+        <svg class="h-3 w-3 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+      <span id="active-source-badge" class="hidden"></span>
+    </div>
 
-        {% if lock_state is defined and lock_state.iface_locked and lock_state.unlocked and not is_admin %}
+    <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <span
+        id="sleep-badge"
+        class="hidden items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200"
+      >
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+        </svg>
+        <span id="sleep-countdown">--:--</span>
+      </span>
+
+      {% if lock_state is defined and lock_state.iface_locked and lock_state.unlocked and not is_admin %}
+      <button
+        type="button"
+        id="access-relock-btn"
+        aria-label="{{ t.lock_relock_btn }}"
+        data-i18n-aria="lock_relock_btn"
+        class="flex h-9 w-9 items-center justify-center rounded-full border border-amber-400/35 bg-amber-500/15 text-amber-200 transition hover:bg-amber-500/25"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 1 1 8 0v4" />
+        </svg>
+      </button>
+      {% endif %}
+
+      <!-- 1. Globalt Hurtigsøk (⌘K) -->
+      <button
+        type="button"
+        id="open-global-search-btn"
+        title="Søk i radio, podkast, CD og låthistorikk (⌘K)"
+        aria-label="Søk"
+        class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
+        </svg>
+      </button>
+
+      <!-- 2. Kunngjøring / Intercom -->
+      <button
+        type="button"
+        id="open-intercom-modal-btn"
+        title="Kunngjøring / Intercom til rom og TV"
+        aria-label="Kunngjøring"
+        class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-amber-300 transition hover:border-amber-300/45 hover:bg-amber-500/15"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </svg>
+      </button>
+
+      <!-- 3. Låthistorikk -->
+      <button
+        type="button"
+        id="open-history-modal-btn"
+        title="Låthistorikk – Hva het den låten?"
+        aria-label="Låthistorikk"
+        class="relative flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
+        </svg>
+        <span id="history-count-badge" class="pointer-events-none absolute -right-1 -top-1 hidden rounded-full bg-amber-400 px-1.5 font-mono text-[9px] font-black text-zinc-950">0</span>
+      </button>
+
+      <!-- 4. Hurtigmeny (Språk NO/EN, Veggpanel & Admin/Innstillinger) -->
+      <div class="relative">
         <button
           type="button"
-          id="access-relock-btn"
-          aria-label="{{ t.lock_relock_btn }}"
-          data-i18n-aria="lock_relock_btn"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20"
+          id="toggle-quick-prefs-btn"
+          title="Visning, språk og innstillinger"
+          aria-label="Meny og innstillinger"
+          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
         >
-          <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="4" y="11" width="16" height="10" rx="2" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 1 1 8 0v4" />
-          </svg>
-          <span class="hidden sm:inline" data-i18n="lock_relock_btn">{{ t.lock_relock_btn }}</span>
-        </button>
-        {% endif %}
-
-        <button
-          type="button"
-          id="open-history-modal-btn"
-          title="Låthistorikk – Hva het den låten?"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-sky-400/50 hover:text-sky-200"
-        >
-          <svg class="h-4 w-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
-          </svg>
-          <span class="hidden lg:inline">Låthistorikk</span>
-          <span id="history-count-badge" class="hidden rounded-full bg-sky-500/25 px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-sky-200">0</span>
-        </button>
-
-        <button
-          type="button"
-          id="open-intercom-modal-btn"
-          title="Kunngjøring / Intercom til rom og TV"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20"
-        >
-          <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5z" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
-          </svg>
-          <span class="hidden lg:inline">Kunngjøring</span>
-        </button>
-
-        <a
-          href="/panel"
-          title="{{ t.wall_panel_link }}"
-          class="hidden items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-300 md:inline-flex"
-        >
-          <svg class="h-3.5 w-3.5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2.5" />
-            <path stroke-linecap="round" d="M8 9h3M8 13h3M14 9h2M14 13h2" />
-          </svg>
-          <span data-i18n="wall_panel_link">{{ t.wall_panel_link }}</span>
-        </a>
-
-        <button
-          type="button"
-          id="open-admin-btn"
-          aria-label="{{ t.header_settings }}"
-          data-i18n-aria="header_settings"
-          class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.1] focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-3.5"
-        >
-          <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          <span id="admin-btn-text" class="hidden sm:inline">{{ t.header_settings if is_admin else t.header_admin }}</span>
         </button>
+
+        <div
+          id="quick-prefs-popover"
+          class="spatial-sheet absolute right-0 top-12 z-50 hidden w-56 rounded-3xl p-3 text-xs"
+        >
+          <div class="flex items-center justify-between px-2 py-1">
+            <span class="text-[11px] font-bold text-zinc-400">Språk</span>
+            <div class="inline-flex items-center rounded-full bg-black/40 p-0.5" role="group" aria-label="{{ t.lang_group_aria }}">
+              <button
+                type="button"
+                data-set-lang="nb"
+                aria-pressed="{{ 'true' if lang == 'nb' else 'false' }}"
+                class="{{ 'lang-switch-btn rounded-full bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'nb' else 'lang-switch-btn rounded-full px-2.5 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
+              >NO</button>
+              <button
+                type="button"
+                data-set-lang="en"
+                aria-pressed="{{ 'true' if lang == 'en' else 'false' }}"
+                class="{{ 'lang-switch-btn rounded-full bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow' if lang == 'en' else 'lang-switch-btn rounded-full px-2.5 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white' }}"
+              >EN</button>
+            </div>
+          </div>
+
+          <a
+            href="/panel"
+            class="mt-1.5 flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 font-bold text-zinc-100 transition hover:bg-white/[0.08]"
+          >
+            <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <path stroke-linecap="round" d="M8 9h3M8 13h3M14 9h2M14 13h2" />
+            </svg>
+            <span data-i18n="wall_panel_link">{{ t.wall_panel_link }}</span>
+          </a>
+
+          <button
+            type="button"
+            id="open-admin-btn"
+            aria-label="{{ t.header_settings }}"
+            data-i18n-aria="header_settings"
+            class="mt-1 flex w-full items-center gap-2.5 rounded-2xl bg-white/[0.07] px-3 py-2.5 text-left font-extrabold text-white transition hover:bg-white/[0.14]"
+          >
+            <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
+            </svg>
+            <span id="admin-btn-text">{{ t.header_settings if is_admin else t.header_admin }}</span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
 
-  <!-- Fullbredde Hovedflate (Spotify / Sonos-stil rutenett) -->
-  <main class="mt-6 space-y-6">
+  <!-- Fullbredde Spatial Hovedflate (Alternativ 2: Innhold først, store omslag & taktile kildekort) -->
+  <main class="mt-6 space-y-8">
 
-      <!-- VISNING 1: Direkteradio -->
-      <div id="view-radio" class="space-y-7">
-      <!-- Smart land-forslag når nettleserens land/tidssone avviker fra boksens aktive radioland -->
-      <div id="country-suggest-banner" class="hidden rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-amber-500/[0.06] to-white/[0.02] p-4 shadow-lg">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex items-start gap-3">
-            <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/20 text-amber-300">
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" />
-                <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
-              </svg>
-            </span>
-            <div>
-              <p id="country-suggest-title" class="text-xs font-extrabold text-white sm:text-sm"></p>
-              <p id="country-suggest-sub" class="mt-0.5 text-[11px] text-zinc-300"></p>
+      <!-- VISNING 0 (NY STANDARD): «Lytt nå» – Visuelle Kildekort, Kvadratiske Favoritter & Podkaster -->
+      <div id="view-listen" class="space-y-8">
+        <!-- Smart land-forslag når nettleserens land/tidssone avviker fra boksens aktive radioland -->
+        <div id="country-suggest-banner" class="hidden rounded-3xl border border-amber-400/35 bg-amber-500/10 p-4 shadow-lg backdrop-blur-xl">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex items-start gap-3">
+              <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+                </svg>
+              </span>
+              <div>
+                <p id="country-suggest-title" class="text-xs font-extrabold text-white sm:text-sm"></p>
+                <p id="country-suggest-sub" class="mt-0.5 text-[11px] text-zinc-300"></p>
+              </div>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <button type="button" id="country-suggest-apply-btn" class="rounded-full bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"></button>
+              <button type="button" id="country-suggest-dismiss-btn" data-i18n="country_dismiss_btn" class="rounded-full bg-white/[0.08] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/15">{{ t.country_dismiss_btn }}</button>
             </div>
           </div>
-          <div class="flex shrink-0 items-center gap-2">
+        </div>
+
+        <!-- 1. KILDER – Taktile Spatial Glass-kort (CD-spiller, Vinyl, DAB+, FLAC & NAS) -->
+        <section aria-labelledby="spatial-sources-heading">
+          <div class="mb-3.5 flex items-center justify-between px-1">
+            <h2 id="spatial-sources-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg">Kilder</h2>
             <button
               type="button"
-              id="country-suggest-apply-btn"
-              class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
-            ></button>
-            <button
-              type="button"
-              id="country-suggest-dismiss-btn"
-              data-i18n="country_dismiss_btn"
-              class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/10"
-            >{{ t.country_dismiss_btn }}</button>
+              data-jump-view="library"
+              class="text-xs font-bold text-zinc-400 transition hover:text-white"
+            >Alle kilder &rarr;</button>
           </div>
+
+          <div class="grid grid-cols-2 gap-3.5 sm:gap-4 lg:grid-cols-4">
+            <!-- Kort A: USB CD-spiller (Realistisk optisk CD-grafikk) -->
+            <div
+              id="spatial-card-cd"
+              role="button"
+              tabindex="0"
+              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
+            >
+              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+                <svg id="spatial-cd-disc-svg" viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.65)] transition duration-500 group-hover:scale-105" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="cdSilverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#f4f4f6" />
+                      <stop offset="26%" stop-color="#a1a1aa" />
+                      <stop offset="50%" stop-color="#ffffff" />
+                      <stop offset="74%" stop-color="#71717a" />
+                      <stop offset="100%" stop-color="#e4e4e7" />
+                    </linearGradient>
+                    <linearGradient id="cdPrismGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+                      <stop offset="0%" stop-color="#fda4af" stop-opacity="0.28" />
+                      <stop offset="45%" stop-color="#fde68a" stop-opacity="0.12" />
+                      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.28" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="60" cy="60" r="56" fill="url(#cdSilverGrad)" />
+                  <circle cx="60" cy="60" r="56" fill="url(#cdPrismGrad)" />
+                  <circle cx="60" cy="60" r="55" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" />
+                  <circle cx="60" cy="60" r="42" fill="none" stroke="rgba(0,0,0,0.12)" stroke-width="0.6" />
+                  <circle cx="60" cy="60" r="22" fill="rgba(24,24,28,0.55)" stroke="rgba(255,255,255,0.35)" stroke-width="1.2" />
+                  <circle cx="60" cy="60" r="8.5" fill="#121116" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" />
+                </svg>
+              </div>
+              <div class="flex items-end justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">CD-spiller</h3>
+                  <p id="spatial-cd-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Klar for lyd-CD</p>
+                </div>
+                <button
+                  type="button"
+                  id="spatial-cd-play-btn"
+                  title="Spill eller fortsett CD"
+                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white shadow-lg backdrop-blur-md transition hover:scale-105 hover:bg-amber-400 hover:text-zinc-950"
+                >
+                  <svg class="ml-0.5 h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Kort B: Vinyl / Platespiller (Realistisk LP & tonearm) -->
+            <div
+              id="spatial-card-vinyl"
+              role="button"
+              tabindex="0"
+              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
+            >
+              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+                <svg viewBox="0 0 128 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.75)] transition duration-500 group-hover:scale-105" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="lpSheen" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#27272a" />
+                      <stop offset="46%" stop-color="#09090b" />
+                      <stop offset="53%" stop-color="#3f3f46" />
+                      <stop offset="100%" stop-color="#09090b" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="56" cy="60" r="54" fill="url(#lpSheen)" stroke="rgba(255,255,255,0.16)" stroke-width="1" />
+                  <circle cx="56" cy="60" r="45" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="0.8" />
+                  <circle cx="56" cy="60" r="36" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="0.8" />
+                  <circle cx="56" cy="60" r="27" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="0.8" />
+                  <circle cx="56" cy="60" r="16" fill="#d97706" opacity="0.88" />
+                  <circle cx="56" cy="60" r="3.5" fill="#e4e4e7" />
+                  <!-- Tonearm -->
+                  <circle cx="110" cy="22" r="7" fill="#a1a1aa" stroke="#27272a" stroke-width="1.5" />
+                  <path d="M 110 22 L 104 68 L 84 85" fill="none" stroke="#e4e4e7" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                  <rect x="78" y="82" width="9" height="5" rx="1.2" transform="rotate(-35 82 84)" fill="#f4f4f5" />
+                </svg>
+              </div>
+              <div class="flex items-end justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">Vinyl</h3>
+                  <p id="spatial-vinyl-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Linjeinngang • Vinyl-ID</p>
+                </div>
+                <button
+                  type="button"
+                  id="spatial-vinyl-play-btn"
+                  title="Spill fra platespiller / Line-In"
+                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white shadow-lg backdrop-blur-md transition hover:scale-105 hover:bg-amber-400 hover:text-zinc-950"
+                >
+                  <svg class="ml-0.5 h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Kort C: DAB+ & FM Luftbåren Radio -->
+            <div
+              id="spatial-card-dab"
+              role="button"
+              tabindex="0"
+              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
+            >
+              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+                <svg viewBox="0 0 128 110" class="h-full w-full text-zinc-100 drop-shadow-[0_10px_18px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
+                  <path d="M24 38a36 36 0 0 0 0 42M15 29a49 49 0 0 0 0 60" stroke="currentColor" stroke-opacity="0.38" stroke-width="2.5" stroke-linecap="round" />
+                  <path d="M104 38a36 36 0 0 1 0 42M113 29a49 49 0 0 1 0 60" stroke="currentColor" stroke-opacity="0.38" stroke-width="2.5" stroke-linecap="round" />
+                  <line x1="46" y1="36" x2="78" y2="20" stroke="#e4e4e7" stroke-width="2.5" stroke-linecap="round" />
+                  <rect x="38" y="36" width="52" height="40" rx="8" fill="rgba(228,228,231,0.9)" />
+                  <rect x="44" y="43" width="24" height="10" rx="2.5" fill="#18181b" />
+                  <circle cx="77" cy="61" r="7.5" fill="#18181b" />
+                  <circle cx="48" cy="62" r="2.2" fill="#27272a" />
+                  <circle cx="56" cy="62" r="2.2" fill="#27272a" />
+                </svg>
+              </div>
+              <div class="flex items-end justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">DAB+ &amp; FM</h3>
+                  <p id="spatial-dab-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Direkte • Luftbåren tuner</p>
+                </div>
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
+                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </span>
+              </div>
+            </div>
+
+            <!-- Kort D: Lokalt FLAC & NAS Musikkarkiv -->
+            <div
+              id="spatial-card-flac"
+              role="button"
+              tabindex="0"
+              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
+            >
+              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+                <svg viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
+                  <rect x="28" y="18" width="64" height="64" rx="14" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.18)" />
+                  <rect x="22" y="26" width="76" height="72" rx="16" fill="rgba(32,28,31,0.88)" stroke="rgba(255,255,255,0.24)" stroke-width="1.4" />
+                  <path d="M40 66v-8m10 14V52m10 20V44m10 24V50m10 16v-8" stroke="#fbbf24" stroke-width="3.5" stroke-linecap="round" />
+                </svg>
+              </div>
+              <div class="flex items-end justify-between gap-2">
+                <div class="min-w-0">
+                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">FLAC &amp; NAS</h3>
+                  <p id="spatial-flac-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Tapsfritt Hi-Fi-arkiv</p>
+                </div>
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
+                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. FAVORITTER & PODKAST (Kvadratiske omslagsrader som i Alternativ 2-mockupen) -->
+        <div class="grid grid-cols-1 gap-8 xl:grid-cols-12">
+          <!-- Favorittkanaler -->
+          <section aria-labelledby="spatial-fav-heading" class="xl:col-span-7">
+            <div class="mb-3.5 flex items-center justify-between px-1">
+              <h2 id="spatial-fav-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="fav_heading">{{ t.fav_heading }}</h2>
+              <button
+                type="button"
+                data-jump-view="radio"
+                class="text-xs font-bold text-zinc-400 transition hover:text-white"
+              >Alle kanaler ({{ stations|length }}) &rarr;</button>
+            </div>
+            <div id="spatial-favorites-row" class="midio-snap-row midio-scroll">
+              {% for st in favorites %}
+                {{ spatial_favorite_tile(st, t) }}
+              {% else %}
+                <p class="glass-card w-full rounded-3xl p-5 text-sm text-zinc-300" data-i18n="fav_empty">{{ t.fav_empty }}</p>
+              {% endfor %}
+            </div>
+          </section>
+
+          <!-- Podkast på forsiden -->
+          <section aria-labelledby="spatial-pod-heading" class="xl:col-span-5">
+            <div class="mb-3.5 flex items-center justify-between px-1">
+              <h2 id="spatial-pod-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</h2>
+              <button
+                type="button"
+                data-jump-view="podcasts"
+                class="text-xs font-bold text-zinc-400 transition hover:text-white"
+              >Utforsk podkaster &rarr;</button>
+            </div>
+            <div id="spatial-podcasts-row" class="midio-snap-row midio-scroll">
+              {% for pf in podcast_feeds %}
+              <button
+                type="button"
+                data-spatial-podcast-id="{{ pf.id }}"
+                class="group relative aspect-square w-36 shrink-0 overflow-hidden rounded-[1.45rem] border border-white/10 bg-zinc-900/80 p-3.5 text-left shadow-xl transition-all duration-300 hover:-translate-y-1 hover:border-white/25 sm:w-44"
+              >
+                <img
+                  src="{{ url_for('web.serve_logo', filename=pf.logo_filename) }}"
+                  alt="{{ pf.title }}"
+                  loading="lazy"
+                  class="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                />
+                <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent"></div>
+                <div class="relative z-10 flex h-full flex-col justify-end">
+                  <p class="truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-300">{{ pf.author }}</p>
+                  <h3 class="mt-0.5 line-clamp-2 text-sm font-black leading-tight text-white">{{ pf.title }}</h3>
+                </div>
+              </button>
+              {% else %}
+              <button
+                type="button"
+                data-jump-view="podcasts"
+                class="glass-card flex h-36 w-full flex-col items-center justify-center rounded-3xl p-5 text-center text-xs font-bold text-zinc-300 transition hover:text-white sm:h-44"
+              >
+                <span>🎙️ Søk og følg podkaster fra NRK &amp; Apple Podcasts &rarr;</span>
+              </button>
+              {% endfor %}
+            </div>
+          </section>
         </div>
       </div>
 
+      <!-- VISNING 1: Direkteradio (Full kanalkatalog & favorittredigering) -->
+      <div id="view-radio" class="hidden space-y-7">
       <section aria-labelledby="favorites-heading">
-        <!-- Automatisk USB CD-spiller hurtigkort (vises automatisk så snart et USB CD-drev plugges inn) -->
-        <div id="usb-cd-home-card" class="glass-inset mb-4 hidden rounded-2xl border border-sky-400/30 p-3.5 sm:p-4">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <span id="usb-cd-home-dot" class="h-2.5 w-2.5 rounded-full bg-sky-400"></span>
-                <span class="font-mono text-[11px] font-black uppercase tracking-wider text-sky-300">USB CD-SPILLER</span>
-                <span id="usb-cd-home-model" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[11px] font-bold text-zinc-200">/dev/sr0</span>
-              </div>
-              <p id="usb-cd-home-status" class="mt-1 text-xs font-bold text-zinc-100"></p>
-              <p id="usb-cd-home-power-warn" class="mt-1.5 hidden rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200"></p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" id="usb-cd-home-resume-btn" class="hidden rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/30">▶ Fortsett</button>
-              <button type="button" id="usb-cd-home-play-btn" class="hidden rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">▶ Spill CD</button>
-              <button type="button" id="usb-cd-home-share-btn" class="hidden rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">🔗 Del til flåte</button>
-              <button type="button" id="usb-cd-home-rip-btn" class="hidden rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">Rip FLAC</button>
-              <button type="button" id="usb-cd-home-rescan-btn" class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">↻ Les CD</button>
-              <button type="button" id="usb-cd-home-eject-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/10">⏏ Løs ut</button>
-              <button type="button" id="usb-cd-home-open-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/10 hover:text-white">CD-visning &rarr;</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Luftbåren DAB+ / FM Offline-radio via USB RTL-SDR -->
-        <div class="mb-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              id="rtlsdr-toggle-panel-btn"
-              class="inline-flex items-center gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/20"
-            >
-              <span data-i18n="rtlsdr_pill_btn">{{ t.rtlsdr_pill_btn }}</span>
-              <span id="rtlsdr-dongle-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
-            </button>
-          </div>
-          <div id="rtlsdr-radio-panel" class="glass-inset mt-2.5 hidden rounded-2xl border border-emerald-400/25 p-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <p class="text-xs font-extrabold text-emerald-300" data-i18n="rtlsdr_panel_title">{{ t.rtlsdr_panel_title }}</p>
-              <span id="rtlsdr-status-text" class="font-mono text-[11px] text-zinc-400"></span>
-            </div>
-            <div class="mt-3 flex flex-wrap items-center gap-2">
-              <form id="rtlsdr-fm-form" class="flex items-center gap-1.5">
-                <input
-                  id="rtlsdr-fm-mhz-input"
-                  type="number"
-                  min="87.5"
-                  max="108.0"
-                  step="0.1"
-                  value="91.8"
-                  class="w-24 rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs font-bold text-white"
-                />
-                <span class="font-mono text-xs text-zinc-400">MHz</span>
-                <button type="submit" data-i18n="rtlsdr_tune_fm_btn" class="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">{{ t.rtlsdr_tune_fm_btn }}</button>
-              </form>
-              <div id="rtlsdr-fm-presets" class="flex flex-wrap gap-1.5"></div>
-              <button
-                type="button"
-                id="rtlsdr-scan-dab-btn"
-                data-i18n="rtlsdr_scan_btn"
-                class="ml-auto rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
-              >{{ t.rtlsdr_scan_btn }}</button>
-            </div>
-            <div id="rtlsdr-dab-list" class="mt-3 flex flex-wrap gap-1.5"></div>
-          </div>
-        </div>
-
         <div class="mb-3.5 flex flex-wrap items-center justify-between gap-2 px-1">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]"></span>
@@ -312,7 +451,7 @@
               type="button"
               id="radio-linein-pill-btn"
               data-i18n="linein_pill_btn"
-              class="hidden rounded-full border border-purple-400/40 bg-purple-500/15 px-3 py-1 text-[11px] font-extrabold text-purple-200 transition hover:bg-purple-500/25"
+              class="hidden rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-1 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/25"
             >{{ t.linein_pill_btn }}</button>
             <span class="text-[11px] font-medium text-zinc-400" data-i18n="fav_hint">{{ t.fav_hint }}</span>
           </div>
@@ -508,11 +647,12 @@
         <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="lib_heading">{{ t.lib_heading }}</h2>
-              <div class="mt-2 inline-flex flex-wrap gap-1.5 rounded-2xl border border-white/10 bg-black/40 p-1">
-                <button type="button" data-lib-subtab="local" data-i18n="lib_tab_local" class="lib-subtab-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950">{{ t.lib_tab_local }}</button>
-                <button type="button" data-lib-subtab="nas" data-i18n="lib_tab_nas" class="lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_nas }}</button>
-                <button type="button" data-lib-subtab="cd" data-i18n="lib_tab_cd" class="lib-subtab-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_cd }}</button>
+              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="lib_heading">Kilder &amp; Bibliotek</h2>
+              <div class="mt-2 inline-flex flex-wrap gap-1.5 rounded-full border border-white/10 bg-black/40 p-1">
+                <button type="button" data-lib-subtab="cd" data-i18n="lib_tab_cd" class="lib-subtab-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_cd }}</button>
+                <button type="button" data-lib-subtab="local" data-i18n="lib_tab_local" class="lib-subtab-btn rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-extrabold text-white shadow">{{ t.lib_tab_local }}</button>
+                <button type="button" data-lib-subtab="nas" data-i18n="lib_tab_nas" class="lib-subtab-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.lib_tab_nas }}</button>
+                <button type="button" data-lib-subtab="dab" class="lib-subtab-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">DAB+ &amp; FM</button>
               </div>
             </div>
             <div id="lib-search-wrap" class="relative w-full sm:w-72">
@@ -603,6 +743,64 @@
               <div id="cd-tracks-list" class="mt-4 space-y-1.5"></div>
             </div>
           </div>
+
+          <!-- 3D. Luftbåren DAB+ / FM Offline-radio via USB RTL-SDR -->
+          <div id="lib-pane-dab" class="mt-4 hidden space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                id="rtlsdr-toggle-panel-btn"
+                class="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/20"
+              >
+                <span data-i18n="rtlsdr_pill_btn">{{ t.rtlsdr_pill_btn }}</span>
+                <span id="rtlsdr-dongle-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
+              </button>
+              <span id="rtlsdr-status-text" class="font-mono text-[11px] text-zinc-400"></span>
+            </div>
+            <div id="rtlsdr-radio-panel" class="glass-inset rounded-2xl p-4">
+              <p class="text-xs font-extrabold text-emerald-300" data-i18n="rtlsdr_panel_title">{{ t.rtlsdr_panel_title }}</p>
+              <div class="mt-3 flex flex-wrap items-center gap-2">
+                <form id="rtlsdr-fm-form" class="flex items-center gap-1.5">
+                  <input
+                    id="rtlsdr-fm-mhz-input"
+                    type="number"
+                    min="87.5"
+                    max="108.0"
+                    step="0.1"
+                    value="91.8"
+                    class="w-24 rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs font-bold text-white"
+                  />
+                  <span class="font-mono text-xs text-zinc-400">MHz</span>
+                  <button type="submit" data-i18n="rtlsdr_tune_fm_btn" class="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-emerald-400">{{ t.rtlsdr_tune_fm_btn }}</button>
+                </form>
+                <div id="rtlsdr-fm-presets" class="flex flex-wrap gap-1.5"></div>
+                <button
+                  type="button"
+                  id="rtlsdr-scan-dab-btn"
+                  data-i18n="rtlsdr_scan_btn"
+                  class="ml-auto rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
+                >{{ t.rtlsdr_scan_btn }}</button>
+              </div>
+              <div id="rtlsdr-dab-list" class="mt-3 flex flex-wrap gap-1.5"></div>
+            </div>
+          </div>
+
+          <!-- Skjult DOM-kompatibilitetsankring for usb-cd-home-* (brukes av eksisterende CD-synk i app.js) -->
+          <div class="hidden" aria-hidden="true">
+            <div id="usb-cd-home-card">
+              <span id="usb-cd-home-dot"></span>
+              <span id="usb-cd-home-model"></span>
+              <p id="usb-cd-home-status"></p>
+              <p id="usb-cd-home-power-warn"></p>
+              <button type="button" id="usb-cd-home-resume-btn"></button>
+              <button type="button" id="usb-cd-home-play-btn"></button>
+              <button type="button" id="usb-cd-home-share-btn"></button>
+              <button type="button" id="usb-cd-home-rip-btn"></button>
+              <button type="button" id="usb-cd-home-rescan-btn"></button>
+              <button type="button" id="usb-cd-home-eject-btn"></button>
+              <button type="button" id="usb-cd-home-open-btn"></button>
+            </div>
+          </div>
         </section>
       </div>
 
@@ -620,8 +818,15 @@
             </div>
           </div>
 
-          <!-- Møteromsmodus vs. Hjemmemodus (4-sifret Rom-PIN, Velkomstskjerm på TV & QR-kode) -->
-          <div class="glass-inset mt-5 rounded-2xl border border-amber-400/20 p-4 sm:p-5">
+          <!-- Sammenleggbart Møteroms-, Mottaker- og Gjeste-Wi-Fi-oppsett (holder hjemmevisningen luftig) -->
+          <details id="tv-enterprise-details" class="glass-inset mt-4 rounded-3xl p-4 sm:p-5">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-2 select-none text-xs font-extrabold uppercase tracking-wider text-zinc-200">
+              <span>⚙️ Møteromsmodus, Trådløse mottakere &amp; Gjeste-Wi-Fi (Hotspot)</span>
+              <span class="rounded-full bg-white/[0.07] px-2.5 py-1 text-[10px] font-bold text-zinc-400">Vis / skjul</span>
+            </summary>
+
+            <!-- Møteromsmodus vs. Hjemmemodus (4-sifret Rom-PIN, Velkomstskjerm på TV & QR-kode) -->
+            <div class="glass-inset mt-4 rounded-2xl border border-amber-400/20 p-4 sm:p-5">
             <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -841,6 +1046,7 @@
               </div>
             </form>
           </div>
+          </details>
 
           <!-- TV-hvileskjermkort: Yr-værvarsel, Kalenderstatus (.ics) & 1080p Fotokarusell / USB MidioPhotos -->
           <div id="tv-widgets-card" class="glass-inset mt-4 rounded-2xl border border-emerald-400/20 p-4 sm:p-5">
@@ -1231,14 +1437,15 @@
       </main>
 </div>
 
-<!-- POPUP 1: Høyttalere, AirPlay 2 Multi-rom & Lyd på denne enheten (Alltid 1 klikk unna fra bunnpanelet) -->
+<!-- POPUP 1: Høyttalere, AirPlay 2 Multi-rom & Lyd på denne enheten (Spatial Glass Bottom Sheet) -->
 <div
   id="speakers-popover"
   role="dialog"
   aria-label="{{ t.pop_speakers_heading }}"
   data-i18n-aria="pop_speakers_heading"
-  class="midio-scroll fixed bottom-[5.25rem] right-3 z-[60] hidden max-h-[calc(100vh-7.5rem)] w-[calc(100vw-1.5rem)] max-w-md overflow-y-auto rounded-[1.75rem] border border-white/15 bg-zinc-950/95 p-4 shadow-[0_24px_70px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:p-5 lg:right-8"
+  class="spatial-sheet midio-scroll fixed bottom-[9.25rem] left-1/2 z-[60] hidden max-h-[calc(100vh-10.5rem)] w-[calc(100vw-1.25rem)] max-w-md -translate-x-1/2 overflow-y-auto rounded-[2rem] p-4 sm:bottom-[9.75rem] sm:p-5"
 >
+  <div class="mx-auto mb-2.5 h-1 w-10 rounded-full bg-white/20" aria-hidden="true"></div>
   <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
     <div>
       <h3 class="text-sm font-black tracking-tight text-white" data-i18n="pop_speakers_heading">{{ t.pop_speakers_heading }}</h3>
@@ -1503,14 +1710,15 @@
   </div>
 </div>
 
-<!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Sleep-timer & Mottakere -->
+<!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Sleep-timer & Mottakere (Spatial Glass Bottom Sheet) -->
 <div
   id="sound-popover"
   role="dialog"
   aria-label="{{ t.pop_sound_heading }}"
   data-i18n-aria="pop_sound_heading"
-  class="midio-scroll fixed bottom-[5.25rem] right-3 z-[60] hidden max-h-[calc(100vh-7.5rem)] w-[calc(100vw-1.5rem)] max-w-md overflow-y-auto rounded-[1.75rem] border border-white/15 bg-zinc-950/95 p-4 shadow-[0_24px_70px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:p-5 lg:right-8"
+  class="spatial-sheet midio-scroll fixed bottom-[9.25rem] left-1/2 z-[60] hidden max-h-[calc(100vh-10.5rem)] w-[calc(100vw-1.25rem)] max-w-md -translate-x-1/2 overflow-y-auto rounded-[2rem] p-4 sm:bottom-[9.75rem] sm:p-5"
 >
+  <div class="mx-auto mb-2.5 h-1 w-10 rounded-full bg-white/20" aria-hidden="true"></div>
   <div class="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
     <div>
       <h3 class="text-sm font-black tracking-tight text-white" data-i18n="pop_sound_heading">{{ t.pop_sound_heading }}</h3>
@@ -1716,194 +1924,250 @@
   </div>
 </div>
 
-<!-- FAST BUNNPANEL (Spotify / Sonos-stil: alltid synlig uansett hvor langt ned du blar) -->
-<div
-  id="bottom-player-bar"
-  class="fixed inset-x-0 bottom-0 z-40 border-t border-white/12 bg-zinc-950/92 shadow-[0_-18px_50px_rgba(0,0,0,0.8)] backdrop-blur-2xl"
->
-  <!-- Tynn fremdriftslinje øverst på bunnpanelet ved podkast / lokale filer -->
-  <div id="media-progress-box" class="hidden border-b border-white/[0.06] bg-black/40 px-3.5 py-1 sm:px-6 lg:px-8">
-    <div class="mx-auto flex max-w-7xl items-center gap-3">
-      <span id="now-pos-text" class="font-mono text-[10px] font-semibold text-zinc-400">00:00</span>
-      <progress id="now-progress-bar" max="100" value="0" class="midio-progress h-1.5 flex-1"></progress>
-      <span id="now-dur-text" class="font-mono text-[10px] font-semibold text-zinc-400">00:00</span>
+<!-- FLYTENDE SPATIAL GLASS BUNNKROM: Flytende Now Playing-pille + 5-faners kapsel-navigasjon (Alternativ 2) -->
+<div id="spatial-bottom-chrome" class="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-2.5 pt-2 sm:px-6">
+  <div
+    id="bottom-player-bar"
+    class="spatial-player-pill pointer-events-auto mx-auto mb-2 max-w-3xl overflow-hidden rounded-[1.55rem]"
+  >
+    <!-- Tynn fremdriftslinje øverst på pillen ved podkast / CD / lokale filer -->
+    <div id="media-progress-box" class="hidden border-b border-white/[0.06] bg-black/30 px-3.5 py-1 sm:px-5">
+      <div class="flex items-center gap-2.5">
+        <span id="now-pos-text" class="font-mono text-[10px] font-semibold text-zinc-400">00:00</span>
+        <progress id="now-progress-bar" max="100" value="0" class="midio-progress h-1 flex-1"></progress>
+        <span id="now-dur-text" class="font-mono text-[10px] font-semibold text-zinc-400">00:00</span>
+      </div>
     </div>
-  </div>
 
-  <div class="mx-auto flex max-w-7xl items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3 lg:px-8">
-    <!-- VENSTRE: Cover + Spilles nå (klikk for å åpne fullskjerm-spiller med albumbilde & tidslinje!) -->
-    <button
-      type="button"
-      id="open-fullscreen-player-btn"
-      data-i18n-title="fs_open_title"
-      title="{{ t.fs_open_title }}"
-      class="group -ml-1.5 flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-1.5 text-left transition hover:bg-white/[0.06] focus:outline-none focus:ring-2 focus:ring-amber-500"
-    >
-      <div class="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-lg transition group-hover:border-amber-400/55 sm:h-14 sm:w-14">
-        <img
-          id="now-playing-img"
-          src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
-          alt="Midio"
-          class="hidden h-full w-full object-cover"
-        />
-        <div id="now-playing-placeholder" class="flex h-full w-full items-center justify-center">
-          <img
-            src="{{ url_for('static', filename='icons/icon-192.png', v='4.0') }}"
-            alt="Midio Hi-Fi"
-            class="h-full w-full object-cover opacity-90"
-          />
-        </div>
-        <!-- Subtilt fullskjerm-ikon på coveret -->
-        <span class="pointer-events-none absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-lg bg-black/70 text-zinc-200 opacity-80 backdrop-blur-sm transition group-hover:bg-amber-500 group-hover:text-zinc-950 group-hover:opacity-100">
-          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
-            <polyline points="15 3 21 3 21 9" />
-            <polyline points="9 21 3 21 3 15" />
-            <line x1="21" y1="3" x2="14" y2="10" />
-            <line x1="3" y1="21" x2="10" y2="14" />
-          </svg>
-        </span>
-      </div>
-
-      <div class="min-w-0 flex-1">
-        <div class="flex min-w-0 items-center gap-2">
-          <div id="hero-eq" class="eq-idle flex h-3.5 shrink-0 items-end gap-0.5" aria-hidden="true">
-            <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400 sm:w-1"></span>
-            <span class="eq-bar eq-bar-2 h-3.5 w-0.5 rounded-full bg-emerald-400 sm:w-1"></span>
-            <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-300 sm:w-1"></span>
-            <span class="eq-bar eq-bar-4 h-3 w-0.5 rounded-full bg-emerald-400 sm:w-1"></span>
-          </div>
-          <p id="now-artist" class="midio-marquee min-w-0 flex-1 text-[11px] font-extrabold uppercase tracking-wider text-amber-400">{{ t.cockpit_idle_artist }}</p>
-          <span id="stream-tech-badge" class="hidden shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 xl:inline-block">{{ t.header_ready }}</span>
-        </div>
-        <h3 id="now-title" class="midio-marquee text-sm font-black tracking-tight text-white transition group-hover:text-amber-200 sm:text-base">{{ t.cockpit_idle_title }}</h3>
-        <p id="now-album" class="hidden truncate text-xs text-zinc-400 lg:block">{{ t.cockpit_idle_sub }}</p>
-      </div>
-    </button>
-
-    <!-- MIDTEN: Transport (Spol / Stopp) + Mastervolum på Nettbrett/Desktop -->
-    <div class="flex shrink-0 items-center gap-2 sm:gap-3">
-      <div id="seek-controls" class="hidden items-center gap-1.5">
-        <button
-          type="button"
-          id="btn-seek-back"
-          data-i18n="seek_back_15"
-          class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
-        >{{ t.seek_back_15 }}</button>
-        <button
-          type="button"
-          id="btn-seek-fwd"
-          data-i18n="seek_fwd_30"
-          class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
-        >{{ t.seek_fwd_30 }}</button>
-      </div>
-
+    <div class="flex items-center justify-between gap-2 px-2.5 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+      <!-- VENSTRE: Cover + Spilles nå (trykk for fullskjerm-spiller med albumbilde, sangtekster & spoling) -->
       <button
         type="button"
-        id="btn-stop-playback"
-        data-i18n-aria="btn_stop"
-        aria-label="{{ t.btn_stop }}"
-        class="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold uppercase tracking-wider text-zinc-100 transition hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-3.5"
+        id="open-fullscreen-player-btn"
+        data-i18n-title="fs_open_title"
+        title="{{ t.fs_open_title }}"
+        class="group flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl p-1 text-left transition hover:bg-white/[0.06] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:gap-3"
       >
-        <svg class="h-3.5 w-3.5 shrink-0 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <rect x="5" y="5" width="14" height="14" rx="2.5" />
-        </svg>
-        <span data-i18n="btn_stop" class="hidden sm:inline">{{ t.btn_stop }}</span>
+        <div class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[0.95rem] border border-white/15 bg-zinc-900 shadow-lg transition group-hover:border-white/35 sm:h-12 sm:w-12">
+          <img
+            id="now-playing-img"
+            src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
+            alt="Midio"
+            class="hidden h-full w-full object-cover"
+          />
+          <div id="now-playing-placeholder" class="flex h-full w-full items-center justify-center">
+            <img
+              src="{{ url_for('static', filename='icons/icon-192.png', v='4.0') }}"
+              alt="Midio Hi-Fi"
+              class="h-full w-full object-cover opacity-90"
+            />
+          </div>
+        </div>
+
+        <div class="min-w-0 flex-1">
+          <div class="flex min-w-0 items-center gap-1.5">
+            <div id="hero-eq" class="eq-idle flex h-3 shrink-0 items-end gap-0.5" aria-hidden="true">
+              <span class="eq-bar eq-bar-1 h-2 w-0.5 rounded-full bg-amber-400"></span>
+              <span class="eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"></span>
+              <span class="eq-bar eq-bar-3 h-1.5 w-0.5 rounded-full bg-amber-300"></span>
+              <span class="eq-bar eq-bar-4 h-2.5 w-0.5 rounded-full bg-emerald-400"></span>
+            </div>
+            <h3 id="now-title" class="truncate text-[13px] font-extrabold tracking-tight text-white transition group-hover:text-amber-200 sm:text-sm">{{ t.cockpit_idle_title }}</h3>
+            <span id="stream-tech-badge" class="hidden shrink-0 rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-300 xl:inline-block">{{ t.header_ready }}</span>
+          </div>
+          <p id="now-artist" class="truncate text-[11px] font-semibold text-zinc-300/90">{{ t.cockpit_idle_artist }}</p>
+          <p id="now-album" class="hidden truncate text-[11px] text-zinc-400">{{ t.cockpit_idle_sub }}</p>
+        </div>
       </button>
 
-      <div class="hidden items-center gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5 md:flex">
+      <!-- HØYRE: Kompakt Rom-chip, Forrige/Neste, Stopp, Desktop-volum & Lyd/EQ -->
+      <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
-          id="btn-mute-toggle"
-          data-i18n-aria="btn_mute_aria"
-          aria-label="{{ t.btn_mute_aria }}"
-          class="flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs font-bold text-zinc-200 transition hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500"
+          id="toggle-speakers-popover-btn"
+          aria-expanded="false"
+          aria-controls="speakers-popover"
+          class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 shadow-sm transition hover:border-amber-400 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-400 sm:px-3.5 sm:py-2 sm:text-xs"
         >
-          <svg id="mute-icon-sound" class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <svg id="speakers-btn-icon" class="h-3.5 w-3.5 shrink-0 text-amber-400 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1" />
+            <polygon points="12 15 17 21 7 21 12 15" />
           </svg>
-          <svg id="mute-icon-muted" class="hidden h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
-            <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
+          <svg id="speakers-btn-spinner" class="hidden h-3.5 w-3.5 shrink-0 animate-spin text-amber-300 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3"></circle>
+            <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
           </svg>
-          <span id="mute-label" class="hidden xl:inline">{{ t.btn_mute }}</span>
+          <span id="speakers-btn-label" class="max-w-[5.75rem] truncate sm:max-w-[9.5rem]">{{ t.bar_speakers_btn }}</span>
+        </button>
+
+        <div id="seek-controls" class="hidden items-center gap-1 lg:flex">
+          <button
+            type="button"
+            id="btn-seek-back"
+            data-i18n="seek_back_15"
+            class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/15"
+          >{{ t.seek_back_15 }}</button>
+          <button
+            type="button"
+            id="btn-seek-fwd"
+            data-i18n="seek_fwd_30"
+            class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/15"
+          >{{ t.seek_fwd_30 }}</button>
+        </div>
+
+        <button
+          type="button"
+          id="pill-prev-btn"
+          title="Forrige spor / -15 sek"
+          aria-label="Forrige spor"
+          class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-zinc-200 transition hover:bg-white/15 hover:text-white sm:inline-flex"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+          </svg>
         </button>
 
         <button
           type="button"
-          data-vol-step="-5"
-          data-i18n-aria="vol_down_aria"
-          aria-label="{{ t.vol_down_aria }}"
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-sm font-bold text-zinc-300 transition hover:border-amber-400/50 hover:text-white"
-        >&minus;</button>
-
-        <input
-          id="volume-slider"
-          type="range"
-          min="0"
-          max="100"
-          value="55"
-          aria-label="{{ t.master_volume }}"
-          data-i18n-aria="master_volume"
-          class="hifi-range w-24 lg:w-32 xl:w-36"
-        />
+          id="btn-stop-playback"
+          data-i18n-aria="btn_stop"
+          aria-label="{{ t.btn_stop }}"
+          title="{{ t.btn_stop }}"
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.09] text-zinc-100 transition hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-amber-400"
+        >
+          <svg class="h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2.5" />
+          </svg>
+        </button>
 
         <button
           type="button"
-          data-vol-step="5"
-          data-i18n-aria="vol_up_aria"
-          aria-label="{{ t.vol_up_aria }}"
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-sm font-bold text-zinc-300 transition hover:border-amber-400/50 hover:text-white"
-        >+</button>
+          id="pill-next-btn"
+          title="Neste spor / +30 sek"
+          aria-label="Neste spor"
+          class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-zinc-200 transition hover:bg-white/15 hover:text-white sm:inline-flex"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
+          </svg>
+        </button>
 
-        <span id="volume-value" class="w-10 text-right font-mono text-xs font-black text-amber-400">55 %</span>
+        <div class="hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-black/30 px-2.5 py-1 xl:flex">
+          <button
+            type="button"
+            id="btn-mute-toggle"
+            data-i18n-aria="btn_mute_aria"
+            aria-label="{{ t.btn_mute_aria }}"
+            class="flex h-7 w-7 items-center justify-center rounded-full text-zinc-200 transition hover:bg-white/10"
+          >
+            <svg id="mute-icon-sound" class="h-3.5 w-3.5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            </svg>
+            <svg id="mute-icon-muted" class="hidden h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
+            </svg>
+            <span id="mute-label" class="sr-only">{{ t.btn_mute }}</span>
+          </button>
+          <input
+            id="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            value="55"
+            aria-label="{{ t.master_volume }}"
+            data-i18n-aria="master_volume"
+            class="hifi-range w-24"
+          />
+          <span id="volume-value" class="w-9 text-right font-mono text-[11px] font-black text-amber-300">55 %</span>
+        </div>
+
+        <button
+          type="button"
+          id="toggle-sound-popover-btn"
+          aria-expanded="false"
+          aria-controls="sound-popover"
+          data-i18n-title="pop_sound_heading"
+          title="{{ t.pop_sound_heading }}"
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-200 transition hover:bg-white/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+        >
+          <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14" />
+            <line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" />
+            <line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" />
+            <line x1="9" y1="8" x2="15" y2="8" />
+            <line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+        </button>
       </div>
     </div>
-
-    <!-- HØYRE: Alltid tilgjengelig Høyttaler-/Multirom-knapp + Lyd/EQ-knapp -->
-    <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-      <button
-        type="button"
-        id="toggle-speakers-popover-btn"
-        aria-expanded="false"
-        aria-controls="speakers-popover"
-        class="inline-flex items-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4"
-      >
-        <svg id="speakers-btn-icon" class="h-4 w-4 shrink-0 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1" />
-          <polygon points="12 15 17 21 7 21 12 15" />
-        </svg>
-        <svg id="speakers-btn-spinner" class="hidden h-4 w-4 shrink-0 animate-spin text-amber-300" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3"></circle>
-          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
-        </svg>
-        <span id="speakers-btn-label" class="max-w-[8.5rem] truncate sm:max-w-[11rem]">{{ t.bar_speakers_btn }}</span>
-      </button>
-
-      <button
-        type="button"
-        id="toggle-sound-popover-btn"
-        aria-expanded="false"
-        aria-controls="sound-popover"
-        data-i18n-title="pop_sound_heading"
-        title="{{ t.pop_sound_heading }}"
-        class="inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500"
-      >
-        <svg class="h-4 w-4 shrink-0 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <line x1="4" y1="21" x2="4" y2="14" />
-          <line x1="4" y1="10" x2="4" y2="3" />
-          <line x1="12" y1="21" x2="12" y2="12" />
-          <line x1="12" y1="8" x2="12" y2="3" />
-          <line x1="20" y1="21" x2="20" y2="16" />
-          <line x1="20" y1="12" x2="20" y2="3" />
-          <line x1="1" y1="14" x2="7" y2="14" />
-          <line x1="9" y1="8" x2="15" y2="8" />
-          <line x1="17" y1="16" x2="23" y2="16" />
-        </svg>
-        <span data-i18n="bar_sound_btn" class="hidden lg:inline">{{ t.bar_sound_btn }}</span>
-      </button>
-    </div>
   </div>
+
+  <!-- SPATIAL KAPSEL-NAVIGASJON (Lytt nå | Radio | Podkast | Kilder | TV) -->
+  <nav
+    aria-label="Hovednavigasjon"
+    class="spatial-dock pointer-events-auto mx-auto flex max-w-md items-center justify-between gap-0.5 rounded-full p-1"
+  >
+    <button
+      type="button"
+      data-main-view="listen"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow transition"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 3a9 9 0 1 0 9 9A9 9 0 0 0 12 3zm-1.5 12.75v-7.5L16.5 12z" />
+      </svg>
+      <span>Lytt nå</span>
+    </button>
+    <button
+      type="button"
+      data-main-view="radio"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+        <circle cx="12" cy="12" r="2" fill="currentColor" />
+      </svg>
+      <span data-i18n="tab_radio">{{ t.tab_radio }}</span>
+    </button>
+    <button
+      type="button"
+      data-main-view="podcasts"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4m-3 0h6" />
+      </svg>
+      <span data-i18n="tab_podcasts">{{ t.tab_podcasts }}</span>
+    </button>
+    <button
+      type="button"
+      data-main-view="library"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="2.6" />
+      </svg>
+      <span>Kilder</span>
+    </button>
+    <button
+      type="button"
+      data-main-view="tv"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="13" rx="2.5" />
+        <path stroke-linecap="round" d="M8 21h8M12 17v4" />
+      </svg>
+      <span data-i18n="tab_tv">{{ t.tab_tv }}</span>
+    </button>
+  </nav>
 </div>
 
 <!-- FULLSKJERM SPILLER («Spilles nå» med stort albumbilde, tidslinje-spoling, volum og rom-knapper) -->
@@ -3430,6 +3694,40 @@
       <input type="checkbox" id="intercom-also-peers-cb" checked class="h-4 w-4 rounded accent-amber-500" />
       <span>Send også til andre Midio-bokser på nettverket (f.eks. Kieran)</span>
     </label>
+  </div>
+</div>
+
+<!-- GLOBALT LYNSØK (Spotlight-stil: Søk på tvers av Radio, Podkast, CD-spor og Historikk) -->
+<div
+  id="global-search-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Søk i Midio"
+  class="fixed inset-0 z-[75] hidden items-start justify-center bg-black/75 px-3 pt-16 backdrop-blur-xl sm:pt-24"
+>
+  <div class="spatial-sheet w-full max-w-lg overflow-hidden rounded-[2rem] p-4 sm:p-5">
+    <div class="flex items-center gap-2.5 border-b border-white/10 pb-3">
+      <svg class="h-5 w-5 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
+      </svg>
+      <input
+        id="global-search-input"
+        type="search"
+        autocomplete="off"
+        placeholder="Søk etter radiokanal, podkast, CD-spor eller nylig spilt..."
+        class="w-full bg-transparent text-sm font-semibold text-white placeholder-zinc-400 focus:outline-none sm:text-base"
+      />
+      <button
+        type="button"
+        id="global-search-close-btn"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-base font-bold text-zinc-300 transition hover:bg-white/15 hover:text-white"
+        aria-label="Lukk søk"
+      >&times;</button>
+    </div>
+    <div id="global-search-results" class="midio-scroll mt-3 max-h-[60vh] space-y-1.5 overflow-y-auto pr-1">
+      <p class="py-6 text-center text-xs text-zinc-400">Skriv for å søke lynraskt i alle kilder, eller trykk <kbd class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">Esc</kbd> for å lukke.</p>
+    </div>
   </div>
 </div>
 {% endblock %}
