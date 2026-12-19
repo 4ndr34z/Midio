@@ -905,6 +905,8 @@ class VideoController:
             cairo.cairo_surface_flush.argtypes = [ctypes.c_void_p]
             cairo.cairo_surface_mark_dirty.argtypes = [ctypes.c_void_p]
             cairo.cairo_scale.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+            cairo.cairo_set_source_surface.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+            cairo.cairo_paint.argtypes = [ctypes.c_void_p]
             cairo.cairo_destroy.argtypes = [ctypes.c_void_p]
             cairo.cairo_surface_destroy.argtypes = [ctypes.c_void_p]
             rsvg.rsvg_handle_new_from_data.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
@@ -1082,6 +1084,8 @@ class VideoController:
             surf = cairo.cairo_image_surface_create(cairo_fmt, box_w, box_h)
             if not surf:
                 return False
+            small_surf = None
+            small_cr = None
             cr = None
             h = None
             try:
@@ -1113,13 +1117,28 @@ class VideoController:
                         ctypes.memmove(surf_ptr, saved_bg_bytes, len(saved_bg_bytes))
                         cairo.cairo_surface_mark_dirty(surf)
 
-                        cr = cairo.cairo_create(surf)
-                        cairo.cairo_scale(cr, box_w / float(uw), box_h / float(uh))
                         h = rsvg.rsvg_handle_new_from_data(svg_bytes, len(svg_bytes), None)
                         if not h:
                             del fb_arr
                             return False
-                        rsvg.rsvg_handle_render_cairo(h, cr)
+
+                        if box_w > 760:
+                            # 4K-panel: rasteriser vektor/gradient i 1080p ARGB32 med alfa og komponer via NEON 2x på <90 ms
+                            rw = max(284, box_w // 2)
+                            rh = max(284, box_h // 2)
+                            small_surf = cairo.cairo_image_surface_create(0, rw, rh)
+                            small_cr = cairo.cairo_create(small_surf)
+                            cairo.cairo_scale(small_cr, rw / float(uw), rh / float(uh))
+                            rsvg.rsvg_handle_render_cairo(h, small_cr)
+                            cairo.cairo_surface_flush(small_surf)
+                            cr = cairo.cairo_create(surf)
+                            cairo.cairo_scale(cr, box_w / float(rw), box_h / float(rh))
+                            cairo.cairo_set_source_surface(cr, small_surf, 0.0, 0.0)
+                            cairo.cairo_paint(cr)
+                        else:
+                            cr = cairo.cairo_create(surf)
+                            cairo.cairo_scale(cr, box_w / float(uw), box_h / float(uh))
+                            rsvg.rsvg_handle_render_cairo(h, cr)
                         cairo.cairo_surface_flush(surf)
 
                         dst_row0 = fb_base + box_y * fb_stride + box_x * bpp
@@ -1140,6 +1159,10 @@ class VideoController:
             finally:
                 if h:
                     gobj.g_object_unref(h)
+                if small_cr:
+                    cairo.cairo_destroy(small_cr)
+                if small_surf:
+                    cairo.cairo_surface_destroy(small_surf)
                 if cr:
                     cairo.cairo_destroy(cr)
                 if surf:
