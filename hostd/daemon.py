@@ -285,6 +285,7 @@ class MidioStateEngine:
         self._announce_active = False
         self._piper_lock = threading.Lock()
         self._piper_voice: Any = None
+        self._repair_wireplumber_stream_volumes()
         self._load_track_history()
         self._start_avahi_fleet_publisher()
 
@@ -4716,63 +4717,46 @@ class MidioStateEngine:
             logger.warning("TTS PCM-konvertering feilet: %s", exc)
         return b""
 
-    def _duck_pipewire_music_streams(self) -> list[int]:
-        """Demper aktive musikkstrømmer (CD pw-cat, mpv, Spotify, AirPlay, DAB) til 12 % uten å røre utgangs-loopback."""
-        pw_dump = shutil.which("pw-dump")
-        wpctl = shutil.which("wpctl")
-        if not pw_dump or not wpctl or self.backend.is_simulator:
-            return []
-        ducked: list[int] = []
-        music_bins = {"mpv", "pw-cat", "pw-play", "shairport-sync", "librespot", "dablin", "squeezelite", "ffmpeg"}
-        try:
-            res = subprocess.run([pw_dump], capture_output=True, text=True, timeout=1.2, check=False)
-            if res.returncode != 0 or not res.stdout:
-                return []
-            nodes = json.loads(res.stdout)
-            if not isinstance(nodes, list):
-                return []
-            for obj in nodes:
-                if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
-                    continue
-                nid = obj.get("id")
-                info = obj.get("info") if isinstance(obj.get("info"), dict) else {}
-                props = info.get("props") if isinstance(info.get("props"), dict) else {}
-                if props.get("media.class") != "Stream/Output/Audio":
-                    continue
-                node_name = str(props.get("node.name") or "").lower()
-                app_bin = Path(str(props.get("application.process.binary") or "")).name.lower()
-                app_name = str(props.get("application.name") or "").lower()
-                if "loopback" in node_name or "loopback" in app_name:
-                    continue
-                if app_bin in music_bins or any(b in node_name or b in app_name for b in music_bins):
-                    if isinstance(nid, int) and nid > 0:
-                        subprocess.run(
-                            [wpctl, "set-volume", str(nid), "0.12"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=0.6,
-                            check=False,
-                        )
-                        ducked.append(nid)
-        except Exception:
-            pass
-        return ducked
-
-    def _restore_pipewire_music_streams(self, node_ids: list[int]) -> None:
-        wpctl = shutil.which("wpctl")
-        if not wpctl or not node_ids:
+    def _repair_wireplumber_stream_volumes(self) -> None:
+        """Sikrer at WirePlumber stream-properties aldri har lagret nedskalert volum på media.role:Music/DSP/Notification."""
+        if self.backend.is_simulator:
             return
-        for nid in node_ids:
-            try:
-                subprocess.run(
-                    [wpctl, "set-volume", str(nid), "1.00"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=0.6,
-                    check=False,
-                )
-            except Exception:
-                pass
+        try:
+            wp_props = Path.home() / ".local" / "state" / "wireplumber" / "stream-properties"
+            if wp_props.is_file():
+                lines = wp_props.read_text(encoding="utf-8", errors="replace").splitlines()
+                cleaned = [
+                    ln for ln in lines
+                    if not (ln.startswith("Output/Audio:media.role:") and "1.000000, 1.000000" not in ln)
+                ]
+                if len(cleaned) != len(lines):
+                    wp_props.write_text("\n".join(cleaned) + "\n", encoding="utf-8")
+                    subprocess.run(
+                        ["systemctl", "--user", "restart", "wireplumber"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=4.0,
+                        check=False,
+                    )
+                    time.sleep(0.8)
+            pw_dump = shutil.which("pw-dump")
+            wpctl = shutil.which("wpctl")
+            if pw_dump and wpctl:
+                res = subprocess.run([pw_dump], capture_output=True, text=True, timeout=1.5, check=False)
+                if res.returncode == 0 and res.stdout:
+                    for obj in json.loads(res.stdout):
+                        if isinstance(obj, dict) and obj.get("type") == "PipeWire:Interface:Node":
+                            props = ((obj.get("info") or {}).get("props") or {})
+                            if props.get("media.class") == "Stream/Output/Audio" and isinstance(obj.get("id"), int):
+                                subprocess.run(
+                                    [wpctl, "set-volume", str(obj["id"]), "1.00"],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                    timeout=0.6,
+                                    check=False,
+                                )
+        except Exception as exc:
+            logger.debug("WirePlumber stream-unity sjekk advarsel: %s", exc)
 
     def _boost_speakers_for_intercom(self, min_vol: int = 70) -> list[tuple[str, int]]:
         """Løfter valgte høyttalere midlertidig opp til kunngjøringsvolum dersom de står lavt på bakgrunnsmusikk."""
@@ -4929,13 +4913,15 @@ class MidioStateEngine:
                 "duration_sec": round(len(full_pcm) / (44100.0 * 4.0), 2),
             }
 
+        audio_dur_sec = round(len(full_pcm) / (44100.0 * 4.0), 2)
+
         def _worker() -> None:
             if not self._announce_lock.acquire(timeout=0.5):
                 return
             self._announce_active = True
-            temp_bridge_started = False
+            direct_owntone_wav = False
             ducked_mpv = False
-            ducked_pw_nodes: list[int] = []
+            ducked_cd = False
             boosted_speakers: list[tuple[str, int]] = []
             orig_url = ""
             orig_lib_uri = ""
@@ -4946,6 +4932,7 @@ class MidioStateEngine:
                     was_playing = bool(self.playing)
                     was_bridge = bool(self.inbound_airplay_bridge_active)
                     was_local = bool(self.using_local_backend)
+                    was_cd = bool(self.playing and self.source == "cd")
                     cur_vol = max(target_ann_vol, int(self.volume))
                     is_muted = bool(self.muted)
                     orig_url = str(self.active_stream_url or "")
@@ -4953,72 +4940,93 @@ class MidioStateEngine:
                     if isinstance(self.current_station, dict):
                         orig_station_url = str(self.current_station.get("stream_url") or "")
 
+                # Rute A: AirPlay 2 / OwnTone-modus (uten aktiv live PCM-bro) -> strøm 16-bit WAV direkte til OwnTone (100 % fullskala 0 dBFS!)
                 if want_airplay and not was_bridge and not is_muted:
+                    wav_url = self.sync_cal_server.start_intercom(full_pcm)
                     with self._playback_io_lock:
-                        pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
-                        if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
-                            if self.airplay_sender.play_stream(pipe_uri, volume=cur_vol):
-                                temp_bridge_started = True
-                            else:
-                                self.backend.stop_inbound_pipe_feeder()
-                    if temp_bridge_started:
-                        time.sleep(0.45)
+                        if self.airplay_sender.play_stream(wav_url, volume=cur_vol):
+                            direct_owntone_wav = True
 
-                if was_playing:
-                    if was_local:
-                        self.backend.mpv.set_volume(12, False)
-                        ducked_mpv = True
-                    ducked_pw_nodes = self._duck_pipewire_music_streams()
-
-                if not is_muted:
+                if direct_owntone_wav:
                     boosted_speakers = self._boost_speakers_for_intercom(min_vol=target_ann_vol)
-                    if boosted_speakers and temp_bridge_started:
-                        time.sleep(0.15)
-
-                pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
-                if pw_cat and pw_cat.endswith("pw-cat"):
-                    subprocess.run(
-                        [
-                            pw_cat,
-                            "-p",
-                            "--raw",
-                            "--target",
-                            "midio_input_bus",
-                            "--rate",
-                            "44100",
-                            "--channels",
-                            "2",
-                            "--format",
-                            "s16",
-                            "--latency",
-                            "100ms",
-                            "-",
-                        ],
-                        input=full_pcm,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=26.0,
-                        check=False,
-                    )
-                if temp_bridge_started:
-                    # La OwnTone sitt ~2.0s AirPlay 2 RAOP-buffer + FIFO tømmes helt ut i høyttalerne før volum og strøm byttes tilbake!
-                    time.sleep(2.55)
+                    t_start = time.monotonic()
+                    saw_playing = False
+                    max_wait = max(4.5, audio_dur_sec + 3.6)
+                    while (time.monotonic() - t_start) < max_wait:
+                        code_p, p_data = self.airplay_sender._api("/api/player", timeout=1.2)
+                        st_p = str((p_data or {}).get("state") or "") if (code_p == 200 and isinstance(p_data, dict)) else ""
+                        if st_p == "play":
+                            saw_playing = True
+                        elif saw_playing and st_p in {"stop", "pause"}:
+                            break
+                        elif not saw_playing and (time.monotonic() - t_start) > 2.4 and st_p == "stop":
+                            break
+                        time.sleep(0.18)
+                    time.sleep(0.25)
+                elif not is_muted:
+                    # Rute B: Lokal HDMI/BT eller aktiv PCM-bro (CD, Spotify, AirPlay-inn, Bluetooth) -> bruk pw-cat med Notification/1.0 unity!
+                    if was_playing:
+                        if was_local:
+                            self.backend.mpv.set_volume(15, False)
+                            ducked_mpv = True
+                        if was_cd:
+                            self.usb_cd.set_ducked(True)
+                            ducked_cd = True
+                    boosted_speakers = self._boost_speakers_for_intercom(min_vol=target_ann_vol)
+                    pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
+                    if pw_cat and pw_cat.endswith("pw-cat"):
+                        subprocess.run(
+                            [
+                                pw_cat,
+                                "-p",
+                                "--raw",
+                                "--media-role",
+                                "Notification",
+                                "--volume",
+                                "1.0",
+                                "--target",
+                                "midio_input_bus",
+                                "--rate",
+                                "44100",
+                                "--channels",
+                                "2",
+                                "--format",
+                                "s16",
+                                "--latency",
+                                "100ms",
+                                "-",
+                            ],
+                            input=full_pcm,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=26.0,
+                            check=False,
+                        )
+                    if was_bridge and want_airplay:
+                        time.sleep(2.1)
             except Exception as exc:
                 logger.warning("Intercom-avspilling feilet: %s", exc)
             finally:
                 # 1. Gjenopprett nøyaktig opprinnelig romvolum (f.eks. 34 % / 49 %) FØR musikken skrus opp eller radiostrømmen gjenopptas!
                 if boosted_speakers:
                     self._restore_speakers_after_intercom(boosted_speakers)
-                # 2. Skru opp evt. duckede lokale musikkstrømmer tilbake til 100 %
-                if ducked_pw_nodes:
-                    self._restore_pipewire_music_streams(ducked_pw_nodes)
+                # 2. Skru opp evt. ducket CD / mpv
+                if ducked_cd:
+                    self.usb_cd.set_ducked(False)
                 if ducked_mpv:
                     try:
                         self.backend.mpv.set_volume(100, False)
                     except Exception:
                         pass
-                # 3. Sett hovedstrømmen (radio/podkast/bibliotek) tilbake i OwnTone ved det opprinnelige bakgrunnsvolumet
-                if temp_bridge_started:
+                # 3. Lukk midlertidig WAV-endepunkt og gjenoppta hovedstrømmen i OwnTone ved det opprinnelige bakgrunnsvolumet
+                if direct_owntone_wav:
+                    with self._sync_cal_lock:
+                        cal_busy = self._sync_cal_session is not None
+                    with self._trueroom_lock:
+                        tr_busy = self._trueroom_session is not None
+                    if not cal_busy and not tr_busy:
+                        self.sync_cal_server.stop()
+
                     still_playing = False
                     resume_target = ""
                     resume_pos = 0
@@ -5026,7 +5034,6 @@ class MidioStateEngine:
                     resume_vol = 55
                     resume_muted = False
                     with self._playback_io_lock:
-                        self.backend.stop_inbound_pipe_feeder()
                         with self._lock:
                             still_playing = bool(self.playing)
                             resume_src = str(self.source or "idle")
@@ -5040,14 +5047,12 @@ class MidioStateEngine:
                                 or orig_station_url
                             )
                             if still_playing:
-                                # Nullstill using_airplay_sender slik at _reconcile_live_output_engines garantert starter hovedstrømmen på nytt i OwnTone!
                                 self.using_airplay_sender = False
                                 self.inbound_airplay_bridge_active = False
                         if not still_playing:
                             self.airplay_sender.stop()
                     if still_playing:
                         self._reconcile_live_output_engines()
-                        # Ekstra sikkerhetsnett: verifiser at OwnTone faktisk fikk strømmen tilbake dersom AirPlay 2 fortsatt er valgt
                         want_ap_after, _ = self._active_engine_targets()
                         with self._lock:
                             ap_restored = bool(self.using_airplay_sender or self.inbound_airplay_bridge_active)
@@ -5071,7 +5076,8 @@ class MidioStateEngine:
             "message": banner_msg,
             "preset": clean_preset,
             "has_voice": bool(voice_pcm),
-            "duration_sec": round(len(full_pcm) / (44100.0 * 4.0), 2),
+            "announce_volume": target_ann_vol,
+            "duration_sec": audio_dur_sec,
         }
 
     def _handle_mqtt_command(self, action: str, value: str) -> None:

@@ -1760,6 +1760,8 @@ class LinuxPiBackend:
                             "pw-cat",
                             "--playback",
                             "--raw",
+                            "--media-role=DSP",
+                            "--volume=1.0",
                             "--rate=44100",
                             "--channels=2",
                             "--format=s16",

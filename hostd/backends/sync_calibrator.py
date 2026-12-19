@@ -161,6 +161,8 @@ class CalibrationAudioServer:
         self._lock = threading.Lock()
         self._wav_bytes: bytes | None = None
         self._trueroom_wav_bytes: bytes | None = None
+        self._intercom_wav_bytes: bytes = b""
+        self._intercom_seq: int = 0
         self._server: _ThreadedLocalHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port: int = 0
@@ -179,7 +181,27 @@ class CalibrationAudioServer:
         base = self.start()
         return base.rsplit("/", 1)[0] + "/trueroom_sweep.wav"
 
+    def start_intercom(self, pcm_s16le_stereo_44k: bytes) -> str:
+        """Pakker rå 44.1 kHz 16-bit stereo PCM i en WAV-kontainer og strømmer den direkte til OwnTone over 127.0.0.1."""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(44100)
+            # Kort innledende/avsluttende stillhet så AirPlay 2-høyttalere våkner uten å klippe første stavelse
+            wf.writeframes(b"\x00" * (int(44100 * 0.14) * 4))
+            wf.writeframes(pcm_s16le_stereo_44k)
+            wf.writeframes(b"\x00" * (int(44100 * 0.35) * 4))
+        wav_payload = buf.getvalue()
+        base = self.start()
+        with self._lock:
+            self._intercom_seq += 1
+            seq = self._intercom_seq
+            self._intercom_wav_bytes = wav_payload
+        return f"{base.rsplit('/', 1)[0]}/intercom_{seq}.wav"
+
     def start(self) -> str:
+        outer = self
         with self._lock:
             chirp_data = self._ensure_wav()
             trueroom_data = self._ensure_trueroom_wav()
@@ -196,6 +218,12 @@ class CalibrationAudioServer:
                         wav_data = chirp_data
                     elif req_path == "/trueroom_sweep.wav":
                         wav_data = trueroom_data
+                    elif req_path.startswith("/intercom_") and req_path.endswith(".wav"):
+                        wav_data = outer._intercom_wav_bytes
+                        if not wav_data:
+                            self.send_response(404)
+                            self.end_headers()
+                            return
                     else:
                         self.send_response(404)
                         self.end_headers()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import base64
 import collections
 import ctypes
@@ -208,6 +209,7 @@ class UsbCdController:
         self._play_cur_track_bytes = 0
         self._play_started_mono = 0.0
         self._play_disc_snapshot: dict[str, Any] | None = None
+        self._ducked = False
         self._cleanup_stale_pcm_cache()
 
         self._thread = threading.Thread(target=self._poll_loop, name="midio-usb-cd", daemon=True)
@@ -233,6 +235,9 @@ class UsbCdController:
                     self._cfg["repeat"] = rep
         except (OSError, ValueError):
             pass
+
+    def set_ducked(self, ducked: bool) -> None:
+        self._ducked = bool(ducked)
 
     def _load_resume_cache(self) -> None:
         if not self.resume_cache_path.is_file():
@@ -688,6 +693,10 @@ class UsbCdController:
                     pw_cat,
                     "-p",
                     "--raw",
+                    "--media-role",
+                    "DSP",
+                    "--volume",
+                    "1.0",
                     "--target",
                     "midio_input_bus",
                     "--rate",
@@ -1171,6 +1180,12 @@ class UsbCdController:
                                     chunk = os.pread(rfd, min(4096, avail), read_pos)
                                     if not chunk:
                                         continue
+                                    send_chunk = chunk
+                                    if self._ducked and (len(chunk) % 2) == 0:
+                                        arr_d = array.array("h", chunk)
+                                        for i_d in range(len(arr_d)):
+                                            arr_d[i_d] = (arr_d[i_d] * 15) // 100
+                                        send_chunk = arr_d.tobytes()
                                     try:
                                         _, writable, _ = select.select([], [pw_fd], [], 1.5)
                                     except (OSError, ValueError):
@@ -1180,7 +1195,7 @@ class UsbCdController:
                                         continue
 
                                     try:
-                                        written = os.write(pw_fd, chunk)
+                                        written = os.write(pw_fd, send_chunk)
                                     except BlockingIOError:
                                         stop_ev.wait(0.015)
                                         continue
