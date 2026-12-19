@@ -854,8 +854,8 @@ class UsbCdController:
 
                         rfd: int | None = None
                         try:
-                            # 1) Pre-buffring: vent til ~1.2s (211 680 B) ligger i RAM før pw-cat startes/mates
-                            prebuf_bytes = 211_680
+                            # 1) Pre-buffring: ~0.35s (61 740 B) er nok til øyeblikkelig lydstart siden CD leses 3–15x raskere enn sanntid
+                            prebuf_bytes = 61_740
                             last_sz = 0
                             last_growth_m = time.monotonic()
                             while not stop_ev.is_set():

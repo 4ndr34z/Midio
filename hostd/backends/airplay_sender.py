@@ -511,7 +511,19 @@ class OwnToneMultiroomController:
             # Hold kun Midio Synk (FIFO) på 100 % unity-gain (eller 0 hvis dempet).
             is_muted = volume is not None and int(volume) <= 0
             if volume is not None and not is_muted:
-                self._last_master_volume = max(0, min(100, int(volume)))
+                vol_i = max(0, min(100, int(volume)))
+                self._last_master_volume = vol_i
+                # Gjenopprett lyd dersom alle valgte AirPlay 2-rom var låst på 0 % (f.eks. etter demping før omstart)
+                selected_ap = [sp for sp in self.list_speakers() if sp["selected"] and sp["type"] == "AirPlay 2"]
+                if selected_ap and all(int(sp["volume"]) <= 0 for sp in selected_ap):
+                    restore_v = min(65, max(20, int(round(vol_i * 0.58))))
+                    for sp in selected_ap:
+                        self._api(
+                            f"/api/outputs/{urllib.parse.quote(sp['id'])}",
+                            method="PUT",
+                            payload={"volume": restore_v},
+                            timeout=2.0,
+                        )
             if is_muted:
                 self.set_master_volume(0, muted=True)
             else:
@@ -625,23 +637,35 @@ class OwnToneMultiroomController:
 
         restored_vols = self._pre_mute_volumes
         self._pre_mute_volumes = {}
-        if self._last_master_volume is not None:
-            delta = vol - self._last_master_volume
-        else:
-            avg_ap = int(round(sum(int(sp["volume"]) for sp in selected_ap) / len(selected_ap)))
-            delta = vol - avg_ap
-        self._last_master_volume = vol
-
-        for sp in selected_ap:
-            base_v = restored_vols.get(sp["id"], int(sp["volume"]))
-            new_v = max(0, min(100, base_v + delta))
-            if new_v != int(sp["volume"]):
+        all_zero = bool(selected_ap and vol > 0 and not restored_vols and all(int(sp["volume"]) <= 0 for sp in selected_ap))
+        if all_zero:
+            fallback_v = min(65, max(20, int(round(vol * 0.58))))
+            for sp in selected_ap:
                 self._api(
                     f"/api/outputs/{urllib.parse.quote(sp['id'])}",
                     method="PUT",
-                    payload={"volume": new_v},
+                    payload={"volume": fallback_v},
                     timeout=2.0,
                 )
+            self._last_master_volume = vol
+        else:
+            if self._last_master_volume is not None:
+                delta = vol - self._last_master_volume
+            else:
+                avg_ap = int(round(sum(int(sp["volume"]) for sp in selected_ap) / len(selected_ap)))
+                delta = vol - avg_ap
+            self._last_master_volume = vol
+
+            for sp in selected_ap:
+                base_v = restored_vols.get(sp["id"], int(sp["volume"]))
+                new_v = max(0, min(100, base_v + delta))
+                if new_v != int(sp["volume"]):
+                    self._api(
+                        f"/api/outputs/{urllib.parse.quote(sp['id'])}",
+                        method="PUT",
+                        payload={"volume": new_v},
+                        timeout=2.0,
+                    )
 
         if sync_oid and int(sync_out.get("volume", 100)) != 100:
             self._api(

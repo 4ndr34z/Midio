@@ -189,6 +189,7 @@ class MidioStateEngine:
         self._paused_cd_state: dict[str, Any] | None = None
         self._cec_num_buf = ""
         self._cec_num_timer: threading.Timer | None = None
+        self._cec_cd_play_timer: threading.Timer | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -493,6 +494,35 @@ class MidioStateEngine:
         if t is not None:
             t.cancel()
 
+    def _cancel_cec_cd_play_timer(self) -> None:
+        t = self._cec_cd_play_timer
+        self._cec_cd_play_timer = None
+        if t is not None:
+            t.cancel()
+
+    def _schedule_cec_cd_play(self, track_num: int, delay_sec: float = 0.0, start_offset_sec: float = 0.0) -> None:
+        """Starter CD-spor asynkront (og slår sammen raske Next/CH±-trykk) slik at CEC-tråden aldri blokkeres."""
+        self._cancel_cec_cd_play_timer()
+        t_no = max(1, int(track_num))
+        off_f = max(0.0, float(start_offset_sec))
+        if delay_sec <= 0.0:
+            threading.Thread(
+                target=self.play_cd_disc,
+                kwargs={"track_num": t_no, "start_offset_sec": off_f},
+                name="cec-cd-play",
+                daemon=True,
+            ).start()
+            return
+
+        def _fire() -> None:
+            self._cec_cd_play_timer = None
+            self.play_cd_disc(track_num=t_no, start_offset_sec=off_f)
+
+        tmr = threading.Timer(delay_sec, _fire)
+        tmr.daemon = True
+        self._cec_cd_play_timer = tmr
+        tmr.start()
+
     def _commit_cec_cd_number(self) -> None:
         self._cancel_cec_num_timer()
         raw = self._cec_num_buf
@@ -510,13 +540,13 @@ class MidioStateEngine:
         t_no = int(items[idx]["track_num"])
         self._cec_strip_mode = "cd_tracks"
         self._cec_strip_index = idx
-        self.play_cd_disc(track_num=t_no)
         self.video.show_channel_strip(
             items,
             idx,
             duration_sec=4.0,
             hint=f"CD DIREKTEVALG · SPOR {t_no}/{len(items)}",
         )
+        self._schedule_cec_cd_play(t_no, delay_sec=0.0)
 
     def _cec_step_cd_track(self, step: int, restart_threshold_sec: float = 0.0) -> bool:
         disc = self.usb_cd.get_current_disc()
@@ -525,21 +555,25 @@ class MidioStateEngine:
         items = self._build_cec_cd_track_items(disc)
         if not items:
             return False
-        cur_idx, rel_pos = self._current_cd_track_idx_and_pos(disc)
-        if step < 0 and restart_threshold_sec > 0.0 and rel_pos >= restart_threshold_sec:
-            target_idx = cur_idx
+        if self._cec_cd_play_timer is not None and self._cec_strip_mode == "cd_tracks":
+            # Brukeren trykker raskt flere ganger på rad (Next/CH±) – bla videre fra forrige valgte spor uten treghet!
+            target_idx = (self._cec_strip_index + step) % len(items)
         else:
-            target_idx = (cur_idx + step) % len(items)
+            cur_idx, rel_pos = self._current_cd_track_idx_and_pos(disc)
+            if step < 0 and restart_threshold_sec > 0.0 and rel_pos >= restart_threshold_sec:
+                target_idx = cur_idx
+            else:
+                target_idx = (cur_idx + step) % len(items)
         t_no = int(items[target_idx]["track_num"])
         self._cec_strip_mode = "cd_tracks"
         self._cec_strip_index = target_idx
-        self.play_cd_disc(track_num=t_no)
         self.video.show_channel_strip(
             items,
             target_idx,
             duration_sec=4.0,
             hint=f"CD-SPOR {t_no}/{len(items)}  ·  PIL VENSTRE/HØYRE FOR SPORLISTE  ·  PIL OPP FOR RADIO",
         )
+        self._schedule_cec_cd_play(t_no, delay_sec=0.22)
         return True
 
     def _cec_toggle_play_pause(self) -> None:
@@ -773,7 +807,7 @@ class MidioStateEngine:
                     idx = self._cec_strip_index % len(cd_items)
                     t_no = int(cd_items[idx]["track_num"])
                     self.video.clear_channel_strip()
-                    self.play_cd_disc(track_num=t_no)
+                    self._schedule_cec_cd_play(t_no, delay_sec=0.0)
                     return
                 if chans:
                     idx = self._cec_strip_index % len(chans)
@@ -782,14 +816,15 @@ class MidioStateEngine:
                     if chosen.get("kind") == "cd_source":
                         if disc and self._paused_cd_state and self._paused_cd_state.get("discid") == disc.get("discid"):
                             st = dict(self._paused_cd_state)
-                            self.play_cd_disc(
-                                track_num=int(st.get("track_num") or 1),
+                            self._schedule_cec_cd_play(
+                                int(st.get("track_num") or 1),
+                                delay_sec=0.0,
                                 start_offset_sec=float(st.get("offset_sec") or 0.0),
                             )
                         else:
-                            self.play_cd_disc(track_num=1)
+                            self._schedule_cec_cd_play(1, delay_sec=0.0)
                     else:
-                        self.play_station(chosen)
+                        threading.Thread(target=self.play_station, args=(chosen,), name="cec-radio-play", daemon=True).start()
                     return
             self._cec_toggle_play_pause()
             return
@@ -808,16 +843,16 @@ class MidioStateEngine:
                 self._cec_strip_index = 0 if step > 0 else (len(chans) - 1)
             chosen = chans[self._cec_strip_index]
             self._cec_strip_mode = "channels"
-            if chosen.get("kind") == "cd_source":
-                self.play_cd_disc(track_num=1)
-            else:
-                self.play_station(chosen)
             self.video.show_channel_strip(
                 chans,
                 self._cec_strip_index,
                 duration_sec=4.0,
                 hint="Direkte kilde-/kanalvalg (CH+/CH−)  ·  Piltaster for oversikt",
             )
+            if chosen.get("kind") == "cd_source":
+                self._schedule_cec_cd_play(1, delay_sec=0.18)
+            else:
+                threading.Thread(target=self.play_station, args=(chosen,), name="cec-radio-play", daemon=True).start()
             return
 
         if key == "play":
@@ -840,11 +875,12 @@ class MidioStateEngine:
 
         if key in {"stop", "back"}:
             self._cancel_cec_num_timer()
+            self._cancel_cec_cd_play_timer()
             self._cec_num_buf = ""
             strip_closed = self.video.clear_channel_strip()
             if key == "stop":
                 self._paused_cd_state = None
-                self.stop_all()
+                threading.Thread(target=self.stop_all, name="cec-stop", daemon=True).start()
                 return
             if strip_closed:
                 return
@@ -3330,8 +3366,13 @@ class MidioStateEngine:
 
         want_airplay, _want_local = self._active_engine_targets()
         with self._lock:
+            was_cd_bridge = bool(self.inbound_airplay_bridge_active)
             self._paused_cd_state = None
             self._interrupt_previous_locked("cd")
+
+        if was_cd_bridge:
+            # Tøm gammel låts FIFO-buffer øyeblikkelig (<1 ms) så nytt CD-spor høres uten 3–4s etterslep!
+            self.backend.flush_inbound_pipe_feeder()
 
         ok_cd, cd_err = self.usb_cd.start_playback(track_num=t_no, start_offset_sec=off_f)
         if not ok_cd:
@@ -3365,6 +3406,8 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         self.backend.set_master_volume(vol, muted)
+        if want_airplay:
+            self.airplay_sender.set_master_volume(vol, muted)
         threading.Thread(target=self._reconcile_live_output_engines, name="cd-output-bridge", daemon=True).start()
         return {"ok": True, "usb_cd": self.usb_cd.status(), "status": self.get_status()}
 

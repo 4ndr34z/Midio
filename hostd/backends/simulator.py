@@ -553,6 +553,9 @@ class SimulatorBackend:
     def stop_inbound_pipe_feeder(self) -> None:
         self._sim_pipe_active = False
 
+    def flush_inbound_pipe_feeder(self) -> None:
+        pass
+
     def shutdown(self) -> None:
         self._sim_pipe_active = False
         if self.mpv.is_available():

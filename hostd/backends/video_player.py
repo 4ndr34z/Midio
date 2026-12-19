@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import datetime as dt
 import json
 import logging
@@ -26,6 +27,7 @@ from typing import Any, Callable
 from hostd.backends.ble_proximity import AirPlayBleProximityBeacon, detect_primary_lan_ipv4
 from hostd.backends.hdmi_hud import (
     DEFAULT_CONFERENCE_TEXTS,
+    build_channel_strip_band_svg,
     render_qr_svg,
     sanitize_conference_texts,
     write_conference_hud_atomic,
@@ -495,6 +497,9 @@ class VideoController:
         self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
         self._channel_strip: dict[str, Any] | None = None
         self._channel_strip_until = 0.0
+        self._fb0_blit_lock = threading.Lock()
+        self._saved_fb0_strip_bg: tuple[int, bytes] | None = None
+        self._fast_svg_libs: tuple[Any, Any, Any] | None | bool = None
         self._live_viz_snapshot: dict[str, Any] = {}
 
         if not self.is_simulator:
@@ -874,6 +879,141 @@ class VideoController:
         self._hud_last_dirty_ts = time.monotonic()
         self._hud_dirty_event.set()
 
+    def _load_fast_svg_libs(self) -> tuple[Any, Any, Any] | None:
+        if self._fast_svg_libs is False:
+            return None
+        if isinstance(self._fast_svg_libs, tuple):
+            return self._fast_svg_libs
+        try:
+            cairo = ctypes.CDLL("libcairo.so.2")
+            rsvg = ctypes.CDLL("librsvg-2.so.2")
+            gobj = ctypes.CDLL("libgobject-2.0.so.0")
+            cairo.cairo_image_surface_create.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+            cairo.cairo_image_surface_create.restype = ctypes.c_void_p
+            cairo.cairo_create.argtypes = [ctypes.c_void_p]
+            cairo.cairo_create.restype = ctypes.c_void_p
+            cairo.cairo_image_surface_get_data.argtypes = [ctypes.c_void_p]
+            cairo.cairo_image_surface_get_data.restype = ctypes.c_void_p
+            cairo.cairo_image_surface_get_stride.argtypes = [ctypes.c_void_p]
+            cairo.cairo_image_surface_get_stride.restype = ctypes.c_int
+            cairo.cairo_surface_flush.argtypes = [ctypes.c_void_p]
+            cairo.cairo_scale.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
+            cairo.cairo_destroy.argtypes = [ctypes.c_void_p]
+            cairo.cairo_surface_destroy.argtypes = [ctypes.c_void_p]
+            rsvg.rsvg_handle_new_from_data.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
+            rsvg.rsvg_handle_new_from_data.restype = ctypes.c_void_p
+            rsvg.rsvg_handle_render_cairo.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            rsvg.rsvg_handle_render_cairo.restype = ctypes.c_int
+            gobj.g_object_unref.argtypes = [ctypes.c_void_p]
+            self._fast_svg_libs = (cairo, rsvg, gobj)
+            return self._fast_svg_libs
+        except OSError:
+            self._fast_svg_libs = False
+            return None
+
+    def _fast_blit_strip_to_fb0(self, strip_obj: dict[str, Any]) -> bool:
+        """Tegner KUN spor-/kanalstripen nederst på /dev/fb0 in-process på ~25–30 ms (i stedet for 2,7s 4K ffmpeg)."""
+        if self.is_simulator or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            return False
+        with self._lock:
+            if not self._show_standby_hud or self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
+                return False
+        geom = self._read_fb0_geometry()
+        if geom is None:
+            return False
+        fb_w, fb_h, pix_fmt = geom
+        if pix_fmt not in {"rgb565le", "bgra"}:
+            return False
+        libs = self._load_fast_svg_libs()
+        if libs is None:
+            return False
+        svg_str = build_channel_strip_band_svg(strip_obj)
+        if not svg_str:
+            return False
+        svg_bytes = svg_str.encode("utf-8")
+
+        cairo, rsvg, gobj = libs
+        cairo_fmt = 4 if pix_fmt == "rgb565le" else 0  # 4 = RGB16_565, 0 = ARGB32 (BGRA på little-endian)
+        bpp = 2 if pix_fmt == "rgb565le" else 4
+        try:
+            fb_stride = int(Path("/sys/class/graphics/fb0/stride").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            fb_stride = fb_w * bpp
+
+        band_y = max(0, int(round(fb_h * (844.0 / 1080.0))))
+        band_h = max(32, min(fb_h - band_y, int(round(fb_h * (196.0 / 1080.0)))))
+        row_bytes = min(fb_stride, fb_w * bpp)
+
+        with self._fb0_blit_lock:
+            surf = cairo.cairo_image_surface_create(cairo_fmt, fb_w, band_h)
+            if not surf:
+                return False
+            cr = cairo.cairo_create(surf)
+            h = None
+            try:
+                cairo.cairo_scale(cr, fb_w / 1920.0, band_h / 196.0)
+                h = rsvg.rsvg_handle_new_from_data(svg_bytes, len(svg_bytes), None)
+                if not h:
+                    return False
+                rsvg.rsvg_handle_render_cairo(h, cr)
+                cairo.cairo_surface_flush(surf)
+                ptr = cairo.cairo_image_surface_get_data(surf)
+                surf_stride = int(cairo.cairo_image_surface_get_stride(surf))
+                if not ptr or surf_stride <= 0:
+                    return False
+
+                if surf_stride == fb_stride:
+                    out_buf = ctypes.string_at(ptr, band_h * fb_stride)
+                else:
+                    raw_src = ctypes.string_at(ptr, band_h * surf_stride)
+                    arr = bytearray(band_h * fb_stride)
+                    for row in range(band_h):
+                        s0 = row * surf_stride
+                        d0 = row * fb_stride
+                        arr[d0 : d0 + row_bytes] = raw_src[s0 : s0 + row_bytes]
+                    out_buf = bytes(arr)
+
+                byte_offset = band_y * fb_stride
+                fb_fd = os.open("/dev/fb0", os.O_RDWR)
+                try:
+                    if self._saved_fb0_strip_bg is None:
+                        try:
+                            bg = os.pread(fb_fd, len(out_buf), byte_offset)
+                            if len(bg) == len(out_buf):
+                                self._saved_fb0_strip_bg = (byte_offset, bg)
+                        except OSError:
+                            pass
+                    os.pwrite(fb_fd, out_buf, byte_offset)
+                finally:
+                    os.close(fb_fd)
+                return True
+            except OSError:
+                return False
+            finally:
+                if h:
+                    gobj.g_object_unref(h)
+                if cr:
+                    cairo.cairo_destroy(cr)
+                if surf:
+                    cairo.cairo_surface_destroy(surf)
+
+    def _restore_fb0_strip_bg(self) -> bool:
+        with self._fb0_blit_lock:
+            saved = self._saved_fb0_strip_bg
+            self._saved_fb0_strip_bg = None
+            if saved is None:
+                return False
+            byte_offset, bg_bytes = saved
+            try:
+                fb_fd = os.open("/dev/fb0", os.O_WRONLY)
+                try:
+                    os.pwrite(fb_fd, bg_bytes, byte_offset)
+                finally:
+                    os.close(fb_fd)
+                return True
+            except OSError:
+                return False
+
     def is_channel_strip_open(self) -> bool:
         with self._lock:
             return bool(self._channel_strip and time.monotonic() < self._channel_strip_until)
@@ -885,18 +1025,21 @@ class VideoController:
         duration_sec: float = 6.0,
         hint: str = "",
     ) -> None:
-        """Viser en 6-sekunders visuell favorittkanal-stripe nederst på TV-en styrt av HDMI-CEC."""
+        """Viser en 6-sekunders visuell favorittkanal-/sporstripe nederst på TV-en (<30 ms direkte fb0-blit)."""
         if not items:
             return
+        strip_snap = {
+            "items": list(items),
+            "selected_index": int(selected_index),
+            "hint": str(hint or ""),
+        }
         with self._lock:
-            self._channel_strip = {
-                "items": list(items),
-                "selected_index": int(selected_index),
-                "hint": str(hint or ""),
-            }
+            self._channel_strip = strip_snap
             self._channel_strip_until = time.monotonic() + max(2.0, float(duration_sec))
+        if self._fast_blit_strip_to_fb0(strip_snap):
+            return
+        with self._lock:
             self._last_hud_signature = ""
-        # Sett dirty-tidsstempel tilbake slik at watchdog-tråden tegner kanalstripen på neste tick (~0.1-0.25s)
         self._hud_last_dirty_ts = time.monotonic() - 0.35
         self._hud_dirty_event.set()
 
@@ -905,9 +1048,11 @@ class VideoController:
             was_open = bool(self._channel_strip and time.monotonic() < self._channel_strip_until)
             self._channel_strip = None
             self._channel_strip_until = 0.0
-            if was_open:
-                self._last_hud_signature = ""
         if was_open:
+            if self._restore_fb0_strip_bg():
+                return True
+            with self._lock:
+                self._last_hud_signature = ""
             self._hud_last_dirty_ts = time.monotonic() - 0.35
             self._hud_dirty_event.set()
         return was_open
@@ -1079,6 +1224,8 @@ class VideoController:
             if res.returncode != 0:
                 logger.warning("HUD-rendering til /dev/fb0 feilet (rc=%d): %s", res.returncode, (res.stderr or "").strip()[:240])
                 return False
+            with self._fb0_blit_lock:
+                self._saved_fb0_strip_bg = None
             return True
         except subprocess.TimeoutExpired:
             logger.warning("HUD-rendering til /dev/fb0 fikk tidsavbrudd (12s)")
@@ -2010,8 +2157,13 @@ class VideoController:
                 if self._channel_strip is not None and time.monotonic() >= self._channel_strip_until:
                     self._channel_strip = None
                     self._channel_strip_until = 0.0
-                    self._last_hud_signature = ""
                     strip_expired = True
+            if strip_expired:
+                if self._restore_fb0_strip_bg():
+                    strip_expired = False
+                else:
+                    with self._lock:
+                        self._last_hud_signature = ""
             dirty_ready = strip_expired or (self._hud_dirty_event.is_set() and (time.monotonic() - self._hud_last_dirty_ts) >= 0.35)
             periodic_tick = (ticks % 20 == 0) if self._hud_display_mode == "now_playing" else (ticks % 40 == 0)
             if dirty_ready or periodic_tick:

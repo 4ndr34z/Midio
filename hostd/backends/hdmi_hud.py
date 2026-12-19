@@ -518,6 +518,19 @@ def _render_channel_strip_svg(channel_strip: dict[str, Any] | None) -> str:
     )
 
 
+def build_channel_strip_band_svg(channel_strip: dict[str, Any] | None) -> str:
+    """Bygger frittstående SVG kun for stripe-båndet (y=844..1040) for <30 ms in-process fb0-opptegning."""
+    inner = _render_channel_strip_svg(channel_strip)
+    if not inner:
+        return ""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="196" viewBox="0 844 1920 196">'
+        '<rect x="0" y="844" width="1920" height="196" fill="#060810"/>'
+        f"{inner}"
+        "</svg>"
+    )
+
+
 def build_conference_hud_svg(
     room_name: str,
     cast_url: str,

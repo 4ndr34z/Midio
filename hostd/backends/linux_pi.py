@@ -629,6 +629,7 @@ class LinuxPiBackend:
         self._bridge_fd: int = -1
         self._bridge_stop = threading.Event()
         self._bridge_thread: threading.Thread | None = None
+        self._bridge_flush_fn: Callable[[], None] | None = None
 
         # Klokkesynkronisert leser fra OwnTone FIFO-utgang (/var/lib/midio/owntone-cache/midio_sync_out -> midio_owntone_out)
         self._sync_fifo_path = Path(
@@ -2133,14 +2134,11 @@ class LinuxPiBackend:
                 logger.warning("Kunne ikke åpne OwnTone FIFO %s: %s", fifo_path, exc)
                 return False
 
-            # Øk Linux FIFO-buffer fra 64 KB (~0.36s) til 512 KB (~2.9s) for å absorbere Wi-Fi/AirPlay-jitter
+            # Hold FIFO-buffer til 128 KB (~0.74s) så sporbytte slår igjennom raskt samtidig som Wi-Fi-jitter absorberes
             try:
-                fcntl.fcntl(fd, _F_SETPIPE_SZ, 524288)
+                fcntl.fcntl(fd, _F_SETPIPE_SZ, 131072)
             except OSError:
-                try:
-                    fcntl.fcntl(fd, _F_SETPIPE_SZ, 262144)
-                except OSError:
-                    pass
+                pass
 
             # Tøm eventuelle gamle bytes i FIFO-bufferen før ny avspilling
             while True:
@@ -2186,7 +2184,26 @@ class LinuxPiBackend:
             pcm_q: collections.deque[bytes] = collections.deque()
             q_bytes = 0
             q_cond = threading.Condition()
-            max_q_bytes = 264600  # ~1.5 sek med 44.1 kHz 16-bit stereo (176 400 B/s)
+            max_q_bytes = 132300  # ~0.75 sek med 44.1 kHz 16-bit stereo (176 400 B/s)
+            flush_pending = threading.Event()
+
+            def _flush_live_bridge() -> None:
+                nonlocal q_bytes
+                with q_cond:
+                    pcm_q.clear()
+                    q_bytes = 0
+                    flush_pending.set()
+                    q_cond.notify_all()
+                while True:
+                    try:
+                        # Tøm i heltallige 4-byte rammer (4096 = 1024 stereo-samples) uten å lukke OwnTone FIFO
+                        drained = os.read(fd, 4096)
+                        if not drained or len(drained) < 4096:
+                            break
+                    except (BlockingIOError, OSError):
+                        break
+
+            self._bridge_flush_fn = _flush_live_bridge
 
             def _reader_loop() -> None:
                 nonlocal q_bytes
@@ -2222,6 +2239,9 @@ class LinuxPiBackend:
                 nonlocal q_bytes
                 pending = bytearray()
                 while not stop_ev.is_set():
+                    if flush_pending.is_set():
+                        flush_pending.clear()
+                        pending.clear()
                     if not pending:
                         with q_cond:
                             while not pcm_q and not stop_ev.is_set() and proc.poll() is None:
@@ -2262,8 +2282,18 @@ class LinuxPiBackend:
             writer_t.start()
             return True
 
+    def flush_inbound_pipe_feeder(self) -> None:
+        with self._bridge_lock:
+            fn = self._bridge_flush_fn
+        if fn is not None:
+            try:
+                fn()
+            except Exception:
+                pass
+
     def _stop_inbound_pipe_feeder_locked(self) -> None:
         self._bridge_stop.set()
+        self._bridge_flush_fn = None
         if self._bridge_proc is not None:
             if self._bridge_proc.poll() is None:
                 try:
