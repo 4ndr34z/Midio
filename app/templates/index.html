@@ -205,59 +205,10 @@
     </div>
   </header>
 
-  <!-- Fullbredde Spatial Hovedflate (Alternativ 2: Innhold først, store omslag & taktile kildekort) -->
+  <!-- Fullbredde Hovedflate (Tilpasser seg valgt tema blant alle 5 Midio UX-konsepter) -->
   <main class="mt-6 space-y-8">
 
-      <!-- TEMA 3 SPESIALMODUL: McIntosh & Nagra Hi-Fi Studio Rack (vises på tvers av alle faner når tema «Hi-Fi Studio Rack» er valgt) -->
-      <section id="theme-hifi-preamp-deck" class="glass-panel p-4 sm:p-5">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-          <div class="flex items-center gap-2.5">
-            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]"></span>
-            <span class="font-mono text-[11px] font-black uppercase tracking-[0.22em] text-emerald-300">MIDIO REFERENCE PREAMPLIFIER • MODEL M-24</span>
-          </div>
-          <span id="hifi-rack-readout" class="rounded border border-emerald-400/30 bg-black/60 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-300">PCM 44.1 KHZ • 16-BIT • STEREO</span>
-        </div>
-        <div class="mt-3.5 overflow-hidden rounded-lg border border-white/15 bg-black/80 p-2 shadow-inner">
-          <canvas id="hifi-rack-vu-canvas" width="760" height="220" class="h-36 w-full sm:h-48"></canvas>
-        </div>
-      </section>
-
-      <!-- TEMA 5 SPESIALMODUL: Familie Bento-Hub (vises på tvers av alle faner når tema «Familie Bento-Hub» er valgt) -->
-      <section id="theme-bento-hub-deck" class="grid-cols-1 gap-4 lg:grid-cols-12">
-        <div class="glass-panel flex flex-col justify-between p-5 lg:col-span-5">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <p id="bento-clock" class="font-mono text-4xl font-black tracking-tight text-white sm:text-5xl">--:--</p>
-              <p id="bento-date" class="mt-1 text-xs font-extrabold uppercase tracking-[0.18em] text-emerald-300">FAMILIE-OVERSIKT</p>
-            </div>
-            <span id="bento-weather-pill" class="rounded-2xl border border-sky-400/25 bg-sky-500/10 px-3 py-1.5 text-right text-xs font-extrabold text-sky-200">Yr Vær</span>
-          </div>
-          <div class="mt-4 rounded-2xl border border-white/[0.08] bg-black/30 px-3.5 py-2.5">
-            <p class="text-[10px] font-black uppercase tracking-wider text-zinc-400">Neste i Familiekalender</p>
-            <p id="bento-cal-line" class="mt-0.5 truncate text-xs font-bold text-zinc-100">Ingen kommende avtaler registrert i dag</p>
-          </div>
-        </div>
-
-        <div class="glass-panel flex flex-col justify-between p-5 lg:col-span-7">
-          <div>
-            <div class="flex items-center justify-between">
-              <p class="text-xs font-extrabold uppercase tracking-[0.16em] text-amber-300">Aktive rom i huset</p>
-              <button type="button" id="bento-open-rooms-btn" class="text-xs font-bold text-zinc-400 hover:text-white">Romvolum &rarr;</button>
-            </div>
-            <div id="bento-rooms-strip" class="mt-2.5 flex flex-wrap gap-2">
-              <span class="text-xs text-zinc-400">Henter rom...</span>
-            </div>
-          </div>
-          <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-3.5">
-            <span class="mr-1 text-[11px] font-extrabold uppercase tracking-wider text-zinc-400">Hurtigrop:</span>
-            <button type="button" data-bento-intercom="dinner" data-bento-msg="Middagen er klar!" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-3.5 py-1.5 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25">🍽️ Middagen er klar!</button>
-            <button type="button" data-bento-intercom="alert" data-bento-msg="På tide å dra!" class="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-extrabold text-emerald-100 transition hover:bg-emerald-500/25">⏰ På tide å dra!</button>
-            <button type="button" id="bento-open-intercom-btn" class="ml-auto rounded-full border border-white/15 bg-white/[0.08] px-3.5 py-1.5 text-xs font-bold text-zinc-100 transition hover:bg-white/15">🎙️ Talebeskjed</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- VISNING 0 (NY STANDARD): «Lytt nå» – Visuelle Kildekort, Kvadratiske Favoritter & Podkaster -->
+      <!-- VISNING 0: «Lytt nå» – Viser autentisk oppsett for valgt tema (Nordic / Spatial / Hi-Fi Rack / Roon / Familie Bento) -->
       <div id="view-listen" class="space-y-8">
         <!-- Smart land-forslag når nettleserens land/tidssone avviker fra boksens aktive radioland -->
         <div id="country-suggest-banner" class="hidden rounded-3xl border border-amber-400/35 bg-amber-500/10 p-4 shadow-lg backdrop-blur-xl">
@@ -281,6 +232,491 @@
           </div>
         </div>
 
+        <!-- ===================================================================
+             TEMA 1: NORDIC EDITORIAL (Bang & Olufsen Calm – 2-kolonners galleri)
+             =================================================================== -->
+        <section id="theme-nordic-deck" class="grid-cols-1 gap-6 lg:grid-cols-12">
+          <!-- Venstre tårn: NOW PLAYING + ROOMS & VOLUMES -->
+          <div class="flex flex-col gap-5 lg:col-span-5">
+            <div class="nordic-surface p-6">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-zinc-400">SPILES NÅ</span>
+                <span id="nordic-codec-pill" class="rounded border border-[#d4a359]/30 bg-[#d4a359]/10 px-2 py-0.5 font-mono text-[10px] font-bold text-[#e6be7a]">16-BIT PCM</span>
+              </div>
+
+              <div class="mx-auto mt-5 aspect-square w-full max-w-[15.5rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-2xl">
+                <img id="nordic-cover-img" src="{{ url_for('static', filename='icons/icon-512.png') }}" alt="Albumcover" class="h-full w-full object-cover" />
+              </div>
+
+              <div class="mt-5 text-center">
+                <h2 id="nordic-track-title" class="truncate text-xl font-extrabold tracking-tight text-white">Klar til avspilling</h2>
+                <p id="nordic-track-sub" class="mt-1 truncate text-xs font-medium text-zinc-400">Velg en favorittkanal eller fysisk kilde</p>
+              </div>
+
+              <div class="mt-5 flex items-center justify-center gap-4">
+                <button type="button" id="nordic-prev-btn" class="nordic-icon-btn flex h-10 w-10 items-center justify-center text-zinc-300 hover:text-white" title="Forrige / -15s">
+                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
+                </button>
+                <button type="button" id="nordic-play-btn" class="nordic-bronze-circle flex h-14 w-14 items-center justify-center rounded-full text-zinc-950 shadow-lg transition hover:brightness-110 active:scale-95" title="Spill / Stopp">
+                  <svg id="nordic-play-icon" class="ml-0.5 h-6 w-6" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4" /></svg>
+                  <svg id="nordic-stop-icon" class="hidden h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg>
+                </button>
+                <button type="button" id="nordic-next-btn" class="nordic-icon-btn flex h-10 w-10 items-center justify-center text-zinc-300 hover:text-white" title="Neste / +30s">
+                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
+                </button>
+                <button type="button" id="nordic-fs-btn" class="nordic-icon-btn flex h-10 w-10 items-center justify-center text-zinc-300 hover:text-white" title="Fullskjerm & Sangtekst">
+                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="nordic-surface p-5">
+              <div class="mb-3 flex items-center justify-between">
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-400">ROM &amp; VOLUM</span>
+                <button type="button" data-theme-open-rooms="1" class="text-[11px] font-bold text-[#d4a359] hover:underline">Flere valg &rarr;</button>
+              </div>
+              <div id="nordic-rooms-list" class="space-y-2.5">
+                <p class="text-xs text-zinc-500">Henter aktive rom...</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Høyre flate: FYSISKE KILDER + TYPOGRAFISKE FAVORITTER -->
+          <div class="flex flex-col gap-6 lg:col-span-7">
+            <div>
+              <div class="mb-3 flex items-center justify-between">
+                <h2 class="text-base font-extrabold tracking-tight text-white">Fysiske Kilder &amp; Arkiv</h2>
+                <button type="button" data-jump-view="library" class="text-xs font-bold text-[#d4a359] hover:underline">Åpne kildearkiv &rarr;</button>
+              </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button type="button" data-theme-source="cd" class="nordic-surface group flex flex-col justify-between p-4 text-left transition hover:border-[#d4a359]/55">
+                  <div class="flex items-center gap-3.5">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                      <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-sm font-bold text-white">Audio CD</p>
+                      <p id="nordic-cd-sub" class="truncate text-xs text-zinc-400">Optisk drivverk • Klar</p>
+                    </div>
+                  </div>
+                  <div class="mt-3.5 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-zinc-400">
+                    <span>Bit-perfekt avspilling</span>
+                    <span class="h-2 w-2 rounded-full bg-[#d4a359]"></span>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="vinyl" class="nordic-surface group flex flex-col justify-between p-4 text-left transition hover:border-[#d4a359]/55">
+                  <div class="flex items-center gap-3.5">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                      <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2" /><path d="M18 6l-3 6" /></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <p class="truncate text-sm font-bold text-white">Platespiller</p>
+                      <p class="truncate text-xs text-zinc-400">Phono Line-In • Auto Vinyl-ID</p>
+                    </div>
+                  </div>
+                  <div class="mt-3.5 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-zinc-400">
+                    <span>Analog inngang</span>
+                    <span class="h-2 w-2 rounded-full bg-zinc-600 group-hover:bg-[#d4a359]"></span>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="local" class="nordic-surface group flex items-center gap-3.5 p-4 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" d="M4 13v-2m4 5V8m4 9V5m4 10V9m4 4v-2" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">FLAC &amp; NAS-bibliotek</p>
+                    <p class="truncate text-xs text-zinc-400">Tapsfritt Hi-Fi-arkiv &amp; opplasting</p>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="dab" class="nordic-surface group flex items-center gap-3.5 p-4 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M7 7l9-4" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">DAB+ &amp; FM</p>
+                    <p class="truncate text-xs text-zinc-400">Luftbåren mottaker uten nett</p>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="mb-3 flex items-center justify-between">
+                <h2 class="text-base font-extrabold tracking-tight text-white">Radio Favoritter</h2>
+                <button type="button" data-jump-view="radio" class="text-xs font-bold text-[#d4a359] hover:underline">Alle {{ stations|length }} kanaler &rarr;</button>
+              </div>
+              <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                {% for st in favorites %}
+                <button
+                  type="button"
+                  data-action="play-station"
+                  data-slug="{{ st.slug }}"
+                  data-theme-fav-slug="{{ st.slug }}"
+                  class="nordic-surface nordic-fav-card group flex items-center justify-between gap-3 p-4 text-left transition hover:border-[#d4a359]/60"
+                >
+                  <div class="min-w-0">
+                    <p class="truncate text-sm font-extrabold text-white group-hover:text-[#e6be7a]">{{ st.name }}</p>
+                    <p class="mt-0.5 truncate text-[11px] text-zinc-400">{{ st.subtitle or st.region }}</p>
+                  </div>
+                  <span class="nordic-fav-play shrink-0 text-[#d4a359]">
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="6 4 20 12 6 20 6 4" /></svg>
+                  </span>
+                </button>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TEMA 3: HI-FI STUDIO RACK (McIntosh & Nagra – Aluminium, VFD & Fysiske brytere)
+             =================================================================== -->
+        <section id="theme-hifi-preamp-deck" class="space-y-5">
+          <!-- ØVRE RACK-MODUL: Analoge VU-metere + VFD Matrisedisplay + 7 Fysiske Kildeknapper + Master Attenuator -->
+          <div class="hifi-rack-chassis relative p-4 sm:p-6">
+            <span class="hifi-screw left-2.5 top-2.5" aria-hidden="true"></span>
+            <span class="hifi-screw right-2.5 top-2.5" aria-hidden="true"></span>
+            <span class="hifi-screw bottom-2.5 left-2.5" aria-hidden="true"></span>
+            <span class="hifi-screw bottom-2.5 right-2.5" aria-hidden="true"></span>
+
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3 px-2">
+              <div class="flex items-center gap-2.5">
+                <span class="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.95)]"></span>
+                <span class="font-mono text-[11px] font-black uppercase tracking-[0.24em] text-zinc-200">MIDIO REFERENCE PREAMPLIFIER • MODEL M-24</span>
+              </div>
+              <span class="rounded border border-white/15 bg-black/70 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-300">SYSTEM: ONLINE • BALANCED OUT</span>
+            </div>
+
+            <div class="grid grid-cols-1 items-center gap-4 lg:grid-cols-12">
+              <!-- Venstre: Doble Opplyste Analoge Stereo VU-metere -->
+              <div class="overflow-hidden rounded-md border-2 border-zinc-800 bg-[#050608] p-2 shadow-[inset_0_3px_12px_rgba(0,0,0,0.95)] lg:col-span-5">
+                <canvas id="hifi-rack-vu-canvas" width="760" height="240" class="h-36 w-full sm:h-44"></canvas>
+              </div>
+
+              <!-- Midten: VFD / OLED Display + Fysiske opplyste maskinvareknapper -->
+              <div class="flex flex-col gap-3.5 lg:col-span-5">
+                <div class="hifi-vfd-screen rounded-md p-3.5 sm:p-4">
+                  <p id="hifi-vfd-top" class="truncate font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300/90">NOW PLAYING: STANDBY • SELECT INPUT</p>
+                  <p id="hifi-vfd-title" class="mt-1.5 truncate font-mono text-base font-black uppercase tracking-wider text-amber-300 sm:text-lg">00. KLAR TIL AVSPILLING</p>
+                  <p id="hifi-rack-readout" class="mt-1.5 truncate font-mono text-[11px] font-semibold uppercase tracking-widest text-cyan-200/75">PCM 44.1 KHZ / 16-BIT / STEREO</p>
+                </div>
+
+                <!-- Fysiske mekaniske kildebrytere i innfelt ramme -->
+                <div class="rounded-md border border-black bg-[#07080b] p-1.5 shadow-[inset_0_2px_6px_rgba(0,0,0,0.95)]">
+                  <div class="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                    <button type="button" data-hifi-src="radio" class="hifi-hw-key is-lit">RADIO</button>
+                    <button type="button" data-hifi-src="cd" class="hifi-hw-key">USB CD</button>
+                    <button type="button" data-hifi-src="vinyl" class="hifi-hw-key">VINYL</button>
+                    <button type="button" data-hifi-src="podcast" class="hifi-hw-key">PODKAST</button>
+                    <button type="button" data-hifi-src="local" class="hifi-hw-key">NAS/FLAC</button>
+                    <button type="button" data-hifi-src="dab" class="hifi-hw-key">DAB+</button>
+                    <button type="button" data-hifi-src="tv" class="hifi-hw-key">TV HDMI</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Høyre: Master Attenuator & Vippebrytere -->
+              <div class="flex flex-col items-center justify-between gap-2.5 rounded-md border border-white/10 bg-[#0b0d12] p-3.5 lg:col-span-2">
+                <span class="font-mono text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400">ATTENUATOR</span>
+                <div id="hifi-master-db" class="w-full rounded border border-amber-400/25 bg-black py-1.5 text-center font-mono text-xs font-black text-amber-300 shadow-inner">55% / -18 dB</div>
+                <input id="hifi-master-slider" type="range" min="0" max="100" value="55" aria-label="Master Attenuator" class="hifi-range w-full" />
+                <div class="grid w-full grid-cols-2 gap-1.5 pt-1">
+                  <button type="button" id="hifi-mute-btn" class="hifi-hw-key text-[10px]">MUTE</button>
+                  <button type="button" id="hifi-dsp-btn" class="hifi-hw-key text-[10px]">EQ / DSP</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- NEDRE RACK-MODULER: Studio Kanal-/Spor-konsoll + Multi-Room Zone Mixer -->
+          <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <!-- Venstre: Teknisk kanal- og sporkonsoll -->
+            <div class="hifi-rack-chassis relative p-4 sm:p-5 lg:col-span-7">
+              <span class="hifi-screw left-2.5 top-2.5" aria-hidden="true"></span>
+              <span class="hifi-screw right-2.5 top-2.5" aria-hidden="true"></span>
+              <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5 px-2">
+                <span class="font-mono text-xs font-black uppercase tracking-[0.18em] text-zinc-100">DIRECT PRESET &amp; STREAM CONSOLE</span>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" data-jump-view="radio" class="hifi-hw-key px-2.5 py-1 text-[10px]">ALLE KANALER</button>
+                  <button type="button" data-jump-view="library" class="hifi-hw-key px-2.5 py-1 text-[10px]">FLAC / CD</button>
+                </div>
+              </div>
+
+              <div class="overflow-hidden rounded border border-white/10 bg-[#07090c]">
+                <div class="grid grid-cols-12 border-b border-white/10 bg-black/60 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  <span class="col-span-1">CH</span>
+                  <span class="col-span-5">STASJON / KILDE</span>
+                  <span class="col-span-3 hidden sm:block">REGION</span>
+                  <span class="col-span-3 text-right">FORMAT</span>
+                </div>
+                <div class="max-h-72 divide-y divide-white/[0.06] overflow-y-auto midio-scroll">
+                  {% for st in favorites %}
+                  <button
+                    type="button"
+                    data-action="play-station"
+                    data-slug="{{ st.slug }}"
+                    data-theme-fav-slug="{{ st.slug }}"
+                    class="hifi-console-row grid w-full grid-cols-12 items-center px-3 py-2.5 text-left font-mono text-xs transition hover:bg-white/[0.05]"
+                  >
+                    <span class="col-span-1 text-[11px] text-zinc-500">{{ '%02d'|format(loop.index) }}</span>
+                    <span class="col-span-7 truncate font-bold text-zinc-100 sm:col-span-5">{{ st.name }}</span>
+                    <span class="col-span-3 hidden truncate text-[11px] text-zinc-400 sm:block">{{ st.region }}</span>
+                    <span class="col-span-4 flex items-center justify-end gap-2 text-right text-[11px] text-amber-300/90 sm:col-span-3">
+                      <span>{{ st.codec }} {{ st.bitrate }}k</span>
+                      <span class="text-zinc-400">&#9654;</span>
+                    </span>
+                  </button>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+
+            <!-- Høyre: Multi-Room Zone Mixer + Rød INTERCOM / TALK bryter -->
+            <div class="hifi-rack-chassis relative flex flex-col justify-between p-4 sm:p-5 lg:col-span-5">
+              <span class="hifi-screw left-2.5 top-2.5" aria-hidden="true"></span>
+              <span class="hifi-screw right-2.5 top-2.5" aria-hidden="true"></span>
+              <div>
+                <div class="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5 px-2">
+                  <span class="font-mono text-xs font-black uppercase tracking-[0.18em] text-zinc-100">MULTI-ROOM ZONE MIXER</span>
+                  <button type="button" data-theme-open-rooms="1" class="font-mono text-[10px] font-bold uppercase text-emerald-300 hover:underline">PATCHBAY &rarr;</button>
+                </div>
+                <div id="hifi-zone-mixer" class="space-y-2.5">
+                  <p class="font-mono text-xs text-zinc-500">SCANNING AUDIO ZONES...</p>
+                </div>
+              </div>
+
+              <div class="mt-4 border-t border-white/10 pt-3.5">
+                <button
+                  type="button"
+                  id="hifi-intercom-btn"
+                  class="flex w-full items-center justify-center gap-2.5 rounded border border-rose-400/60 bg-gradient-to-b from-rose-700 via-rose-800 to-rose-950 px-4 py-2.5 font-mono text-xs font-black uppercase tracking-[0.2em] text-rose-50 shadow-[0_3px_0_#050507,0_0_18px_rgba(225,29,72,0.35),inset_0_1px_0_rgba(255,255,255,0.35)] transition hover:brightness-110 active:translate-y-0.5"
+                >
+                  <span class="h-2 w-2 rounded-full bg-rose-200 shadow-[0_0_8px_#fff]"></span>
+                  <span>INTERCOM / TALK</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TEMA 4: ROON EDITORIAL MAGAZINE (Varmt papir, Serif-oppslag & hvite piller)
+             =================================================================== -->
+        <section id="theme-roon-deck" class="space-y-8">
+          <!-- Redaksjonelt Hero-oppslag: Stort cover + Serif tittel/metadata + Live Tekst/Program-kort -->
+          <div class="roon-editorial-spread grid grid-cols-1 items-center gap-6 rounded-2xl border border-stone-300/80 bg-white/90 p-5 shadow-sm sm:p-7 lg:grid-cols-12">
+            <div class="flex flex-col gap-5 sm:flex-row sm:items-center lg:col-span-7">
+              <div class="mx-auto aspect-square w-44 shrink-0 overflow-hidden rounded-xl border border-stone-300 bg-stone-900 shadow-[0_18px_38px_-12px_rgba(28,25,23,0.35)] sm:mx-0 sm:w-52">
+                <img id="roon-cover-img" src="{{ url_for('static', filename='icons/icon-512.png') }}" alt="Omslag" class="h-full w-full object-cover" />
+              </div>
+              <div class="min-w-0 flex-1">
+                <p id="roon-eyebrow" class="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-800">REDAKSJONELL OVERSIKT • HI-FI</p>
+                <h2 id="roon-track-title" class="roon-serif-heading mt-1.5 line-clamp-2 text-2xl font-bold leading-tight text-stone-900 sm:text-4xl">Klar til avspilling</h2>
+                <p id="roon-track-artist" class="mt-1.5 truncate text-sm font-medium text-stone-600 sm:text-base">Velg en radiokanal, CD-plate eller tapsfri FLAC-fil</p>
+
+                <div class="mt-4 flex flex-wrap items-center gap-2">
+                  <span id="roon-pill-source" class="rounded-full border border-stone-300 bg-[#f6f3ec] px-3 py-1 text-[11px] font-bold text-stone-800">Klar</span>
+                  <span id="roon-pill-quality" class="rounded-full border border-stone-300 bg-[#f6f3ec] px-3 py-1 font-mono text-[11px] font-semibold text-stone-700">44.1 kHz • Lossless</span>
+                  <button type="button" data-theme-open-rooms="1" id="roon-pill-rooms" class="rounded-full border border-stone-300 bg-white px-3 py-1 text-[11px] font-bold text-stone-800 transition hover:bg-stone-100">Velg rom &rarr;</button>
+                </div>
+
+                <div class="mt-5 flex flex-wrap items-center gap-2.5">
+                  <button type="button" id="roon-play-btn" class="roon-ink-btn inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-extrabold shadow-sm transition">
+                    <span id="roon-play-label">&#9654; Spill favoritt</span>
+                  </button>
+                  <button type="button" id="roon-fs-btn" class="rounded-full border border-stone-300 bg-white px-4 py-2.5 text-xs font-bold text-stone-800 transition hover:bg-stone-100">Fullskjerm &amp; Tekst</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Høyre: Varmt elfenbenskort for Sangtekst / Programomtale & Hurtigkilder -->
+            <div class="rounded-2xl border border-stone-300/70 bg-[#ebe6dc] p-5 lg:col-span-5">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-stone-600">LYTTENOTAT &amp; KILDER • LIVE</span>
+                <button type="button" id="roon-history-btn" class="text-xs font-bold text-amber-900 hover:underline">Låthistorikk &rarr;</button>
+              </div>
+              <p id="roon-live-note" class="roon-serif-heading mt-3 line-clamp-3 text-sm leading-relaxed text-stone-800 sm:text-base">
+                Midio strømmer tapsfri lyd til AirPlay 2, HDMI og lokale Hi-Fi-utganger med synkroniserte sangtekster og direkte programoversikt.
+              </p>
+              <div class="mt-4 grid grid-cols-2 gap-2 border-t border-stone-400/30 pt-3.5">
+                <button type="button" data-theme-source="cd" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">💿 CD-spiller</button>
+                <button type="button" data-theme-source="local" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">🎼 FLAC &amp; NAS</button>
+                <button type="button" data-theme-source="vinyl" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">⚫ Vinyl Line-In</button>
+                <button type="button" data-jump-view="podcasts" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">🎙️ Podkaster</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Favorittkanaler som slanke hvite Roon-piller (som i Mockup 4) -->
+          <div>
+            <div class="mb-3 flex items-center justify-between border-b border-stone-300/80 pb-2">
+              <h3 class="roon-serif-heading text-lg font-bold text-stone-900">Favorittkanaler</h3>
+              <button type="button" data-jump-view="radio" class="text-xs font-bold text-amber-900 hover:underline">Hele radiokatalogen ({{ stations|length }}) &rarr;</button>
+            </div>
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+              {% for st in favorites %}
+              <button
+                type="button"
+                data-action="play-station"
+                data-slug="{{ st.slug }}"
+                data-theme-fav-slug="{{ st.slug }}"
+                class="roon-station-pill group flex items-center justify-between gap-3 rounded-xl border border-stone-300/90 bg-white p-2.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-stone-500"
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <img src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}" alt="{{ st.name }}" loading="lazy" class="h-10 w-10 shrink-0 rounded-lg bg-stone-900 object-cover" />
+                  <div class="min-w-0">
+                    <p class="truncate text-xs font-extrabold text-stone-900">{{ st.name }}</p>
+                    <p class="truncate text-[10px] text-stone-500">{{ st.subtitle or st.region }}</p>
+                  </div>
+                </div>
+                <span class="roon-fav-dot h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600/40 group-hover:bg-emerald-600"></span>
+              </button>
+              {% endfor %}
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TEMA 5: FAMILIE BENTO-HUB (5-flisers Kjøkken- og Stue-oversiktsbrett)
+             =================================================================== -->
+        <section id="theme-bento-hub-deck" class="grid-cols-1 gap-4 lg:grid-cols-12">
+          <!-- VENSTRE + MIDTRE KOLONNE (8 kolonner på desktop, 2x2 Bento-fliser) -->
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:col-span-8">
+            <!-- BENTO FLIS 1: Spiller nå + stor gul Play-sirkel + segmentert kildevelger -->
+            <div class="bento-tile flex flex-col justify-between p-5">
+              <div>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-extrabold text-white">Spiller nå</span>
+                  <span id="bento-live-dot" class="h-2.5 w-2.5 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.9)]"></span>
+                </div>
+                <div class="mt-4 flex items-center gap-4">
+                  <img id="bento-cover-img" src="{{ url_for('static', filename='icons/icon-512.png') }}" alt="Spiller nå" class="h-20 w-20 shrink-0 rounded-2xl border border-white/10 bg-zinc-900 object-cover shadow-lg sm:h-24 sm:w-24" />
+                  <div class="min-w-0 flex-1">
+                    <h2 id="bento-now-title" class="line-clamp-2 text-lg font-black leading-tight text-white sm:text-xl">Klar til avspilling</h2>
+                    <p id="bento-now-sub" class="mt-1 truncate text-xs font-medium text-slate-400">Trykk på en favoritt eller kilde</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mt-5">
+                <div class="flex items-center justify-center gap-3.5">
+                  <button type="button" id="bento-prev-btn" class="bento-round-sec flex h-10 w-10 items-center justify-center rounded-full text-slate-200" title="Forrige / -15s">
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
+                  </button>
+                  <button type="button" id="bento-play-btn" class="bento-amber-cta flex h-14 w-14 items-center justify-center rounded-full text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-95" title="Spill / Stopp">
+                    <svg id="bento-play-icon" class="ml-0.5 h-6 w-6" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4" /></svg>
+                    <svg id="bento-stop-icon" class="hidden h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+                  </button>
+                  <button type="button" id="bento-next-btn" class="bento-round-sec flex h-10 w-10 items-center justify-center rounded-full text-slate-200" title="Neste / +30s">
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
+                  </button>
+                </div>
+
+                <div class="mt-4 grid grid-cols-4 gap-1 rounded-xl border border-slate-700/60 bg-[#0d121d] p-1 text-[11px] font-extrabold">
+                  <button type="button" data-bento-jump="radio" class="bento-seg-btn is-active rounded-lg py-1.5 text-center">Radio</button>
+                  <button type="button" data-bento-jump="cd" class="bento-seg-btn rounded-lg py-1.5 text-center text-slate-400 hover:text-white">CD</button>
+                  <button type="button" data-bento-jump="podcasts" class="bento-seg-btn rounded-lg py-1.5 text-center text-slate-400 hover:text-white">Podkast</button>
+                  <button type="button" data-bento-jump="local" class="bento-seg-btn rounded-lg py-1.5 text-center text-slate-400 hover:text-white">Bibliotek</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- BENTO FLIS 2: Rom & Volum med direkte volumglidere -->
+            <div class="bento-tile flex flex-col justify-between p-5">
+              <div>
+                <div class="mb-3 flex items-center justify-between">
+                  <span class="text-xs font-extrabold text-white">Rom &amp; Volum</span>
+                  <button type="button" id="bento-open-rooms-btn" class="text-[11px] font-bold text-amber-400 hover:underline">Flere romvalg &rarr;</button>
+                </div>
+                <div id="bento-rooms-strip" class="space-y-2.5">
+                  <span class="text-xs text-slate-400">Henter rom...</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- BENTO FLIS 4: Favoritter (3-kolonners taktile hurtigfliser som i Mockup 5) -->
+            <div class="bento-tile p-5">
+              <div class="mb-3 flex items-center justify-between">
+                <span class="text-xs font-extrabold text-white">Favoritter</span>
+                <button type="button" data-jump-view="radio" class="text-[11px] font-bold text-slate-400 hover:text-white">Alle ({{ stations|length }}) &rarr;</button>
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                {% for st in favorites[:6] %}
+                <button
+                  type="button"
+                  data-action="play-station"
+                  data-slug="{{ st.slug }}"
+                  data-theme-fav-slug="{{ st.slug }}"
+                  class="bento-fav-tile flex flex-col items-center justify-center gap-1.5 rounded-xl border border-slate-700/70 bg-[#161e2e] px-2 py-3 text-center transition hover:border-amber-400/60"
+                >
+                  <svg class="h-4 w-4 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19" /><circle cx="12" cy="12" r="2" fill="currentColor" /></svg>
+                  <span class="w-full truncate text-[11px] font-extrabold text-slate-100">{{ st.name }}</span>
+                </button>
+                {% endfor %}
+              </div>
+            </div>
+
+            <!-- BENTO FLIS 5: Kunngjøring / Intercom med stor varmgul hovedknapp -->
+            <div class="bento-tile flex flex-col justify-between p-5">
+              <div>
+                <span class="text-xs font-extrabold text-white">Kunngjøring / Intercom</span>
+                <div class="mt-3 grid grid-cols-2 gap-2.5">
+                  <button type="button" data-bento-intercom="dinner" data-bento-msg="Middagen er klar!" class="flex flex-col items-start gap-2 rounded-xl border border-slate-700/70 bg-[#161e2e] p-3.5 text-left transition hover:border-amber-400/60">
+                    <span class="text-base">🍽️</span>
+                    <span class="text-xs font-extrabold text-white">Middagen er klar!</span>
+                  </button>
+                  <button type="button" data-bento-intercom="alert" data-bento-msg="På tide å dra!" class="flex flex-col items-start gap-2 rounded-xl border border-slate-700/70 bg-[#161e2e] p-3.5 text-left transition hover:border-amber-400/60">
+                    <span class="text-base">🔔</span>
+                    <span class="text-xs font-extrabold text-white">På tide å dra!</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" id="bento-open-intercom-btn" class="bento-amber-cta mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-black text-zinc-950 shadow transition hover:brightness-105">
+                <span>🎙️</span>
+                <span>Send talebeskjed / Kunngjøring</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- HØYRE KOLONNE (BENTO FLIS 3: Familiekalender & Yr Vær + Klokke) -->
+          <div class="bento-tile flex flex-col justify-between p-5 lg:col-span-4">
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-white">Familiekalender &amp; Yr</span>
+                <span class="font-mono text-xs font-bold text-slate-400"><span id="bento-clock">--:--</span> • <span id="bento-date">I DAG</span></span>
+              </div>
+
+              <div class="mt-3.5 flex items-center justify-between rounded-2xl border border-slate-700/60 bg-[#0e1422] p-4">
+                <div>
+                  <p id="bento-weather-temp" class="text-3xl font-black tracking-tight text-white">--°C</p>
+                  <p id="bento-weather-pill" class="mt-0.5 text-xs font-semibold text-slate-300">Henter Yr-vær...</p>
+                </div>
+                <svg class="h-10 w-10 text-slate-200" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M17.5 19H7a5 5 0 0 1-.6-9.96A7 7 0 0 1 19.7 10.2 4.5 4.5 0 0 1 17.5 19Z" />
+                </svg>
+              </div>
+
+              <div id="bento-cal-list" class="mt-4 space-y-2">
+                <div class="rounded-xl border border-slate-700/60 bg-[#141c2b] px-3.5 py-2.5">
+                  <p id="bento-cal-line" class="truncate text-xs font-bold text-slate-200">Ingen kommende avtaler registrert i dag</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-4 flex items-center justify-between border-t border-slate-700/50 pt-3">
+              <button type="button" data-jump-view="tv" class="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25">📺 TV &amp; Kalendervalg</button>
+              <a href="/panel" class="text-[11px] font-bold text-amber-400 hover:underline">Fullskjerm veggpanel &rarr;</a>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================================================================
+             TEMA 2 (STANDARD): SPATIAL GLASS & DYNAMIC COVER GLOW
+             =================================================================== -->
+        <div id="spatial-listen-content" class="space-y-8">
         <!-- 1. KILDER – Taktile Spatial Glass-kort (CD-spiller, Vinyl, DAB+, FLAC & NAS) -->
         <section aria-labelledby="spatial-sources-heading">
           <div class="mb-3.5 flex items-center justify-between px-1">
@@ -511,6 +947,7 @@
               {% endfor %}
             </div>
           </section>
+        </div>
         </div>
       </div>
 
