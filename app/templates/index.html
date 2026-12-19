@@ -5,16 +5,16 @@
 <div id="midio-page-shell" class="mx-auto max-w-7xl px-4 pb-48 pt-3.5 sm:px-6 lg:px-8 lg:pb-44 lg:pt-5">
 
   <!-- Minimalistisk Spatial Topplinje (Alternativ 2: Midio bølgemerke + Enhet/Flåte til venstre, rene runde glass-ikoner til høyre) -->
-  <header id="midio-top-header-pill" class="sticky top-2.5 z-30 flex items-center justify-between gap-3 rounded-full border border-white/[0.08] bg-zinc-950/55 px-3.5 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:px-5 sm:py-2.5">
-    <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+  <header id="midio-top-header-pill" class="sticky top-2.5 z-30 flex items-center justify-between gap-1.5 rounded-full border border-white/[0.08] bg-zinc-950/55 px-2.5 py-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:gap-3 sm:px-5 sm:py-2.5">
+    <div class="flex min-w-0 items-center gap-1.5 sm:gap-3">
       <button
         type="button"
         data-jump-view="listen"
-        class="flex shrink-0 items-center gap-2.5 text-left focus:outline-none"
+        class="flex shrink-0 items-center gap-2 text-left focus:outline-none sm:gap-2.5"
         title="Lytt nå"
       >
-        <span class="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.08] text-white shadow-inner ring-1 ring-white/15">
-          <svg class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+        <span class="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.08] text-white shadow-inner ring-1 ring-white/15 sm:h-9 sm:w-9">
+          <svg class="h-3.5 w-3.5 text-amber-300 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
             <line x1="4" y1="10" x2="4" y2="14" />
             <line x1="8" y1="6" x2="8" y2="18" />
             <line x1="12" y1="3" x2="12" y2="21" />
@@ -22,7 +22,7 @@
             <line x1="20" y1="10" x2="20" y2="14" />
           </svg>
         </span>
-        <h1 id="device-title" class="truncate text-lg font-black tracking-tight text-white sm:text-xl">Midio</h1>
+        <h1 id="device-title" class="truncate text-base font-black tracking-tight text-white sm:text-xl">Midio</h1>
       </button>
 
       <button
@@ -30,23 +30,23 @@
         id="fleet-switcher-btn"
         data-i18n-title="fleet_btn_title"
         title="{{ t.fleet_btn_title }}"
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-amber-400"
+        class="inline-flex min-w-0 shrink items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2 py-1 text-[10px] font-bold text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:shrink-0 sm:gap-1.5 sm:px-2.5 sm:text-[11px]"
       >
-        <span id="source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
+        <span id="source-dot" class="h-2 w-2 shrink-0 rounded-full bg-zinc-500"></span>
         <span id="fleet-host-pill-label" class="hidden font-mono text-[10px] text-zinc-300 sm:inline">midio.local</span>
-        <span id="source-label" class="max-w-[7rem] truncate text-[11px] text-zinc-200" data-i18n="header_ready">{{ t.header_ready }}</span>
-        <span id="fleet-peer-count-badge" class="hidden rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-zinc-950">0</span>
-        <svg class="h-3 w-3 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
+        <span id="source-label" class="max-w-[3.25rem] truncate text-[10px] text-zinc-200 sm:max-w-[7rem] sm:text-[11px]" data-i18n="header_ready">{{ t.header_ready }}</span>
+        <span id="fleet-peer-count-badge" class="hidden shrink-0 rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-zinc-950">0</span>
+        <svg class="hidden h-3 w-3 shrink-0 text-zinc-400 sm:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true">
           <polyline points="6 9 12 15 18 9" />
         </svg>
       </button>
       <span id="active-source-badge" class="hidden"></span>
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+    <div class="flex shrink-0 items-center gap-1 sm:gap-2">
       <span
         id="sleep-badge"
-        class="hidden items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200"
+        class="hidden items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200 sm:px-2.5 sm:py-1 sm:text-[11px]"
       >
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
@@ -60,7 +60,7 @@
         id="access-relock-btn"
         aria-label="{{ t.lock_relock_btn }}"
         data-i18n-aria="lock_relock_btn"
-        class="flex h-9 w-9 items-center justify-center rounded-full border border-amber-400/35 bg-amber-500/15 text-amber-200 transition hover:bg-amber-500/25"
+        class="flex h-8 w-8 items-center justify-center rounded-full border border-amber-400/35 bg-amber-500/15 text-amber-200 transition hover:bg-amber-500/25 sm:h-9 sm:w-9"
       >
         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <rect x="4" y="11" width="16" height="10" rx="2" />
@@ -75,9 +75,9 @@
         id="open-global-search-btn"
         title="Søk i radio, podkast, CD og låthistorikk (⌘K)"
         aria-label="Søk"
-        class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
+        class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] sm:h-9 sm:w-9"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+        <svg class="h-3.5 w-3.5 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
           <circle cx="11" cy="11" r="7" />
           <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
         </svg>
@@ -89,9 +89,9 @@
         id="open-intercom-modal-btn"
         title="Kunngjøring / Intercom til rom og TV"
         aria-label="Kunngjøring"
-        class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-amber-300 transition hover:border-amber-300/45 hover:bg-amber-500/15"
+        class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-amber-300 transition hover:border-amber-300/45 hover:bg-amber-500/15 sm:h-9 sm:w-9"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <svg class="h-3.5 w-3.5 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5z" />
           <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
         </svg>
@@ -103,9 +103,9 @@
         id="open-history-modal-btn"
         title="Låthistorikk – Hva het den låten?"
         aria-label="Låthistorikk"
-        class="relative flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
+        class="relative flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] sm:h-9 sm:w-9"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <svg class="h-3.5 w-3.5 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="12" cy="12" r="9" />
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
         </svg>
@@ -118,9 +118,9 @@
         id="open-theme-modal-btn"
         title="Velg tema (5 design-konsepter)"
         aria-label="Velg tema"
-        class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-amber-300/45 hover:bg-white/[0.14]"
+        class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-amber-300/45 hover:bg-white/[0.14] sm:h-9 sm:w-9"
       >
-        <svg class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <svg class="h-3.5 w-3.5 text-amber-300 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.62-.23-1.2-.62-1.65a1.5 1.5 0 0 1 1.12-2.5H17a5 5 0 0 0 5-5c0-4.42-4.48-8.35-10-8.35Z" />
           <circle cx="7.5" cy="10.5" r="1" fill="currentColor" />
           <circle cx="12" cy="7.5" r="1" fill="currentColor" />
@@ -135,7 +135,7 @@
           id="toggle-quick-prefs-btn"
           title="Visning, språk og innstillinger"
           aria-label="Meny og innstillinger"
-          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14]"
+          class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] sm:h-9 sm:w-9"
         >
           <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
@@ -2551,7 +2551,7 @@
         title="{{ t.fs_open_title }}"
         class="group flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl p-1 text-left transition hover:bg-white/[0.06] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:gap-3"
       >
-        <div class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[0.95rem] border border-white/15 bg-zinc-900 shadow-lg transition group-hover:border-white/35 sm:h-12 sm:w-12">
+        <div id="pill-artwork-frame" class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[0.95rem] border border-white/15 bg-zinc-900 shadow-lg transition group-hover:border-white/35 sm:h-12 sm:w-12">
           <img
             id="now-playing-img"
             src="{{ url_for('web.serve_logo', filename='nrk-p1-ostlandssendingen.svg') }}"
@@ -2638,7 +2638,10 @@
           title="{{ t.btn_stop }}"
           class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.09] text-zinc-100 transition hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-amber-400"
         >
-          <svg class="h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <svg id="pill-play-icon" class="h-3.5 w-3.5 translate-x-[0.5px] text-amber-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.67-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+          </svg>
+          <svg id="pill-stop-icon" class="hidden h-3.5 w-3.5 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="6" y="6" width="12" height="12" rx="2.5" />
           </svg>
         </button>
@@ -2789,7 +2792,7 @@
         alt=""
         class="h-full w-full scale-125 object-cover opacity-35 blur-3xl transition duration-700"
       />
-      <div class="absolute inset-0 bg-gradient-to-b from-zinc-950/55 via-zinc-950/80 to-zinc-950/95"></div>
+      <div id="fs-backdrop-scrim" class="absolute inset-0 bg-gradient-to-b from-zinc-950/55 via-zinc-950/80 to-zinc-950/95"></div>
     </div>
 
     <div class="relative z-10 mx-auto flex min-h-full w-full max-w-3xl flex-col justify-between px-4 py-4 sm:px-8 sm:py-6">
@@ -2807,7 +2810,7 @@
       </button>
 
       <div class="flex items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+        <span id="fs-source-pill" class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
           <span id="fs-source-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
           <span id="fs-source-label">{{ t.header_ready }}</span>
         </span>
@@ -2876,7 +2879,7 @@
 
       <!-- Hurtigvelger mellom Cover, Klassisk Analog VU, 24-Bånds RTA, 3D Spektrum og Live Lyrics + direkte TV-knapp -->
       <div class="mt-3.5 flex flex-wrap items-center justify-center gap-2">
-        <div class="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-black/45 p-1 backdrop-blur-md">
+        <div id="fs-viz-switcher-bar" class="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-black/45 p-1 backdrop-blur-md">
           <button type="button" data-fs-viz="cover" data-i18n="viz_mode_cover" class="fs-viz-pill rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-white shadow">{{ t.viz_mode_cover }}</button>
           <button type="button" data-fs-viz="vu" data-i18n="viz_mode_vu" class="fs-viz-pill rounded-full px-3 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white">{{ t.viz_mode_vu }}</button>
           <button type="button" data-fs-viz="spectrum" data-i18n="viz_mode_spectrum" class="fs-viz-pill rounded-full px-3 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white">{{ t.viz_mode_spectrum }}</button>
@@ -2898,7 +2901,7 @@
       </div>
 
       <!-- Metadata + Favorittstjerne for aktiv radiokanal -->
-      <div class="mt-6 flex w-full max-w-xl flex-col items-center text-center">
+      <div id="fs-metadata-block" class="mt-6 flex w-full max-w-xl flex-col items-center text-center">
         <div class="flex max-w-full min-w-0 items-center justify-center gap-2 px-1">
           <div id="fs-hero-eq" class="eq-idle flex h-4 shrink-0 items-end gap-0.5" aria-hidden="true">
             <span class="eq-bar eq-bar-1 h-3 w-1 rounded-full bg-amber-400"></span>
@@ -2943,7 +2946,7 @@
         </div>
 
         <div id="fs-live-box" class="flex flex-wrap items-center justify-center gap-2.5">
-          <span class="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.2em] text-emerald-300">
+          <span id="fs-live-pill" class="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-4 py-1.5 text-[11px] font-extrabold uppercase tracking-[0.2em] text-emerald-300">
             <span id="fs-live-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
             <span id="fs-live-text" data-i18n="fs_live_badge">{{ t.fs_live_badge }}</span>
           </span>
@@ -2956,7 +2959,7 @@
         </div>
       </div>
 
-      <!-- Transportkontroller: -60s | -15s | STOPP | +30s | +60s -->
+      <!-- Transportkontroller: -60s | -15s | SPILL / STOPP | +30s | +60s -->
       <div id="fs-transport-row" class="mt-6 flex flex-wrap items-center justify-center gap-2.5 sm:gap-4">
         <div id="fs-seek-left" class="hidden items-center gap-2 sm:gap-2.5">
           <button
@@ -2977,10 +2980,13 @@
           id="fs-btn-stop"
           class="inline-flex h-14 items-center justify-center gap-2.5 rounded-full border border-rose-400/45 bg-gradient-to-r from-rose-500/25 to-rose-600/20 px-8 text-sm font-black uppercase tracking-wider text-rose-100 shadow-[0_12px_35px_rgba(244,63,94,0.25)] transition hover:border-rose-300 hover:from-rose-500/35 hover:to-rose-600/30 focus:outline-none focus:ring-2 focus:ring-amber-500"
         >
-          <svg class="h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <svg id="fs-play-icon" class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.67-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+          </svg>
+          <svg id="fs-stop-icon" class="hidden h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="5" y="5" width="14" height="14" rx="2.5" />
           </svg>
-          <span data-i18n="btn_stop">{{ t.btn_stop }}</span>
+          <span id="fs-stop-label" data-i18n="btn_stop">{{ t.btn_stop }}</span>
         </button>
 
         <div id="fs-seek-right" class="hidden items-center gap-2 sm:gap-2.5">
@@ -3001,7 +3007,7 @@
 
     <!-- Bunn i fullskjerm: Mastervolum + Direkteknapper til Høyttalere & Lydprofil -->
     <div id="fs-bottom-controls" class="mx-auto w-full max-w-xl space-y-3 pb-2">
-      <div class="glass-inset flex items-center gap-2.5 rounded-2xl px-3.5 py-3 sm:gap-3 sm:px-4">
+      <div id="fs-volume-card" class="glass-inset flex items-center gap-2.5 rounded-2xl px-3.5 py-3 sm:gap-3 sm:px-4">
         <button
           type="button"
           id="fs-btn-mute"

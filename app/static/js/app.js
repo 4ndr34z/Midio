@@ -524,6 +524,15 @@
     });
   }
 
+  function readMarqueePlainText(el) {
+    if (!el) return "";
+    if (el.dataset && typeof el.dataset.marqueeText === "string") {
+      return el.dataset.marqueeText.trim();
+    }
+    const item = el.querySelector(".midio-marquee-item");
+    return String((item ? item.textContent : el.textContent) || "").trim();
+  }
+
   function applySafeArtwork(imgEl, phEl, primaryUrl, fallbackUrl) {
     if (!imgEl) return;
     const targetUrl = primaryUrl || fallbackUrl || "";
@@ -586,6 +595,30 @@
       heroEq.className = playing
         ? "eq-playing flex h-3.5 shrink-0 items-end gap-0.5"
         : "eq-idle flex h-3.5 shrink-0 items-end gap-0.5";
+    }
+
+    const pillPlayBtn = document.getElementById("btn-stop-playback");
+    const pillPlayIcon = document.getElementById("pill-play-icon");
+    const pillStopIcon = document.getElementById("pill-stop-icon");
+    const fsPlayBtn = document.getElementById("fs-btn-stop");
+    const fsPlayIcon = document.getElementById("fs-play-icon");
+    const fsStopIcon = document.getElementById("fs-stop-icon");
+    const fsStopLbl = document.getElementById("fs-stop-label");
+    const transportActionLabel = playing ? tx("Stopp", "Stop") : tx("Spill favoritt", "Play favorite");
+    if (pillPlayBtn) {
+      pillPlayBtn.dataset.playing = playing ? "1" : "0";
+      pillPlayBtn.setAttribute("aria-label", transportActionLabel);
+      pillPlayBtn.setAttribute("title", transportActionLabel);
+    }
+    pillPlayIcon?.classList.toggle("hidden", playing);
+    pillStopIcon?.classList.toggle("hidden", !playing);
+    if (fsPlayBtn) {
+      fsPlayBtn.dataset.playing = playing ? "1" : "0";
+    }
+    fsPlayIcon?.classList.toggle("hidden", playing);
+    fsStopIcon?.classList.toggle("hidden", !playing);
+    if (fsStopLbl) {
+      fsStopLbl.textContent = transportActionLabel;
     }
 
     const techBadge = document.getElementById("stream-tech-badge");
@@ -2274,6 +2307,18 @@
       showToast(tx("Avspilling stoppet.", "Playback stopped."));
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  async function togglePlayOrFirstFavorite() {
+    if (lastKnownStatus && lastKnownStatus.playing && (lastKnownStatus.source || "idle") !== "idle") {
+      await stopPlayback();
+      return;
+    }
+    const firstFav = document.querySelector("[data-action='play-station'][data-slug]");
+    const slug = firstFav?.getAttribute("data-slug") || "";
+    if (slug) {
+      await playStation(slug);
     }
   }
 
@@ -8166,7 +8211,7 @@
       const i = Number(node.dataset.lyrIdx);
       const isCur = i === idx;
       node.className = isCur
-        ? "fs-lyric-line cursor-pointer rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-base font-black text-amber-200 transition"
+        ? "fs-lyric-line is-current cursor-pointer rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-base font-black text-amber-200 transition"
         : "fs-lyric-line cursor-pointer rounded-lg px-2 py-1 text-sm font-semibold text-zinc-500 transition hover:text-zinc-300";
       if (isCur) node.scrollIntoView({ block: "center", behavior: "smooth" });
     });
@@ -9213,18 +9258,6 @@
     });
 
     // 7. Felles og temaspesifikke kontroller for Nordic, Hi-Fi Studio Rack, Roon Editorial og Familie Bento-Hub
-    const togglePlayOrFirstFavorite = async () => {
-      if (lastKnownStatus && lastKnownStatus.playing) {
-        document.getElementById("btn-stop-playback")?.click();
-        return;
-      }
-      const firstFav = document.querySelector("[data-action='play-station'][data-slug]");
-      const slug = firstFav?.getAttribute("data-slug") || "";
-      if (slug) {
-        playStation(slug);
-      }
-    };
-
     const handleThemeSourcePick = async (srcKey) => {
       if (srcKey === "cd") {
         if (lastUsbCdStateCache?.disc_present && (!lastKnownStatus?.playing || lastKnownStatus.source !== "cd")) {
@@ -9611,16 +9644,18 @@
       applyUiTheme(status.ui_theme, false);
     }
 
-    const playing = Boolean(status.playing);
+    const playing = Boolean(status.playing) && (status.source || "idle") !== "idle";
     const src = String(status.source || "idle").toLowerCase();
     const st = status.station || {};
     const tr = status.track || {};
-    const titleText =
-      (document.getElementById("now-title")?.textContent || "").trim() ||
-      (playing ? tr.title || st.name || tx("Spiller nå", "Now Playing") : tx("Klar til avspilling", "Ready to play"));
-    const subText =
-      (document.getElementById("now-artist")?.textContent || "").trim() ||
-      (playing ? tr.artist || st.subtitle || st.name || "" : tx("Velg en favorittkanal eller kilde", "Choose a favorite station or source"));
+    const liveNowTitle = playing ? readMarqueePlainText(document.getElementById("now-title")) : "";
+    const liveNowArtist = playing ? readMarqueePlainText(document.getElementById("now-artist")) : "";
+    const titleText = playing
+      ? (liveNowTitle || tr.title || st.name || tx("Spiller nå", "Now Playing"))
+      : tx("Klar til avspilling", "Ready to play");
+    const subText = playing
+      ? (liveNowArtist || tr.artist || st.subtitle || st.name || "")
+      : tx("Velg en favorittkanal, CD-plate, podkast eller tapsfri FLAC", "Choose a favorite station, CD, podcast, or lossless FLAC");
     const artSrc =
       document.getElementById("fs-backdrop-img")?.getAttribute("data-art-src") ||
       "/static/icons/icon-512.png?v=4.0";
@@ -9737,8 +9772,8 @@
     if (rArtist) rArtist.textContent = subText;
     if (rSrc) rSrc.textContent = playing ? src.toUpperCase() : tx("Klar", "Ready");
     if (rQual) {
-      rQual.textContent =
-        (document.getElementById("stream-tech-badge")?.textContent || "").trim() || "44.1 kHz • Lossless";
+      const liveTech = playing ? (document.getElementById("stream-tech-badge")?.textContent || "").trim() : "";
+      rQual.textContent = liveTech || "44.1 kHz • Lossless";
     }
     const activeRoomsCount = Array.isArray(status.airplay_speakers)
       ? status.airplay_speakers.filter((s) => s.selected).length
@@ -10803,9 +10838,9 @@
     document.getElementById("fs-btn-fwd30")?.addEventListener("click", () => seekMedia(30));
     document.getElementById("fs-btn-fwd60")?.addEventListener("click", () => seekMedia(60));
 
-    // Stopp og mute (bunnpanel, mobil-mute i Høyttalere-popup og fullskjerm-spiller)
-    document.getElementById("btn-stop-playback")?.addEventListener("click", stopPlayback);
-    document.getElementById("fs-btn-stop")?.addEventListener("click", stopPlayback);
+    // Spill/Stopp og mute (bunnpanel, mobil-mute i Høyttalere-popup og fullskjerm-spiller)
+    document.getElementById("btn-stop-playback")?.addEventListener("click", togglePlayOrFirstFavorite);
+    document.getElementById("fs-btn-stop")?.addEventListener("click", togglePlayOrFirstFavorite);
     const toggleMuteHandler = async () => {
       await pushVolume(currentVolume, !currentMuted);
       await refreshPlayerStatus(true);

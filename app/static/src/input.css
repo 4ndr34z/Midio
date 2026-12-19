@@ -222,7 +222,7 @@ html[data-theme="nordic"] #midio-top-header-pill {
 /* Arkitektoniske 8px B&O-knapper over hele appen og på /panel */
 html[data-theme="nordic"] #midio-top-header-pill button:not([data-jump-view]),
 html[data-theme="nordic"] main button:not(#nordic-play-btn):not([data-pick-theme]),
-html[data-theme="nordic"] #bottom-player-bar button:not(#open-fullscreen-player-btn),
+html[data-theme="nordic"] #bottom-player-bar button:not(#open-fullscreen-player-btn):not(#btn-stop-playback),
 html[data-theme="nordic"] #wall-panel-root button:not(#panel-viz-stage),
 html[data-theme="nordic"] #wall-panel-root header a {
   border-radius: 0.5rem !important;
@@ -249,25 +249,82 @@ html[data-theme="nordic"] .glass-inset {
   border-radius: 0.65rem !important;
 }
 
-html[data-theme="nordic"] .spatial-player-pill,
 html[data-theme="nordic"] .spatial-dock,
 html[data-theme="nordic"] .spatial-sheet {
-  background: #15181e !important;
+  background: #14171d !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  border: 1px solid rgba(212, 163, 89, 0.26) !important;
-  border-radius: 0.85rem !important;
+  border: 1px solid rgba(212, 163, 89, 0.30) !important;
+  border-radius: 0.7rem !important;
+}
+
+/* Nordic «Spiller nå»-bunnbar: Arkitektonisk B&O grafitt med børstet bronse-topplist & rund bronse-knapp */
+html[data-theme="nordic"] #bottom-player-bar {
+  background: linear-gradient(180deg, #191c24 0%, #12141a 100%) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(212, 163, 89, 0.44) !important;
+  border-radius: 0.65rem !important;
+  box-shadow:
+    inset 0 2px 0 rgba(212, 163, 89, 0.62),
+    0 20px 44px -14px rgba(0, 0, 0, 0.92) !important;
+}
+
+html[data-theme="nordic"] #pill-artwork-frame {
+  border-radius: 0.45rem !important;
+  border: 1px solid rgba(212, 163, 89, 0.46) !important;
+  background: #0d0f13 !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #now-title {
+  letter-spacing: 0.01em;
+  color: #f8f6f0 !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #now-artist {
+  color: #d9ae66 !important;
+}
+
+html[data-theme="nordic"] #hero-eq .eq-bar,
+html[data-theme="nordic"] #fs-hero-eq .eq-bar {
+  background-color: #e3b973 !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #toggle-speakers-popover-btn,
+html[data-theme="nordic"] #bottom-player-bar #toggle-sound-popover-btn,
+html[data-theme="nordic"] #bottom-player-bar #pill-prev-btn,
+html[data-theme="nordic"] #bottom-player-bar #pill-next-btn {
+  background: #1c2029 !important;
+  border: 1px solid rgba(212, 163, 89, 0.36) !important;
+  color: #efd097 !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #toggle-speakers-popover-btn svg,
+html[data-theme="nordic"] #bottom-player-bar #toggle-sound-popover-btn svg {
+  color: #e3b973 !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #btn-stop-playback {
+  border-radius: 9999px !important;
+  background: linear-gradient(180deg, #e7bf7a 0%, #bd8b3f 100%) !important;
+  border: 1px solid #f3d49b !important;
+  color: #11100d !important;
+  box-shadow: 0 4px 14px rgba(192, 142, 67, 0.35) !important;
+}
+
+html[data-theme="nordic"] #bottom-player-bar #btn-stop-playback svg {
+  color: #11100d !important;
 }
 
 html[data-theme="nordic"] .spatial-dock .main-view-tab {
-  border-radius: 0.55rem !important;
+  border-radius: 0.5rem !important;
 }
 
 html[data-theme="nordic"] .spatial-dock .main-view-tab.bg-white\/15,
 html[data-theme="nordic"] .cat-tab.bg-white\/15,
 html[data-theme="nordic"] .lib-subtab-btn.bg-white\/15,
 html[data-theme="nordic"] .admin-tab-btn.bg-white\/15,
-html[data-theme="nordic"] #toggle-speakers-popover-btn,
+html[data-theme="nordic"] .fs-viz-pill.bg-white\/15,
 html[data-theme="nordic"] #panel-play-stop-btn,
 html[data-theme="nordic"] main .bg-amber-500,
 html[data-theme="nordic"] main .from-amber-400 {
@@ -276,7 +333,8 @@ html[data-theme="nordic"] main .from-amber-400 {
   color: #11100d !important;
 }
 
-html[data-theme="nordic"] #toggle-speakers-popover-btn svg,
+html[data-theme="nordic"] .spatial-dock .main-view-tab.bg-white\/15 span,
+html[data-theme="nordic"] .spatial-dock .main-view-tab.bg-white\/15 svg,
 html[data-theme="nordic"] #panel-play-stop-btn svg,
 html[data-theme="nordic"] #panel-play-stop-btn span {
   color: #11100d !important;
@@ -297,12 +355,95 @@ html[data-theme="nordic"] input[type="range"].hifi-range::-webkit-slider-thumb {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
 }
 
+/* Nordic Fullskjerm «Spiller nå»: Matt B&O galleri med bronseramme & børstet bronse-kontroller */
 html[data-theme="nordic"] #fullscreen-player-modal {
-  background-color: #0c0d10;
+  background-color: #0c0e12 !important;
 }
 
 html[data-theme="nordic"] #fs-backdrop-img {
-  opacity: 0.08 !important;
+  opacity: 0.04 !important;
+}
+
+html[data-theme="nordic"] #fs-backdrop-scrim {
+  background: linear-gradient(180deg, rgba(16, 18, 24, 0.96) 0%, rgba(11, 13, 17, 0.99) 100%) !important;
+}
+
+html[data-theme="nordic"] #fs-artwork-frame,
+html[data-theme="nordic"] #panel-viz-stage {
+  border-radius: 0.75rem !important;
+  border: 1.5px solid rgba(212, 163, 89, 0.48) !important;
+  background: #12151c !important;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.92) !important;
+}
+
+html[data-theme="nordic"] #fs-source-pill,
+html[data-theme="nordic"] #fs-tech-badge,
+html[data-theme="nordic"] #fs-live-pill {
+  border-radius: 0.45rem !important;
+  background: #161921 !important;
+  border: 1px solid rgba(212, 163, 89, 0.34) !important;
+  color: #e6be7a !important;
+}
+
+html[data-theme="nordic"] #fs-viz-switcher-bar {
+  border-radius: 0.6rem !important;
+  background: #14171e !important;
+  border: 1px solid rgba(212, 163, 89, 0.28) !important;
+}
+
+html[data-theme="nordic"] .fs-viz-pill {
+  border-radius: 0.45rem !important;
+}
+
+html[data-theme="nordic"] #fs-now-artist {
+  color: #e0b56d !important;
+}
+
+html[data-theme="nordic"] #fs-btn-stop {
+  border-radius: 0.65rem !important;
+  background: linear-gradient(180deg, #e7bf7a 0%, #bd8b3f 100%) !important;
+  border: 1px solid #f3d49b !important;
+  color: #11100d !important;
+  box-shadow: 0 14px 36px rgba(192, 142, 67, 0.30) !important;
+}
+
+html[data-theme="nordic"] #fs-btn-stop svg,
+html[data-theme="nordic"] #fs-btn-stop span {
+  color: #11100d !important;
+}
+
+html[data-theme="nordic"] #close-fullscreen-player-btn,
+html[data-theme="nordic"] #fs-native-fullscreen-btn,
+html[data-theme="nordic"] #fs-tv-viz-btn,
+html[data-theme="nordic"] #fs-open-speakers-btn,
+html[data-theme="nordic"] #fs-open-sound-btn,
+html[data-theme="nordic"] #fs-btn-mute,
+html[data-theme="nordic"] #fs-btn-back60,
+html[data-theme="nordic"] #fs-btn-back15,
+html[data-theme="nordic"] #fs-btn-fwd30,
+html[data-theme="nordic"] #fs-btn-fwd60,
+html[data-theme="nordic"] #fullscreen-player-modal [data-vol-step] {
+  border-radius: 0.5rem !important;
+  background: #171a22 !important;
+  border: 1px solid rgba(212, 163, 89, 0.32) !important;
+  color: #efd097 !important;
+}
+
+html[data-theme="nordic"] #fs-open-speakers-btn svg,
+html[data-theme="nordic"] #fs-open-sound-btn svg,
+html[data-theme="nordic"] #close-fullscreen-player-btn svg {
+  color: #e3b973 !important;
+}
+
+html[data-theme="nordic"] #fs-volume-card {
+  border-radius: 0.65rem !important;
+  background: #13161d !important;
+  border: 1px solid rgba(212, 163, 89, 0.25) !important;
+}
+
+html[data-theme="nordic"] #fs-volume-value,
+html[data-theme="nordic"] #fs-pos-text {
+  color: #e3b973 !important;
 }
 
 @media (min-width: 1024px) {
@@ -396,6 +537,7 @@ html[data-theme="hifi"] #midio-top-header-pill button:not([data-jump-view]),
 html[data-theme="hifi"] main button:not(.hifi-console-row):not(#hifi-intercom-btn):not([data-pick-theme]),
 html[data-theme="hifi"] #bottom-player-bar button:not(#open-fullscreen-player-btn),
 html[data-theme="hifi"] .spatial-dock .main-view-tab,
+html[data-theme="hifi"] #fullscreen-player-modal button:not(#fs-artwork-frame),
 html[data-theme="hifi"] #wall-panel-root button:not(#panel-viz-stage):not(.panel-station-tile),
 html[data-theme="hifi"] #wall-panel-root header a {
   border-radius: 0.25rem !important;
@@ -429,7 +571,11 @@ html[data-theme="hifi"] .spatial-dock .main-view-tab.bg-white\/15,
 html[data-theme="hifi"] .cat-tab.bg-white\/15,
 html[data-theme="hifi"] .lib-subtab-btn.bg-white\/15,
 html[data-theme="hifi"] .admin-tab-btn.bg-white\/15,
+html[data-theme="hifi"] .fs-viz-pill.bg-white\/15,
 html[data-theme="hifi"] #toggle-speakers-popover-btn,
+html[data-theme="hifi"] #bottom-player-bar #btn-stop-playback,
+html[data-theme="hifi"] #fs-btn-stop,
+html[data-theme="hifi"] #fs-open-speakers-btn,
 html[data-theme="hifi"] #panel-play-stop-btn,
 html[data-theme="hifi"] main .bg-amber-500,
 html[data-theme="hifi"] main .from-amber-400 {
@@ -446,9 +592,54 @@ html[data-theme="hifi"] .spatial-dock .main-view-tab.bg-white\/15 span,
 html[data-theme="hifi"] .spatial-dock .main-view-tab.bg-white\/15 svg,
 html[data-theme="hifi"] #toggle-speakers-popover-btn span,
 html[data-theme="hifi"] #toggle-speakers-popover-btn svg,
+html[data-theme="hifi"] #bottom-player-bar #btn-stop-playback svg,
+html[data-theme="hifi"] #fs-btn-stop span,
+html[data-theme="hifi"] #fs-btn-stop svg,
+html[data-theme="hifi"] #fs-open-speakers-btn span,
+html[data-theme="hifi"] #fs-open-speakers-btn svg,
 html[data-theme="hifi"] #panel-play-stop-btn span,
 html[data-theme="hifi"] #panel-play-stop-btn svg {
   color: #111111 !important;
+}
+
+/* Hi-Fi Studio Rack «Spiller nå»-bunnbar: Innfelt blågrønn/ravfarget VFD-matriseskjerm i 19" børstet rack-chassis */
+html[data-theme="hifi"] #bottom-player-bar #open-fullscreen-player-btn {
+  background:
+    repeating-linear-gradient(0deg, rgba(6, 182, 212, 0.035) 0px, rgba(6, 182, 212, 0.035) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #030b10 0%, #06141c 100%) !important;
+  border: 1.5px solid #263241 !important;
+  border-radius: 0.25rem !important;
+  padding: 0.3rem 0.5rem !important;
+  box-shadow:
+    inset 0 3px 10px rgba(0, 0, 0, 0.96),
+    0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-theme="hifi"] #pill-artwork-frame {
+  border-radius: 0.2rem !important;
+  border: 1px solid rgba(56, 189, 248, 0.38) !important;
+  background: #02080d !important;
+}
+
+html[data-theme="hifi"] #bottom-player-bar #now-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  color: #fbbf24 !important;
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.38);
+}
+
+html[data-theme="hifi"] #bottom-player-bar #now-artist {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.08em !important;
+  font-size: 10px !important;
+  color: #22d3ee !important;
+}
+
+html[data-theme="hifi"] #hero-eq .eq-bar,
+html[data-theme="hifi"] #fs-hero-eq .eq-bar {
+  background-color: #22d3ee !important;
 }
 
 html[data-theme="hifi"] .hifi-console-row.is-playing {
@@ -492,14 +683,97 @@ html[data-theme="hifi"] input[type="range"].hifi-range::-webkit-slider-thumb {
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.9);
 }
 
+/* Hi-Fi Studio Rack Fullskjerm «Spiller nå»: Børstet rack-frontplate, VFD-matrisevindu & fysiske brytere */
 html[data-theme="hifi"] #fullscreen-player-modal {
   background:
-    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.012) 0px, rgba(255, 255, 255, 0.012) 1px, transparent 1px, transparent 3px),
-    linear-gradient(180deg, #11141c 0%, #07080c 100%);
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #141821 0%, #080a0f 100%) !important;
 }
 
 html[data-theme="hifi"] #fs-backdrop-img {
-  opacity: 0.08 !important;
+  opacity: 0 !important;
+}
+
+html[data-theme="hifi"] #fs-backdrop-scrim {
+  background:
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.014) 0px, rgba(255, 255, 255, 0.014) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, rgba(22, 26, 35, 0.92) 0%, rgba(8, 10, 15, 0.98) 100%) !important;
+}
+
+html[data-theme="hifi"] #fs-artwork-frame,
+html[data-theme="hifi"] #panel-viz-stage {
+  border-radius: 0.35rem !important;
+  border: 2px solid #3c4455 !important;
+  background: #06080c !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 26px 64px rgba(0, 0, 0, 0.95) !important;
+}
+
+html[data-theme="hifi"] #fs-viz-switcher-bar {
+  border-radius: 0.3rem !important;
+  background: #080a0e !important;
+  border: 1px solid #303746 !important;
+  padding: 0.25rem !important;
+}
+
+html[data-theme="hifi"] #fs-metadata-block {
+  background:
+    repeating-linear-gradient(0deg, rgba(6, 182, 212, 0.03) 0px, rgba(6, 182, 212, 0.03) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #030b10 0%, #06141c 100%) !important;
+  border: 2px solid #253040 !important;
+  border-radius: 0.3rem !important;
+  padding: 0.9rem 1.25rem !important;
+  box-shadow:
+    inset 0 4px 16px rgba(0, 0, 0, 0.96),
+    0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-theme="hifi"] #fs-now-artist,
+html[data-theme="hifi"] #panel-track-sub {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.18em !important;
+  color: #22d3ee !important;
+}
+
+html[data-theme="hifi"] #fs-now-title,
+html[data-theme="hifi"] #panel-track-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  color: #fbbf24 !important;
+  text-shadow: 0 0 12px rgba(251, 191, 36, 0.38);
+}
+
+html[data-theme="hifi"] #fs-now-album {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  color: #67e8f9 !important;
+}
+
+html[data-theme="hifi"] #fs-source-pill,
+html[data-theme="hifi"] #fs-tech-badge,
+html[data-theme="hifi"] #fs-live-pill {
+  border-radius: 0.25rem !important;
+  background: #040d13 !important;
+  border: 1px solid #273445 !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  color: #22d3ee !important;
+}
+
+html[data-theme="hifi"] #fs-lyrics-box {
+  background: #030b10 !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+html[data-theme="hifi"] #fs-lyrics-box .fs-lyric-line {
+  color: rgba(103, 232, 249, 0.55) !important;
+}
+
+html[data-theme="hifi"] #fs-lyrics-box .fs-lyric-line.is-current {
+  background: rgba(245, 158, 11, 0.16) !important;
+  color: #fbbf24 !important;
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.4);
 }
 
 /* ==========================================================================
@@ -686,13 +960,16 @@ html[data-theme="roon"] #admin-modal select {
   border-color: #c7bfb0 !important;
 }
 
-/* Kant-til-kant mørk obsidian Roon-bunntransport som i Mockup 4 */
+/* Roon Editorial Magazine «Spiller nå»-bunnbar & navigasjon: Varmt elfenbenspapir, Serif-tittel & espresso-blekk */
 html[data-theme="roon"] #spatial-bottom-chrome {
   padding-left: 0 !important;
   padding-right: 0 !important;
   padding-bottom: env(safe-area-inset-bottom) !important;
-  background: #141417;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(250, 247, 240, 0.97) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-top: 1px solid #cfc8ba !important;
+  box-shadow: 0 -12px 32px -14px rgba(28, 25, 23, 0.14) !important;
 }
 
 html[data-theme="roon"] #bottom-player-bar {
@@ -700,32 +977,285 @@ html[data-theme="roon"] #bottom-player-bar {
   margin-bottom: 0 !important;
   border-radius: 0 !important;
   border: none !important;
-  background: #141417 !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   box-shadow: none !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #media-progress-box {
+  background: #efeae0 !important;
+  border-color: #d8d1c3 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #open-fullscreen-player-btn:hover {
+  background: rgba(28, 25, 23, 0.045) !important;
+}
+
+html[data-theme="roon"] #pill-artwork-frame {
+  border-radius: 0.5rem !important;
+  border: 1px solid #c7bfb0 !important;
+  background: #ebe6dc !important;
+  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.14) !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #now-title {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", ui-serif, serif !important;
+  font-weight: 700 !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #now-artist,
+html[data-theme="roon"] #bottom-player-bar #now-album,
+html[data-theme="roon"] #bottom-player-bar #now-pos-text,
+html[data-theme="roon"] #bottom-player-bar #now-dur-text {
+  color: #57534e !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #stream-tech-badge {
+  background: #ebe6dc !important;
+  border-color: #cfc8ba !important;
+  color: #44403c !important;
+}
+
+html[data-theme="roon"] #hero-eq .eq-bar,
+html[data-theme="roon"] #fs-hero-eq .eq-bar {
+  background-color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #toggle-speakers-popover-btn,
+html[data-theme="roon"] #bottom-player-bar #toggle-sound-popover-btn,
+html[data-theme="roon"] #bottom-player-bar #pill-prev-btn,
+html[data-theme="roon"] #bottom-player-bar #pill-next-btn,
+html[data-theme="roon"] #bottom-player-bar #btn-seek-back,
+html[data-theme="roon"] #bottom-player-bar #btn-seek-fwd {
+  background: #ffffff !important;
+  border: 1px solid #c6beb0 !important;
+  color: #171614 !important;
+  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.06) !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #toggle-speakers-popover-btn span,
+html[data-theme="roon"] #bottom-player-bar #toggle-sound-popover-btn svg,
+html[data-theme="roon"] #bottom-player-bar #pill-prev-btn svg,
+html[data-theme="roon"] #bottom-player-bar #pill-next-btn svg {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #toggle-speakers-popover-btn svg {
+  color: #047857 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar .bg-black\/30 {
+  background: #efeae0 !important;
+  border-color: #cfc8ba !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #volume-value {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #btn-mute-toggle svg {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #btn-stop-playback {
+  background: #171614 !important;
+  color: #faf8f5 !important;
+  border: 1px solid #171614 !important;
+  box-shadow: 0 4px 12px rgba(23, 22, 20, 0.25) !important;
+}
+
+html[data-theme="roon"] #bottom-player-bar #btn-stop-playback svg {
+  color: #faf8f5 !important;
 }
 
 html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock {
   max-width: none !important;
   border-radius: 0 !important;
   border: none !important;
-  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
-  background: #101013 !important;
+  border-top: 1px solid #dcd5c7 !important;
+  background: #f3eee4 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   box-shadow: none !important;
+  padding: 0.35rem 0.5rem !important;
 }
 
-html[data-theme="roon"] #bottom-player-bar #btn-stop-playback {
+html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab {
+  color: #57534e !important;
+}
+
+html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab.bg-white\/15 {
+  background: #171614 !important;
+  color: #faf8f5 !important;
+  box-shadow: 0 3px 10px rgba(23, 22, 20, 0.18) !important;
+}
+
+html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab.bg-white\/15 span,
+html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab.bg-white\/15 svg {
+  color: #faf8f5 !important;
+}
+
+html[data-theme="roon"] input[type="range"].hifi-range::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: #cfc8ba;
+  border: none;
+}
+
+html[data-theme="roon"] input[type="range"].hifi-range::-webkit-slider-thumb {
+  margin-top: -5px;
+  height: 16px;
+  width: 16px;
+  background: #171614;
+  border: 2px solid #faf8f5;
+  box-shadow: 0 2px 6px rgba(23, 22, 20, 0.35);
+}
+
+/* Roon Editorial Magazine Fullskjerm «Spiller nå»: Varmt papir-oppslag, galleriramme & Serif-typografi */
+html[data-theme="roon"] #fullscreen-player-modal {
+  background: linear-gradient(180deg, #f8f5ef 0%, #eae3d5 100%) !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-backdrop-img {
+  opacity: 0.08 !important;
+  filter: saturate(0.75);
+}
+
+html[data-theme="roon"] #fs-backdrop-scrim {
+  background: linear-gradient(180deg, rgba(248, 245, 239, 0.86) 0%, rgba(242, 237, 227, 0.94) 55%, rgba(235, 229, 216, 0.98) 100%) !important;
+}
+
+html[data-theme="roon"] #fs-artwork-frame,
+html[data-theme="roon"] #panel-viz-stage {
+  border-radius: 0.85rem !important;
+  border: 1px solid #c7bfb0 !important;
+  background: #ebe6dc !important;
+  box-shadow: 0 26px 60px -16px rgba(28, 25, 23, 0.28) !important;
+}
+
+html[data-theme="roon"] #fs-now-title {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-now-artist {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #fs-now-album,
+html[data-theme="roon"] #fs-dur-text,
+html[data-theme="roon"] #fs-rem-text {
+  color: #57534e !important;
+}
+
+html[data-theme="roon"] #fs-pos-text,
+html[data-theme="roon"] #fs-volume-value {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #fs-source-pill,
+html[data-theme="roon"] #fs-tech-badge,
+html[data-theme="roon"] #fs-live-pill {
+  background: #ebe6dc !important;
+  border: 1px solid #cfc8ba !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-viz-switcher-bar {
+  background: #e5dfd2 !important;
+  border: 1px solid #cfc8ba !important;
+}
+
+html[data-theme="roon"] .fs-viz-pill {
+  color: #57534e !important;
+}
+
+html[data-theme="roon"] .fs-viz-pill.bg-white\/15 {
+  background: #171614 !important;
+  color: #faf8f5 !important;
+}
+
+html[data-theme="roon"] #close-fullscreen-player-btn,
+html[data-theme="roon"] #fs-native-fullscreen-btn,
+html[data-theme="roon"] #fs-tv-viz-btn,
+html[data-theme="roon"] #fs-fav-btn,
+html[data-theme="roon"] #fs-nrk-restart-btn,
+html[data-theme="roon"] #fs-btn-back60,
+html[data-theme="roon"] #fs-btn-back15,
+html[data-theme="roon"] #fs-btn-fwd30,
+html[data-theme="roon"] #fs-btn-fwd60,
+html[data-theme="roon"] #fs-btn-mute,
+html[data-theme="roon"] #fullscreen-player-modal [data-vol-step],
+html[data-theme="roon"] #fs-open-speakers-btn,
+html[data-theme="roon"] #fs-open-sound-btn {
   background: #ffffff !important;
-  color: #141417 !important;
-  border-color: #ffffff !important;
+  border: 1px solid #c8c0b1 !important;
+  color: #171614 !important;
+  border-radius: 9999px !important;
+  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.06) !important;
 }
 
-html[data-theme="roon"] #bottom-player-bar #btn-stop-playback svg {
-  color: #141417 !important;
+html[data-theme="roon"] #close-fullscreen-player-btn svg,
+html[data-theme="roon"] #fs-native-fullscreen-btn svg,
+html[data-theme="roon"] #fs-open-sound-btn svg {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-open-speakers-btn svg {
+  color: #047857 !important;
+}
+
+html[data-theme="roon"] #fs-btn-stop {
+  background: #171614 !important;
+  border: 1px solid #171614 !important;
+  color: #faf8f5 !important;
+  box-shadow: 0 14px 30px -10px rgba(23, 22, 20, 0.35) !important;
+}
+
+html[data-theme="roon"] #fs-btn-stop svg,
+html[data-theme="roon"] #fs-btn-stop span {
+  color: #faf8f5 !important;
+}
+
+html[data-theme="roon"] #fs-volume-card {
+  background: #ebe6dc !important;
+  border: 1px solid #cfc8ba !important;
+}
+
+html[data-theme="roon"] #fs-lyrics-box {
+  background: #faf7f0 !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-lyrics-box > div:first-child {
+  border-color: #d6cfc2 !important;
+}
+
+html[data-theme="roon"] #fs-lyrics-box > div:first-child > span {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #fs-lyr-minus-btn,
+html[data-theme="roon"] #fs-lyr-plus-btn {
+  background: #ebe6dc !important;
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #fs-lyrics-lines p {
+  color: #78716c !important;
+}
+
+html[data-theme="roon"] #fs-lyrics-lines .fs-lyric-line.is-current {
+  background: #ebe6dc !important;
+  color: #171614 !important;
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", ui-serif, serif !important;
 }
 
 html[data-theme="roon"] .spatial-sheet {
-  background: rgba(20, 20, 23, 0.97) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(24, 22, 20, 0.97) !important;
+  border: 1px solid rgba(214, 208, 196, 0.22) !important;
 }
 
 html[data-theme="roon"] #quick-prefs-popover .text-white,
@@ -799,7 +1329,11 @@ html[data-theme="bento"] .spatial-dock .main-view-tab.bg-white\/15,
 html[data-theme="bento"] .cat-tab.bg-white\/15,
 html[data-theme="bento"] .lib-subtab-btn.bg-white\/15,
 html[data-theme="bento"] .admin-tab-btn.bg-white\/15,
+html[data-theme="bento"] .fs-viz-pill.bg-white\/15,
 html[data-theme="bento"] #toggle-speakers-popover-btn,
+html[data-theme="bento"] #bottom-player-bar #btn-stop-playback,
+html[data-theme="bento"] #fs-btn-stop,
+html[data-theme="bento"] #fs-open-speakers-btn,
 html[data-theme="bento"] #panel-play-stop-btn {
   background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%) !important;
   border: 1px solid #fcd34d !important;
@@ -811,6 +1345,11 @@ html[data-theme="bento"] .spatial-dock .main-view-tab.bg-white\/15 span,
 html[data-theme="bento"] .spatial-dock .main-view-tab.bg-white\/15 svg,
 html[data-theme="bento"] #toggle-speakers-popover-btn span,
 html[data-theme="bento"] #toggle-speakers-popover-btn svg,
+html[data-theme="bento"] #bottom-player-bar #btn-stop-playback svg,
+html[data-theme="bento"] #fs-btn-stop span,
+html[data-theme="bento"] #fs-btn-stop svg,
+html[data-theme="bento"] #fs-open-speakers-btn span,
+html[data-theme="bento"] #fs-open-speakers-btn svg,
 html[data-theme="bento"] #panel-play-stop-btn span,
 html[data-theme="bento"] #panel-play-stop-btn svg {
   color: #111827 !important;
@@ -825,10 +1364,12 @@ html[data-theme="bento"] #panel-play-stop-btn svg {
   background: #253149;
 }
 
-/* 12px taktile Bento-knapper i topplinje, hovedvisning og veggpanel */
+/* 12px taktile Bento-knapper i topplinje, hovedvisning, bunnbar, fullskjerm og veggpanel */
 html[data-theme="bento"] #midio-top-header-pill button:not([data-jump-view]),
 html[data-theme="bento"] main button:not(#bento-play-btn):not(#bento-prev-btn):not(#bento-next-btn):not([data-pick-theme]),
+html[data-theme="bento"] #bottom-player-bar button:not(#open-fullscreen-player-btn):not(#btn-stop-playback),
 html[data-theme="bento"] .spatial-dock .main-view-tab,
+html[data-theme="bento"] #fullscreen-player-modal button:not(#fs-artwork-frame),
 html[data-theme="bento"] #wall-panel-root button:not(#panel-viz-stage),
 html[data-theme="bento"] #wall-panel-root header a {
   border-radius: 0.75rem !important;
@@ -845,14 +1386,34 @@ html[data-theme="bento"] .bento-fav-tile.is-playing svg {
   color: #fbbf24 !important;
 }
 
-html[data-theme="bento"] .spatial-player-pill,
+html[data-theme="bento"] #bottom-player-bar,
 html[data-theme="bento"] .spatial-dock,
 html[data-theme="bento"] .spatial-sheet {
-  background: #131926 !important;
+  background: #131b2e !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  border: 1px solid #28364e !important;
+  border: 1.5px solid #2b3c5a !important;
   border-radius: 1.15rem !important;
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.85) !important;
+}
+
+html[data-theme="bento"] #pill-artwork-frame {
+  border-radius: 0.75rem !important;
+  border: 1.5px solid #2f4264 !important;
+  background: #0d1322 !important;
+}
+
+html[data-theme="bento"] #bottom-player-bar #btn-stop-playback {
+  border-radius: 9999px !important;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.42) !important;
+}
+
+html[data-theme="bento"] #bottom-player-bar #toggle-sound-popover-btn,
+html[data-theme="bento"] #bottom-player-bar #pill-prev-btn,
+html[data-theme="bento"] #bottom-player-bar #pill-next-btn {
+  background: #1b263d !important;
+  border: 1px solid #314468 !important;
+  color: #e2e8f0 !important;
 }
 
 html[data-theme="bento"] input[type="range"].hifi-range::-webkit-slider-runnable-track {
@@ -871,8 +1432,54 @@ html[data-theme="bento"] input[type="range"].hifi-range::-webkit-slider-thumb {
   box-shadow: 0 2px 8px rgba(245, 158, 11, 0.55);
 }
 
+/* Familie Bento-Hub Fullskjerm «Spiller nå»: Dyp skiferblå Bento-kort & varmgule hovedknapper */
 html[data-theme="bento"] #fullscreen-player-modal {
-  background: #0b0f17;
+  background: #0b0f17 !important;
+}
+
+html[data-theme="bento"] #fs-backdrop-img {
+  opacity: 0 !important;
+}
+
+html[data-theme="bento"] #fs-backdrop-scrim {
+  background: linear-gradient(180deg, #0d121d 0%, #090c14 100%) !important;
+}
+
+html[data-theme="bento"] #fs-artwork-frame,
+html[data-theme="bento"] #panel-viz-stage {
+  border-radius: 1.4rem !important;
+  border: 2px solid #2b3c5a !important;
+  background: #131b2e !important;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.85) !important;
+}
+
+html[data-theme="bento"] #fs-metadata-block {
+  background: #131b2e !important;
+  border: 1.5px solid #273752 !important;
+  border-radius: 1.25rem !important;
+  padding: 1rem 1.25rem !important;
+}
+
+html[data-theme="bento"] #fs-viz-switcher-bar,
+html[data-theme="bento"] #fs-volume-card {
+  background: #131b2e !important;
+  border: 1.5px solid #273752 !important;
+  border-radius: 1rem !important;
+}
+
+html[data-theme="bento"] #close-fullscreen-player-btn,
+html[data-theme="bento"] #fs-native-fullscreen-btn,
+html[data-theme="bento"] #fs-tv-viz-btn,
+html[data-theme="bento"] #fs-open-sound-btn,
+html[data-theme="bento"] #fs-btn-mute,
+html[data-theme="bento"] #fs-btn-back60,
+html[data-theme="bento"] #fs-btn-back15,
+html[data-theme="bento"] #fs-btn-fwd30,
+html[data-theme="bento"] #fs-btn-fwd60,
+html[data-theme="bento"] #fullscreen-player-modal [data-vol-step] {
+  background: #182339 !important;
+  border: 1px solid #2f4264 !important;
+  color: #f1f5f9 !important;
 }
 
 @keyframes slowDiscSpin {
