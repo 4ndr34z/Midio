@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import mmap
 import os
 import re
 import select
@@ -665,6 +666,8 @@ class UsbCdController:
             def _cdda_rip_track(cur_t_no: int, cur_off: float, target_pcm: Path, rip_done: threading.Event) -> None:
                 fd: int | None = None
                 wfd: int | None = None
+                mm_buf: mmap.mmap | None = None
+                c_page: Any = None
                 ejected_hot = False
                 disc_swapped_hot = False
                 with self._lock:
@@ -728,25 +731,34 @@ class UsbCdController:
                     cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
                     wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
-                    # 8 sektorer = 18 816 B (< 32 KB USB max_sectors=64) gir ~15x RAM-forsprang (ESP anti-skip ved riper!)
-                    batch_frames = 8
-                    raw_buf = (ctypes.c_uint8 * (batch_frames * _CD_FRAMESIZE_RAW))()
+                    # 4096-byte sidejustert mmap-buffer (addr % 4096 == 0) + nframes=1 (2352 B <= 4096 B)
+                    # garanterer phys_seg=1 i Linux blk_rq_map_user slik at Super Top 14cd:6600 aldri fryser på SG-sidegrenser!
+                    mm_buf = mmap.mmap(-1, 4096)
+                    c_page = (ctypes.c_uint8 * _CD_FRAMESIZE_RAW).from_buffer(mm_buf)
+                    page_addr = ctypes.addressof(c_page)
                     req = _CdromReadAudio()
                     req.addr_format = _CDROM_LBA
-                    req.buf = ctypes.addressof(raw_buf)
+                    req.nframes = 1
+                    req.buf = page_addr
                     zero_sector = b"\x00" * _CD_FRAMESIZE_RAW
+                    out_chunk = bytearray()
 
                     while cur_lba < end_lba and not stop_ev.is_set():
-                        nf = min(batch_frames, end_lba - cur_lba)
                         req.lba = cur_lba
-                        req.nframes = nf
+                        req.nframes = 1
                         t_io = time.monotonic()
                         try:
                             fcntl.ioctl(fd, _CDROMREADAUDIO, req)
-                            os.write(wfd, ctypes.string_at(raw_buf, nf * _CD_FRAMESIZE_RAW))
-                            cur_lba += nf
+                            out_chunk.extend(ctypes.string_at(page_addr, _CD_FRAMESIZE_RAW))
+                            cur_lba += 1
+                            if len(out_chunk) >= 16 * _CD_FRAMESIZE_RAW or cur_lba >= end_lba:
+                                os.write(wfd, out_chunk)
+                                out_chunk.clear()
                         except OSError as exc:
                             dt_io = time.monotonic() - t_io
+                            if out_chunk:
+                                os.write(wfd, out_chunk)
+                                out_chunk.clear()
                             if exc.errno == errno.ENODEV or stop_ev.is_set():
                                 break
                             try:
@@ -770,33 +782,19 @@ class UsbCdController:
                                     ejected_hot = True
                                     stop_ev.set()
                                     break
-                            if dt_io >= 1.5:
-                                # Dyp ripe ga allerede treg drev-korrigering: hopp rett over 0.1s-blokken så RAM-bufferen aldri tømmes!
-                                os.write(wfd, zero_sector * nf)
-                                cur_lba += nf
-                                continue
-                            for sub_lba in range(cur_lba, cur_lba + nf):
-                                if stop_ev.is_set():
-                                    break
-                                req.lba = sub_lba
-                                req.nframes = 1
-                                t_sub = time.monotonic()
-                                try:
-                                    fcntl.ioctl(fd, _CDROMREADAUDIO, req)
-                                    os.write(wfd, ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
-                                except OSError as sub_exc:
-                                    if sub_exc.errno == errno.ENODEV:
-                                        return
-                                    os.write(wfd, zero_sector)
-                                    if (time.monotonic() - t_sub) >= 1.5:
-                                        rem_f = (cur_lba + nf) - (sub_lba + 1)
-                                        if rem_f > 0:
-                                            os.write(wfd, zero_sector * rem_f)
-                                        break
-                            cur_lba += nf
+                            skip_n = 16 if dt_io >= 1.5 else 1
+                            skip_n = min(skip_n, end_lba - cur_lba)
+                            os.write(wfd, zero_sector * skip_n)
+                            cur_lba += skip_n
                 except OSError:
                     pass
                 finally:
+                    c_page = None
+                    if mm_buf is not None:
+                        try:
+                            mm_buf.close()
+                        except (OSError, BufferError):
+                            pass
                     if wfd is not None:
                         try:
                             os.close(wfd)
@@ -870,7 +868,7 @@ class UsbCdController:
                                     last_growth_m = time.monotonic()
                                 if sz >= prebuf_bytes or rip_done.is_set():
                                     break
-                                if (time.monotonic() - last_growth_m) > 13.5:
+                                if (time.monotonic() - last_growth_m) > 38.0:
                                     break
                                 stop_ev.wait(0.04)
 
@@ -933,7 +931,7 @@ class UsbCdController:
                                         break
                                     continue
 
-                                if (time.monotonic() - last_growth_m) > 13.5:
+                                if (time.monotonic() - last_growth_m) > 38.0:
                                     break
                                 stop_ev.wait(0.03)
 
