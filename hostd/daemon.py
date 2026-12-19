@@ -492,7 +492,7 @@ class MidioStateEngine:
                 return "midio_owntone_out"
         return "midio_input_bus"
 
-    def set_tv_now_playing_viz(self, mode: str) -> dict[str, Any]:
+    def set_tv_now_playing_viz(self, mode: str, include_status: bool = True) -> dict[str, Any]:
         clean = (mode or "cover").strip().lower()
         if clean not in {"cover", "vu", "spectrum", "spectrum3d", "lyrics"}:
             return {"ok": False, "error": "Ugyldig TV-visningsmodus."}
@@ -502,23 +502,23 @@ class MidioStateEngine:
             playing_now = bool(self.playing)
             self._bump_rev_locked()
 
-        is_live = clean in {"vu", "spectrum", "spectrum3d"}
-        if playing_now and is_live:
-            cap_sink = self._resolve_audio_meter_target_sink()
-            self.audio_meter.set_playback_state(True, tv_viz_active=True, capture_target=cap_sink)
-            snap = self.audio_meter.get_snapshot(mark_subscriber=False)
-            if self.video.blit_live_visualizer_frame(snap):
-                return {"ok": True, "mode": clean, "status": self.get_status()}
+        def _apply_hud_async() -> None:
+            is_live = clean in {"vu", "spectrum", "spectrum3d"}
+            if playing_now and is_live:
+                cap_sink = self._resolve_audio_meter_target_sink()
+                self.audio_meter.set_playback_state(True, tv_viz_active=True, capture_target=cap_sink)
+                snap = self.audio_meter.get_snapshot(mark_subscriber=False)
+                if self.video.blit_live_visualizer_frame(snap):
+                    return
+            with self.video._lock:
+                self.video._last_hud_signature = ""
+            self.video._refresh_standby_hud_if_idle(force=True)
 
-        with self.video._lock:
-            self.video._last_hud_signature = ""
-        threading.Thread(
-            target=self.video._refresh_standby_hud_if_idle,
-            kwargs={"force": True},
-            name="tv-viz-switch",
-            daemon=True,
-        ).start()
-        return {"ok": True, "mode": clean, "status": self.get_status()}
+        threading.Thread(target=_apply_hud_async, name="tv-viz-switch", daemon=True).start()
+        resp: dict[str, Any] = {"ok": True, "mode": clean}
+        if include_status:
+            resp["status"] = self.get_status()
+        return resp
 
     def _tv_viz_render_loop(self) -> None:
         """Sanntids ~12 FPS oppdatering av Analog VU, 24-bånds RTA og 3D Spektrum direkte til /dev/fb0."""
@@ -531,12 +531,16 @@ class MidioStateEngine:
                 last_seq = -1
                 time.sleep(0.30)
                 continue
-            np_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+            np_viz = self.video.tv_widgets.get_now_playing_viz()
             if np_viz not in {"vu", "spectrum", "spectrum3d"}:
                 last_seq = -1
                 last_mode = np_viz
                 time.sleep(0.30)
                 continue
+
+            # Gi TV-fjernkontrollens meny-stripe førsteprioritet mens brukeren blar med fjernkontrollen
+            if self.video.is_channel_strip_open():
+                time.sleep(0.18)
 
             t0 = time.monotonic()
             try:
@@ -564,7 +568,7 @@ class MidioStateEngine:
             all_stations,
             key=lambda x: (int(x.get("favorite_order", 999)), str(x.get("name") or "")),
         )[:12]
-        cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+        cur_viz = self.video.tv_widgets.get_now_playing_viz()
         viz_lbl = next((m[2] for m in self._TV_VIZ_MODES if m[0] == cur_viz), "Albumcover")
         viz_card = {
             "kind": "tv_viz_picker",
@@ -709,6 +713,9 @@ class MidioStateEngine:
         self._schedule_cec_cd_play(t_no, delay_sec=0.22)
         return True
 
+    def _cec_toggle_play_pause_async(self) -> None:
+        threading.Thread(target=self._cec_toggle_play_pause, name="cec-play-pause", daemon=True).start()
+
     def _cec_toggle_play_pause(self) -> None:
         with self._lock:
             src = self.source
@@ -811,13 +818,13 @@ class MidioStateEngine:
                 pick_i = int(digit) - 1
                 if 0 <= pick_i < len(audio_chans):
                     chosen = audio_chans[pick_i]
-                    if chosen.get("kind") == "cd_source":
-                        self.play_cd_disc(track_num=1)
-                    else:
-                        self.play_station(chosen)
                     self._cec_strip_mode = "channels"
-                    self._cec_strip_index = pick_i
-                    self.video.show_channel_strip(chans, pick_i, duration_sec=4.0)
+                    self._cec_strip_index = chans.index(chosen) if chosen in chans else pick_i
+                    self.video.show_channel_strip(chans, self._cec_strip_index, duration_sec=4.0)
+                    if chosen.get("kind") == "cd_source":
+                        self._schedule_cec_cd_play(1, delay_sec=0.0)
+                    else:
+                        threading.Thread(target=self.play_station, args=(chosen,), name="cec-num-radio", daemon=True).start()
             return
 
         if key == "eject":
@@ -825,16 +832,15 @@ class MidioStateEngine:
             self._cec_num_buf = ""
             self._paused_cd_state = None
             self.video.clear_channel_strip()
-            self.usb_cd.eject_disc()
+            threading.Thread(target=self.usb_cd.eject_disc, name="cec-eject", daemon=True).start()
             return
 
         if key in {"f_red", "f_green", "f_yellow", "f_blue"}:
             if key in {"f_red", "f_yellow"}:
-                cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                cur_viz = self.video.tv_widgets.get_now_playing_viz()
                 order = [m[0] for m in self._TV_VIZ_MODES]
-                next_idx = (order.index(cur_viz) + 1) % len(order) if cur_viz in order else 1
+                next_idx = (order.index(cur_viz) + 1) % len(order) if cur_viz in order else 0
                 next_mode = order[next_idx]
-                self.set_tv_now_playing_viz(next_mode)
                 v_items = self._build_cec_tv_viz_items(next_mode)
                 self._cec_strip_mode = "tv_viz"
                 self._cec_strip_index = next_idx
@@ -844,10 +850,9 @@ class MidioStateEngine:
                     duration_sec=4.5,
                     hint="TV-VISNING (VU / 24-RTA / 3D SPEKTRUM) · RØD/GUL ELLER PIL VENSTRE/HØYRE + OK",
                 )
+                self.set_tv_now_playing_viz(next_mode, include_status=False)
                 return
             if key == "f_green" and disc:
-                if cur_src != "cd" or not is_playing:
-                    self.play_cd_disc(track_num=1)
                 if cd_items:
                     c_idx, _ = self._current_cd_track_idx_and_pos(disc)
                     self._cec_strip_mode = "cd_tracks"
@@ -858,6 +863,8 @@ class MidioStateEngine:
                         duration_sec=6.0,
                         hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
                     )
+                if cur_src != "cd" or not is_playing:
+                    self._schedule_cec_cd_play(1, delay_sec=0.0)
                 return
             if key == "f_blue" and chans:
                 slugs = [str(c.get("slug") or "") for c in chans]
@@ -904,9 +911,7 @@ class MidioStateEngine:
 
             # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom visninger, CD-spor og Radio/Kilder!
             if self._cec_strip_mode == "tv_viz":
-                v_items = self._build_cec_tv_viz_items(
-                    str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
-                )
+                v_items = self._build_cec_tv_viz_items(self.video.tv_widgets.get_now_playing_viz())
                 if key == "up" and chans:
                     slugs = [str(c.get("slug") or "") for c in chans]
                     self._cec_strip_mode = "channels"
@@ -983,7 +988,7 @@ class MidioStateEngine:
                     idx = self._cec_strip_index % len(v_items)
                     chosen_mode = str(v_items[idx]["viz_mode"])
                     self.video.clear_channel_strip()
-                    self.set_tv_now_playing_viz(chosen_mode)
+                    self.set_tv_now_playing_viz(chosen_mode, include_status=False)
                     return
                 if self._cec_strip_mode == "cd_tracks" and cd_items:
                     idx = self._cec_strip_index % len(cd_items)
@@ -995,7 +1000,7 @@ class MidioStateEngine:
                     idx = self._cec_strip_index % len(chans)
                     chosen = chans[idx]
                     if chosen.get("kind") == "tv_viz_picker":
-                        cur_viz = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+                        cur_viz = self.video.tv_widgets.get_now_playing_viz()
                         v_items = self._build_cec_tv_viz_items(cur_viz)
                         order = [m[0] for m in self._TV_VIZ_MODES]
                         self._cec_strip_mode = "tv_viz"
@@ -1021,7 +1026,7 @@ class MidioStateEngine:
                     else:
                         threading.Thread(target=self.play_station, args=(chosen,), name="cec-radio-play", daemon=True).start()
                     return
-            self._cec_toggle_play_pause()
+            self._cec_toggle_play_pause_async()
             return
 
         if key in {"channel_up", "channel_down"}:
@@ -1056,18 +1061,18 @@ class MidioStateEngine:
             if cur_src in {"video", "webrtc", "screencast"} and is_playing and self.video._paused:
                 self.video.toggle_pause()
             elif not is_playing:
-                self._cec_toggle_play_pause()
+                self._cec_toggle_play_pause_async()
             return
 
         if key == "pause":
             if cur_src in {"video", "webrtc", "screencast"} and is_playing:
                 self.video.toggle_pause()
             elif is_playing:
-                self._cec_toggle_play_pause()
+                self._cec_toggle_play_pause_async()
             return
 
         if key == "play_pause":
-            self._cec_toggle_play_pause()
+            self._cec_toggle_play_pause_async()
             return
 
         if key in {"stop", "back"}:
@@ -2530,6 +2535,9 @@ class MidioStateEngine:
         self.rtlsdr.stop()
         self.usb_cd.stop_playback()
         self._cancel_trueroom_resources()
+        # Tilbakestill midlertidig VU/RTA/3D-visning til standard Albumcover når avspillingen stoppes
+        if self.video.tv_widgets.get_now_playing_viz() != "cover":
+            self.video.tv_widgets.configure({"now_playing_viz": "cover"})
 
         with self._playback_io_lock:
             self.backend.stop_inbound_pipe_feeder()
@@ -3100,7 +3108,7 @@ class MidioStateEngine:
                 "airplay_speakers": speakers,
                 "dsp": self.backend.get_dsp_status(),
                 "audio_sync": self.backend.get_audio_sync_config(),
-                "tv_now_playing_viz": str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover"),
+                "tv_now_playing_viz": self.video.tv_widgets.get_now_playing_viz(),
                 "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()},
                 "device_identity": {
                     "hostname": socket.gethostname().split(".")[0].strip().lower() or "midio",
@@ -4746,7 +4754,7 @@ class MidioStateEngine:
             with self._lock:
                 playing_now = bool(self.playing)
             cap_sink = self._resolve_audio_meter_target_sink() if playing_now else ""
-            np_viz_cur = str(self.video.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+            np_viz_cur = self.video.tv_widgets.get_now_playing_viz()
             self.audio_meter.set_playback_state(
                 playing_now,
                 tv_viz_active=(playing_now and np_viz_cur in {"vu", "spectrum", "spectrum3d"}),

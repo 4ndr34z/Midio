@@ -500,6 +500,9 @@ class VideoController:
         self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
         self._channel_strip: dict[str, Any] | None = None
         self._channel_strip_until = 0.0
+        self._pending_strip_blit: dict[str, Any] | None = None
+        self._pending_strip_clear = False
+        self._strip_blit_event = threading.Event()
         self._fb0_blit_lock = threading.Lock()
         self._saved_fb0_strip_bg: tuple[int, bytes] | None = None
         self._saved_fb0_viz_bg: tuple[tuple[int, int, int, int, int], bytes] | None = None
@@ -549,6 +552,13 @@ class VideoController:
             daemon=True,
         )
         self._hud_thread.start()
+
+        self._strip_thread = threading.Thread(
+            target=self._strip_blit_worker_loop,
+            name="midio-strip-blitter",
+            daemon=True,
+        )
+        self._strip_thread.start()
 
     @staticmethod
     def _generate_pin() -> str:
@@ -921,8 +931,10 @@ class VideoController:
             return None
 
     def _fast_blit_strip_to_fb0(self, strip_obj: dict[str, Any]) -> bool:
-        """Tegner KUN spor-/kanalstripen nederst på /dev/fb0 in-process på ~25–30 ms (i stedet for 2,7s 4K ffmpeg)."""
+        """Tegner KUN spor-/kanalstripen nederst på /dev/fb0 in-process på ~25 ms (1080p RSVG + NEON 2x på 4K + mmap)."""
         if self.is_simulator or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            return False
+        if self._full_hud_rendering:
             return False
         with self._lock:
             if not self._show_standby_hud or self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
@@ -942,7 +954,7 @@ class VideoController:
         svg_bytes = svg_str.encode("utf-8")
 
         cairo, rsvg, gobj = libs
-        cairo_fmt = 4 if pix_fmt == "rgb565le" else 0  # 4 = RGB16_565, 0 = ARGB32 (BGRA på little-endian)
+        cairo_fmt = 4 if pix_fmt == "rgb565le" else 0
         bpp = 2 if pix_fmt == "rgb565le" else 4
         try:
             fb_stride = int(Path("/sys/class/graphics/fb0/stride").read_text(encoding="utf-8").strip())
@@ -954,45 +966,66 @@ class VideoController:
         row_bytes = min(fb_stride, fb_w * bpp)
 
         with self._fb0_blit_lock:
+            if self._full_hud_rendering:
+                return False
             surf = cairo.cairo_image_surface_create(cairo_fmt, fb_w, band_h)
             if not surf:
                 return False
-            cr = cairo.cairo_create(surf)
+            small_surf = None
+            small_cr = None
+            cr = None
             h = None
             try:
-                cairo.cairo_scale(cr, fb_w / 1920.0, band_h / 196.0)
-                h = rsvg.rsvg_handle_new_from_data(svg_bytes, len(svg_bytes), None)
-                if not h:
-                    return False
-                rsvg.rsvg_handle_render_cairo(h, cr)
-                cairo.cairo_surface_flush(surf)
                 ptr = cairo.cairo_image_surface_get_data(surf)
                 surf_stride = int(cairo.cairo_image_surface_get_stride(surf))
                 if not ptr or surf_stride <= 0:
                     return False
 
-                if surf_stride == fb_stride:
-                    out_buf = ctypes.string_at(ptr, band_h * fb_stride)
+                h = rsvg.rsvg_handle_new_from_data(svg_bytes, len(svg_bytes), None)
+                if not h:
+                    return False
+
+                if fb_w > 2200:
+                    # 4K-panel: rasteriser 1920x196 (4,26x færre piksler!) og skaler via Cairo ARM NEON på ~25 ms
+                    rw = 1920
+                    rh = 196
+                    small_surf = cairo.cairo_image_surface_create(cairo_fmt, rw, rh)
+                    small_cr = cairo.cairo_create(small_surf)
+                    rsvg.rsvg_handle_render_cairo(h, small_cr)
+                    cairo.cairo_surface_flush(small_surf)
+                    cr = cairo.cairo_create(surf)
+                    cairo.cairo_scale(cr, fb_w / float(rw), band_h / float(rh))
+                    cairo.cairo_set_source_surface(cr, small_surf, 0.0, 0.0)
+                    cairo.cairo_paint(cr)
                 else:
-                    raw_src = ctypes.string_at(ptr, band_h * surf_stride)
-                    arr = bytearray(band_h * fb_stride)
-                    for row in range(band_h):
-                        s0 = row * surf_stride
-                        d0 = row * fb_stride
-                        arr[d0 : d0 + row_bytes] = raw_src[s0 : s0 + row_bytes]
-                    out_buf = bytes(arr)
+                    cr = cairo.cairo_create(surf)
+                    cairo.cairo_scale(cr, fb_w / 1920.0, band_h / 196.0)
+                    rsvg.rsvg_handle_render_cairo(h, cr)
+                cairo.cairo_surface_flush(surf)
 
                 byte_offset = band_y * fb_stride
+                band_total_bytes = band_h * fb_stride
+                map_size = fb_h * fb_stride
                 fb_fd = os.open("/dev/fb0", os.O_RDWR)
                 try:
-                    if self._saved_fb0_strip_bg is None:
-                        try:
-                            bg = os.pread(fb_fd, len(out_buf), byte_offset)
-                            if len(bg) == len(out_buf):
-                                self._saved_fb0_strip_bg = (byte_offset, bg)
-                        except OSError:
-                            pass
-                    os.pwrite(fb_fd, out_buf, byte_offset)
+                    mm = mmap.mmap(fb_fd, map_size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                    try:
+                        fb_arr = (ctypes.c_uint8 * map_size).from_buffer(mm)
+                        fb_base = ctypes.addressof(fb_arr)
+                        if self._saved_fb0_strip_bg is None:
+                            bg_buf = (ctypes.c_uint8 * band_total_bytes)()
+                            ctypes.memmove(ctypes.addressof(bg_buf), fb_base + byte_offset, band_total_bytes)
+                            self._saved_fb0_strip_bg = (byte_offset, bytes(bg_buf))
+
+                        if surf_stride == fb_stride:
+                            ctypes.memmove(fb_base + byte_offset, ptr, band_total_bytes)
+                        else:
+                            copy_b = min(row_bytes, surf_stride)
+                            for r in range(band_h):
+                                ctypes.memmove(fb_base + byte_offset + r * fb_stride, ptr + r * surf_stride, copy_b)
+                        del fb_arr
+                    finally:
+                        mm.close()
                 finally:
                     os.close(fb_fd)
                 return True
@@ -1001,6 +1034,10 @@ class VideoController:
             finally:
                 if h:
                     gobj.g_object_unref(h)
+                if small_cr:
+                    cairo.cairo_destroy(small_cr)
+                if small_surf:
+                    cairo.cairo_surface_destroy(small_surf)
                 if cr:
                     cairo.cairo_destroy(cr)
                 if surf:
@@ -1170,10 +1207,12 @@ class VideoController:
 
     def blit_live_visualizer_frame(self, viz_snap: dict[str, Any]) -> bool:
         """Oppdaterer aktiv TV-visualisering (VU, 24-bånds RTA eller 3D Spektrum) med ~10–14 FPS uten fullskjerms ffmpeg."""
-        np_viz_mode = str(self.tv_widgets.get_hud_overlay_bundle().get("now_playing_viz") or "cover")
+        np_viz_mode = self.tv_widgets.get_now_playing_viz()
         if np_viz_mode not in {"vu", "spectrum", "spectrum3d"}:
             return False
         with self._lock:
+            if self._pending_strip_blit is not None or self._pending_strip_clear:
+                return False
             self._live_viz_snapshot = dict(viz_snap)
             meta = dict(self._last_np_meta)
         return self._fast_blit_viz_card_to_fb0(
@@ -1182,6 +1221,35 @@ class VideoController:
             accent_color=meta.get("accent_color", ""),
             source=meta.get("source", "radio"),
         )
+
+    def _strip_blit_worker_loop(self) -> None:
+        """Asynkron 'siste valg vinner'-tråd for TV-fjernkontrollstripen (0 ms blokkering på CEC-tråden!)."""
+        while not self._stop_event.is_set():
+            self._strip_blit_event.wait(0.5)
+            if self._stop_event.is_set():
+                return
+            self._strip_blit_event.clear()
+            while not self._stop_event.is_set():
+                with self._lock:
+                    snap = self._pending_strip_blit
+                    want_clear = self._pending_strip_clear
+                    self._pending_strip_blit = None
+                    self._pending_strip_clear = False
+                if want_clear and snap is None:
+                    if not self._restore_fb0_strip_bg():
+                        with self._lock:
+                            self._last_hud_signature = ""
+                        self._hud_last_dirty_ts = time.monotonic() - 0.35
+                        self._hud_dirty_event.set()
+                elif snap is not None:
+                    if not self._fast_blit_strip_to_fb0(snap):
+                        if not self._full_hud_rendering:
+                            with self._lock:
+                                self._last_hud_signature = ""
+                            self._hud_last_dirty_ts = time.monotonic() - 0.35
+                            self._hud_dirty_event.set()
+                else:
+                    break
 
     def is_channel_strip_open(self) -> bool:
         with self._lock:
@@ -1194,7 +1262,7 @@ class VideoController:
         duration_sec: float = 6.0,
         hint: str = "",
     ) -> None:
-        """Viser en 6-sekunders visuell favorittkanal-/sporstripe nederst på TV-en (<30 ms direkte fb0-blit)."""
+        """Viser en 6-sekunders visuell favorittkanal-/sporstripe nederst på TV-en (ikke-blokkerende ~25 ms fb0-blit)."""
         if not items:
             return
         strip_snap = {
@@ -1205,25 +1273,20 @@ class VideoController:
         with self._lock:
             self._channel_strip = strip_snap
             self._channel_strip_until = time.monotonic() + max(2.0, float(duration_sec))
-        if self._fast_blit_strip_to_fb0(strip_snap):
-            return
-        with self._lock:
-            self._last_hud_signature = ""
-        self._hud_last_dirty_ts = time.monotonic() - 0.35
-        self._hud_dirty_event.set()
+            self._pending_strip_clear = False
+            self._pending_strip_blit = strip_snap
+        self._strip_blit_event.set()
 
     def clear_channel_strip(self) -> bool:
         with self._lock:
-            was_open = bool(self._channel_strip and time.monotonic() < self._channel_strip_until)
+            was_open = bool(self._channel_strip is not None)
             self._channel_strip = None
             self._channel_strip_until = 0.0
+            self._pending_strip_blit = None
+            if was_open:
+                self._pending_strip_clear = True
         if was_open:
-            if self._restore_fb0_strip_bg():
-                return True
-            with self._lock:
-                self._last_hud_signature = ""
-            self._hud_last_dirty_ts = time.monotonic() - 0.35
-            self._hud_dirty_event.set()
+            self._strip_blit_event.set()
         return was_open
 
     def _pause_uxplay_for_exclusive_drm(self) -> None:
@@ -2006,10 +2069,16 @@ class VideoController:
             else:
                 self._channel_strip = None
                 active_strip = None
+        # Når hurtig fb0-blitting er aktiv, håndteres stripen 100 % in-process (~25 ms tegning / ~5 ms gjenoppretting) uten å trigge 2,7s ffmpeg!
+        svg_strip = None if can_fast_blit else active_strip
         strip_sig = (
-            f"{active_strip.get('selected_index')}:{len(active_strip.get('items') or [])}:{active_strip.get('hint','')}"
-            if active_strip
-            else ""
+            ""
+            if can_fast_blit
+            else (
+                f"{active_strip.get('selected_index')}:{len(active_strip.get('items') or [])}:{active_strip.get('hint','')}"
+                if active_strip
+                else ""
+            )
         )
 
         tv_lyrics_on = bool(widgets_bundle.get("tv_lyrics_enabled", True))
@@ -2082,7 +2151,7 @@ class VideoController:
                     target_w=fb_target_w,
                     target_h=fb_target_h,
                     weather_info=w_info,
-                    channel_strip=active_strip,
+                    channel_strip=svg_strip,
                     viz_mode=np_viz_mode,
                     viz_data=viz_snap,
                     lyrics_info=lyrics_info,
@@ -2115,7 +2184,7 @@ class VideoController:
                     weather_info=w_info,
                     calendar_info=c_info,
                     photo_data_uri=photo_uri,
-                    channel_strip=active_strip,
+                    channel_strip=svg_strip,
                     jukebox_info=jukebox_info,
                 )
             if not ok_svg:
@@ -2133,11 +2202,17 @@ class VideoController:
         # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7050
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             if self._render_hud_to_fb0(hdmi):
+                reblit_strip = False
                 with self._lock:
                     self._last_hud_signature = sig
                     if self._active_media_kind in {"idle", "hud"}:
                         self._active_media_kind = "hud"
                     latest_viz = dict(self._live_viz_snapshot)
+                    if self._channel_strip and time.monotonic() < self._channel_strip_until:
+                        self._pending_strip_blit = dict(self._channel_strip)
+                        reblit_strip = True
+                if reblit_strip:
+                    self._strip_blit_event.set()
                 if show_now_playing and is_live_viz and latest_viz:
                     self._fast_blit_viz_card_to_fb0(
                         np_viz_mode,
@@ -2166,6 +2241,12 @@ class VideoController:
         while not self._stop_event.is_set():
             time.sleep(0.25)
             ticks += 1
+
+            # Lukk utløpt kanal-/sporstripe lynraskt (~5 ms bakgrunns-restore) uten fullskjerms ffmpeg
+            with self._lock:
+                strip_expired = bool(self._channel_strip is not None and time.monotonic() >= self._channel_strip_until)
+            if strip_expired:
+                self.clear_channel_strip()
 
             # 0. Oppdag nylig tilkoblet HDMI-TV ved oppstart (tick 3) og hvert 15. sekund ved manglende HPD
             if ticks == 3 or (ticks % 60 == 0 and not self._hdmi_was_connected):

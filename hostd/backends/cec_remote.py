@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import re
 import select
 import shutil
@@ -246,6 +247,8 @@ def _find_hdmi_cec_evdev_paths() -> list[str]:
             dev_name = name_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
         except OSError:
             continue
+        if "jack" in dev_name:
+            continue
         if "hdmi" in dev_name or "cec" in dev_name:
             dev_node = Path("/dev/input") / ev_dir.name
             if dev_node.exists() and os.access(dev_node, os.R_OK):
@@ -276,8 +279,13 @@ class CecRemoteListener:
         self._evdev_nodes: list[str] = []
         self._last_key = ""
         self._last_key_ts = 0.0
+        self._source_key_ts: dict[tuple[str, str], float] = {}
+        self._evdev_pressed_since: dict[str, float] = {}
         self._events_received = 0
+        self._dispatch_queue: queue.Queue[str] = queue.Queue(maxsize=48)
 
+        self._dispatch_thread = threading.Thread(target=self._dispatch_worker_loop, name="midio-cec-dispatch", daemon=True)
+        self._dispatch_thread.start()
         self._thread = threading.Thread(target=self._follower_loop, name="midio-cec-follower", daemon=True)
         self._evdev_thread = threading.Thread(target=self._evdev_loop, name="midio-cec-evdev", daemon=True)
         if not self.is_simulator:
@@ -392,28 +400,68 @@ class CecRemoteListener:
         norm = _KEY_ALIASES.get((key or "").strip().lower(), (key or "").strip().lower())
         if not norm:
             return False
-        self._dispatch_key(norm)
+        self._dispatch_key(norm, source="sim", sync=True)
         return True
 
-    def _dispatch_key(self, key: str) -> None:
+    def _dispatch_worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                key = self._dispatch_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.on_remote_key(key)
+            except Exception as exc:
+                logger.warning("CEC-fjernkontroll callback feilet for '%s': %s", key, exc)
+
+    def _dispatch_key(
+        self,
+        key: str,
+        source: str = "follower",
+        released_before: bool = False,
+        sync: bool = False,
+    ) -> None:
         now = time.monotonic()
         with self._lock:
             if not self._enabled:
                 return
             if key in {"volume_up", "volume_down", "mute"} and not self._volume_sync_enabled:
                 return
-            # Dedupliserer hendelser mellom kjerne-evdev og cec-follower + debouncer raske TV-fjernkontroll-repetisjoner
-            min_gap = 0.17 if (key in {"up", "down", "left", "right", "volume_up", "volume_down"} or key.startswith("num_")) else 0.28
-            if key == self._last_key and (now - self._last_key_ts) < min_gap:
+
+            # 1. Eksakt kryss-deduplisering mellom Linux kjerne-evdev (rc0) og cec-follower (samme fysiske CEC-melding!)
+            if source in {"evdev", "follower"}:
+                other = "follower" if source == "evdev" else "evdev"
+                if (now - self._source_key_ts.get((other, key), -9.0)) < 0.55:
+                    return
+
+            # 2. Samme-kilde prellvern: tillat raske bevisste enkeltklikk (key-up observert), men stopp ufrivillig dobbelttrykk
+            prev_same = self._source_key_ts.get((source, key), -9.0)
+            is_nav = key in {"up", "down", "left", "right", "volume_up", "volume_down"} or key.startswith("num_")
+            if source == "evdev" and released_before and is_nav:
+                same_gap = 0.09
+            elif is_nav:
+                same_gap = 0.22
+            else:
+                same_gap = 0.32
+            if (now - prev_same) < same_gap:
                 return
+
+            self._source_key_ts[(source, key)] = now
             self._last_key = key
             self._last_key_ts = now
             self._events_received += 1
 
+        if sync:
+            try:
+                self.on_remote_key(key)
+            except Exception as exc:
+                logger.warning("CEC-fjernkontroll callback feilet for '%s': %s", key, exc)
+            return
+
         try:
-            self.on_remote_key(key)
-        except Exception as exc:
-            logger.warning("CEC-fjernkontroll callback feilet for '%s': %s", key, exc)
+            self._dispatch_queue.put_nowait(key)
+        except queue.Full:
+            pass
 
     def _ensure_adapter_configured(self, cec_bin: str, cec_dev: str) -> str:
         """Registrerer Playback-enhet med RC Passthrough + alle menyprofiler slik at TV-en sender piltaster og OK."""
@@ -599,11 +647,26 @@ class CecRemoteListener:
                             continue
                         for off in range(0, len(raw) - (len(raw) % ev_size), ev_size):
                             _sec, _usec, ev_type, ev_code, ev_val = _INPUT_EVENT_STRUCT.unpack_from(raw, off)
-                            # ev_val == 1 (key press) eller 2 (autorepeat på volum/piler)
-                            if ev_type == _EV_KEY and ev_val in (1, 2):
-                                mapped = _EVDEV_KEY_MAP.get(ev_code)
-                                if mapped and (ev_val == 1 or mapped in {"up", "down", "left", "right", "volume_up", "volume_down"}):
-                                    self._dispatch_key(mapped)
+                            if ev_type != _EV_KEY:
+                                continue
+                            mapped = _EVDEV_KEY_MAP.get(ev_code)
+                            if not mapped:
+                                continue
+                            if ev_val == 0:
+                                with self._lock:
+                                    self._evdev_pressed_since.pop(mapped, None)
+                            elif ev_val == 1:
+                                with self._lock:
+                                    was_released = mapped not in self._evdev_pressed_since
+                                    self._evdev_pressed_since[mapped] = time.monotonic()
+                                self._dispatch_key(mapped, source="evdev", released_before=was_released)
+                            elif ev_val == 2 and mapped in {"volume_up", "volume_down"}:
+                                # Ignorer 250 ms kjerne-autorepeat på piltaster (HDMI-CEC bruker ~350 ms på RELEASE, som ellers gir dobbelthopp!)
+                                now_ev = time.monotonic()
+                                with self._lock:
+                                    held_dur = now_ev - self._evdev_pressed_since.get(mapped, now_ev)
+                                if held_dur >= 0.60:
+                                    self._dispatch_key(mapped, source="evdev", released_before=False)
             finally:
                 for fd in fds:
                     try:

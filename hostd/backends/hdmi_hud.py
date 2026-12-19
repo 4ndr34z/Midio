@@ -1414,12 +1414,8 @@ def _format_mmss(seconds: int) -> str:
 
 
 def compute_oled_pixel_shift(now: dt.datetime | None = None) -> tuple[int, int]:
-    """Subtil pikselforskyvning hvert minutt for å beskytte TV/OLED-paneler mot innbrenning."""
-    ts = now or dt.datetime.now()
-    minute_idx = ts.hour * 60 + ts.minute
-    shift_x = ((minute_idx % 7) - 3) * 3
-    shift_y = (((minute_idx // 7) % 5) - 2) * 3
-    return shift_x, shift_y
+    """Fast 0,0-posisjon: moderne LCD/LED/QLED trenger ikke pikselhopping, og OLED har innebygd sub-piksel-vern i panelet."""
+    return 0, 0
 
 
 def build_now_playing_viz_card_svg(

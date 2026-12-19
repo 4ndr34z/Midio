@@ -370,6 +370,8 @@ class TvWidgetsManager:
                 if isinstance(raw, dict):
                     with self._lock:
                         self._apply_dict_locked(raw)
+                        # Albumcover skal alltid være standard ved oppstart
+                        self._cfg["now_playing_viz"] = "cover"
             except (OSError, ValueError):
                 pass
         if self.weather_cache_path.is_file():
@@ -935,6 +937,11 @@ class TvWidgetsManager:
             return uri
         except (OSError, subprocess.SubprocessError):
             return ""
+
+    def get_now_playing_viz(self) -> str:
+        """O(1) minneoppslag av aktiv TV-visningsmodus uten disk-, bilde- eller nettverks-I/O."""
+        with self._lock:
+            return str(self._cfg.get("now_playing_viz") or "cover")
 
     def get_hud_overlay_bundle(self) -> dict[str, Any]:
         """Samlet, ikke-blokkerende pakke som sendes rett inn i hdmi_hud.build_conference_hud_svg."""
