@@ -1262,16 +1262,9 @@
       const code = btn.getAttribute("data-set-lang");
       const active = code === currentLang;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
-      const isCastBtn = Boolean(castRoot);
-      if (isCastBtn) {
-        btn.className = active
-          ? "rounded-xl bg-amber-500 px-2.5 py-1 text-xs font-extrabold text-zinc-950 shadow transition"
-          : "rounded-xl px-2.5 py-1 text-xs font-extrabold text-zinc-400 transition hover:text-white";
-      } else {
-        btn.className = active
-          ? "lang-switch-btn rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
-          : "lang-switch-btn rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white";
-      }
+      btn.className = active
+        ? "lang-switch-btn flex-1 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-white shadow transition"
+        : "lang-switch-btn flex-1 rounded-full px-3 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white";
     });
   }
 

@@ -67,9 +67,9 @@
     }
 
     queue.forEach((item, idx) => {
-      const row = el("div", "flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-900/75 px-3.5 py-2.5");
+      const row = el("div", "flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.04] px-3.5 py-2.5");
       const left = el("div", "flex min-w-0 items-center gap-3");
-      left.appendChild(el("span", "w-5 shrink-0 font-mono text-xs font-black text-amber-400", `${idx + 1}.`));
+      left.appendChild(el("span", "w-5 shrink-0 font-mono text-xs font-black text-amber-300", `${idx + 1}.`));
       const meta = el("div", "min-w-0");
       meta.appendChild(el("p", "truncate text-sm font-bold text-white", item.title || "—"));
       const subParts = [item.artist, item.added_by ? `${tx("fra", "by")} ${item.added_by}` : ""].filter(Boolean);
@@ -78,7 +78,7 @@
 
       const voteBtn = el(
         "button",
-        "shrink-0 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 font-mono text-xs font-black text-amber-300 hover:bg-amber-500/25 active:scale-95",
+        "shrink-0 rounded-full border border-amber-400/35 bg-amber-500/15 px-3.5 py-1.5 font-mono text-xs font-black text-amber-200 hover:bg-amber-500/25 active:scale-95",
         `▲ ${item.votes || 1}`
       );
       voteBtn.type = "button";
@@ -110,17 +110,17 @@
     }
 
     results.forEach((it) => {
-      const row = el("div", "flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-950/65 px-3.5 py-2.5");
+      const row = el("div", "flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.04] px-3.5 py-2.5");
       const meta = el("div", "min-w-0 flex-1");
       const top = el("div", "flex items-center gap-2");
-      top.appendChild(el("span", "rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300", it.badge || "FLAC"));
+      top.appendChild(el("span", "rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300", it.badge || "FLAC"));
       top.appendChild(el("p", "truncate text-sm font-bold text-white", it.title || "—"));
       meta.appendChild(top);
       meta.appendChild(el("p", "truncate text-[11px] text-zinc-400", [it.artist, it.album].filter(Boolean).join(" • ")));
 
       const addBtn = el(
         "button",
-        "shrink-0 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-zinc-950 hover:bg-amber-400 active:scale-95",
+        "shrink-0 rounded-full border border-white/15 bg-white/[0.15] px-3.5 py-1.5 text-xs font-extrabold text-white shadow hover:bg-white/[0.22] active:scale-95",
         tx("+ I kø", "+ Queue")
       );
       addBtn.type = "button";

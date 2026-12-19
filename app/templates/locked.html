@@ -20,7 +20,7 @@
     </div>
 
     <div
-      class="inline-flex items-center rounded-xl border border-white/10 bg-white/[0.04] p-0.5 text-[11px] font-extrabold"
+      class="inline-flex items-center rounded-full border border-white/10 bg-black/40 p-1 text-[11px] font-extrabold"
       role="group"
       aria-label="{{ t.lang_group_aria }}"
       data-i18n-aria="lang_group_aria"
@@ -28,12 +28,12 @@
       <button
         type="button"
         data-set-lang="nb"
-        class="lang-switch-btn rounded-lg px-2 py-1 text-[11px] transition {{ 'bg-amber-500 font-extrabold text-zinc-950 shadow' if lang == 'nb' else 'font-bold text-zinc-400 hover:text-white' }}"
+        class="lang-switch-btn rounded-full px-3 py-1 text-[11px] transition {{ 'bg-white/15 font-extrabold text-white shadow' if lang == 'nb' else 'font-bold text-zinc-400 hover:text-white' }}"
       >NO</button>
       <button
         type="button"
         data-set-lang="en"
-        class="lang-switch-btn rounded-lg px-2 py-1 text-[11px] transition {{ 'bg-amber-500 font-extrabold text-zinc-950 shadow' if lang == 'en' else 'font-bold text-zinc-400 hover:text-white' }}"
+        class="lang-switch-btn rounded-full px-3 py-1 text-[11px] transition {{ 'bg-white/15 font-extrabold text-white shadow' if lang == 'en' else 'font-bold text-zinc-400 hover:text-white' }}"
       >EN</button>
     </div>
   </header>
@@ -86,7 +86,7 @@
           type="submit"
           id="access-unlock-submit"
           data-i18n="lock_unlock_btn"
-          class="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-3 text-sm font-extrabold text-zinc-950 shadow-lg transition hover:from-amber-300 hover:to-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex w-full items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.15] px-5 py-3.5 text-sm font-extrabold text-white shadow-lg backdrop-blur-md transition hover:bg-white/[0.22] disabled:cursor-not-allowed disabled:opacity-50"
         >{{ t.lock_unlock_btn }}</button>
       </form>
 

@@ -5595,8 +5595,8 @@
     document.querySelectorAll(".admin-tab-btn").forEach((b) => {
       const match = b.getAttribute("data-admin-tab") === tabId;
       b.className = match
-        ? "admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950"
-        : "admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]";
+        ? "admin-tab-btn inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-extrabold text-white shadow"
+        : "admin-tab-btn inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white";
     });
     document.querySelectorAll(".admin-tab-panel").forEach((panel) => {
       panel.classList.toggle("hidden", panel.id !== tabId);
@@ -6455,8 +6455,8 @@
         document.querySelectorAll(".pod-source-tab").forEach((t) => {
           const active = t === tab;
           t.className = active
-            ? "pod-source-tab rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 shadow"
-            : "pod-source-tab rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.08] hover:text-white";
+            ? "pod-source-tab rounded-full bg-white/15 px-3.5 py-1 text-xs font-extrabold text-white shadow"
+            : "pod-source-tab rounded-full px-3.5 py-1 text-xs font-bold text-zinc-400 transition hover:text-white";
         });
         const q = document.getElementById("apple-podcast-query")?.value?.trim() || "";
         if (q.length >= 2) searchApplePodcastsCatalog(q);
@@ -6980,8 +6980,8 @@
     document.querySelectorAll(".fs-viz-pill").forEach((btn) => {
       const act = btn.getAttribute("data-fs-viz") === fsVizMode;
       btn.className = act
-        ? "fs-viz-pill rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
-        : "fs-viz-pill rounded-xl px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:text-white";
+        ? "fs-viz-pill rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-white shadow"
+        : "fs-viz-pill rounded-full px-3 py-1 text-[11px] font-bold text-zinc-400 transition hover:text-white";
     });
     syncTvVizUiState(currentTvVizMode);
   }
@@ -9458,8 +9458,8 @@
         document.querySelectorAll(".cat-tab").forEach((t) => {
           const selected = t === tab;
           t.className = selected
-            ? "cat-tab rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow-md"
-            : "cat-tab rounded-xl px-3.5 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white";
+            ? "cat-tab rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-extrabold text-white shadow"
+            : "cat-tab rounded-full px-3.5 py-1.5 text-xs font-semibold text-zinc-400 transition hover:text-white";
         });
         applyStationFilter();
       });
@@ -9913,15 +9913,7 @@
     document.querySelectorAll(".admin-tab-btn").forEach((tabBtn) => {
       tabBtn.addEventListener("click", () => {
         const targetId = tabBtn.getAttribute("data-admin-tab");
-        document.querySelectorAll(".admin-tab-btn").forEach((b) => {
-          b.className =
-            b === tabBtn
-              ? "admin-tab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950"
-              : "admin-tab-btn rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/[0.06]";
-        });
-        document.querySelectorAll(".admin-tab-panel").forEach((panel) => {
-          panel.classList.toggle("hidden", panel.id !== targetId);
-        });
+        if (targetId) activateAdminTab(targetId);
       });
     });
 

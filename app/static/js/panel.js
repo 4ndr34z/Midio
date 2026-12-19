@@ -1,4 +1,4 @@
-/* Midio Dedikert Veggpanel & Kiosk (/panel) – Taktil berøringsstyring, Nattdemping, NRK Live & Analoge VU-metere */
+/* Midio Dedikert Veggpanel & Kiosk (/panel) – Spatial Glass, Dynamisk Cover-glød, Nattdemping, NRK Live & Analoge VU-metere */
 (function () {
   "use strict";
 
@@ -8,6 +8,7 @@
   let manualNightDim = false;
   let lastTouchTs = Date.now();
   let curStatus = null;
+  let lastPanelGlowSrc = "";
   let vuAnimL = -42;
   let vuAnimR = -42;
   let vuTargetL = -42;
@@ -17,7 +18,10 @@
 
   function dismissBootSplash() {
     const sp = document.getElementById("midio-boot-splash");
-    if (sp) sp.classList.add("midio-boot-splash--hide");
+    if (sp) {
+      sp.classList.add("midio-boot-splash--hide");
+      sp.classList.add("is-hidden");
+    }
   }
 
   async function api(path, method, body) {
@@ -31,6 +35,62 @@
     }
     const resp = await fetch(path, opts);
     return resp.json();
+  }
+
+  function applyPanelAmbientGlow(imgEl) {
+    const root = document.documentElement;
+    if (!root) return;
+    const setVars = (r1, g1, b1, r2, g2, b2) => {
+      const cl = (v) => Math.max(26, Math.min(212, Math.round(Number(v) || 0)));
+      root.style.setProperty("--glow-r1", String(cl(r1)));
+      root.style.setProperty("--glow-g1", String(cl(g1)));
+      root.style.setProperty("--glow-b1", String(cl(b1)));
+      root.style.setProperty("--glow-r2", String(cl(r2)));
+      root.style.setProperty("--glow-g2", String(cl(g2)));
+      root.style.setProperty("--glow-b2", String(cl(b2)));
+    };
+    try {
+      if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+        const cv = document.createElement("canvas");
+        cv.width = 16;
+        cv.height = 16;
+        const ctx = cv.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(imgEl, 0, 0, 16, 16);
+          const d = ctx.getImageData(0, 0, 16, 16).data;
+          let best = null;
+          let bestScore = -1;
+          let sr = 0;
+          let sg = 0;
+          let sb = 0;
+          let cnt = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] < 140) continue;
+            const r = d[i];
+            const g = d[i + 1];
+            const b = d[i + 2];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum < 22 || lum > 240) continue;
+            const maxC = Math.max(r, g, b);
+            const sat = maxC === 0 ? 0 : (maxC - Math.min(r, g, b)) / maxC;
+            const sc = sat * 1.45 + (1 - Math.abs(lum - 128) / 128) * 0.45;
+            if (sc > bestScore) {
+              bestScore = sc;
+              best = [r, g, b];
+            }
+            sr += r;
+            sg += g;
+            sb += b;
+            cnt += 1;
+          }
+          if (best && cnt > 0) {
+            setVars(best[0], best[1], best[2], sr / cnt, sg / cnt, sb / cnt);
+            return;
+          }
+        }
+      }
+    } catch (_e) {}
+    setVars(162, 42, 38, 204, 112, 36);
   }
 
   function updateClockAndNightDim() {
@@ -47,6 +107,11 @@
     if (rootEl) {
       rootEl.classList.toggle("panel-night-dim", shouldDim);
       rootEl.classList.toggle("panel-awake", !shouldDim);
+    }
+    const nightBtn = document.getElementById("panel-night-toggle");
+    if (nightBtn) {
+      nightBtn.classList.toggle("border-indigo-400/50", manualNightDim);
+      nightBtn.classList.toggle("bg-indigo-500/20", manualNightDim);
     }
   }
 
@@ -112,13 +177,11 @@
     ctx.textAlign = "left";
     ctx.fillText(label, x + 16, y + 24);
 
-    // Peak LED
     ctx.beginPath();
     ctx.arc(x + w - 22, y + 20, 6, 0, Math.PI * 2);
     ctx.fillStyle = pkDb >= -0.4 ? "#ef4444" : "#451a1a";
     ctx.fill();
 
-    // Needle
     const na = vuDbToAngleRad(vuDb);
     const nr = h * 0.9;
     ctx.beginPath();
@@ -161,15 +224,22 @@
     const tr = st.track || {};
     const station = st.station || {};
 
-    const srcBadge = document.getElementById("panel-source-badge");
-    if (srcBadge) srcBadge.textContent = playing ? src : "KLAR";
+    const srcText = document.getElementById("panel-source-text") || document.getElementById("panel-source-badge");
+    const srcDot = document.getElementById("panel-source-dot");
+    if (srcText) srcText.textContent = playing ? src : "KLAR";
+    if (srcDot) {
+      srcDot.className = playing
+        ? "h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+        : "h-1.5 w-1.5 rounded-full bg-zinc-400";
+    }
 
     const titleEl = document.getElementById("panel-track-title");
     const artistEl = document.getElementById("panel-track-artist");
     if (titleEl) titleEl.textContent = playing ? (tr.title || station.name || "Spiller nå") : "Klar til avspilling";
-    if (artistEl) artistEl.textContent = playing ? (tr.artist || station.subtitle || station.name || "") : "Trykk på en kanal til høyre";
+    if (artistEl) artistEl.textContent = playing ? (tr.artist || station.subtitle || station.name || "") : "Velg en favorittkanal eller kilde";
 
     const artImg = document.getElementById("panel-artwork-img");
+    const artBackdrop = document.getElementById("panel-artwork-backdrop");
     if (artImg) {
       const artFileUrl = tr.artwork_file
         ? (String(tr.artwork_file).startsWith("/") && !String(tr.artwork_file).startsWith("/run/")
@@ -177,23 +247,46 @@
             : `/artwork/current?v=${encodeURIComponent(String(tr.artwork_file))}`)
         : "";
       const nextSrc = tr.live_artwork_url || artFileUrl || (station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "/static/icons/icon-512.png");
-      if (artImg.getAttribute("src") !== nextSrc) artImg.setAttribute("src", nextSrc);
+      if (artImg.getAttribute("src") !== nextSrc) {
+        artImg.setAttribute("src", nextSrc);
+        if (artBackdrop) artBackdrop.setAttribute("src", nextSrc);
+      }
+      if (nextSrc !== lastPanelGlowSrc) {
+        lastPanelGlowSrc = nextSrc;
+        if (!playing) {
+          applyPanelAmbientGlow(null);
+        } else if (artImg.complete) {
+          applyPanelAmbientGlow(artImg);
+        } else {
+          artImg.addEventListener("load", () => applyPanelAmbientGlow(artImg), { once: true });
+        }
+      }
     }
 
     const playBtn = document.getElementById("panel-play-stop-btn");
+    const playLbl = document.getElementById("panel-play-stop-label");
+    const icPlay = document.getElementById("panel-icon-play");
+    const icStop = document.getElementById("panel-icon-stop");
+    if (playLbl) playLbl.textContent = playing ? "Stopp avspilling" : "Spill favoritt";
+    if (icPlay) icPlay.classList.toggle("hidden", playing);
+    if (icStop) icStop.classList.toggle("hidden", !playing);
     if (playBtn) {
-      playBtn.textContent = playing ? "■ Stopp" : "▶ Spill";
+      playBtn.classList.toggle("border-rose-400/35", playing);
+      playBtn.classList.toggle("bg-rose-500/15", playing);
+      playBtn.classList.toggle("border-white/15", !playing);
+      playBtn.classList.toggle("bg-white/[0.14]", !playing);
     }
 
-    const muteBtn = document.getElementById("panel-mute-btn");
-    if (muteBtn) muteBtn.textContent = st.muted ? "🔇" : "🔊";
+    const muted = Boolean(st.muted);
+    document.getElementById("panel-icon-unmuted")?.classList.toggle("hidden", muted);
+    document.getElementById("panel-icon-muted")?.classList.toggle("hidden", !muted);
 
     const volSlider = document.getElementById("panel-vol-slider");
     const volVal = document.getElementById("panel-vol-value");
     if (volSlider && document.activeElement !== volSlider) {
       volSlider.value = String(st.volume ?? 55);
     }
-    if (volVal) volVal.textContent = st.muted ? "DEMPET" : `${st.volume ?? 55}%`;
+    if (volVal) volVal.textContent = muted ? "DEMPET" : `${st.volume ?? 55}%`;
 
     const nrkBtn = document.getElementById("panel-nrk-restart-btn");
     if (nrkBtn) {
@@ -201,20 +294,33 @@
       nrkBtn.classList.toggle("hidden", !isNrkRadio);
     }
 
+    const cdBtn = document.getElementById("panel-cd-btn");
+    const cdLbl = document.getElementById("panel-cd-btn-label");
+    const usbCd = st.usb_cd;
+    if (cdBtn) {
+      const hasDisc = Boolean(usbCd && usbCd.disc_present && usbCd.disc);
+      cdBtn.classList.toggle("hidden", !hasDisc);
+      cdBtn.classList.toggle("inline-flex", hasDisc);
+      if (hasDisc && cdLbl) {
+        const resTrack = usbCd.resume && Number(usbCd.resume.track_num) >= 1 && !usbCd.playing;
+        cdBtn.dataset.resume = resTrack ? "1" : "0";
+        cdLbl.textContent = resTrack
+          ? `Fortsett CD (Spor ${usbCd.resume.track_num})`
+          : `Spill CD: ${usbCd.disc.album || "Lyd-CD"}`;
+      }
+    }
+
     document.querySelectorAll(".panel-station-tile").forEach((tile) => {
       const active = playing && st.source === "radio" && String(station.id) === tile.dataset.stationId;
-      tile.classList.toggle("border-amber-400", active);
+      tile.classList.toggle("border-amber-400/55", active);
       tile.classList.toggle("bg-amber-500/15", active);
-      tile.classList.toggle("border-white/12", !active);
+      tile.classList.toggle("shadow-[0_0_24px_rgba(245,158,11,0.16)]", active);
+      tile.classList.toggle("border-white/[0.07]", !active);
+      tile.classList.toggle("bg-white/[0.04]", !active);
     });
   }
 
-  async function pollStatusAndViz() {
-    try {
-      const data = await api("/api/player/status");
-      if (data && data.status) renderStatus(data.status);
-    } catch (_e) {}
-
+  async function pollVizFast() {
     if (showAnalogVu && curStatus && curStatus.playing) {
       try {
         const vz = await api("/api/player/viz");
@@ -231,6 +337,13 @@
       peakL = -42;
       peakR = -42;
     }
+  }
+
+  async function pollStatusAndViz() {
+    try {
+      const data = await api("/api/player/status");
+      if (data && data.status) renderStatus(data.status);
+    } catch (_e) {}
   }
 
   async function refreshNrkGuide() {
@@ -267,8 +380,11 @@
 
   document.getElementById("panel-viz-stage")?.addEventListener("click", () => {
     showAnalogVu = !showAnalogVu;
-    document.getElementById("panel-artwork-img")?.classList.toggle("hidden", showAnalogVu);
+    document.getElementById("panel-artwork-wrap")?.classList.toggle("hidden", showAnalogVu);
+    document.getElementById("panel-artwork-backdrop")?.classList.toggle("hidden", showAnalogVu);
     document.getElementById("panel-vu-canvas")?.classList.toggle("hidden", !showAnalogVu);
+    const badgeTxt = document.getElementById("panel-viz-badge-text");
+    if (badgeTxt) badgeTxt.textContent = showAnalogVu ? "Vis omslag" : "Analog VU";
   });
 
   document.getElementById("panel-play-stop-btn")?.addEventListener("click", async () => {
@@ -291,14 +407,28 @@
   });
 
   let volTimer = null;
-  document.getElementById("panel-vol-slider")?.addEventListener("input", (ev) => {
-    const v = Number(ev.target.value);
+  function setPanelVolume(v) {
+    const clamped = Math.max(0, Math.min(100, Math.round(v)));
+    const slider = document.getElementById("panel-vol-slider");
     const lbl = document.getElementById("panel-vol-value");
-    if (lbl) lbl.textContent = `${v}%`;
+    if (slider) slider.value = String(clamped);
+    if (lbl) lbl.textContent = `${clamped}%`;
     if (volTimer) clearTimeout(volTimer);
     volTimer = setTimeout(() => {
-      api("/api/player/volume", "POST", { volume: v, muted: false });
+      api("/api/player/volume", "POST", { volume: clamped, muted: false });
     }, 90);
+  }
+
+  document.getElementById("panel-vol-slider")?.addEventListener("input", (ev) => {
+    setPanelVolume(Number(ev.target.value));
+  });
+  document.getElementById("panel-vol-down")?.addEventListener("click", () => {
+    const cur = Number(document.getElementById("panel-vol-slider")?.value || 55);
+    setPanelVolume(cur - 5);
+  });
+  document.getElementById("panel-vol-up")?.addEventListener("click", () => {
+    const cur = Number(document.getElementById("panel-vol-slider")?.value || 55);
+    setPanelVolume(cur + 5);
   });
 
   document.getElementById("panel-nrk-restart-btn")?.addEventListener("click", async () => {
@@ -323,6 +453,12 @@
     });
   });
 
+  document.getElementById("panel-cd-btn")?.addEventListener("click", async (ev) => {
+    const useResume = ev.currentTarget?.dataset.resume === "1";
+    const r = await api("/api/player/cd/play", "POST", useResume ? { resume: true } : { track_num: 1 });
+    if (r && r.status) renderStatus(r.status);
+  });
+
   document.getElementById("panel-fleet-group-btn")?.addEventListener("click", async () => {
     const r = await api("/api/player/fleet/group", "POST", { enable: true });
     if (r && r.status) renderStatus(r.status);
@@ -339,6 +475,7 @@
   pollStatusAndViz();
   requestAnimationFrame(animateVuLoop);
   setInterval(updateClockAndNightDim, 10000);
-  setInterval(pollStatusAndViz, 450);
+  setInterval(pollStatusAndViz, 1500);
+  setInterval(pollVizFast, 320);
   setInterval(refreshNrkGuide, 35000);
 })();
