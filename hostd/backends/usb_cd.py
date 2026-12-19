@@ -49,14 +49,36 @@ _CDS_AUDIO = 100
 _CDS_MIXED = 105
 _CD_FRAMESIZE_RAW = 2352
 _F_SETPIPE_SZ = 1031
+_SG_IO = 0x2285
+_SG_DXFER_FROM_DEV = -3
 
 
-class _CdromReadAudio(ctypes.Structure):
+class _SgIoHdr(ctypes.Structure):
+    """Linux <scsi/sg.h> sg_io_hdr_t for direkte 12-byte MMC READ CD (0xBE) utenom cdrom.c CDDA_OLD-feilmodus."""
+
     _fields_ = [
-        ("lba", ctypes.c_int),
-        ("addr_format", ctypes.c_uint8),
-        ("nframes", ctypes.c_int),
-        ("buf", ctypes.c_void_p),
+        ("interface_id", ctypes.c_int),
+        ("dxfer_direction", ctypes.c_int),
+        ("cmd_len", ctypes.c_ubyte),
+        ("mx_sb_len", ctypes.c_ubyte),
+        ("iovec_count", ctypes.c_ushort),
+        ("dxfer_len", ctypes.c_uint),
+        ("dxferp", ctypes.c_void_p),
+        ("cmdp", ctypes.c_void_p),
+        ("sbp", ctypes.c_void_p),
+        ("timeout", ctypes.c_uint),
+        ("flags", ctypes.c_uint),
+        ("pack_id", ctypes.c_int),
+        ("usr_ptr", ctypes.c_void_p),
+        ("status", ctypes.c_ubyte),
+        ("masked_status", ctypes.c_ubyte),
+        ("msg_status", ctypes.c_ubyte),
+        ("sb_len_wr", ctypes.c_ubyte),
+        ("host_status", ctypes.c_ushort),
+        ("driver_status", ctypes.c_ushort),
+        ("resid", ctypes.c_int),
+        ("duration", ctypes.c_uint),
+        ("info", ctypes.c_uint),
     ]
 
 _USER_AGENT = "Midio-HiFi/2.1 (+https://github.com/4ndr34z/Midio)"
@@ -731,65 +753,201 @@ class UsbCdController:
                     cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
                     wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
-                    # 4096-byte sidejustert mmap-buffer (addr % 4096 == 0) + nframes=1 (2352 B <= 4096 B)
-                    # garanterer phys_seg=1 i Linux blk_rq_map_user slik at Super Top 14cd:6600 aldri fryser på SG-sidegrenser!
+                    # 4096-byte sidejustert mmap-buffer (addr % 4096 == 0) + direkte SG_IO MMC READ CD (0xBE, 1 sektor = 2352 B):
+                    # 1) Garanterer phys_seg=1 i Linux blk_rq_map_user (ingen SG-sidegrense-frys på Super Top 14cd:6600).
+                    # 2) Omgår Linux cdrom.c CDROMREADAUDIO fullstendig, slik at kjernen ALDRI kan falle ned til
+                    #    CDDA_OLD (READ_10 med 2352 B) som låser ATAPI/PATA-broen ved midlertidig sense=4!
                     mm_buf = mmap.mmap(-1, 4096)
                     c_page = (ctypes.c_uint8 * _CD_FRAMESIZE_RAW).from_buffer(mm_buf)
                     page_addr = ctypes.addressof(c_page)
-                    req = _CdromReadAudio()
-                    req.addr_format = _CDROM_LBA
-                    req.nframes = 1
-                    req.buf = page_addr
+                    cdb = (ctypes.c_ubyte * 12)(0xBE, 0x04, 0, 0, 0, 0, 0, 0, 1, 0x10, 0, 0)
+                    sense = (ctypes.c_ubyte * 32)()
+                    hdr = _SgIoHdr()
+                    hdr.interface_id = ord("S")
+                    hdr.dxfer_direction = _SG_DXFER_FROM_DEV
+                    hdr.cmd_len = 12
+                    hdr.mx_sb_len = 32
+                    hdr.dxfer_len = _CD_FRAMESIZE_RAW
+                    hdr.dxferp = page_addr
+                    hdr.cmdp = ctypes.addressof(cdb)
+                    hdr.sbp = ctypes.addressof(sense)
+
                     zero_sector = b"\x00" * _CD_FRAMESIZE_RAW
                     out_chunk = bytearray()
+                    consec_bridge_timeouts = 0
+                    spinup_retries = 0
+                    sector_retries = 0
+                    vbus_recoveries = 0
+
+                    def _reopen_after_vbus_recover() -> bool:
+                        nonlocal fd, ejected_hot, disc_swapped_hot
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                            fd = None
+                        if not self._try_auto_vbus_recover(force=True):
+                            stop_ev.wait(0.8)
+                        for _r in range(6):
+                            if stop_ev.is_set():
+                                return False
+                            r_dev = self._resolve_device_path()
+                            if not Path(r_dev).exists():
+                                stop_ev.wait(0.45)
+                                continue
+                            try:
+                                with self._dev_io_lock:
+                                    fd = os.open(r_dev, os.O_RDONLY | os.O_NONBLOCK)
+                                    try:
+                                        fcntl.ioctl(fd, _CDROM_LOCKDOOR, 0)
+                                    except OSError:
+                                        pass
+                                    try:
+                                        fcntl.ioctl(fd, _CDROM_SELECT_SPEED, 2)
+                                    except OSError:
+                                        pass
+                                    sp_chk = self._read_track_lba_span_from_fd(fd, cur_t_no)
+                                    if sp_chk is None:
+                                        drv_chk = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                        if drv_chk in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
+                                            ejected_hot = True
+                                            stop_ev.set()
+                                            return False
+                                    elif expected_discid and sp_chk[2] != expected_discid:
+                                        disc_swapped_hot = True
+                                        stop_ev.set()
+                                        return False
+                                    elif sp_chk is not None:
+                                        return True
+                            except OSError:
+                                pass
+                            if fd is not None:
+                                try:
+                                    os.close(fd)
+                                except OSError:
+                                    pass
+                                fd = None
+                            stop_ev.wait(0.45)
+                        return False
 
                     while cur_lba < end_lba and not stop_ev.is_set():
-                        req.lba = cur_lba
-                        req.nframes = 1
-                        t_io = time.monotonic()
+                        cdb[2] = (cur_lba >> 24) & 0xFF
+                        cdb[3] = (cur_lba >> 16) & 0xFF
+                        cdb[4] = (cur_lba >> 8) & 0xFF
+                        cdb[5] = cur_lba & 0xFF
+                        sense[0] = 0
+                        sense[2] = 0
+                        sense[12] = 0
+                        sense[13] = 0
+                        hdr.status = 0
+                        hdr.masked_status = 0
+                        hdr.host_status = 0
+                        hdr.driver_status = 0
+                        hdr.sb_len_wr = 0
+                        hdr.timeout = 4500
+
                         try:
-                            fcntl.ioctl(fd, _CDROMREADAUDIO, req)
+                            fcntl.ioctl(fd, _SG_IO, hdr)
+                        except OSError as exc:
+                            if out_chunk:
+                                os.write(wfd, out_chunk)
+                                out_chunk.clear()
+                            if exc.errno == errno.ENODEV or stop_ev.is_set():
+                                if not stop_ev.is_set() and vbus_recoveries < 1 and _reopen_after_vbus_recover():
+                                    vbus_recoveries += 1
+                                    continue
+                                break
+                            hdr.host_status = 0x07
+
+                        if hdr.status == 0 and hdr.host_status == 0 and (hdr.driver_status & 0x0F) == 0:
+                            consec_bridge_timeouts = 0
+                            spinup_retries = 0
+                            sector_retries = 0
                             out_chunk.extend(ctypes.string_at(page_addr, _CD_FRAMESIZE_RAW))
                             cur_lba += 1
                             if len(out_chunk) >= 16 * _CD_FRAMESIZE_RAW or cur_lba >= end_lba:
                                 os.write(wfd, out_chunk)
                                 out_chunk.clear()
-                        except OSError as exc:
-                            dt_io = time.monotonic() - t_io
-                            if out_chunk:
-                                os.write(wfd, out_chunk)
-                                out_chunk.clear()
-                            if exc.errno == errno.ENODEV or stop_ev.is_set():
+                            continue
+
+                        if out_chunk:
+                            os.write(wfd, out_chunk)
+                            out_chunk.clear()
+
+                        # 1) USB/SCSI bro-tidsavbrudd eller buss-reset (selv om /dev/sr0 fortsatt finnes i /dev!)
+                        if hdr.host_status != 0:
+                            consec_bridge_timeouts += 1
+                            if consec_bridge_timeouts >= 2 and vbus_recoveries < 2:
+                                vbus_recoveries += 1
+                                consec_bridge_timeouts = 0
+                                logger.warning(
+                                    "USB CD-bro svarte med host_status=0x%02x på LBA %d – kjører automatisk VBUS-gjenoppretting...",
+                                    hdr.host_status,
+                                    cur_lba,
+                                )
+                                if _reopen_after_vbus_recover():
+                                    continue
                                 break
+                            stop_ev.wait(0.25)
+                            if consec_bridge_timeouts >= 4:
+                                break
+                            continue
+
+                        # 2) Tolk SCSI Sense Key / ASC / ASCQ fra ATAPI-drevet
+                        resp_code = sense[0] & 0x7E
+                        if resp_code == 0x72:
+                            s_key = sense[1] & 0x0F
+                            asc = sense[2]
+                        else:
+                            s_key = sense[2] & 0x0F
+                            asc = sense[12]
+
+                        # Skuff åpnet / plate tatt ut i fart (NOT READY + MEDIUM NOT PRESENT 0x3A)
+                        if s_key == 0x02 and asc == 0x3A:
+                            stop_ev.wait(0.22)
                             try:
-                                drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                drv_st2 = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
                             except OSError:
-                                drv_st = 0
-                            if drv_st == _CDS_DRIVE_NOT_READY:
-                                stop_ev.wait(0.45)
+                                drv_st2 = _CDS_TRAY_OPEN
+                            if drv_st2 in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
+                                ejected_hot = True
+                                stop_ev.set()
+                                break
+
+                        # Spindelmotor spinner opp fra hvile (0x02/0x04) eller SCSI Unit Attention (0x06)
+                        if (s_key == 0x02 and asc == 0x04) or s_key == 0x06:
+                            if s_key == 0x06 and asc == 0x28:
                                 try:
-                                    drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                    sp_now = self._read_track_lba_span_from_fd(fd, cur_t_no)
+                                    if sp_now is not None and expected_discid and sp_now[2] != expected_discid:
+                                        disc_swapped_hot = True
+                                        stop_ev.set()
+                                        break
                                 except OSError:
-                                    drv_st = 0
-                            if drv_st in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
-                                # Verifiser etter 0.25s at skuffen faktisk ble åpnet av brukeren (ikke kortvarig reset)
-                                stop_ev.wait(0.25)
-                                try:
-                                    drv_st2 = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-                                except OSError:
-                                    drv_st2 = drv_st
-                                if drv_st2 in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
-                                    ejected_hot = True
-                                    stop_ev.set()
-                                    break
-                            skip_n = 16 if dt_io >= 1.5 else 1
-                            skip_n = min(skip_n, end_lba - cur_lba)
-                            os.write(wfd, zero_sector * skip_n)
-                            cur_lba += skip_n
+                                    pass
+                            if spinup_retries < 12:
+                                spinup_retries += 1
+                                stop_ev.wait(0.30)
+                                continue
+
+                        # Ripe på enkeltsammenhengende sektor (0x03 Medium Error / 0x04 Servo Error): prøv én gang til, hopp ellers over 1 sektor
+                        if sector_retries < 1:
+                            sector_retries += 1
+                            stop_ev.wait(0.05)
+                            continue
+                        sector_retries = 0
+                        os.write(wfd, zero_sector)
+                        cur_lba += 1
                 except OSError:
                     pass
                 finally:
-                    c_page = None
+                    hdr_ref = locals().get("hdr")
+                    if hdr_ref is not None:
+                        hdr_ref.dxferp = None
+                        hdr_ref.cmdp = None
+                        hdr_ref.sbp = None
+                    del c_page
                     if mm_buf is not None:
                         try:
                             mm_buf.close()
@@ -1614,6 +1772,7 @@ class UsbCdController:
                     usb_brownout = toc is None and (timed_out or dt_probe >= 8.5)
 
                     if usb_brownout and toc is None:
+                        self._try_auto_vbus_recover()
                         with self._lock:
                             self._power_warning = True
                             self._power_stall_until = time.monotonic() + 60.0
