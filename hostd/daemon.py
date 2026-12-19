@@ -4250,12 +4250,25 @@ class MidioStateEngine:
             artist = str(self.track_artist or "").strip()
             album = str(self.track_album or "").strip()
             st = dict(self.current_station) if isinstance(self.current_station, dict) else {}
+            identity = self._media_identity_key_locked()
 
         if not playing or src in {"idle", "screencast", "webrtc", "miracast", "video", "calibration", "alarm"}:
             self._pending_history_cand = None
             return
 
+        with self._live_meta_lock:
+            live_cached = dict(self._live_display_meta)
+        if live_cached and live_cached.get("identity") == identity:
+            if live_cached.get("title"):
+                title = str(live_cached["title"]).strip()
+            if live_cached.get("artist"):
+                artist = str(live_cached["artist"]).strip()
+            if live_cached.get("album"):
+                album = str(live_cached["album"]).strip()
+
         st_name = str(st.get("name") or "").strip()
+        st_sub = str(st.get("subtitle") or "").strip()
+        st_reg = str(st.get("region") or "").strip()
         st_slug = str(st.get("slug") or "").strip()
         t_low = title.lower()
         generic_titles = {
@@ -4274,7 +4287,12 @@ class MidioStateEngine:
             "usb platespiller",
             "usb cd-spiller",
         }
-        if t_low in generic_titles or (st_name and t_low == st_name.lower()):
+        if (
+            t_low in generic_titles
+            or (st_name and t_low == st_name.lower())
+            or (st_sub and t_low == st_sub.lower())
+            or (src == "radio" and st_name and artist.lower() == st_name.lower() and (not album or album.lower() == st_reg.lower()))
+        ):
             self._pending_history_cand = None
             return
 
@@ -4413,6 +4431,19 @@ class MidioStateEngine:
             pos_sec = int(self.media_position_sec or 0)
             dur_sec = int(self.media_duration_sec or 0)
             st_name = str((self.current_station or {}).get("name") or "") if isinstance(self.current_station, dict) else ""
+            identity = self._media_identity_key_locked()
+
+        with self._live_meta_lock:
+            live_cached = dict(self._live_display_meta)
+        if live_cached and live_cached.get("identity") == identity:
+            if live_cached.get("title"):
+                title = str(live_cached["title"])
+            if live_cached.get("artist"):
+                artist = str(live_cached["artist"])
+            if live_cached.get("album"):
+                album = str(live_cached["album"])
+            if live_cached.get("artwork_path"):
+                art_file = str(live_cached["artwork_path"])
 
         peers = self._active_selected_fleet_peers()
         if not playing or not peers or src in {"idle", "screencast", "webrtc", "miracast", "video", "calibration"}:
