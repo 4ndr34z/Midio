@@ -40,6 +40,9 @@ _CDROM_DISC_STATUS = 0x5327
 _CDROM_LOCKDOOR = 0x5329
 _CDROM_LBA = 0x01
 _CDROM_LEADOUT = 0xAA
+_CDS_NO_DISC = 1
+_CDS_TRAY_OPEN = 2
+_CDS_DRIVE_NOT_READY = 3
 _CDS_DISC_OK = 4
 _CDS_AUDIO = 100
 _CDS_MIXED = 105
@@ -694,7 +697,7 @@ class UsbCdController:
                                 span = self._read_track_lba_span_from_fd(fd, cur_t_no)
                                 if span is None:
                                     drv_now = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-                                    if drv_now != _CDS_DISC_OK:
+                                    if drv_now in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
                                         ejected_hot = True
                             if ejected_hot:
                                 stop_ev.set()
@@ -725,42 +728,72 @@ class UsbCdController:
                     cur_lba = min(end_lba - 1, start_lba + int(round(cur_off * 75.0)))
                     wfd = os.open(str(target_pcm), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
-                    # 1 sektor (2352 B < 4096 B sidegrense) per ioctl unngår ikke-512-justert SG-DMA-frys på Super Top 14cd:6600!
-                    raw_buf = (ctypes.c_uint8 * _CD_FRAMESIZE_RAW)()
+                    # 8 sektorer = 18 816 B (< 32 KB USB max_sectors=64) gir ~15x RAM-forsprang (ESP anti-skip ved riper!)
+                    batch_frames = 8
+                    raw_buf = (ctypes.c_uint8 * (batch_frames * _CD_FRAMESIZE_RAW))()
                     req = _CdromReadAudio()
                     req.addr_format = _CDROM_LBA
-                    req.nframes = 1
                     req.buf = ctypes.addressof(raw_buf)
                     zero_sector = b"\x00" * _CD_FRAMESIZE_RAW
-                    out_chunk = bytearray()
 
                     while cur_lba < end_lba and not stop_ev.is_set():
+                        nf = min(batch_frames, end_lba - cur_lba)
                         req.lba = cur_lba
-                        req.nframes = 1
+                        req.nframes = nf
+                        t_io = time.monotonic()
                         try:
                             fcntl.ioctl(fd, _CDROMREADAUDIO, req)
-                            out_chunk.extend(ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
-                            cur_lba += 1
-                            if len(out_chunk) >= 16 * _CD_FRAMESIZE_RAW or cur_lba >= end_lba:
-                                os.write(wfd, out_chunk)
-                                out_chunk.clear()
+                            os.write(wfd, ctypes.string_at(raw_buf, nf * _CD_FRAMESIZE_RAW))
+                            cur_lba += nf
                         except OSError as exc:
-                            if out_chunk:
-                                os.write(wfd, out_chunk)
-                                out_chunk.clear()
+                            dt_io = time.monotonic() - t_io
                             if exc.errno == errno.ENODEV or stop_ev.is_set():
                                 break
                             try:
                                 drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
                             except OSError:
                                 drv_st = 0
-                            if drv_st != _CDS_DISC_OK:
-                                # Brukeren trykket på fysisk Eject-knapp midt under innlesing!
-                                ejected_hot = True
-                                stop_ev.set()
-                                break
-                            os.write(wfd, zero_sector)
-                            cur_lba += 1
+                            if drv_st == _CDS_DRIVE_NOT_READY:
+                                stop_ev.wait(0.45)
+                                try:
+                                    drv_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                except OSError:
+                                    drv_st = 0
+                            if drv_st in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
+                                # Verifiser etter 0.25s at skuffen faktisk ble åpnet av brukeren (ikke kortvarig reset)
+                                stop_ev.wait(0.25)
+                                try:
+                                    drv_st2 = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                                except OSError:
+                                    drv_st2 = drv_st
+                                if drv_st2 in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
+                                    ejected_hot = True
+                                    stop_ev.set()
+                                    break
+                            if dt_io >= 1.5:
+                                # Dyp ripe ga allerede treg drev-korrigering: hopp rett over 0.1s-blokken så RAM-bufferen aldri tømmes!
+                                os.write(wfd, zero_sector * nf)
+                                cur_lba += nf
+                                continue
+                            for sub_lba in range(cur_lba, cur_lba + nf):
+                                if stop_ev.is_set():
+                                    break
+                                req.lba = sub_lba
+                                req.nframes = 1
+                                t_sub = time.monotonic()
+                                try:
+                                    fcntl.ioctl(fd, _CDROMREADAUDIO, req)
+                                    os.write(wfd, ctypes.string_at(raw_buf, _CD_FRAMESIZE_RAW))
+                                except OSError as sub_exc:
+                                    if sub_exc.errno == errno.ENODEV:
+                                        return
+                                    os.write(wfd, zero_sector)
+                                    if (time.monotonic() - t_sub) >= 1.5:
+                                        rem_f = (cur_lba + nf) - (sub_lba + 1)
+                                        if rem_f > 0:
+                                            os.write(wfd, zero_sector * rem_f)
+                                        break
+                            cur_lba += nf
                 except OSError:
                     pass
                 finally:
@@ -1443,8 +1476,10 @@ class UsbCdController:
                 except OSError:
                     pass
                 drv_status = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-                if drv_status != _CDS_DISC_OK:
+                if drv_status in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
                     return "ejected"
+                if drv_status != _CDS_DISC_OK:
+                    return "same"
                 try:
                     if fcntl.ioctl(fd, _CDROM_MEDIA_CHANGED, 0) == 1:
                         # Verifiser TOC-discid direkte på fd så en eventuell SCSI unit-attention aldri feiltolkes som platebytte
