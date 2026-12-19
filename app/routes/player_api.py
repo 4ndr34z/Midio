@@ -246,20 +246,39 @@ def player_events_sse():
 def player_play():
     body = request.get_json(silent=True) or {}
     slug = str(body.get("slug") or "").strip().lower()
-    if not SLUG_RE.match(slug):
+    raw_station_id = body.get("station_id")
+    station_id: int | None = None
+    if raw_station_id is not None and str(raw_station_id).strip() != "":
+        try:
+            station_id = int(raw_station_id)
+        except (TypeError, ValueError):
+            station_id = None
+
+    if not SLUG_RE.match(slug) and (station_id is None or station_id <= 0):
         return jsonify({"ok": False, "error": "Ugyldig kanal-ID."}), 400
 
     with get_db_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, slug, name, subtitle, stream_url, category, region,
-                       nrk_channel_id, logo_filename, accent_color, codec, bitrate
-                FROM stations
-                WHERE slug = %s AND is_active = TRUE
-                """,
-                (slug,),
-            )
+            if SLUG_RE.match(slug):
+                cur.execute(
+                    """
+                    SELECT id, slug, name, subtitle, stream_url, category, region,
+                           nrk_channel_id, logo_filename, accent_color, codec, bitrate
+                    FROM stations
+                    WHERE slug = %s AND is_active = TRUE
+                    """,
+                    (slug,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, slug, name, subtitle, stream_url, category, region,
+                           nrk_channel_id, logo_filename, accent_color, codec, bitrate
+                    FROM stations
+                    WHERE id = %s AND is_active = TRUE
+                    """,
+                    (station_id,),
+                )
             station = cur.fetchone()
 
     if not station:

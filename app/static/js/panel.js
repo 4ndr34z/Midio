@@ -24,9 +24,22 @@
     }
   }
 
+  let toastTimer = null;
+  function showPanelToast(msg, isError) {
+    const banner = document.getElementById("toast-banner");
+    if (!banner || !msg) return;
+    banner.textContent = msg;
+    banner.className = isError
+      ? "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-rose-400/45 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-rose-100 shadow-2xl backdrop-blur-xl"
+      : "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => banner.classList.add("hidden"), 2800);
+  }
+
   async function api(path, method, body) {
     const opts = {
       method: method || "GET",
+      credentials: "same-origin",
       headers: { "X-CSRF-Token": csrfToken },
     };
     if (body !== undefined) {
@@ -35,6 +48,27 @@
     }
     const resp = await fetch(path, opts);
     return resp.json();
+  }
+
+  async function playTileStation(tile) {
+    if (!tile) return;
+    const slug = (tile.dataset.stationSlug || "").trim();
+    const sid = Number(tile.dataset.stationId || 0);
+    const stationTitle = tile.querySelector("p")?.textContent?.trim() || "radio";
+    tile.classList.add("opacity-75");
+    try {
+      const r = await api("/api/player/play", "POST", { slug, station_id: sid });
+      if (r && r.ok !== false) {
+        if (r.status) renderStatus(r.status);
+        showPanelToast(`Spiller ${stationTitle}`);
+      } else {
+        showPanelToast((r && r.error) || "Kunne ikke starte radiokanal.", true);
+      }
+    } catch (_e) {
+      showPanelToast("Nettverksfeil ved start av radiokanal.", true);
+    } finally {
+      tile.classList.remove("opacity-75");
+    }
   }
 
   function applyPanelAmbientGlow(imgEl) {
@@ -390,12 +424,11 @@
   document.getElementById("panel-play-stop-btn")?.addEventListener("click", async () => {
     if (curStatus && curStatus.playing) {
       const r = await api("/api/player/stop", "POST", {});
-      if (r.status) renderStatus(r.status);
+      if (r && r.status) renderStatus(r.status);
     } else {
       const firstTile = document.querySelector(".panel-station-tile");
       if (firstTile) {
-        const r = await api("/api/player/play", "POST", { station_id: Number(firstTile.dataset.stationId) });
-        if (r.status) renderStatus(r.status);
+        await playTileStation(firstTile);
       }
     }
   });
@@ -438,10 +471,8 @@
   });
 
   document.querySelectorAll(".panel-station-tile").forEach((tile) => {
-    tile.addEventListener("click", async () => {
-      const sid = Number(tile.dataset.stationId);
-      const r = await api("/api/player/play", "POST", { station_id: sid });
-      if (r && r.status) renderStatus(r.status);
+    tile.addEventListener("click", () => {
+      playTileStation(tile);
     });
   });
 
