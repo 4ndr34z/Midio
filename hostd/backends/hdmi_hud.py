@@ -491,6 +491,189 @@ def _render_calendar_pill_svg(calendar_info: dict[str, Any] | None, y_pos: int =
     )
 
 
+def _render_agenda_card_svg(calendar_info: dict[str, Any], x: int, y: int, w: int, h: int) -> str:
+    upcoming = calendar_info.get("upcoming") if isinstance(calendar_info.get("upcoming"), list) else []
+    if not upcoming:
+        return ""
+    cal_title = str(calendar_info.get("calendar_name") or "KALENDER").strip().upper()[:22]
+    max_title_chars = 24 if w < 450 else 52
+    rows_svg: list[str] = []
+    for idx, ev in enumerate(upcoming[:5]):
+        if not isinstance(ev, dict):
+            continue
+        ry = y + 58 + idx * 41
+        day_lbl = str(ev.get("day_label") or "")[:10]
+        time_lbl = str(ev.get("time_label") or "")[:13]
+        summ = str(ev.get("summary") or "")[:max_title_chars]
+        if ev.get("busy"):
+            b_bg, b_fg = "#4c0519", "#fda4af"
+        elif ev.get("is_today"):
+            b_bg, b_fg = "#064e3b", "#6ee7b7"
+        elif ev.get("is_tomorrow"):
+            b_bg, b_fg = "#451a03", "#fcd34d"
+        else:
+            b_bg, b_fg = "#172554", "#93c5fd"
+        rows_svg.append(
+            f'<rect x="{x + 14}" y="{ry - 15}" width="84" height="24" rx="8" fill="{b_bg}"/>'
+            f'<text x="{x + 56}" y="{ry + 1}" text-anchor="middle" fill="{b_fg}" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="800">{html.escape(day_lbl)}</text>'
+            f'<text x="{x + 106}" y="{ry + 1}" fill="#94a3b8" font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="700">{html.escape(time_lbl)}</text>'
+            f'<text x="{x + (200 if w >= 450 else 106)}" y="{ry + (1 if w >= 450 else 17)}" fill="#f1f5f9" font-family="DejaVu Sans, sans-serif" font-size="{14 if w >= 450 else 13}" font-weight="600">{html.escape(summ)}</text>'
+        )
+        if w < 450:
+            # Kompakt 2-linjers rad ved delt bredde (vis inntil 4 rader rent)
+            if idx >= 3:
+                break
+    if w < 450:
+        # Juster radhøyde litt romsligere for 4 rader ved delt visning
+        rows_svg = []
+        for idx, ev in enumerate(upcoming[:4]):
+            if not isinstance(ev, dict):
+                continue
+            ry = y + 58 + idx * 51
+            day_lbl = str(ev.get("day_label") or "")[:10]
+            time_lbl = str(ev.get("time_label") or "")[:13]
+            summ = str(ev.get("summary") or "")[:28]
+            if ev.get("busy"):
+                b_bg, b_fg = "#4c0519", "#fda4af"
+            elif ev.get("is_today"):
+                b_bg, b_fg = "#064e3b", "#6ee7b7"
+            elif ev.get("is_tomorrow"):
+                b_bg, b_fg = "#451a03", "#fcd34d"
+            else:
+                b_bg, b_fg = "#172554", "#93c5fd"
+            rows_svg.append(
+                f'<rect x="{x + 14}" y="{ry - 14}" width="82" height="22" rx="7" fill="{b_bg}"/>'
+                f'<text x="{x + 55}" y="{ry + 1}" text-anchor="middle" fill="{b_fg}" font-family="DejaVu Sans Mono, monospace" font-size="10.5" font-weight="800">{html.escape(day_lbl)}</text>'
+                f'<text x="{x + 104}" y="{ry + 1}" fill="#94a3b8" font-family="DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700">{html.escape(time_lbl)}</text>'
+                f'<text x="{x + 16}" y="{ry + 21}" fill="#f1f5f9" font-family="DejaVu Sans, sans-serif" font-size="14" font-weight="700">{html.escape(summ)}</text>'
+            )
+
+    return (
+        "<g>"
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="24" fill="#101625" fill-opacity="0.90" stroke="#34d399" stroke-opacity="0.32" stroke-width="1.4"/>'
+        f'<text x="{x + 18}" y="{y + 28}" fill="#6ee7b7" font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="800" letter-spacing="1.4">📅 {html.escape(cal_title)} · NESTE AVTALER</text>'
+        f'{"".join(rows_svg)}'
+        "</g>"
+    )
+
+
+def _render_yr_12h_graph_card_svg(weather_info: dict[str, Any], x: int, y: int, w: int, h: int) -> str:
+    hourly = weather_info.get("hourly") if isinstance(weather_info.get("hourly"), list) else []
+    if len(hourly) < 4:
+        return ""
+    pts_data = [p for p in hourly[:12] if isinstance(p, dict)]
+    if len(pts_data) < 4:
+        return ""
+    place = str(weather_info.get("place") or "Yr").strip().upper()[:18]
+    temps = [float(p.get("temp_c", 0.0)) for p in pts_data]
+    precs = [max(0.0, float(p.get("precip_mm", 0.0))) for p in pts_data]
+    t_min = min(temps)
+    t_max = max(temps)
+    span_t = max(3.0, (t_max - t_min) + 1.6)
+    base_t = t_min - 0.8
+    max_p = max(2.5, max(precs) * 1.25)
+
+    gx = x + 22
+    gy = y + 54
+    gw = w - 44
+    gh = h - 92
+    n_p = len(pts_data)
+    step_x = gw / float(max(1, n_p - 1))
+
+    bars_and_lbls: list[str] = []
+    line_coords: list[tuple[float, float]] = []
+    bar_w = max(8, int(gw / n_p) - 6)
+    for i, pt in enumerate(pts_data):
+        px = gx + i * step_x
+        py = gy + gh - ((temps[i] - base_t) / span_t) * gh
+        line_coords.append((px, py))
+        if precs[i] > 0.04:
+            bh = max(4, int((precs[i] / max_p) * (gh * 0.62)))
+            bx = int(px - bar_w / 2)
+            bars_and_lbls.append(
+                f'<rect x="{bx}" y="{gy + gh - bh}" width="{bar_w}" height="{bh}" rx="3" fill="#38bdf8" fill-opacity="0.45"/>'
+            )
+        if i % 2 == 0 or i == n_p - 1:
+            hr_s = str(pt.get("hour") or "")[:2]
+            bars_and_lbls.append(
+                f'<text x="{px:.1f}" y="{gy + gh + 22}" text-anchor="middle" fill="#94a3b8" font-family="DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700">{html.escape(hr_s)}</text>'
+            )
+        if i in {0, n_p // 2, n_p - 1}:
+            bars_and_lbls.append(
+                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.5" fill="#fbbf24"/>'
+                f'<text x="{px:.1f}" y="{max(y + 44, py - 9):.1f}" text-anchor="middle" fill="#fef3c7" font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="800">{temps[i]:.0f}°</text>'
+            )
+
+    poly_str = " ".join(f"{cx:.1f},{cy:.1f}" for cx, cy in line_coords)
+    area_str = f"{line_coords[0][0]:.1f},{gy + gh:.1f} {poly_str} {line_coords[-1][0]:.1f},{gy + gh:.1f}"
+    tot_mm = sum(precs)
+    mm_badge = f"{tot_mm:.1f} mm" if tot_mm >= 0.1 else "Opphold"
+
+    return (
+        "<g>"
+        "<defs>"
+        '<linearGradient id="yr12Area" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28"/>'
+        '<stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01"/>'
+        "</linearGradient>"
+        "</defs>"
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="24" fill="#101625" fill-opacity="0.90" stroke="#38bdf8" stroke-opacity="0.32" stroke-width="1.4"/>'
+        f'<text x="{x + 18}" y="{y + 28}" fill="#7dd3fc" font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="800" letter-spacing="1.3">YR 12T · {html.escape(place)}</text>'
+        f'<text x="{x + w - 18}" y="{y + 28}" text-anchor="end" fill="#cbd5e1" font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="700">{t_min:.0f}°..{t_max:.0f}° · {mm_badge}</text>'
+        f'<line x1="{gx}" y1="{gy + gh}" x2="{gx + gw}" y2="{gy + gh}" stroke="rgba(148,163,184,0.18)" stroke-width="1"/>'
+        f'<polygon points="{area_str}" fill="url(#yr12Area)"/>'
+        f'{"".join(bars_and_lbls)}'
+        f'<polyline points="{poly_str}" fill="none" stroke="#fbbf24" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"/>'
+        "</g>"
+    )
+
+
+def _render_dashboard_agenda_and_yr_svg(
+    calendar_info: dict[str, Any] | None,
+    weather_info: dict[str, Any] | None,
+    x: int = 96,
+    y: int = 606,
+    total_w: int = 760,
+    h: int = 264,
+) -> str:
+    has_cal = bool(isinstance(calendar_info, dict) and calendar_info.get("upcoming"))
+    has_yr = bool(isinstance(weather_info, dict) and isinstance(weather_info.get("hourly"), list) and len(weather_info["hourly"]) >= 4)
+    if has_cal and has_yr:
+        half_w = (total_w - 16) // 2
+        return _render_agenda_card_svg(calendar_info or {}, x, y, half_w, h) + _render_yr_12h_graph_card_svg(
+            weather_info or {}, x + half_w + 16, y, half_w, h
+        )
+    if has_cal:
+        return _render_agenda_card_svg(calendar_info or {}, x, y, total_w, h)
+    if has_yr:
+        return _render_yr_12h_graph_card_svg(weather_info or {}, x, y, total_w, h)
+    return ""
+
+
+def _render_announcement_banner_svg(announcement: dict[str, Any] | None) -> str:
+    if not isinstance(announcement, dict) or not str(announcement.get("message") or "").strip():
+        return ""
+    title = str(announcement.get("title") or "KUNNGJØRING").strip().upper()[:36]
+    msg = str(announcement.get("message") or "").strip()[:84]
+    lines = _wrap_svg_lines(msg, max_chars=38, max_lines=2)
+    box_w = 1040
+    box_h = 168 if len(lines) == 1 else 212
+    bx = (1920 - box_w) // 2
+    by = 128
+    txt_svg = "".join(
+        f'<text x="960" y="{by + 114 + i * 48}" text-anchor="middle" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="38" font-weight="800">{html.escape(ln)}</text>'
+        for i, ln in enumerate(lines)
+    )
+    return (
+        "<g>"
+        f'<rect x="{bx}" y="{by}" width="{box_w}" height="{box_h}" rx="32" fill="#090d18" fill-opacity="0.96" stroke="#f59e0b" stroke-width="3.2"/>'
+        f'<rect x="{bx + 360}" y="{by + 20}" width="320" height="34" rx="17" fill="#f59e0b" fill-opacity="0.20"/>'
+        f'<text x="960" y="{by + 43}" text-anchor="middle" fill="#fbbf24" font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="800" letter-spacing="2.2">🔔 {html.escape(title)}</text>'
+        f"{txt_svg}"
+        "</g>"
+    )
+
+
 def _render_channel_strip_svg(channel_strip: dict[str, Any] | None) -> str:
     """Tegner visuell HDMI-CEC favorittkanal-velger nederst på TV-en når brukeren trykker på TV-fjernkontrollen."""
     if not isinstance(channel_strip, dict):
@@ -582,6 +765,8 @@ def build_conference_hud_svg(
     photo_data_uri: str = "",
     channel_strip: dict[str, Any] | None = None,
     jukebox_info: dict[str, Any] | None = None,
+    night_dim_opacity: float = 0.0,
+    announcement_banner: dict[str, Any] | None = None,
 ) -> str:
     """Bygger «Nordisk Fokus» OLED-sikret 1080p/720p Møteroms-velkomstskjerm med Midio-logo på HDMI."""
     now = dt.datetime.now()
@@ -827,6 +1012,20 @@ def build_conference_hud_svg(
             f'{"".join(boxes)}'
         )
 
+    jb_on = bool(isinstance(jukebox_info, dict) and jukebox_info.get("enabled"))
+    dashboard_svg = (
+        _render_dashboard_agenda_and_yr_svg(calendar_info, weather_info, x=96, y=606, total_w=760, h=264)
+        if (not show_wifi_qr and not ann_lines and not jb_on)
+        else ""
+    )
+    dim_clamped = max(0.0, min(0.75, float(night_dim_opacity or 0.0)))
+    dim_veil_svg = (
+        f'<rect x="-320" y="-180" width="2560" height="1440" fill="#000000" fill-opacity="{dim_clamped:.2f}"/>'
+        if dim_clamped > 0.02
+        else ""
+    )
+    ann_banner_svg = _render_announcement_banner_svg(announcement_banner)
+
     xlink_ns = ' xmlns:xlink="http://www.w3.org/1999/xlink"' if photo_data_uri else ""
     photo_bg_svg = ""
     if photo_data_uri:
@@ -874,6 +1073,7 @@ def build_conference_hud_svg(
         f"{calendar_svg}"
         f'{"".join(quick_parts)}'
         f"{ann_svg}"
+        f"{dashboard_svg}"
         f"{wifi_svg}"
         f"{playing_svg}"
         '<rect x="944" y="84" width="880" height="864" rx="38" fill="url(#nfCard)" fill-opacity="0.92" stroke="#f59e0b" stroke-opacity="0.36" stroke-width="2.2"/>'
@@ -885,7 +1085,9 @@ def build_conference_hud_svg(
         f"{pin_section_svg}"
         f"{_render_jukebox_qr_card_svg(jukebox_info, x=96, y=756) if (isinstance(jukebox_info, dict) and jukebox_info.get('enabled') and not hotspot_active) else ''}"
         f"{strip_svg}"
+        f"{ann_banner_svg}"
         "</g>"
+        f"{dim_veil_svg}"
         "</svg>"
     )
 
@@ -1500,6 +1702,8 @@ def build_now_playing_hud_svg(
     viz_data: dict[str, Any] | None = None,
     lyrics_info: dict[str, Any] | None = None,
     jukebox_info: dict[str, Any] | None = None,
+    night_dim_opacity: float = 0.0,
+    announcement_banner: dict[str, Any] | None = None,
 ) -> str:
     """Bygger fullskjerms OLED-sikret «Spiller nå»-visning med albumbilde og metadata for HDMI TV."""
     now = dt.datetime.now()
@@ -1825,7 +2029,9 @@ def build_now_playing_hud_svg(
     {_render_np_calendar_pill_svg(calendar_info, x=604, y=79)}
     {_render_weather_pill_svg(weather_info, x=1160, y=79)}
     {_render_channel_strip_svg(channel_strip)}
+    {_render_announcement_banner_svg(announcement_banner)}
   </g>
+  {f'<rect x="-320" y="-180" width="2560" height="1440" fill="#000000" fill-opacity="{max(0.0, min(0.75, float(night_dim_opacity or 0.0))):.2f}"/>' if float(night_dim_opacity or 0.0) > 0.02 else ""}
 </svg>
 """
 

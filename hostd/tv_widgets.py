@@ -533,6 +533,29 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
     allday_now = next((e for e in events if e["all_day"] and e["start"] <= now < e["end"]), None)
     next_ev = next((e for e in events if e["start"] > now), None)
 
+    upcoming_list: list[dict[str, Any]] = []
+    for ev in events[:5]:
+        d_ev = ev["start"].date()
+        is_tod = d_ev == today_d
+        is_tom = d_ev == tomorrow_d
+        if is_tod:
+            d_lbl = "I DAG"
+        elif is_tom:
+            d_lbl = "I MORGEN"
+        else:
+            d_lbl = f"{_NO_SHORT_WDAYS[d_ev.weekday()]} {d_ev.day:02d}.{d_ev.month:02d}"
+        t_lbl = "Heldag" if ev["all_day"] else f"{ev['start'].strftime('%H:%M')}–{ev['end'].strftime('%H:%M')}"
+        upcoming_list.append(
+            {
+                "day_label": d_lbl,
+                "time_label": t_lbl,
+                "summary": str(ev["summary"])[:44],
+                "is_today": is_tod,
+                "is_tomorrow": is_tom,
+                "busy": bool(not ev["all_day"] and ev["start"] <= now < ev["end"]),
+            }
+        )
+
     def _fmt_ev_when(ev: dict[str, Any]) -> tuple[str, str]:
         d_ev = ev["start"].date()
         if d_ev == today_d:
@@ -560,6 +583,7 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
             "headline": headline,
             "calendar_name": cal_name,
             "events_count": len(events),
+            "upcoming": upcoming_list,
         }
 
     if allday_now:
@@ -576,6 +600,7 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
             "headline": headline,
             "calendar_name": cal_name,
             "events_count": len(events),
+            "upcoming": upcoming_list,
         }
 
     if next_ev:
@@ -587,6 +612,7 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
             "headline": headline,
             "calendar_name": cal_name,
             "events_count": len(events),
+            "upcoming": upcoming_list,
         }
 
     idle_badge = cal_name.upper()[:22] if cal_name else "KALENDER"
@@ -597,6 +623,7 @@ def parse_ical_agenda(ics_text: str, now_local: dt.datetime | None = None) -> di
         "headline": "Ingen planlagte avtaler de neste 14 dagene",
         "calendar_name": cal_name,
         "events_count": 0,
+        "upcoming": [],
     }
 
 
@@ -625,6 +652,8 @@ class TvWidgetsManager:
             "photos_usb_enabled": True,
             "now_playing_viz": "cover",
             "tv_lyrics_enabled": True,
+            "night_dim_mode": "auto",
+            "auto_cec_standby_min": 20,
         }
         self._weather_data: dict[str, Any] | None = None
         self._weather_fetched_ts = 0.0
@@ -723,6 +752,16 @@ class TvWidgetsManager:
                 self._cfg["now_playing_viz"] = vm
         if "tv_lyrics_enabled" in raw and raw["tv_lyrics_enabled"] is not None:
             self._cfg["tv_lyrics_enabled"] = bool(raw["tv_lyrics_enabled"])
+        if "night_dim_mode" in raw:
+            ndm = str(raw.get("night_dim_mode") or "auto").strip().lower()
+            if ndm in {"off", "auto", "on"}:
+                self._cfg["night_dim_mode"] = ndm
+        if "auto_cec_standby_min" in raw and raw["auto_cec_standby_min"] is not None:
+            try:
+                sb_m = max(0, min(240, int(raw["auto_cec_standby_min"])))
+                self._cfg["auto_cec_standby_min"] = sb_m
+            except (TypeError, ValueError):
+                pass
 
     def _save_locked(self) -> None:
         try:
@@ -916,7 +955,7 @@ class TvWidgetsManager:
             age = time.monotonic() - self._weather_fetched_ts
 
         # Mellomlagre Yr/MET i 45 minutter (2700 sek) i tråd med MET API-vilkår
-        if not force and cached is not None and self._weather_fetched_ts > 0 and age < 2700.0:
+        if not force and cached is not None and isinstance(cached.get("hourly"), list) and self._weather_fetched_ts > 0 and age < 2700.0:
             cached["place"] = place_name
             return cached
 
@@ -943,6 +982,35 @@ class TvWidgetsManager:
                     if "air_temperature" in n6_inst:
                         next6_temp = round(float(n6_inst["air_temperature"]))
 
+                local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+                hourly_pts: list[dict[str, Any]] = []
+                for h_item in series[:12]:
+                    if not isinstance(h_item, dict):
+                        continue
+                    t_iso = str(h_item.get("time") or "").strip()
+                    h_lbl = ""
+                    if t_iso:
+                        try:
+                            dt_u = dt.datetime.fromisoformat(t_iso.replace("Z", "+00:00")).astimezone(local_tz)
+                            h_lbl = dt_u.strftime("%H")
+                        except ValueError:
+                            h_lbl = t_iso[11:13] if len(t_iso) >= 13 else ""
+                    h_data = h_item.get("data") or {}
+                    h_inst = (h_data.get("instant") or {}).get("details") or {}
+                    h_n1 = h_data.get("next_1_hours") or {}
+                    h_temp = float(h_inst.get("air_temperature", temp_c))
+                    h_prec = float(((h_n1.get("details") or {}).get("precipitation_amount")) or 0.0)
+                    h_sym = str(((h_n1.get("summary") or {}).get("symbol_code")) or sym)
+                    _, h_ik = classify_yr_symbol(h_sym)
+                    hourly_pts.append(
+                        {
+                            "hour": h_lbl,
+                            "temp_c": round(h_temp, 1),
+                            "precip_mm": round(max(0.0, h_prec), 2),
+                            "icon_kind": h_ik,
+                        }
+                    )
+
                 snap = {
                     "place": place_name,
                     "temp_c": round(temp_c, 1),
@@ -951,6 +1019,7 @@ class TvWidgetsManager:
                     "summary": desc_no,
                     "icon_kind": icon_kind,
                     "next6_temp_c": next6_temp,
+                    "hourly": hourly_pts,
                     "updated_at": dt.datetime.now().strftime("%H:%M"),
                 }
                 with self._lock:
@@ -1224,17 +1293,37 @@ class TvWidgetsManager:
         with self._lock:
             return str(self._cfg.get("now_playing_viz") or "cover")
 
+    def get_effective_night_dim_opacity(self) -> float:
+        """Beregner aktiv kveldsdimming (0.0 på dagtid, ~0.46 kl. 22:00–06:30 i auto-modus eller 0.50 i på-modus)."""
+        with self._lock:
+            mode = str(self._cfg.get("night_dim_mode") or "auto").strip().lower()
+        if mode == "on":
+            return 0.50
+        if mode == "off":
+            return 0.0
+        now_t = dt.datetime.now().time()
+        if now_t >= dt.time(22, 0) or now_t < dt.time(6, 30):
+            return 0.46
+        return 0.0
+
+    def get_auto_cec_standby_min(self) -> int:
+        with self._lock:
+            return max(0, int(self._cfg.get("auto_cec_standby_min", 20)))
+
     def get_hud_overlay_bundle(self) -> dict[str, Any]:
         """Samlet, ikke-blokkerende pakke som sendes rett inn i hdmi_hud.build_conference_hud_svg."""
         with self._lock:
             np_viz = str(self._cfg.get("now_playing_viz") or "cover")
             tv_lyr = bool(self._cfg.get("tv_lyrics_enabled", True))
+            nd_mode = str(self._cfg.get("night_dim_mode") or "auto")
         return {
             "weather": self.get_weather_snapshot(force=False),
             "calendar": self.get_calendar_snapshot(force=False),
             "photo_data_uri": self.get_active_photo_data_uri(),
             "now_playing_viz": np_viz,
             "tv_lyrics_enabled": tv_lyr,
+            "night_dim_mode": nd_mode,
+            "night_dim_opacity": self.get_effective_night_dim_opacity(),
         }
 
     def status(self, include_locations: bool = False, refresh_network: bool = False) -> dict[str, Any]:

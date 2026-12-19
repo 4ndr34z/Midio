@@ -3016,10 +3016,44 @@ def player_cd_rescan():
 @lan_session_required
 def player_cd_play():
     body = request.get_json(silent=True) or {}
-    track_num = max(1, min(99, int(body.get("track_num") or 1)))
-    resp = hostd_rpc({"cmd": "cd_play", "track_num": track_num}, timeout=14.0)
+    try:
+        track_num = max(1, min(99, int(body.get("track_num") or 1)))
+    except (TypeError, ValueError):
+        track_num = 1
+    try:
+        start_offset_sec = max(0.0, min(7200.0, float(body.get("start_offset_sec") or 0.0)))
+    except (TypeError, ValueError):
+        start_offset_sec = 0.0
+    resume = bool(body.get("resume", False))
+    resp = hostd_rpc(
+        {
+            "cmd": "cd_play",
+            "track_num": track_num,
+            "start_offset_sec": start_offset_sec,
+            "resume": resume,
+        },
+        timeout=14.0,
+    )
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke spille av lyd-CD.")}), 400
+    return jsonify({"ok": True, "usb_cd": resp.get("usb_cd", {}), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/cd/mode")
+@lan_session_required
+def player_cd_mode():
+    body = request.get_json(silent=True) or {}
+    rpc_req: dict[str, Any] = {"cmd": "cd_mode"}
+    if "shuffle" in body and body["shuffle"] is not None:
+        rpc_req["shuffle"] = bool(body["shuffle"])
+    if "repeat" in body and body["repeat"] is not None:
+        rep = str(body["repeat"]).strip().lower()
+        if rep not in {"off", "one", "all"}:
+            return jsonify({"ok": False, "error": "Ugyldig repeat-modus (off, one, all)."}), 400
+        rpc_req["repeat"] = rep
+    resp = hostd_rpc(rpc_req, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere CD-modus.")}), 400
     return jsonify({"ok": True, "usb_cd": resp.get("usb_cd", {}), "status": _enrich_status(resp.get("status", {}))})
 
 
@@ -3341,4 +3375,118 @@ def player_jukebox_guest_vote():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke stemme.")}), 400
     return jsonify(resp)
+
+
+# --- 9. Låthistorikk, Kveldsmodus, Flåte-metadatasynk & Intercom / Kunngjøring ---
+@player_api_bp.get("/history")
+@lan_session_required
+def player_track_history_get():
+    try:
+        lim = max(1, min(100, int(request.args.get("limit") or 100)))
+    except (TypeError, ValueError):
+        lim = 100
+    resp = hostd_rpc({"cmd": "track_history_get", "limit": lim}, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "history": []}), 200
+    return jsonify({"ok": True, "history": resp.get("history", [])})
+
+
+@player_api_bp.delete("/history")
+@lan_session_required
+def player_track_history_clear():
+    resp = hostd_rpc({"cmd": "track_history_clear"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "history": []})
+
+
+@player_api_bp.post("/tv/night-dim")
+@lan_session_required
+def player_tv_night_dim():
+    body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode") or "cycle").strip().lower()
+    if mode not in {"off", "auto", "on", "cycle"}:
+        return jsonify({"ok": False, "error": "Ugyldig kveldsmodus."}), 400
+    resp = hostd_rpc({"cmd": "tv_night_dim", "mode": mode}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere kveldsmodus.")}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.post("/intercom")
+@lan_session_required
+def player_intercom_announce():
+    body = request.get_json(silent=True) or {}
+    preset = str(body.get("preset") or "chime").strip().lower()
+    if preset not in {"dinner", "doorbell", "alert", "chime"}:
+        preset = "chime"
+    message = str(body.get("message") or "").strip()[:140]
+    audio_b64 = str(body.get("audio_b64") or "").strip()
+    if len(audio_b64) > 2_400_000:
+        return jsonify({"ok": False, "error": "Taleopptaket er for langt (maks ~15 sekunder)."}), 400
+    also_peers = bool(body.get("also_peers", False))
+    resp = hostd_rpc(
+        {
+            "cmd": "intercom_announce",
+            "message": message,
+            "preset": preset,
+            "audio_b64": audio_b64,
+            "also_peers": also_peers,
+        },
+        timeout=12.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke spille av kunngjøring.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/fleet/sync-meta")
+def player_fleet_sync_meta():
+    """Boks-til-boks LAN-synk av CD/Vinyl/Radio-metadata, albumcover og kunngjøringsbanner over OwnTone RAOP."""
+    try:
+        rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
+        if not (rem_ip.is_private or rem_ip.is_loopback):
+            return jsonify({"ok": False, "error": "Kun tillatt på privat LAN."}), 403
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig avsender-IP."}), 403
+
+    if request.headers.get("X-Midio-Fleet-Sync") != "1":
+        return jsonify({"ok": False, "error": "Mangler flåte-header."}), 403
+
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "Ugyldig JSON."}), 400
+
+    cover_b64 = str(body.get("cover_b64") or "")
+    if len(cover_b64) > 700_000:
+        cover_b64 = ""
+
+    rpc_payload: dict[str, Any] = {
+        "cmd": "fleet_apply_peer_meta",
+        "clear": bool(body.get("clear", False)),
+        "master_name": str(body.get("master_name") or "Midio")[:40],
+        "master_host": str(body.get("master_host") or "")[:64],
+        "source_kind": str(body.get("source_kind") or "cd")[:24],
+        "title": str(body.get("title") or "")[:160],
+        "artist": str(body.get("artist") or "")[:140],
+        "album": str(body.get("album") or "")[:160],
+        "station_name": str(body.get("station_name") or "")[:80],
+        "position_sec": max(0, min(86400, int(body.get("position_sec") or 0))),
+        "duration_sec": max(0, min(86400, int(body.get("duration_sec") or 0))),
+        "cover_b64": cover_b64,
+    }
+    if isinstance(body.get("announcement"), dict):
+        ann_in = body["announcement"]
+        ann_audio = str(ann_in.get("audio_b64") or "")
+        rpc_payload["announcement"] = {
+            "message": str(ann_in.get("message") or "")[:140],
+            "title": str(ann_in.get("title") or "KUNNGJØRING")[:36],
+            "duration_sec": max(3.0, min(20.0, float(ann_in.get("duration_sec") or 10.0))),
+            "play_local": bool(ann_in.get("play_local", False)),
+            "preset": str(ann_in.get("preset") or "chime")[:24],
+            "audio_b64": ann_audio if len(ann_audio) <= 1_800_000 else "",
+        }
+    resp = hostd_rpc(rpc_payload, timeout=8.0)
+    return jsonify({"ok": bool(resp.get("ok"))})
+
 

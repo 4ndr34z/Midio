@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import array
+import base64
 import datetime as dt
 import ipaddress
 import json
 import logging
+import math
 import os
+import random
 import re
 import secrets
 import shutil
@@ -16,6 +20,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -265,6 +270,18 @@ class MidioStateEngine:
         self._avahi_pub_proc: subprocess.Popen[bytes] | None = None
         self._fleet_cache_ts = 0.0
         self._fleet_cache_peers: list[dict[str, Any]] = []
+        self._cec_rooms_cache: list[dict[str, Any]] = []
+        self._last_user_activity_mono = time.monotonic()
+        self._cec_auto_standby_sent = False
+        self._track_history_file = self.state_dir / "track_history.json"
+        self._track_history: list[dict[str, Any]] = []
+        self._last_history_sig = ""
+        self._pending_history_cand: tuple[str, float, dict[str, Any]] | None = None
+        self._fleet_last_pushed_sig = ""
+        self._fleet_peer_meta_active_until = 0.0
+        self._announce_lock = threading.Lock()
+        self._announce_active = False
+        self._load_track_history()
         self._start_avahi_fleet_publisher()
 
         self._scheduler_thread = threading.Thread(
@@ -557,9 +574,83 @@ class MidioStateEngine:
             elapsed = time.monotonic() - t0
             time.sleep(max(0.025, 0.085 - elapsed))
 
+    def _build_cec_room_items(self) -> list[dict[str, Any]]:
+        """Bygger hurtigmeny for Rom-scener og enkelt-høyttalere på TV-skjermen fra varm RAM-cache (0 ms I/O)."""
+        with self._lock:
+            scenes = list(self.room_presets_cache)
+            speakers = list(self._cec_rooms_cache)
+        items: list[dict[str, Any]] = []
+        for sc in scenes[:6]:
+            sp_list = sc.get("speakers_json") if isinstance(sc.get("speakers_json"), list) else []
+            items.append(
+                {
+                    "kind": "cec_room_scene",
+                    "badge": "SCENE",
+                    "name": str(sc.get("name") or "Rom-scene")[:26],
+                    "region": f"Aktiver scene ({len(sp_list)} rom)"[:24],
+                    "speakers_json": sp_list,
+                }
+            )
+        items.append(
+            {
+                "kind": "cec_room_scene",
+                "badge": "SCENE",
+                "name": "Kun TV (HDMI)",
+                "region": "Slå av andre rom",
+                "speakers_json": [{"id": "local_hdmi", "name": "TV (HDMI)", "type": "HDMI TV", "volume": 55}],
+            }
+        )
+        for sp in speakers:
+            sid = str(sp.get("id") or "")
+            if not sid:
+                continue
+            sel = bool(sp.get("selected"))
+            vol = max(0, min(100, int(sp.get("volume", 50))))
+            sp_type = str(sp.get("type") or "Rom")
+            items.append(
+                {
+                    "kind": "cec_speaker",
+                    "speaker_id": sid,
+                    "selected": sel,
+                    "volume": vol,
+                    "badge": "✓ PÅ" if sel else "AV",
+                    "name": str(sp.get("name") or sid)[:26],
+                    "region": f"{'AKTIV' if sel else 'AV'} · {vol}% · {sp_type}"[:24],
+                }
+            )
+        return items
+
+    def _open_cec_rooms_strip(self, selected_idx: int = 0) -> None:
+        r_items = self._build_cec_room_items()
+        if not r_items:
+            def _warm_and_open() -> None:
+                self.list_all_speakers()
+                ri = self._build_cec_room_items()
+                if ri:
+                    self._cec_strip_mode = "rooms"
+                    self._cec_strip_index = 0
+                    self.video.show_channel_strip(
+                        ri,
+                        0,
+                        duration_sec=7.0,
+                        hint="ROM & HØYTTALERE · OK SLÅR AV/PÅ  ·  CH+/CH− ROMVOLUM  ·  PIL NED TILBAKE",
+                    )
+            threading.Thread(target=_warm_and_open, name="cec-rooms-warm", daemon=True).start()
+            return
+        idx = max(0, min(len(r_items) - 1, int(selected_idx)))
+        self._cec_strip_mode = "rooms"
+        self._cec_strip_index = idx
+        self.video.show_channel_strip(
+            r_items,
+            idx,
+            duration_sec=7.0,
+            hint="ROM & HØYTTALERE · OK SLÅR AV/PÅ  ·  CH+/CH− ROMVOLUM  ·  PIL NED TILBAKE",
+        )
+
     def _ordered_cec_channels(self) -> list[dict[str, Any]]:
         with self._lock:
             all_stations = list(self.stations_by_slug.values())
+            active_rooms_cnt = sum(1 for s in self._cec_rooms_cache if s.get("selected"))
         favs = sorted(
             [s for s in all_stations if s.get("is_favorite")],
             key=lambda x: int(x.get("favorite_order", 100)),
@@ -568,6 +659,13 @@ class MidioStateEngine:
             all_stations,
             key=lambda x: (int(x.get("favorite_order", 999)), str(x.get("name") or "")),
         )[:12]
+        rooms_card = {
+            "kind": "tv_rooms_picker",
+            "slug": "__tv_rooms__",
+            "badge": "ROM",
+            "name": "Rom & Høyttalere",
+            "region": (f"{active_rooms_cnt} aktive rom" if active_rooms_cnt > 0 else "Velg rom og scener")[:22],
+        }
         cur_viz = self.video.tv_widgets.get_now_playing_viz()
         viz_lbl = next((m[2] for m in self._TV_VIZ_MODES if m[0] == cur_viz), "Albumcover")
         viz_card = {
@@ -587,14 +685,29 @@ class MidioStateEngine:
                 "name": str(disc.get("album") or "USB CD-Spiller"),
                 "region": f"{disc.get('artist') or 'Lyd-CD'} ({tr_cnt} spor)"[:22],
             }
-            return [cd_card] + base + [viz_card]
-        return base + [viz_card]
+            return [cd_card] + base + [rooms_card, viz_card]
+        return base + [rooms_card, viz_card]
 
-    @staticmethod
-    def _build_cec_cd_track_items(disc: dict[str, Any]) -> list[dict[str, Any]]:
+    def _build_cec_cd_track_items(self, disc: dict[str, Any]) -> list[dict[str, Any]]:
         tracks = list(disc.get("tracks") or [])
         total = max(1, len(tracks))
         items: list[dict[str, Any]] = []
+        with self._lock:
+            cd_now = bool(self.playing and self.source == "cd")
+        if not cd_now:
+            res_info = self.usb_cd.get_disc_resume(str(disc.get("discid") or ""))
+            if res_info and int(res_info.get("track_num") or 0) >= 1:
+                rt = int(res_info["track_num"])
+                items.append(
+                    {
+                        "kind": "cd_resume",
+                        "track_num": rt,
+                        "offset_sec": float(res_info.get("offset_sec") or 0.0),
+                        "badge": "▶ FORTSETT",
+                        "name": f"Spor {rt}: {res_info.get('title') or f'Spor {rt:02d}'}"[:28],
+                        "region": f"Fortsett fra {res_info.get('mmss') or '00:00'}",
+                    }
+                )
         for idx, tr in enumerate(tracks):
             t_no = int(tr.get("num") or (idx + 1))
             dur = max(0, int(tr.get("duration_sec") or 0))
@@ -608,6 +721,25 @@ class MidioStateEngine:
                     "region": f"SPOR {t_no:02d}/{total} · {mm}:{ss:02d}",
                 }
             )
+        shuf_on = bool(getattr(self.usb_cd, "_shuffle", False))
+        rep_mode = str(getattr(self.usb_cd, "_repeat", "off") or "off")
+        rep_labels = {"off": "Av", "one": "Gjenta spor", "all": "Gjenta plate"}
+        items.append(
+            {
+                "kind": "cd_toggle_shuffle",
+                "badge": "✓ SHUFFLE" if shuf_on else "SHUFFLE",
+                "name": "Tilfeldig rekkefølge: " + ("PÅ" if shuf_on else "AV"),
+                "region": "Trykk OK for å veksle",
+            }
+        )
+        items.append(
+            {
+                "kind": "cd_cycle_repeat",
+                "badge": "✓ REPEAT" if rep_mode != "off" else "REPEAT",
+                "name": f"Gjenta: {rep_labels.get(rep_mode, 'Av')}",
+                "region": "Trykk OK (Av / Spor / Plate)",
+            }
+        )
         return items
 
     def _current_cd_track_idx_and_pos(self, disc: dict[str, Any]) -> tuple[int, float]:
@@ -670,7 +802,7 @@ class MidioStateEngine:
         disc = self.usb_cd.get_current_disc()
         if not disc or want_no < 1:
             return
-        items = self._build_cec_cd_track_items(disc)
+        items = [it for it in self._build_cec_cd_track_items(disc) if it.get("kind") == "cd_track"]
         if not items:
             return
         idx = max(0, min(len(items) - 1, want_no - 1))
@@ -689,16 +821,20 @@ class MidioStateEngine:
         disc = self.usb_cd.get_current_disc()
         if not disc:
             return False
-        items = self._build_cec_cd_track_items(disc)
+        all_items = self._build_cec_cd_track_items(disc)
+        items = [it for it in all_items if it.get("kind") == "cd_track"]
         if not items:
             return False
+        shuf_on = bool(self.usb_cd.status().get("shuffle"))
         if self._cec_cd_play_timer is not None and self._cec_strip_mode == "cd_tracks":
-            # Brukeren trykker raskt flere ganger på rad (Next/CH±) – bla videre fra forrige valgte spor uten treghet!
             target_idx = (self._cec_strip_index + step) % len(items)
         else:
             cur_idx, rel_pos = self._current_cd_track_idx_and_pos(disc)
             if step < 0 and restart_threshold_sec > 0.0 and rel_pos >= restart_threshold_sec:
                 target_idx = cur_idx
+            elif shuf_on and step > 0 and len(items) > 1:
+                cands = [i for i in range(len(items)) if i != cur_idx]
+                target_idx = random.choice(cands)
             else:
                 target_idx = (cur_idx + step) % len(items)
         t_no = int(items[target_idx]["track_num"])
@@ -768,6 +904,8 @@ class MidioStateEngine:
                 self.play_station(radio_chans[0])
 
     def _handle_cec_remote_key(self, key: str) -> None:
+        self._last_user_activity_mono = time.monotonic()
+        self._cec_auto_standby_sent = False
         if hasattr(self, "mqtt"):
             self.mqtt.publish_event("cec", {"key": key})
         disc = self.usb_cd.get_current_disc()
@@ -814,7 +952,7 @@ class MidioStateEngine:
                     tmr.start()
                 return
             if digit != "0" and chans:
-                audio_chans = [c for c in chans if c.get("kind") != "tv_viz_picker"]
+                audio_chans = [c for c in chans if c.get("kind") not in {"tv_viz_picker", "tv_rooms_picker"}]
                 pick_i = int(digit) - 1
                 if 0 <= pick_i < len(audio_chans):
                     chosen = audio_chans[pick_i]
@@ -867,6 +1005,9 @@ class MidioStateEngine:
                     self._schedule_cec_cd_play(1, delay_sec=0.0)
                 return
             if key == "f_blue" and chans:
+                if self.video.is_channel_strip_open() and self._cec_strip_mode == "channels":
+                    self._open_cec_rooms_strip(0)
+                    return
                 slugs = [str(c.get("slug") or "") for c in chans]
                 self._cec_strip_mode = "channels"
                 self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
@@ -874,7 +1015,7 @@ class MidioStateEngine:
                     chans,
                     self._cec_strip_index,
                     duration_sec=6.0,
-                    hint="KILDE & RADIO · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                    hint="KILDE & RADIO · PIL OPP FOR ROM/HØYTTALERE" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
                 )
                 return
 
@@ -909,7 +1050,26 @@ class MidioStateEngine:
                 )
                 return
 
-            # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom visninger, CD-spor og Radio/Kilder!
+            # Stripen er allerede åpen: Pil Opp / Pil Ned bytter mellom Rom, Visninger, CD-spor og Radio/Kilder!
+            if self._cec_strip_mode == "rooms":
+                r_items = self._build_cec_room_items()
+                if key == "down" and chans:
+                    slugs = [str(c.get("slug") or "") for c in chans]
+                    self._cec_strip_mode = "channels"
+                    self._cec_strip_index = slugs.index(cur_slug) if cur_slug in slugs else 0
+                    self.video.show_channel_strip(
+                        chans,
+                        self._cec_strip_index,
+                        duration_sec=6.0,
+                        hint="KILDE & RADIO · PIL OPP FOR ROM/HØYTTALERE" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                    )
+                    return
+                if r_items:
+                    step = -1 if key in {"left", "up"} else 1
+                    self._cec_strip_index = (self._cec_strip_index + step) % len(r_items)
+                    self._open_cec_rooms_strip(self._cec_strip_index)
+                return
+
             if self._cec_strip_mode == "tv_viz":
                 v_items = self._build_cec_tv_viz_items(self.video.tv_widgets.get_now_playing_viz())
                 if key == "up" and chans:
@@ -957,6 +1117,9 @@ class MidioStateEngine:
 
             if not chans:
                 return
+            if key == "up":
+                self._open_cec_rooms_strip(0)
+                return
             if key == "down" and cd_items and disc:
                 c_idx, _ = self._current_cd_track_idx_and_pos(disc)
                 self._cec_strip_mode = "cd_tracks"
@@ -968,13 +1131,13 @@ class MidioStateEngine:
                     hint="CD-VELGER · PIL VENSTRE/HØYRE + OK  ·  0–9 DIREKTE SPOR  ·  PIL OPP FOR RADIO",
                 )
                 return
-            step = -1 if key in {"left", "up"} else 1
+            step = -1 if key == "left" else 1
             self._cec_strip_index = (self._cec_strip_index + step) % len(chans)
             self.video.show_channel_strip(
                 chans,
                 self._cec_strip_index,
                 duration_sec=6.0,
-                hint="TV-FJERNKONTROLL · PIL VENSTRE/HØYRE + OK" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
+                hint="TV-FJERNKONTROLL · PIL OPP FOR ROM/HØYTTALERE" + ("  ·  PIL NED FOR CD-SPOR" if cd_items else ""),
             )
             return
 
@@ -983,6 +1146,38 @@ class MidioStateEngine:
                 self._commit_cec_cd_number()
                 return
             if self.video.is_channel_strip_open():
+                if self._cec_strip_mode == "rooms":
+                    r_items = self._build_cec_room_items()
+                    if r_items:
+                        idx = self._cec_strip_index % len(r_items)
+                        chosen_r = r_items[idx]
+                        if chosen_r.get("kind") == "cec_room_scene":
+                            sp_json = list(chosen_r.get("speakers_json") or [])
+                            self.video.show_channel_strip(
+                                r_items,
+                                idx,
+                                duration_sec=6.0,
+                                hint=f"AKTIVERER ROM-SCENE: {chosen_r.get('name','').upper()}...",
+                            )
+                            def _apply_sc_bg() -> None:
+                                self.apply_room_preset(sp_json)
+                                if self.video.is_channel_strip_open() and self._cec_strip_mode == "rooms":
+                                    self._open_cec_rooms_strip(idx)
+                            threading.Thread(target=_apply_sc_bg, name="cec-room-scene", daemon=True).start()
+                        elif chosen_r.get("kind") == "cec_speaker":
+                            sid = str(chosen_r.get("speaker_id") or "")
+                            new_sel = not bool(chosen_r.get("selected"))
+                            with self._lock:
+                                for sp_c in self._cec_rooms_cache:
+                                    if str(sp_c.get("id") or "") == sid:
+                                        sp_c["selected"] = new_sel
+                            self._open_cec_rooms_strip(idx)
+                            def _toggle_sp_bg() -> None:
+                                self.update_airplay_speaker(sid, selected=new_sel)
+                                if self.video.is_channel_strip_open() and self._cec_strip_mode == "rooms":
+                                    self._open_cec_rooms_strip(idx)
+                            threading.Thread(target=_toggle_sp_bg, name="cec-room-toggle", daemon=True).start()
+                    return
                 if self._cec_strip_mode == "tv_viz":
                     v_items = self._build_cec_tv_viz_items()
                     idx = self._cec_strip_index % len(v_items)
@@ -992,13 +1187,47 @@ class MidioStateEngine:
                     return
                 if self._cec_strip_mode == "cd_tracks" and cd_items:
                     idx = self._cec_strip_index % len(cd_items)
-                    t_no = int(cd_items[idx]["track_num"])
+                    picked = cd_items[idx]
+                    p_kind = str(picked.get("kind") or "")
+                    if p_kind == "cd_toggle_shuffle":
+                        new_shuf = not bool(getattr(self.usb_cd, "_shuffle", False))
+                        self.usb_cd.set_play_modes(shuffle=new_shuf)
+                        with self._lock:
+                            self._bump_rev_locked()
+                        refreshed = self._build_cec_cd_track_items(disc) if disc else cd_items
+                        self.video.show_channel_strip(
+                            refreshed,
+                            idx % max(1, len(refreshed)),
+                            duration_sec=6.0,
+                            hint=f"CD SHUFFLE: {'PÅ' if new_shuf else 'AV'} · PIL VENSTRE/HØYRE + OK",
+                        )
+                        return
+                    if p_kind == "cd_cycle_repeat":
+                        cur_rep = str(getattr(self.usb_cd, "_repeat", "off") or "off")
+                        rep_order = ["off", "all", "one"]
+                        next_rep = rep_order[(rep_order.index(cur_rep) + 1) % len(rep_order)] if cur_rep in rep_order else "all"
+                        self.usb_cd.set_play_modes(repeat=next_rep)
+                        with self._lock:
+                            self._bump_rev_locked()
+                        refreshed = self._build_cec_cd_track_items(disc) if disc else cd_items
+                        self.video.show_channel_strip(
+                            refreshed,
+                            idx % max(1, len(refreshed)),
+                            duration_sec=6.0,
+                            hint=f"CD REPEAT: {next_rep.upper()} · PIL VENSTRE/HØYRE + OK",
+                        )
+                        return
+                    t_no = int(picked["track_num"])
+                    off_res = float(picked.get("offset_sec") or 0.0) if p_kind == "cd_resume" else 0.0
                     self.video.clear_channel_strip()
-                    self._schedule_cec_cd_play(t_no, delay_sec=0.0)
+                    self._schedule_cec_cd_play(t_no, delay_sec=0.0, start_offset_sec=off_res)
                     return
                 if chans:
                     idx = self._cec_strip_index % len(chans)
                     chosen = chans[idx]
+                    if chosen.get("kind") == "tv_rooms_picker":
+                        self._open_cec_rooms_strip(0)
+                        return
                     if chosen.get("kind") == "tv_viz_picker":
                         cur_viz = self.video.tv_widgets.get_now_playing_viz()
                         v_items = self._build_cec_tv_viz_items(cur_viz)
@@ -1022,7 +1251,15 @@ class MidioStateEngine:
                                 start_offset_sec=float(st.get("offset_sec") or 0.0),
                             )
                         else:
-                            self._schedule_cec_cd_play(1, delay_sec=0.0)
+                            res_cd = self.usb_cd.get_disc_resume(str((disc or {}).get("discid") or ""))
+                            if res_cd and int(res_cd.get("track_num") or 0) >= 1:
+                                self._schedule_cec_cd_play(
+                                    int(res_cd["track_num"]),
+                                    delay_sec=0.0,
+                                    start_offset_sec=float(res_cd.get("offset_sec") or 0.0),
+                                )
+                            else:
+                                self._schedule_cec_cd_play(1, delay_sec=0.0)
                     else:
                         threading.Thread(target=self.play_station, args=(chosen,), name="cec-radio-play", daemon=True).start()
                     return
@@ -1030,10 +1267,31 @@ class MidioStateEngine:
             return
 
         if key in {"channel_up", "channel_down"}:
+            if self.video.is_channel_strip_open() and self._cec_strip_mode == "rooms":
+                r_items = self._build_cec_room_items()
+                if r_items:
+                    idx = self._cec_strip_index % len(r_items)
+                    chosen_r = r_items[idx]
+                    if chosen_r.get("kind") == "cec_speaker":
+                        sid = str(chosen_r.get("speaker_id") or "")
+                        delta_v = 5 if key == "channel_up" else -5
+                        new_v = max(0, min(100, int(chosen_r.get("volume", 50)) + delta_v))
+                        with self._lock:
+                            for sp_c in self._cec_rooms_cache:
+                                if str(sp_c.get("id") or "") == sid:
+                                    sp_c["volume"] = new_v
+                        self._open_cec_rooms_strip(idx)
+                        threading.Thread(
+                            target=self.update_airplay_speaker,
+                            kwargs={"speaker_id": sid, "volume": new_v},
+                            name="cec-room-vol",
+                            daemon=True,
+                        ).start()
+                return
             if cur_src == "cd" and cd_items:
                 self._cec_step_cd_track(1 if key == "channel_up" else -1)
                 return
-            audio_chans = [c for c in chans if c.get("kind") != "tv_viz_picker"]
+            audio_chans = [c for c in chans if c.get("kind") not in {"tv_viz_picker", "tv_rooms_picker"}]
             if not audio_chans:
                 return
             slugs = [str(c.get("slug") or "") for c in audio_chans]
@@ -1476,6 +1734,8 @@ class MidioStateEngine:
                 str(x.get("name") or "").lower(),
             )
         )
+        with self._lock:
+            self._cec_rooms_cache = [dict(sp) for sp in merged]
         return merged
 
     def _is_downstream_owntone_airplay_locked(self) -> bool:
@@ -2490,20 +2750,25 @@ class MidioStateEngine:
                         self._interrupt_previous_locked(source)
                         self.source = source
                         self.playing = True
-                        self.current_station = None
+                        if self._fleet_peer_meta_active_until <= time.monotonic():
+                            self.current_station = None
                         self._invalidate_aux_cache()
                         need_reconcile = True
                     else:
                         return
-                if meta.get("title"):
-                    self.track_title = meta["title"]
-                if meta.get("artist"):
-                    self.track_artist = meta["artist"]
-                if "album" in meta and meta.get("album") is not None:
-                    self.track_album = meta.get("album", "")
-                if "artwork" in meta and meta.get("artwork") is not None:
-                    self.artwork_file = meta.get("artwork", "")
-                self._bump_rev_locked()
+                # Ikke la OwnTone RAOP-pipe («inbound.pcm») overskrive rik CD/Radio/Vinyl-metadata dyttet fra master-Midio!
+                if self._is_downstream_owntone_airplay_locked() and self._fleet_peer_meta_active_until > time.monotonic():
+                    self._bump_rev_locked()
+                else:
+                    if meta.get("title"):
+                        self.track_title = meta["title"]
+                    if meta.get("artist"):
+                        self.track_artist = meta["artist"]
+                    if "album" in meta and meta.get("album") is not None:
+                        self.track_album = meta.get("album", "")
+                    if "artwork" in meta and meta.get("artwork") is not None:
+                        self.artwork_file = meta.get("artwork", "")
+                    self._bump_rev_locked()
 
         if need_reconcile:
             threading.Thread(
@@ -2774,6 +3039,17 @@ class MidioStateEngine:
                 self._tick_media_progress()
                 with self._lock:
                     playing_now = bool(self.playing)
+                if playing_now or self.video._active_media_kind not in {"idle", "hud"} or self.video._uxplay_client_connected:
+                    self._last_user_activity_mono = time.monotonic()
+                    self._cec_auto_standby_sent = False
+                else:
+                    sb_min = self.video.tv_widgets.get_auto_cec_standby_min()
+                    if sb_min > 0 and not self._cec_auto_standby_sent:
+                        if (time.monotonic() - self._last_user_activity_mono) >= (sb_min * 60.0):
+                            self._cec_auto_standby_sent = True
+                            logger.info("Ingen aktivitet på %d min – setter TV i HDMI-CEC standby.", sb_min)
+                            threading.Thread(target=self.cec_remote.standby_tv, name="auto-cec-standby", daemon=True).start()
+
                 w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
@@ -2788,6 +3064,8 @@ class MidioStateEngine:
                     self.video._refresh_standby_hud_if_idle(force=False)
                 if tick_count % 2 == 0:
                     self._tick_dab_and_radio_fallback()
+                    self._tick_track_history()
+                    self._tick_fleet_peer_metadata_sync()
                     if self.mqtt.status().get("connected"):
                         self.mqtt.publish_state(self.get_status())
                 if tick_count % 4 == 0:
@@ -2891,6 +3169,7 @@ class MidioStateEngine:
                                 self.track_started_ts = max(0.0, now_ts - rel_pos_f)
                             if meta_changed or was_unstarted or drift >= 1.2 or (rel_pos_i % 4 == 0):
                                 self._bump_rev_locked()
+                        self.usb_cd.save_current_resume_position(force_disk=False)
             elif since_start >= 10.5 and not self.backend.is_simulator and not self.usb_cd.is_playing():
                 # CD-platen er ferdigspilt eller skuffen ble løst ut fysisk på spilleren
                 self.stop_all()
@@ -3109,6 +3388,9 @@ class MidioStateEngine:
                 "dsp": self.backend.get_dsp_status(),
                 "audio_sync": self.backend.get_audio_sync_config(),
                 "tv_now_playing_viz": self.video.tv_widgets.get_now_playing_viz(),
+                "tv_night_dim_mode": str(self.video.tv_widgets._cfg.get("night_dim_mode", "auto")),
+                "tv_auto_cec_standby_min": int(self.video.tv_widgets.get_auto_cec_standby_min()),
+                "track_history_count": len(self._track_history),
                 "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()},
                 "device_identity": {
                     "hostname": socket.gethostname().split(".")[0].strip().lower() or "midio",
@@ -3561,10 +3843,16 @@ class MidioStateEngine:
         track_num: int = 1,
         populate_queue: bool = True,
         start_offset_sec: float = 0.0,
+        resume: bool = False,
     ) -> dict[str, Any]:
         disc = self.usb_cd.get_current_disc()
         if not disc:
             return {"ok": False, "error": "Ingen lyd-CD er satt inn i USB CD-spilleren."}
+        if resume:
+            res_entry = self.usb_cd.get_disc_resume(str(disc.get("discid") or ""))
+            if res_entry:
+                track_num = max(1, int(res_entry.get("track_num") or 1))
+                start_offset_sec = max(0.0, float(res_entry.get("offset_sec") or 0.0))
         tracks = list(disc.get("tracks") or [])
         t_idx = max(0, min(len(tracks) - 1, int(track_num) - 1)) if tracks else 0
         tr = tracks[t_idx] if tracks else {"num": 1, "title": "Spor 01", "artist": "Lyd-CD", "duration_sec": 0}
@@ -3912,12 +4200,604 @@ class MidioStateEngine:
         self._reconcile_live_output_engines()
         with self._lock:
             self._bump_rev_locked()
+        res_status = self.get_status()
+        threading.Thread(
+            target=self._tick_fleet_peer_metadata_sync,
+            kwargs={"force": True},
+            name="fleet-meta-push",
+            daemon=True,
+        ).start()
         return {
             "ok": True,
             "grouped": bool(enable),
             "matched_speakers": [sp.get("name") for sp in matched],
             "grouped_speaker_ids": grouped_ids,
-            "status": self.get_status(),
+            "status": res_status,
+        }
+
+    # --- Låthistorikk («Hva het den låten på radioen?»), Flåte-metadatasynk & Intercom/Kunngjøring ---
+    def _load_track_history(self) -> None:
+        if not self._track_history_file.is_file():
+            return
+        try:
+            data = json.loads(self._track_history_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                self._track_history = [x for x in data if isinstance(x, dict)][:100]
+                if self._track_history:
+                    top = self._track_history[0]
+                    self._last_history_sig = (
+                        f"{str(top.get('source') or '').lower()}|"
+                        f"{str(top.get('artist') or '').lower()}|"
+                        f"{str(top.get('title') or '').lower()}"
+                    )
+        except Exception as exc:
+            logger.warning("Kunne ikke lese track_history.json: %s", exc)
+
+    def _save_track_history_locked(self) -> None:
+        try:
+            self._track_history_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._track_history_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._track_history[:100], ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._track_history_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre track_history.json: %s", exc)
+
+    def _tick_track_history(self) -> None:
+        with self._lock:
+            playing = bool(self.playing)
+            src = str(self.source or "idle")
+            title = str(self.track_title or "").strip()
+            artist = str(self.track_artist or "").strip()
+            album = str(self.track_album or "").strip()
+            st = dict(self.current_station) if isinstance(self.current_station, dict) else {}
+
+        if not playing or src in {"idle", "screencast", "webrtc", "miracast", "video", "calibration", "alarm"}:
+            self._pending_history_cand = None
+            return
+
+        st_name = str(st.get("name") or "").strip()
+        st_slug = str(st.get("slug") or "").strip()
+        t_low = title.lower()
+        generic_titles = {
+            "",
+            "direkte",
+            "nettradio",
+            "strømmer fra apple-enhet",
+            "strømmer via spotify",
+            "tilkoblet via bluetooth a2dp",
+            "inbound.pcm",
+            "ukjent",
+            "unknown",
+            "lyd-cd",
+            "linjeinngang",
+            "platespiller",
+            "usb platespiller",
+            "usb cd-spiller",
+        }
+        if t_low in generic_titles or (st_name and t_low == st_name.lower()):
+            self._pending_history_cand = None
+            return
+
+        sig = f"{src}|{artist.lower()}|{t_low}"
+        if sig == self._last_history_sig:
+            self._pending_history_cand = None
+            return
+
+        now_m = time.monotonic()
+        cand = self._pending_history_cand
+        if cand is None or cand[0] != sig:
+            now_dt = dt.datetime.now()
+            entry = {
+                "ts": int(time.time()),
+                "time_str": now_dt.strftime("%H:%M"),
+                "date_str": now_dt.strftime("%d.%m"),
+                "source": src,
+                "station_name": st_name,
+                "station_slug": st_slug,
+                "title": title[:160],
+                "artist": artist[:140],
+                "album": album[:140],
+            }
+            self._pending_history_cand = (sig, now_m, entry)
+            return
+
+        if (now_m - cand[1]) < 6.0:
+            return
+
+        entry = dict(cand[2])
+        now_dt = dt.datetime.now()
+        entry["ts"] = int(time.time())
+        entry["time_str"] = now_dt.strftime("%H:%M")
+        entry["date_str"] = now_dt.strftime("%d.%m")
+        self._pending_history_cand = None
+        with self._lock:
+            self._last_history_sig = sig
+            self._track_history.insert(0, entry)
+            if len(self._track_history) > 100:
+                del self._track_history[100:]
+            self._save_track_history_locked()
+            self._bump_rev_locked()
+
+    def get_track_history(self, limit: int = 100) -> list[dict[str, Any]]:
+        lim = max(1, min(100, int(limit)))
+        with self._lock:
+            return [dict(x) for x in self._track_history[:lim]]
+
+    def clear_track_history(self) -> dict[str, Any]:
+        with self._lock:
+            self._track_history.clear()
+            self._last_history_sig = ""
+            self._pending_history_cand = None
+            self._save_track_history_locked()
+            self._bump_rev_locked()
+        return {"ok": True, "history": []}
+
+    def _active_selected_fleet_peers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rooms = [dict(r) for r in self._cec_rooms_cache if r.get("selected") and r.get("type") == "AirPlay 2"]
+        if not rooms:
+            return []
+        now = time.monotonic()
+        if (now - self._fleet_cache_ts) > 45.0:
+            peers = self.discover_lan_midio_peers(force=False)
+        else:
+            peers = list(self._fleet_cache_peers)
+        if not peers:
+            return []
+        matched_peers: list[dict[str, Any]] = []
+        seen_ips: set[str] = set()
+        for sp in rooms:
+            sp_nm = str(sp.get("name") or "").strip().lower()
+            if not sp_nm:
+                continue
+            for p in peers:
+                p_ip = str(p.get("ip") or "").strip()
+                if not p_ip or p_ip in seen_ips:
+                    continue
+                p_disp = str(p.get("display_name") or "").strip().lower()
+                p_host = str(p.get("hostname") or "").strip().lower()
+                if (p_disp and (sp_nm == p_disp or p_disp in sp_nm or sp_nm in p_disp)) or (
+                    p_host and (sp_nm == p_host or p_host in sp_nm)
+                ):
+                    seen_ips.add(p_ip)
+                    matched_peers.append(dict(p))
+        return matched_peers
+
+    def _post_peer_sync_meta(self, peer_ip: str, payload: dict[str, Any]) -> bool:
+        try:
+            ip_obj = ipaddress.ip_address(peer_ip.strip())
+            if not (ip_obj.is_private and not ip_obj.is_loopback and not ip_obj.is_link_local):
+                return False
+        except ValueError:
+            return False
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        for url in (f"https://{peer_ip}/api/player/fleet/sync-meta", f"http://{peer_ip}/api/player/fleet/sync-meta"):
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=raw,
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": "MidioFleetSync/1.0",
+                        "X-Midio-Fleet-Sync": "1",
+                    },
+                )
+                if url.startswith("https://"):
+                    cm = urllib.request.urlopen(req, timeout=1.8, context=ssl_ctx)
+                else:
+                    cm = urllib.request.urlopen(req, timeout=1.5)
+                with cm as resp:
+                    if 200 <= getattr(resp, "status", 200) < 300:
+                        return True
+            except Exception:
+                continue
+        return False
+
+    def _tick_fleet_peer_metadata_sync(self, force: bool = False) -> None:
+        if self.backend.is_simulator:
+            return
+        with self._lock:
+            if self._is_downstream_owntone_airplay_locked():
+                return
+            playing = bool(self.playing)
+            src = str(self.source or "idle")
+            title = str(self.track_title or "")
+            artist = str(self.track_artist or "")
+            album = str(self.track_album or "")
+            art_file = str(self.artwork_file or "")
+            pos_sec = int(self.media_position_sec or 0)
+            dur_sec = int(self.media_duration_sec or 0)
+            st_name = str((self.current_station or {}).get("name") or "") if isinstance(self.current_station, dict) else ""
+
+        peers = self._active_selected_fleet_peers()
+        if not playing or not peers or src in {"idle", "screencast", "webrtc", "miracast", "video", "calibration"}:
+            if self._fleet_last_pushed_sig:
+                prev_peers = list(self._fleet_cache_peers)
+                self._fleet_last_pushed_sig = ""
+                for p in prev_peers:
+                    p_ip = str(p.get("ip") or "")
+                    if p_ip:
+                        self._post_peer_sync_meta(p_ip, {"clear": True, "master_name": self.device_name})
+            return
+
+        pos_bucket = int(pos_sec // 12)
+        peer_key = ",".join(sorted(str(p.get("ip") or "") for p in peers))
+        sig = f"{peer_key}|{src}|{title}|{artist}|{album}|{art_file}|{dur_sec}|{pos_bucket}"
+        if not force and sig == self._fleet_last_pushed_sig:
+            return
+        self._fleet_last_pushed_sig = sig
+
+        cover_b64 = ""
+        if art_file:
+            p_art = Path(art_file)
+            try:
+                if p_art.is_file() and p_art.stat().st_size <= 460_000:
+                    cover_b64 = base64.b64encode(p_art.read_bytes()).decode("ascii")
+            except OSError:
+                cover_b64 = ""
+
+        host_short = socket.gethostname().split(".")[0].strip().lower() or "midio"
+        payload = {
+            "master_name": self.device_name,
+            "master_host": f"{host_short}.local",
+            "source_kind": src,
+            "title": title[:160],
+            "artist": artist[:140],
+            "album": album[:160],
+            "station_name": st_name[:80],
+            "position_sec": pos_sec,
+            "duration_sec": dur_sec,
+            "cover_b64": cover_b64,
+        }
+        for p in peers:
+            p_ip = str(p.get("ip") or "")
+            if p_ip:
+                self._post_peer_sync_meta(p_ip, payload)
+
+    def apply_fleet_peer_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ann = payload.get("announcement")
+        if isinstance(ann, dict) and str(ann.get("message") or "").strip():
+            self.video.show_announcement_banner(
+                str(ann.get("message") or "").strip()[:140],
+                title=str(ann.get("title") or "KUNNGJØRING").strip()[:36],
+                duration_sec=float(ann.get("duration_sec") or 10.0),
+            )
+            if ann.get("play_local"):
+                self.play_intercom_announcement(
+                    message=str(ann.get("message") or "")[:140],
+                    preset=str(ann.get("preset") or "chime")[:24],
+                    audio_b64=str(ann.get("audio_b64") or ""),
+                    also_peers=False,
+                    skip_banner=True,
+                )
+            if not payload.get("title") and not payload.get("clear"):
+                return {"ok": True}
+
+        if payload.get("clear"):
+            with self._lock:
+                self._fleet_peer_meta_active_until = 0.0
+                if self._is_downstream_owntone_airplay_locked():
+                    self.current_station = None
+                    self._bump_rev_locked()
+            return {"ok": True}
+
+        master_name = str(payload.get("master_name") or "Midio").strip()[:40]
+        src_kind = str(payload.get("source_kind") or "cd").strip().lower()[:24]
+        title = str(payload.get("title") or "").strip()[:160]
+        artist = str(payload.get("artist") or "").strip()[:140]
+        album = str(payload.get("album") or "").strip()[:160]
+        st_name = str(payload.get("station_name") or "").strip()[:80]
+        pos_sec = max(0, min(86400, int(payload.get("position_sec") or 0)))
+        dur_sec = max(0, min(86400, int(payload.get("duration_sec") or 0)))
+        cover_b64 = str(payload.get("cover_b64") or "").strip()
+
+        saved_art = ""
+        if cover_b64 and len(cover_b64) <= 700_000:
+            try:
+                raw_img = base64.b64decode(cover_b64, validate=False)
+                ext = ""
+                if raw_img.startswith(b"\xff\xd8\xff"):
+                    ext = ".jpg"
+                elif raw_img.startswith(b"\x89PNG\r\n\x1a\n"):
+                    ext = ".png"
+                if ext and len(raw_img) <= 500_000:
+                    target_art = self.run_dir / f"fleet_peer_cover{ext}"
+                    tmp_art = target_art.with_suffix(ext + ".tmp")
+                    tmp_art.write_bytes(raw_img)
+                    tmp_art.replace(target_art)
+                    saved_art = str(target_art)
+            except Exception:
+                saved_art = ""
+
+        src_labels = {
+            "cd": "USB CD · TAPSFRI PCM",
+            "line_in": "PLATESPILLER · PCM",
+            "radio": st_name or "NETTRADIO",
+            "podcast": "PODKAST",
+            "library": "LOKALT BIBLIOTEK",
+            "nas": "NAS MUSIKK",
+            "dab_fm": st_name or "DAB+ / FM",
+        }
+        badge_lbl = f"{master_name} · {src_labels.get(src_kind, src_kind.upper())}"[:64]
+
+        with self._lock:
+            if self.source in {"airplay", "idle"}:
+                self._fleet_peer_meta_active_until = time.monotonic() + 32.0
+                if title:
+                    self.track_title = title
+                if artist:
+                    self.track_artist = artist
+                self.track_album = album
+                if saved_art:
+                    self.artwork_file = saved_art
+                self.media_position_sec = pos_sec
+                self._media_pos_float = float(pos_sec)
+                self._media_pos_sampled_ts = time.time()
+                self.media_duration_sec = dur_sec
+                if pos_sec > 0:
+                    self.track_started_ts = max(0.0, time.time() - float(pos_sec))
+                self.current_station = {
+                    "name": badge_lbl,
+                    "codec": "RAOP PCM",
+                    "bitrate": 1411,
+                    "accent_color": "#38bdf8",
+                }
+                self._bump_rev_locked()
+        return {"ok": True}
+
+    def _synthesize_chime_s16le(self, preset: str = "chime") -> bytes:
+        rate = 44100
+        notes_map: dict[str, list[tuple[float, float]]] = {
+            "dinner": [(523.25, 0.22), (659.25, 0.22), (783.99, 0.42)],
+            "doorbell": [(659.25, 0.30), (523.25, 0.48)],
+            "alert": [(880.0, 0.18), (0.0, 0.06), (880.0, 0.32)],
+            "chime": [(587.33, 0.22), (880.0, 0.40)],
+        }
+        seq = notes_map.get(preset, notes_map["chime"])
+        buf = array.array("h")
+        two_pi = 2.0 * math.pi
+        for freq, dur in seq:
+            n_frames = max(1, int(rate * dur))
+            if freq <= 1.0:
+                buf.extend([0] * (n_frames * 2))
+                continue
+            w1 = two_pi * freq / rate
+            w2 = two_pi * (freq * 2.0) / rate
+            attack = max(1, int(rate * 0.012))
+            for i in range(n_frames):
+                t_sec = i / rate
+                env = (i / attack) if i < attack else math.exp(-4.2 * t_sec / max(0.18, dur))
+                val = (0.76 * math.sin(w1 * i) + 0.24 * math.sin(w2 * i)) * env * 18500.0
+                s = max(-32000, min(32000, int(val)))
+                buf.append(s)
+                buf.append(s)
+        return buf.tobytes()
+
+    def play_intercom_announcement(
+        self,
+        message: str = "",
+        preset: str = "chime",
+        audio_b64: str = "",
+        also_peers: bool = False,
+        skip_banner: bool = False,
+    ) -> dict[str, Any]:
+        clean_preset = str(preset or "chime").strip().lower()
+        if clean_preset not in {"dinner", "doorbell", "alert", "chime"}:
+            clean_preset = "chime"
+        clean_msg = str(message or "").strip()[:140]
+        default_labels = {
+            "dinner": "🍽️ Middagen er klar!",
+            "doorbell": "🚪 Noen er ved døra",
+            "alert": "⏰ Viktig beskjed!",
+            "chime": "🎙️ Talemelding",
+        }
+        banner_msg = clean_msg or default_labels.get(clean_preset, "🔔 Kunngjøring")
+
+        if not skip_banner:
+            self.video.show_announcement_banner(banner_msg, title="KUNNGJØRING", duration_sec=10.0)
+
+        # Dekod evt. innspilt mikrofon-lyd (WebM/Opus/MP4/WAV) eller TTS til 44.1 kHz 16-bit stereo PCM
+        voice_pcm = b""
+        ffmpeg = shutil.which("ffmpeg")
+        if audio_b64 and len(audio_b64) <= 3_800_000 and ffmpeg:
+            try:
+                raw_in = base64.b64decode(audio_b64, validate=False)
+                if 64 <= len(raw_in) <= 2_800_000:
+                    proc = subprocess.run(
+                        [
+                            ffmpeg,
+                            "-nostdin",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-i",
+                            "pipe:0",
+                            "-af",
+                            "highpass=f=90,volume=1.55,alimiter=limit=0.95",
+                            "-f",
+                            "s16le",
+                            "-ar",
+                            "44100",
+                            "-ac",
+                            "2",
+                            "pipe:1",
+                        ],
+                        input=raw_in,
+                        capture_output=True,
+                        timeout=6.0,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and proc.stdout:
+                        # Maks 18 sekunder talemelding (44100 * 4 * 18 = 3 175 200 byte)
+                        voice_pcm = proc.stdout[:3_175_200]
+            except Exception as exc:
+                logger.warning("Intercom lyddekoding feilet: %s", exc)
+        elif clean_msg and ffmpeg:
+            espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+            tts_text = re.sub(r"[^\w\sæøåÆØÅ.,!?-]", " ", clean_msg).strip()
+            if espeak and tts_text:
+                try:
+                    p_tts = subprocess.run(
+                        [espeak, "-v", "nb", "-s", "148", "--stdout", tts_text],
+                        capture_output=True,
+                        timeout=4.0,
+                        check=False,
+                    )
+                    if p_tts.returncode == 0 and p_tts.stdout:
+                        p_ff = subprocess.run(
+                            [
+                                ffmpeg,
+                                "-nostdin",
+                                "-hide_banner",
+                                "-loglevel",
+                                "error",
+                                "-i",
+                                "pipe:0",
+                                "-af",
+                                "volume=1.35",
+                                "-f",
+                                "s16le",
+                                "-ar",
+                                "44100",
+                                "-ac",
+                                "2",
+                                "pipe:1",
+                            ],
+                            input=p_tts.stdout,
+                            capture_output=True,
+                            timeout=4.0,
+                            check=False,
+                        )
+                        if p_ff.returncode == 0 and p_ff.stdout:
+                            voice_pcm = p_ff.stdout[:2_500_000]
+                except Exception:
+                    pass
+
+        chime_pcm = self._synthesize_chime_s16le(clean_preset)
+        pad_short = b"\x00" * (int(44100 * 0.16) * 4)
+        pad_tail = b"\x00" * (int(44100 * 0.25) * 4)
+        full_pcm = chime_pcm + (pad_short + voice_pcm if voice_pcm else b"") + pad_tail
+
+        if also_peers and not self.backend.is_simulator:
+            def _forward_peers() -> None:
+                grouped_ips = {str(p.get("ip") or "") for p in self._active_selected_fleet_peers()}
+                all_peers = self.discover_lan_midio_peers(force=False)
+                for p in all_peers:
+                    p_ip = str(p.get("ip") or "")
+                    if not p_ip:
+                        continue
+                    # Hvis naboboksen allerede mottar synkron AirPlay-lyd fra oss, send kun TV-banner (unngå dobbel lyd)
+                    ann_obj: dict[str, Any] = {
+                        "message": banner_msg,
+                        "title": f"FRA {self.device_name.upper()}",
+                        "duration_sec": 10.0,
+                        "play_local": (p_ip not in grouped_ips),
+                        "preset": clean_preset,
+                    }
+                    if p_ip not in grouped_ips and audio_b64 and len(audio_b64) <= 1_800_000:
+                        ann_obj["audio_b64"] = audio_b64
+                    self._post_peer_sync_meta(p_ip, {"announcement": ann_obj})
+
+            threading.Thread(target=_forward_peers, name="intercom-peers", daemon=True).start()
+
+        if self.backend.is_simulator:
+            return {
+                "ok": True,
+                "message": banner_msg,
+                "preset": clean_preset,
+                "has_voice": bool(voice_pcm),
+                "duration_sec": round(len(full_pcm) / (44100.0 * 4.0), 2),
+            }
+
+        def _worker() -> None:
+            if not self._announce_lock.acquire(timeout=0.5):
+                return
+            self._announce_active = True
+            temp_bridge_started = False
+            ducked_mpv = False
+            try:
+                want_airplay, _want_local = self._active_engine_targets()
+                with self._lock:
+                    was_playing = bool(self.playing)
+                    was_bridge = bool(self.inbound_airplay_bridge_active)
+                    was_local = bool(self.using_local_backend)
+                    cur_vol = max(35, int(self.volume))
+                    is_muted = bool(self.muted)
+
+                if want_airplay and not was_bridge and not is_muted:
+                    with self._playback_io_lock:
+                        pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                        if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                            if self.airplay_sender.play_stream(pipe_uri, volume=cur_vol):
+                                temp_bridge_started = True
+                            else:
+                                self.backend.stop_inbound_pipe_feeder()
+                    if temp_bridge_started:
+                        time.sleep(0.45)
+
+                if was_playing and was_local:
+                    self.backend.mpv.set_volume(24, False)
+                    ducked_mpv = True
+
+                pw_cat = shutil.which("pw-cat") or shutil.which("pw-play")
+                if pw_cat and pw_cat.endswith("pw-cat"):
+                    subprocess.run(
+                        [
+                            pw_cat,
+                            "-p",
+                            "--raw",
+                            "--target",
+                            "midio_input_bus",
+                            "--rate",
+                            "44100",
+                            "--channels",
+                            "2",
+                            "--format",
+                            "s16",
+                            "--latency",
+                            "100ms",
+                            "-",
+                        ],
+                        input=full_pcm,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=24.0,
+                        check=False,
+                    )
+                if temp_bridge_started:
+                    time.sleep(1.05)
+            except Exception as exc:
+                logger.warning("Intercom-avspilling feilet: %s", exc)
+            finally:
+                if ducked_mpv:
+                    try:
+                        self.backend.mpv.set_volume(100, False)
+                    except Exception:
+                        pass
+                if temp_bridge_started:
+                    with self._playback_io_lock:
+                        self.backend.stop_inbound_pipe_feeder()
+                        with self._lock:
+                            still_playing = bool(self.playing)
+                        if not still_playing:
+                            self.airplay_sender.stop()
+                    if still_playing:
+                        self._reconcile_live_output_engines()
+                self._announce_active = False
+                self._announce_lock.release()
+
+        threading.Thread(target=_worker, name="midio-intercom", daemon=True).start()
+        return {
+            "ok": True,
+            "message": banner_msg,
+            "preset": clean_preset,
+            "has_voice": bool(voice_pcm),
+            "duration_sec": round(len(full_pcm) / (44100.0 * 4.0), 2),
         }
 
     def _handle_mqtt_command(self, action: str, value: str) -> None:
@@ -4889,7 +5769,45 @@ class MidioStateEngine:
             return self.play_cd_disc(
                 track_num=max(1, int(req.get("track_num") or 1)),
                 populate_queue=bool(req.get("populate_queue", True)),
+                start_offset_sec=max(0.0, float(req.get("start_offset_sec") or 0.0)),
+                resume=bool(req.get("resume", False)),
             )
+        if cmd == "cd_mode":
+            st_cd = self.usb_cd.set_play_modes(
+                shuffle=(bool(req["shuffle"]) if "shuffle" in req and req["shuffle"] is not None else None),
+                repeat=(str(req["repeat"]) if "repeat" in req and req["repeat"] is not None else None),
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "usb_cd": st_cd, "status": self.get_status()}
+        if cmd == "track_history_get":
+            return {"ok": True, "history": self.get_track_history(limit=int(req.get("limit") or 100))}
+        if cmd == "track_history_clear":
+            return self.clear_track_history()
+        if cmd == "fleet_apply_peer_meta":
+            return self.apply_fleet_peer_metadata(req)
+        if cmd == "intercom_announce":
+            return self.play_intercom_announcement(
+                message=str(req.get("message") or ""),
+                preset=str(req.get("preset") or "chime"),
+                audio_b64=str(req.get("audio_b64") or ""),
+                also_peers=bool(req.get("also_peers", False)),
+            )
+        if cmd == "tv_night_dim":
+            raw_m = str(req.get("mode") or "cycle").strip().lower()
+            cur_m = str(self.video.tv_widgets._cfg.get("night_dim_mode") or "auto")
+            if raw_m == "cycle":
+                order = ["off", "auto", "on"]
+                next_m = order[(order.index(cur_m) + 1) % len(order)] if cur_m in order else "auto"
+            elif raw_m in {"off", "auto", "on"}:
+                next_m = raw_m
+            else:
+                next_m = "auto"
+            cfg_out = self.video.tv_widgets.configure({"night_dim_mode": next_m})
+            self.video._refresh_standby_hud_if_idle(force=True)
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "night_dim_mode": next_m, "widgets": cfg_out, "status": self.get_status()}
         if cmd == "cd_rip":
             ok_rip, msg_rip = self.usb_cd.start_rip_to_flac()
             return {"ok": ok_rip, "message": msg_rip, "usb_cd": self.usb_cd.status()}
@@ -5118,7 +6036,7 @@ class ThreadedUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStr
 def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHandler]:
     class RpcHandler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
-            raw = self.rfile.readline(524288)
+            raw = self.rfile.readline(6_291_456)
             if not raw:
                 return
             try:

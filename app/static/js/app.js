@@ -555,6 +555,15 @@
     if (status.tv_now_playing_viz) {
       syncTvVizUiState(String(status.tv_now_playing_viz));
     }
+    if (status.tv_night_dim_mode) {
+      syncTvNightDimUiState(String(status.tv_night_dim_mode));
+    }
+    const histBadge = document.getElementById("history-count-badge");
+    if (histBadge && status.track_history_count != null) {
+      const hCnt = Number(status.track_history_count) || 0;
+      histBadge.textContent = String(hCnt);
+      histBadge.classList.toggle("hidden", hCnt <= 0);
+    }
 
     const devTitle = document.getElementById("device-title");
     if (devTitle && status.device_name) devTitle.textContent = status.device_name;
@@ -5871,6 +5880,31 @@
         cPill.classList.add("hidden");
       }
     }
+    if (widgets.config?.night_dim_mode) {
+      syncTvNightDimUiState(String(widgets.config.night_dim_mode));
+    }
+    const upBox = document.getElementById("tv-upcoming-cal-preview");
+    const upList = document.getElementById("tv-upcoming-cal-list");
+    if (upBox && upList) {
+      const upcoming = Array.isArray(c?.upcoming) ? c.upcoming : [];
+      if (upcoming.length > 0) {
+        clearChildren(upList);
+        upcoming.slice(0, 5).forEach((ev) => {
+          const item = el("div", "flex items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 py-1.5 text-[11px]");
+          const dayCls = ev.busy
+            ? "shrink-0 rounded bg-amber-500/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200"
+            : (ev.is_today
+              ? "shrink-0 rounded bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-emerald-200"
+              : "shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-200");
+          item.appendChild(el("span", dayCls, `${ev.day_label || ""} ${ev.time_label || ""}`.trim()));
+          item.appendChild(el("span", "truncate font-semibold text-zinc-100", ev.summary || "Avtale"));
+          upList.appendChild(item);
+        });
+        upBox.classList.remove("hidden");
+      } else {
+        upBox.classList.add("hidden");
+      }
+    }
     if (isAdmin && !tvWidgetsFormDirty) {
       renderTvWidgetsAdminForm(widgets);
     }
@@ -5957,6 +5991,13 @@
     }
     const tvLyrCb = document.getElementById("tv-lyrics-enable-cb");
     if (tvLyrCb && cfg.tv_lyrics_enabled != null) tvLyrCb.checked = Boolean(cfg.tv_lyrics_enabled);
+    const cecStbySel = document.getElementById("tv-auto-cec-standby-select");
+    if (cecStbySel && cfg.auto_cec_standby_min != null) {
+      cecStbySel.value = String(cfg.auto_cec_standby_min);
+    }
+    if (cfg.night_dim_mode) {
+      syncTvNightDimUiState(String(cfg.night_dim_mode));
+    }
 
     const phMeta = widgets.photos || {};
     if (phSummary) {
@@ -6573,6 +6614,7 @@
         photos_interval_sec: Number(document.getElementById("tv-photos-interval")?.value || "60"),
         now_playing_viz: document.getElementById("tv-np-viz-select")?.value || "cover",
         tv_lyrics_enabled: Boolean(document.getElementById("tv-lyrics-enable-cb")?.checked),
+        auto_cec_standby_min: Number(document.getElementById("tv-auto-cec-standby-select")?.value || "20"),
       };
       if (cityVal === "__custom__") {
         cfg.weather_location_id = "custom";
@@ -6872,6 +6914,34 @@
       fsTvBtn.className = same
         ? "rounded-2xl border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
         : "rounded-2xl border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-extrabold text-sky-200 transition hover:border-sky-300 hover:bg-sky-500/25";
+    }
+  }
+
+  function syncTvNightDimUiState(mode) {
+    const clean = ["off", "auto", "on"].includes(mode) ? mode : "auto";
+    document.querySelectorAll(".tv-night-dim-pill").forEach((btn) => {
+      const act = btn.getAttribute("data-tv-night-dim") === clean;
+      btn.className = act
+        ? "tv-night-dim-pill rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-extrabold text-white shadow"
+        : "tv-night-dim-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
+    });
+  }
+
+  async function applyTvNightDimMode(nextMode) {
+    const clean = ["off", "auto", "on"].includes(nextMode) ? nextMode : "auto";
+    syncTvNightDimUiState(clean);
+    try {
+      const res = await apiRequest("/api/player/tv/night-dim", "POST", { mode: clean });
+      if (res?.status) renderStatus(res.status);
+      if (res?.widgets) renderTvWidgetsSummary(res.widgets);
+      const lbl = clean === "on"
+        ? tx("TV-skjerm dimmet (Kveldsmodus på)", "TV screen dimmed (Night mode on)")
+        : (clean === "off"
+          ? tx("TV-kveldsmodus slått av", "TV night mode disabled")
+          : tx("TV-kveldsmodus satt til Auto (22:00–06:30)", "TV night mode set to Auto (22:00–06:30)"));
+      showToast(lbl);
+    } catch (err) {
+      showToast(err.message, true);
     }
   }
 
@@ -7799,7 +7869,18 @@
           pwEl.classList.toggle("hidden", !hasPwrWarn);
         }
         document.getElementById("usb-cd-home-play-btn")?.classList.toggle("hidden", !hasDisc);
+        document.getElementById("usb-cd-home-share-btn")?.classList.toggle("hidden", !hasDisc);
         document.getElementById("usb-cd-home-rip-btn")?.classList.toggle("hidden", !hasDisc);
+        const homeResBtn = document.getElementById("usb-cd-home-resume-btn");
+        if (homeResBtn) {
+          const resInfo = hasDisc ? usbCd.resume : null;
+          if (resInfo && Number(resInfo.track_num) >= 1 && !usbCd.playing) {
+            homeResBtn.textContent = `▶ ${tx("Fortsett spor", "Resume track")} ${resInfo.track_num} (${resInfo.mmss || "00:00"})`;
+            homeResBtn.classList.remove("hidden");
+          } else {
+            homeResBtn.classList.add("hidden");
+          }
+        }
       }
     }
 
@@ -7842,6 +7923,38 @@
     if (artEl) artEl.textContent = [disc.artist, disc.year, `${disc.track_count || 0} ${tx("spor", "tracks")}`].filter(Boolean).join(" • ");
     if (covImg) {
       covImg.src = disc.artwork_file ? `/artwork/current?v=${encodeURIComponent(disc.artwork_file)}` : "/static/icons/icon-192.png";
+    }
+
+    const resBtn = document.getElementById("cd-resume-btn");
+    if (resBtn) {
+      const resInfo = usbCd.resume;
+      if (resInfo && Number(resInfo.track_num) >= 1 && !usbCd.playing) {
+        resBtn.textContent = `▶ ${tx("Fortsett spor", "Resume track")} ${resInfo.track_num} (${resInfo.mmss || "00:00"})`;
+        resBtn.classList.remove("hidden");
+      } else {
+        resBtn.classList.add("hidden");
+      }
+    }
+
+    const shufBtn = document.getElementById("cd-shuffle-btn");
+    if (shufBtn) {
+      const sOn = Boolean(usbCd.shuffle);
+      shufBtn.dataset.shuffle = sOn ? "1" : "0";
+      shufBtn.textContent = `🔀 Shuffle: ${sOn ? tx("På", "On") : tx("Av", "Off")}`;
+      shufBtn.className = sOn
+        ? "rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+        : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10";
+    }
+
+    const repBtn = document.getElementById("cd-repeat-btn");
+    if (repBtn) {
+      const rMode = String(usbCd.repeat || "off");
+      repBtn.dataset.repeat = rMode;
+      const rLbl = rMode === "one" ? tx("Spor", "Track") : (rMode === "all" ? tx("Plate", "Disc") : tx("Av", "Off"));
+      repBtn.textContent = `🔁 ${tx("Gjenta", "Repeat")}: ${rLbl}`;
+      repBtn.className = rMode !== "off"
+        ? "rounded-xl border border-sky-400/50 bg-sky-500/20 px-3 py-2 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/30"
+        : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10";
     }
 
     const rip = usbCd.rip || {};
@@ -8321,6 +8434,60 @@
       if (res?.status) renderStatus(res.status);
     };
 
+    const resumeCdPlayback = async () => {
+      try {
+        const res = await apiRequest("/api/player/cd/play", "POST", { resume: true });
+        if (res.usb_cd) renderUsbCdView(res.usb_cd);
+        if (res.status) renderStatus(res.status);
+        showToast(tx("Fortsetter CD-avspilling der du slapp!", "Resuming CD playback where you left off!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    const shareCdToFleet = async () => {
+      try {
+        showToast(tx("Kobler sammen Midio-boksene på LAN i tapsfri synk...", "Grouping LAN Midio boxes in lossless sync..."));
+        const res = await apiRequest("/api/player/fleet/group", "POST", { enable: true });
+        if (res.status) renderStatus(res.status);
+        const names = Array.isArray(res.matched_speakers) && res.matched_speakers.length
+          ? res.matched_speakers.join(", ")
+          : tx("naboboksen", "peer box");
+        showToast(tx(`Deler lyd og CD-cover tapsfritt til ${names}!`, `Sharing lossless audio & CD cover to ${names}!`));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    document.getElementById("cd-resume-btn")?.addEventListener("click", resumeCdPlayback);
+    document.getElementById("usb-cd-home-resume-btn")?.addEventListener("click", resumeCdPlayback);
+    document.getElementById("cd-share-fleet-btn")?.addEventListener("click", shareCdToFleet);
+    document.getElementById("usb-cd-home-share-btn")?.addEventListener("click", shareCdToFleet);
+    document.getElementById("cd-shuffle-btn")?.addEventListener("click", async (ev) => {
+      const nextShuffle = ev.currentTarget?.dataset.shuffle !== "1";
+      try {
+        const res = await apiRequest("/api/player/cd/mode", "POST", { shuffle: nextShuffle });
+        if (res.usb_cd) renderUsbCdView(res.usb_cd);
+        if (res.status) renderStatus(res.status);
+        showToast(`🔀 CD Shuffle: ${nextShuffle ? tx("På", "On") : tx("Av", "Off")}`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("cd-repeat-btn")?.addEventListener("click", async (ev) => {
+      const curRep = ev.currentTarget?.dataset.repeat || "off";
+      const order = ["off", "all", "one"];
+      const nextRep = order[(order.indexOf(curRep) + 1) % order.length];
+      try {
+        const res = await apiRequest("/api/player/cd/mode", "POST", { repeat: nextRep });
+        if (res.usb_cd) renderUsbCdView(res.usb_cd);
+        if (res.status) renderStatus(res.status);
+        const rLbl = nextRep === "one" ? tx("Gjenta spor", "Repeat track") : (nextRep === "all" ? tx("Gjenta plate", "Repeat disc") : tx("Av", "Off"));
+        showToast(`🔁 CD: ${rLbl}`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     document.getElementById("cd-play-all-btn")?.addEventListener("click", playCdFromStart);
     document.getElementById("usb-cd-home-play-btn")?.addEventListener("click", playCdFromStart);
     document.getElementById("cd-rip-btn")?.addEventListener("click", startCdRip);
@@ -8337,6 +8504,237 @@
     document.getElementById("usb-cd-home-open-btn")?.addEventListener("click", () => {
       switchMainView("library");
       switchLibrarySubtab("cd");
+    });
+
+    // 5B. TV Kveldsmodus, Automatisk Låthistorikk & Kunngjøring / Intercom
+    document.querySelectorAll(".tv-night-dim-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTvNightDimMode(btn.getAttribute("data-tv-night-dim") || "auto");
+      });
+    });
+
+    const histModal = document.getElementById("track-history-modal");
+    const histList = document.getElementById("track-history-list");
+    const closeHistoryModal = () => {
+      histModal?.classList.add("hidden");
+      histModal?.classList.remove("flex");
+    };
+    const renderTrackHistoryRows = (items) => {
+      if (!histList) return;
+      clearChildren(histList);
+      if (!Array.isArray(items) || items.length === 0) {
+        const empty = el(
+          "div",
+          "rounded-2xl border border-white/10 bg-zinc-950/60 p-6 text-center text-xs font-semibold text-zinc-400",
+          tx("Ingen låter er logget ennå – sett på radio, CD eller musikk, så dukker sangene automatisk opp her!", "No tracks logged yet – play radio, CD or music and songs will appear here automatically!")
+        );
+        histList.appendChild(empty);
+        return;
+      }
+      const srcNames = {
+        radio: "Radio",
+        cd: "USB CD",
+        line_in: "Vinyl-ID",
+        airplay: "AirPlay",
+        spotify: "Spotify",
+        library: "FLAC",
+        nas: "NAS",
+        dab_fm: "DAB+/FM",
+      };
+      items.forEach((it) => {
+        const row = el("div", "flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/10 bg-zinc-950/70 px-3.5 py-2.5");
+        const left = el("div", "min-w-0 flex-1");
+        const topRow = el("div", "flex flex-wrap items-center gap-1.5");
+        topRow.appendChild(el("span", "font-mono text-[10px] font-bold text-zinc-400", `${it.time_str || ""}${it.date_str ? " · " + it.date_str : ""}`));
+        const badgeTxt = it.station_name || srcNames[it.source] || String(it.source || "").toUpperCase();
+        if (badgeTxt) {
+          topRow.appendChild(el("span", "rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-extrabold text-sky-200", badgeTxt));
+        }
+        left.appendChild(topRow);
+        left.appendChild(el("p", "mt-0.5 truncate text-xs font-extrabold text-white", it.title || "—"));
+        const subParts = [it.artist, it.album].filter(Boolean);
+        if (subParts.length) {
+          left.appendChild(el("p", "truncate text-[11px] font-semibold text-zinc-400", subParts.join(" • ")));
+        }
+        row.appendChild(left);
+
+        const right = el("div", "flex shrink-0 items-center gap-1.5");
+        const copyBtn = el("button", "rounded-xl border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10", tx("Kopier", "Copy"));
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", () => {
+          const txt = [it.artist, it.title].filter(Boolean).join(" – ");
+          navigator.clipboard?.writeText(txt).then(
+            () => showToast(tx(`Kopierte «${txt}»`, `Copied "${txt}"`)),
+            () => showToast(txt)
+          );
+        });
+        right.appendChild(copyBtn);
+
+        if (it.station_slug) {
+          const playStBtn = el("button", "rounded-xl bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶ Kanal");
+          playStBtn.type = "button";
+          playStBtn.addEventListener("click", async () => {
+            closeHistoryModal();
+            try {
+              const res = await apiRequest("/api/player/play", "POST", { slug: it.station_slug });
+              if (res.status) renderStatus(res.status);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          right.appendChild(playStBtn);
+        }
+        row.appendChild(right);
+        histList.appendChild(row);
+      });
+    };
+    const openHistoryModal = async () => {
+      if (!histModal) return;
+      histModal.classList.remove("hidden");
+      histModal.classList.add("flex");
+      try {
+        const res = await apiRequest("/api/player/history", "GET");
+        renderTrackHistoryRows(res.history || []);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("open-history-modal-btn")?.addEventListener("click", openHistoryModal);
+    document.getElementById("track-history-close-btn")?.addEventListener("click", closeHistoryModal);
+    histModal?.addEventListener("click", (ev) => {
+      if (ev.target === histModal) closeHistoryModal();
+    });
+    document.getElementById("track-history-clear-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/history", "DELETE", {});
+        renderTrackHistoryRows([]);
+        const histBadge = document.getElementById("history-count-badge");
+        if (histBadge) histBadge.classList.add("hidden");
+        showToast(tx("Låthistorikken er tømt.", "Track history cleared."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Kunngjøring / Intercom med MediaRecorder
+    const icModal = document.getElementById("intercom-modal");
+    const icRecBtn = document.getElementById("intercom-rec-btn");
+    const icRecStatus = document.getElementById("intercom-rec-status");
+    let icRecorder = null;
+    let icStream = null;
+    let icChunks = [];
+    let icAutoStopTimer = null;
+
+    const stopIntercomStream = () => {
+      if (icAutoStopTimer) {
+        clearTimeout(icAutoStopTimer);
+        icAutoStopTimer = null;
+      }
+      if (icStream) {
+        icStream.getTracks().forEach((t) => t.stop());
+        icStream = null;
+      }
+      icRecorder = null;
+      if (icRecBtn) {
+        icRecBtn.textContent = "🎙️ Start taleopptak";
+        icRecBtn.className = "shrink-0 rounded-2xl border border-rose-400/45 bg-rose-500/20 px-4 py-2 text-xs font-extrabold text-rose-100 transition hover:bg-rose-500/30";
+      }
+    };
+    const closeIntercomModal = () => {
+      if (icRecorder && icRecorder.state === "recording") {
+        try { icRecorder.stop(); } catch (_) {}
+      }
+      stopIntercomStream();
+      icModal?.classList.add("hidden");
+      icModal?.classList.remove("flex");
+    };
+    const sendIntercomPayload = async ({ message = "", preset = "chime", audio_b64 = "" }) => {
+      const alsoPeers = Boolean(document.getElementById("intercom-also-peers-cb")?.checked);
+      try {
+        const res = await apiRequest("/api/player/intercom", "POST", {
+          message,
+          preset,
+          audio_b64,
+          also_peers: alsoPeers,
+        });
+        showToast(`📢 ${res.message || tx("Kunngjøring sendt!", "Announcement sent!")}`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    document.getElementById("open-intercom-modal-btn")?.addEventListener("click", () => {
+      icModal?.classList.remove("hidden");
+      icModal?.classList.add("flex");
+    });
+    document.getElementById("intercom-close-btn")?.addEventListener("click", closeIntercomModal);
+    icModal?.addEventListener("click", (ev) => {
+      if (ev.target === icModal) closeIntercomModal();
+    });
+    document.querySelectorAll(".intercom-quick-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = btn.getAttribute("data-intercom-preset") || "chime";
+        const msg = btn.getAttribute("data-intercom-msg") || "";
+        sendIntercomPayload({ message: msg, preset });
+      });
+    });
+    document.getElementById("intercom-text-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById("intercom-msg-input");
+      const msg = (inp?.value || "").trim();
+      if (!msg) return;
+      sendIntercomPayload({ message: msg, preset: "chime" });
+      if (inp) inp.value = "";
+    });
+    icRecBtn?.addEventListener("click", async () => {
+      if (icRecorder && icRecorder.state === "recording") {
+        icRecorder.stop();
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+        showToast(tx("Nettleseren støtter ikke mikrofonopptak (krever HTTPS).", "Browser does not support microphone recording (requires HTTPS)."), true);
+        return;
+      }
+      try {
+        icStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        icChunks = [];
+        const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported?.(m)) || "";
+        const recOpts = mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 };
+        icRecorder = new MediaRecorder(icStream, recOpts);
+        icRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) icChunks.push(ev.data);
+        };
+        icRecorder.onstop = () => {
+          const blob = new Blob(icChunks, { type: mime || "audio/webm" });
+          stopIntercomStream();
+          if (icRecStatus) icRecStatus.textContent = tx("Sender talemelding til høyttalere og TV...", "Sending voice announcement to speakers and TV...");
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const dataUrl = String(reader.result || "");
+            const b64 = dataUrl.includes(",") ? dataUrl.split(",", 2)[1] : "";
+            const customMsg = (document.getElementById("intercom-msg-input")?.value || "").trim();
+            if (b64) {
+              await sendIntercomPayload({
+                message: customMsg || "🎙️ Talemelding",
+                preset: "chime",
+                audio_b64: b64,
+              });
+            }
+            if (icRecStatus) icRecStatus.textContent = tx("Trykk for å ta opp stemmen din (maks 15 sek) og sende til aktive rom.", "Click to record your voice (max 15 sec) and play in active rooms.");
+          };
+          reader.readAsDataURL(blob);
+        };
+        icRecorder.start();
+        icRecBtn.textContent = "⏹ Send opptak nå";
+        icRecBtn.className = "shrink-0 animate-pulse rounded-2xl bg-rose-500 px-4 py-2 text-xs font-extrabold text-white shadow";
+        if (icRecStatus) icRecStatus.textContent = tx("🔴 Tar opp stemme nå... Trykk «Send opptak nå» når du er ferdig.", "🔴 Recording voice... Click 'Send recording' when done.");
+        icAutoStopTimer = setTimeout(() => {
+          if (icRecorder && icRecorder.state === "recording") icRecorder.stop();
+        }, 15000);
+      } catch (err) {
+        stopIntercomStream();
+        showToast(tx("Fikk ikke tilgang til mikrofonen.", "Microphone permission denied."), true);
+      }
     });
 
     // 6. RTL-SDR Offline DAB+ & FM

@@ -13,6 +13,7 @@ import json
 import logging
 import mmap
 import os
+import random
 import re
 import select
 import shutil
@@ -147,6 +148,7 @@ class UsbCdController:
 
         self.config_path = self.state_dir / "usb_cd_config.json"
         self.disc_cache_path = self.state_dir / "cd_disc_cache.json"
+        self.resume_cache_path = self.state_dir / "cd_resume_state.json"
         self.cover_cache_dir = self.state_dir / "cd_covers"
         self.cover_path = self.run_dir / "cd_cover.jpg"
         self._lock = threading.Lock()
@@ -158,8 +160,13 @@ class UsbCdController:
             "device": "/dev/sr0",
             "auto_action": "ask",  # ask | play | rip
             "auto_eject_after_rip": True,
+            "shuffle": False,
+            "repeat": "off",  # off | one | all
         }
+        self._resume_map: dict[str, dict[str, Any]] = {}
+        self._last_resume_disk_save_mono = 0.0
         self._load_config()
+        self._load_resume_cache()
 
         self._drive_present = False
         self._drive_model = "Simulator CD-ROM" if is_simulator else ""
@@ -219,8 +226,100 @@ class UsbCdController:
                 dev = str(data.get("device") or "/dev/sr0").strip()
                 if re.fullmatch(r"/dev/(?:sr[0-3]|cdrom)", dev):
                     self._cfg["device"] = dev
+                if "shuffle" in data:
+                    self._cfg["shuffle"] = bool(data.get("shuffle"))
+                rep = str(data.get("repeat") or "off").strip().lower()
+                if rep in {"off", "one", "all"}:
+                    self._cfg["repeat"] = rep
         except (OSError, ValueError):
             pass
+
+    def _load_resume_cache(self) -> None:
+        if not self.resume_cache_path.is_file():
+            return
+        try:
+            raw = json.loads(self.resume_cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                with self._lock:
+                    self._resume_map = {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            pass
+
+    def _persist_resume_cache_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            if len(self._resume_map) > 120:
+                oldest = sorted(self._resume_map.items(), key=lambda kv: float(kv[1].get("updated_ts", 0.0)))
+                for k_old, _ in oldest[:-100]:
+                    self._resume_map.pop(k_old, None)
+            tmp = self.resume_cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._resume_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.resume_cache_path)
+            self._last_resume_disk_save_mono = time.monotonic()
+        except OSError:
+            pass
+
+    def save_current_resume_position(self, force_disk: bool = False) -> None:
+        prog = self.get_playback_progress()
+        if prog is None:
+            return
+        cur_idx, rel_pos, dur_f = prog
+        with self._lock:
+            disc = self._play_disc_snapshot or self._current_disc
+            if not disc:
+                return
+            discid = str(disc.get("discid") or "").strip()
+            if not discid:
+                return
+            tracks = list(disc.get("tracks") or [])
+            if not tracks or cur_idx >= len(tracks):
+                return
+            tr = tracks[cur_idx]
+            t_no = int(tr.get("num") or (cur_idx + 1))
+            if t_no <= 1 and rel_pos < 8.0:
+                return
+            if cur_idx == len(tracks) - 1 and rel_pos >= max(8.0, dur_f - 4.0):
+                self._resume_map.pop(discid, None)
+            else:
+                mm, ss = int(rel_pos) // 60, int(rel_pos) % 60
+                self._resume_map[discid] = {
+                    "track_num": t_no,
+                    "offset_sec": round(rel_pos, 1),
+                    "mmss": f"{mm:02d}:{ss:02d}",
+                    "title": str(tr.get("title") or f"Spor {t_no:02d}")[:120],
+                    "album": str(disc.get("album") or "Lyd-CD")[:120],
+                    "updated_ts": round(time.time(), 1),
+                }
+            if force_disk or (time.monotonic() - self._last_resume_disk_save_mono) >= 12.0:
+                self._persist_resume_cache_locked()
+
+    def clear_disc_resume(self, discid: str) -> None:
+        if not discid:
+            return
+        with self._lock:
+            if discid in self._resume_map:
+                self._resume_map.pop(discid, None)
+                self._persist_resume_cache_locked()
+
+    def get_disc_resume(self, discid: str = "") -> dict[str, Any] | None:
+        with self._lock:
+            did = (discid or str((self._current_disc or {}).get("discid") or "")).strip()
+            if not did:
+                return None
+            entry = self._resume_map.get(did)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def set_play_modes(self, shuffle: bool | None = None, repeat: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if shuffle is not None:
+                self._cfg["shuffle"] = bool(shuffle)
+            if repeat is not None:
+                rep = str(repeat or "off").strip().lower()
+                if rep in {"off", "one", "all"}:
+                    self._cfg["repeat"] = rep
+            self._save_config_locked()
+        self._notify_state_changed()
+        return self.status()
 
     def _save_config_locked(self) -> None:
         try:
@@ -306,6 +405,7 @@ class UsbCdController:
         return pref
 
     def status(self) -> dict[str, Any]:
+        resume_info = self.get_disc_resume()
         with self._lock:
             return {
                 "drive_present": bool(self._drive_present or self.is_simulator),
@@ -315,6 +415,9 @@ class UsbCdController:
                 "probing": bool(self._probe_inflight),
                 "device": str(self._active_device or self._cfg["device"]),
                 "config": dict(self._cfg),
+                "shuffle": bool(self._cfg.get("shuffle", False)),
+                "repeat": str(self._cfg.get("repeat", "off")),
+                "resume": resume_info,
                 "disc": json.loads(json.dumps(self._current_disc)) if self._current_disc else None,
                 "rip": dict(self._rip_state),
                 "tools": {
@@ -464,6 +567,11 @@ class UsbCdController:
                 continue
 
     def _stop_playback_locked(self) -> None:
+        if self._play_active:
+            try:
+                self.save_current_resume_position(force_disk=True)
+            except Exception:
+                pass
         self._play_stop_ev.set()
         with self._lock:
             self._play_active = False
@@ -977,13 +1085,15 @@ class UsbCdController:
             def _session_worker() -> None:
                 p_pw: subprocess.Popen[bytes] | None = None
                 pw_fd = -1
+                played_in_cycle: set[int] = set()
+                cur_idx = t_idx
+                first_step = True
                 try:
-                    for cur_idx in range(t_idx, len(tracks)):
-                        if stop_ev.is_set():
-                            break
+                    while 0 <= cur_idx < len(tracks) and not stop_ev.is_set():
                         cur_tr = tracks[cur_idx]
                         cur_t_no = int(cur_tr.get("num") or (cur_idx + 1))
-                        cur_off = off_s if cur_idx == t_idx else 0.0
+                        cur_off = off_s if first_step else 0.0
+                        played_in_cycle.add(cur_idx)
 
                         with self._lock:
                             if stop_ev.is_set():
@@ -991,8 +1101,10 @@ class UsbCdController:
                             self._play_cur_track_idx = cur_idx
                             self._play_cur_track_offset_sec = cur_off
                             self._play_cur_track_bytes = 0
-                        if cur_idx > t_idx:
+                        if not first_step:
+                            self.save_current_resume_position(force_disk=True)
                             self._notify_state_changed()
+                        first_step = False
 
                         pcm_file.unlink(missing_ok=True)
                         rip_done = threading.Event()
@@ -1103,6 +1215,32 @@ class UsbCdController:
                                     pass
                             cd_thr.join(timeout=1.5)
                             pcm_file.unlink(missing_ok=True)
+
+                        if stop_ev.is_set():
+                            break
+                        with self._lock:
+                            shuf_on = bool(self._cfg.get("shuffle", False))
+                            rep_mode = str(self._cfg.get("repeat", "off"))
+                        if rep_mode == "one":
+                            continue
+                        if shuf_on and len(tracks) > 1:
+                            remaining = [i for i in range(len(tracks)) if i not in played_in_cycle]
+                            if not remaining:
+                                if rep_mode == "all":
+                                    played_in_cycle.clear()
+                                    remaining = [i for i in range(len(tracks)) if i != cur_idx] or [0]
+                                else:
+                                    self.clear_disc_resume(expected_discid)
+                                    break
+                            cur_idx = random.choice(remaining)
+                        else:
+                            if (cur_idx + 1) < len(tracks):
+                                cur_idx += 1
+                            elif rep_mode == "all":
+                                cur_idx = 0
+                            else:
+                                self.clear_disc_resume(expected_discid)
+                                break
                 except OSError:
                     pass
                 finally:

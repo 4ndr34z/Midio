@@ -503,6 +503,8 @@ class VideoController:
         self._pending_strip_blit: dict[str, Any] | None = None
         self._pending_strip_clear = False
         self._strip_blit_event = threading.Event()
+        self._announcement_banner: dict[str, Any] | None = None
+        self._announcement_until = 0.0
         self._fb0_blit_lock = threading.Lock()
         self._saved_fb0_strip_bg: tuple[int, bytes] | None = None
         self._saved_fb0_viz_bg: tuple[tuple[int, int, int, int, int], bytes] | None = None
@@ -1277,6 +1279,24 @@ class VideoController:
             self._pending_strip_blit = strip_snap
         self._strip_blit_event.set()
 
+    def show_announcement_banner(self, message: str, title: str = "KUNNGJØRING", duration_sec: float = 8.0) -> None:
+        clean_msg = (message or "").strip()[:88]
+        if not clean_msg:
+            return
+        with self._lock:
+            self._announcement_banner = {
+                "title": (title or "KUNNGJØRING").strip()[:36],
+                "message": clean_msg,
+            }
+            self._announcement_until = time.monotonic() + max(3.0, float(duration_sec))
+            self._last_hud_signature = ""
+        threading.Thread(
+            target=self._refresh_standby_hud_if_idle,
+            kwargs={"force": True},
+            name="tv-ann-banner",
+            daemon=True,
+        ).start()
+
     def clear_channel_strip(self) -> bool:
         with self._lock:
             was_open = bool(self._channel_strip is not None)
@@ -2050,9 +2070,19 @@ class VideoController:
         c_info = widgets_bundle.get("calendar")
         photo_uri = str(widgets_bundle.get("photo_data_uri") or "")
         np_viz_mode = str(widgets_bundle.get("now_playing_viz") or "cover")
-        w_sig = f"{w_info.get('place','')}:{w_info.get('temp_c','')}:{w_info.get('symbol','')}" if isinstance(w_info, dict) else ""
-        c_sig = f"{c_info.get('status_label','')}:{c_info.get('headline','')}" if isinstance(c_info, dict) else ""
+        nd_opacity = float(widgets_bundle.get("night_dim_opacity") or 0.0)
+        w_sig = f"{w_info.get('place','')}:{w_info.get('temp_c','')}:{w_info.get('symbol','')}:{len(w_info.get('hourly') or [])}" if isinstance(w_info, dict) else ""
+        c_sig = f"{c_info.get('status_label','')}:{c_info.get('headline','')}:{len(c_info.get('upcoming') or [])}" if isinstance(c_info, dict) else ""
         p_sig = f"{len(photo_uri)}:{photo_uri[-32:]}" if photo_uri else ""
+
+        with self._lock:
+            if self._announcement_banner and time.monotonic() < self._announcement_until:
+                active_ann: dict[str, Any] | None = dict(self._announcement_banner)
+            else:
+                self._announcement_banner = None
+                active_ann = None
+        ann_sig = f"{active_ann.get('title','')}:{active_ann.get('message','')}" if active_ann else ""
+        nd_sig = f"{nd_opacity:.2f}"
 
         is_live_viz = np_viz_mode in {"vu", "spectrum", "spectrum3d"}
         can_fast_blit = bool(
@@ -2110,13 +2140,13 @@ class VideoController:
                 f"{np_display.get('codec','')}|{np_display.get('bitrate',0)}|{np_display.get('accent_color','')}|"
                 f"{np_display.get('artwork_sig','')}|{np_display.get('station_logo_path','')}|"
                 f"{pos_bucket}/{dur_val}|{np_display.get('volume',55)}|{np_display.get('muted',False)}|"
-                f"{np_display.get('multiroom_label','')}|{w_sig}|{c_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{lyr_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
+                f"{np_display.get('multiroom_label','')}|{w_sig}|{c_sig}|{strip_sig}|{np_viz_mode}:{viz_seq}|{lyr_sig}|{jb_sig}|{nd_sig}|{ann_sig}|{fb_target_w}x{fb_target_h}"
             )
         else:
             sig = (
                 f"conf|{minute_key}|{room_name}|{pin_code}|{require_pin}|{cast_url}|{cast_disp_url}|"
                 f"{lan_ip}|{ble_on}|{mice_on}|{ux_on}|{now_playing}|{hs_sig}|{texts_sig}|"
-                f"{w_sig}|{c_sig}|{p_sig}|{strip_sig}|{jb_sig}|{fb_target_w}x{fb_target_h}"
+                f"{w_sig}|{c_sig}|{p_sig}|{strip_sig}|{jb_sig}|{nd_sig}|{ann_sig}|{fb_target_w}x{fb_target_h}"
             )
 
         with self._lock:
@@ -2157,6 +2187,8 @@ class VideoController:
                     viz_data=viz_snap,
                     lyrics_info=lyrics_info,
                     jukebox_info=jukebox_info,
+                    night_dim_opacity=nd_opacity,
+                    announcement_banner=active_ann,
                 )
             else:
                 ok_svg = write_conference_hud_atomic(
@@ -2187,6 +2219,8 @@ class VideoController:
                     photo_data_uri=photo_uri,
                     channel_strip=svg_strip,
                     jukebox_info=jukebox_info,
+                    night_dim_opacity=nd_opacity,
+                    announcement_banner=active_ann,
                 )
             if not ok_svg:
                 return
@@ -2246,8 +2280,14 @@ class VideoController:
             # Lukk utløpt kanal-/sporstripe lynraskt (~5 ms bakgrunns-restore) uten fullskjerms ffmpeg
             with self._lock:
                 strip_expired = bool(self._channel_strip is not None and time.monotonic() >= self._channel_strip_until)
+                ann_expired = bool(self._announcement_banner is not None and time.monotonic() >= self._announcement_until)
+                if ann_expired:
+                    self._announcement_banner = None
+                    self._last_hud_signature = ""
             if strip_expired:
                 self.clear_channel_strip()
+            if ann_expired:
+                self._refresh_standby_hud_if_idle(force=True)
 
             # 0. Oppdag nylig tilkoblet HDMI-TV ved oppstart (tick 3) og hvert 15. sekund ved manglende HPD
             if ticks == 3 or (ticks % 60 == 0 and not self._hdmi_was_connected):

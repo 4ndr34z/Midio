@@ -136,11 +136,14 @@ def verify_csrf_request() -> None:
         "/api/player/fleet/pair-accept",
         "/api/player/fleet/remote-exec",
         "/api/player/fleet/clone-receive",
+        "/api/player/fleet/sync-meta",
     }:
         try:
             rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
             if rem_ip.is_private or rem_ip.is_loopback:
                 if request.path == "/api/player/fleet/pair-accept" and request.headers.get("X-Midio-Fleet-Pair") == "1":
+                    return
+                if request.path == "/api/player/fleet/sync-meta" and request.headers.get("X-Midio-Fleet-Sync") == "1":
                     return
                 if request.headers.get("X-Midio-Fleet-Sig") and request.headers.get("X-Midio-Fleet-Id"):
                     return
@@ -716,6 +719,7 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/player/fleet/pair-accept",
     "/api/player/fleet/remote-exec",
     "/api/player/fleet/clone-receive",
+    "/api/player/fleet/sync-meta",
     "/api/player/jukebox/guest-state",
     "/api/player/jukebox/guest-auth",
     "/api/player/jukebox/guest-search",

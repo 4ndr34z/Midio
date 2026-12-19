@@ -142,6 +142,33 @@
         </button>
         {% endif %}
 
+        <button
+          type="button"
+          id="open-history-modal-btn"
+          title="Låthistorikk – Hva het den låten?"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:border-sky-400/50 hover:text-sky-200"
+        >
+          <svg class="h-4 w-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
+          </svg>
+          <span class="hidden lg:inline">Låthistorikk</span>
+          <span id="history-count-badge" class="hidden rounded-full bg-sky-500/25 px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-sky-200">0</span>
+        </button>
+
+        <button
+          type="button"
+          id="open-intercom-modal-btn"
+          title="Kunngjøring / Intercom til rom og TV"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20"
+        >
+          <svg class="h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <span class="hidden lg:inline">Kunngjøring</span>
+        </button>
+
         <a
           href="/panel"
           title="{{ t.wall_panel_link }}"
@@ -221,7 +248,9 @@
               <p id="usb-cd-home-power-warn" class="mt-1.5 hidden rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200"></p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="usb-cd-home-resume-btn" class="hidden rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/30">▶ Fortsett</button>
               <button type="button" id="usb-cd-home-play-btn" class="hidden rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">▶ Spill CD</button>
+              <button type="button" id="usb-cd-home-share-btn" class="hidden rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">🔗 Del til flåte</button>
               <button type="button" id="usb-cd-home-rip-btn" class="hidden rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">Rip FLAC</button>
               <button type="button" id="usb-cd-home-rescan-btn" class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">↻ Les CD</button>
               <button type="button" id="usb-cd-home-eject-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/10">⏏ Løs ut</button>
@@ -555,7 +584,11 @@
                   </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" id="cd-resume-btn" class="hidden rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/30">▶ Fortsett</button>
                   <button type="button" id="cd-play-all-btn" data-i18n="cd_play_all_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cd_play_all_btn }}</button>
+                  <button type="button" id="cd-shuffle-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10">🔀 Shuffle: Av</button>
+                  <button type="button" id="cd-repeat-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10">🔁 Gjenta: Av</button>
+                  <button type="button" id="cd-share-fleet-btn" class="rounded-xl border border-sky-400/45 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">🔗 Del CD til flåte</button>
                   <button type="button" id="cd-rip-btn" data-i18n="cd_rip_btn" class="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">{{ t.cd_rip_btn }}</button>
                   <button type="button" id="cd-eject-btn" data-i18n="cd_eject_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">{{ t.cd_eject_btn }}</button>
                 </div>
@@ -840,6 +873,25 @@
               </div>
             </div>
 
+            <!-- Direkte 1-klikks Kveldsmodus (Auto-dim TV 22:00–06:30) + Fjernkontroll-tips -->
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-zinc-950/60 px-3 py-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[11px] font-extrabold uppercase tracking-wider text-indigo-300">🌙 Kveldsmodus (TV-dim):</span>
+                <span class="hidden text-[11px] text-zinc-400 sm:inline">TV-fjernkontroll: Pil opp / Blå knapp = Velg rom &amp; høyttalere</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-tv-night-dim="off" class="tv-night-dim-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">Av</button>
+                <button type="button" data-tv-night-dim="auto" class="tv-night-dim-pill rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-extrabold text-white shadow">Auto (22–06)</button>
+                <button type="button" data-tv-night-dim="on" class="tv-night-dim-pill rounded-lg px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white">Dim nå</button>
+              </div>
+            </div>
+
+            <!-- Forhåndsvisning av neste 5 kalenderavtaler på TV-hvileskjermen -->
+            <div id="tv-upcoming-cal-preview" class="mt-2.5 hidden rounded-xl border border-emerald-400/20 bg-zinc-950/55 px-3 py-2.5">
+              <p class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">Kommende avtaler på TV-hvileskjermen</p>
+              <div id="tv-upcoming-cal-list" class="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3"></div>
+            </div>
+
             <form id="tv-widgets-form" class="mt-4 hidden space-y-4 border-t border-white/[0.07] pt-4">
               <div class="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
                 <!-- 1. Yr / MET Norway -->
@@ -993,6 +1045,16 @@
                     <input type="checkbox" id="tv-lyrics-enable-cb" checked class="accent-amber-500" />
                     <span data-i18n="tv_lyrics_toggle_label">{{ t.tv_lyrics_toggle_label }}</span>
                   </label>
+                  <div class="ml-2 inline-flex items-center gap-1.5">
+                    <label for="tv-auto-cec-standby-select" class="text-xs font-semibold text-zinc-300">Auto TV-hvile (CEC):</label>
+                    <select id="tv-auto-cec-standby-select" class="rounded-xl border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs font-bold text-sky-200">
+                      <option value="0">Av</option>
+                      <option value="15">15 min</option>
+                      <option value="20" selected>20 min</option>
+                      <option value="30">30 min</option>
+                      <option value="60">60 min</option>
+                    </select>
+                  </div>
                 </div>
                 <button
                   type="submit"
@@ -3250,6 +3312,106 @@
         <span data-i18n="mic_sync_start_btn">{{ t.mic_sync_start_btn if t.mic_sync_start_btn is defined else 'Start mikrofonsynk' }}</span>
       </button>
     </div>
+  </div>
+</div>
+
+<!-- Modal: Automatisk Låthistorikk («Hva het den låten på radioen?») -->
+<div
+  id="track-history-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="track-history-modal-title"
+  class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-5"
+>
+  <div class="glass-panel flex max-h-[86vh] w-full max-w-2xl flex-col rounded-3xl border border-sky-400/30 p-4 shadow-2xl sm:p-6">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <p class="font-mono text-[10px] font-black uppercase tracking-widest text-sky-300">AUTOMATISK LÅTLOGG • SISTE 100 SPOR</p>
+        <h3 id="track-history-modal-title" class="mt-0.5 text-lg font-black text-white">🕒 Hva het den låten?</h3>
+        <p class="mt-0.5 text-xs text-zinc-400">Logger automatisk sanger spilt på Radio, CD, Vinyl-ID, AirPlay og Spotify.</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          id="track-history-clear-btn"
+          class="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20"
+        >Tøm logg</button>
+        <button
+          type="button"
+          id="track-history-close-btn"
+          class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/10"
+        >Lukk</button>
+      </div>
+    </div>
+
+    <div id="track-history-list" class="midio-scroll mt-4 flex-1 space-y-2 overflow-y-auto pr-1"></div>
+  </div>
+</div>
+
+<!-- Modal: Kunngjøring / Intercom til aktive rom & TV-skjerm -->
+<div
+  id="intercom-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="intercom-modal-title"
+  class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-5"
+>
+  <div class="glass-panel w-full max-w-lg rounded-3xl border border-amber-400/35 p-4 shadow-2xl sm:p-6">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <p class="font-mono text-[10px] font-black uppercase tracking-widest text-amber-300">INTERCOM • HØYTTALERE &amp; TV-SKJERM</p>
+        <h3 id="intercom-modal-title" class="mt-0.5 text-lg font-black text-white">📢 Kunngjøring til huset</h3>
+        <p class="mt-0.5 text-xs text-zinc-400">Demper musikken mykt, spiller klokkeklang + tale i valgte rom og viser banner på TV-en.</p>
+      </div>
+      <button
+        type="button"
+        id="intercom-close-btn"
+        class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/10"
+      >Lukk</button>
+    </div>
+
+    <!-- Hurtigknapper -->
+    <div class="mt-4 grid grid-cols-2 gap-2">
+      <button type="button" data-intercom-preset="dinner" data-intercom-msg="🍽️ Middagen er klar!" class="intercom-quick-btn rounded-2xl border border-amber-400/35 bg-amber-500/15 px-3 py-2.5 text-left text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25">🍽️ Middagen er klar!</button>
+      <button type="button" data-intercom-preset="doorbell" data-intercom-msg="🚪 Noen er ved døra" class="intercom-quick-btn rounded-2xl border border-sky-400/35 bg-sky-500/15 px-3 py-2.5 text-left text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25">🚪 Noen er ved døra</button>
+      <button type="button" data-intercom-preset="alert" data-intercom-msg="⏰ På tide å dra!" class="intercom-quick-btn rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2.5 text-left text-xs font-extrabold text-emerald-100 transition hover:bg-emerald-500/25">⏰ På tide å dra!</button>
+      <button type="button" data-intercom-preset="chime" data-intercom-msg="🌙 Leggetid – god natt!" class="intercom-quick-btn rounded-2xl border border-indigo-400/35 bg-indigo-500/15 px-3 py-2.5 text-left text-xs font-extrabold text-indigo-100 transition hover:bg-indigo-500/25">🌙 Leggetid – god natt!</button>
+    </div>
+
+    <!-- Egendefinert tekstmelding -->
+    <form id="intercom-text-form" class="mt-4 flex items-center gap-2">
+      <input
+        id="intercom-msg-input"
+        type="text"
+        maxlength="120"
+        placeholder="Skriv egen beskjed til TV og høyttalere..."
+        class="flex-1 rounded-xl border border-white/15 bg-zinc-900 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+      />
+      <button
+        type="submit"
+        class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400"
+      >Send</button>
+    </form>
+
+    <!-- Mikrofon-taleopptak -->
+    <div class="mt-4 rounded-2xl border border-white/10 bg-zinc-950/70 p-3.5">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <p class="text-xs font-extrabold text-white">🎙️ Snakk direkte gjennom anlegget</p>
+          <p id="intercom-rec-status" class="mt-0.5 text-[11px] text-zinc-400">Trykk for å ta opp stemmen din (maks 15 sek) og sende til aktive rom.</p>
+        </div>
+        <button
+          type="button"
+          id="intercom-rec-btn"
+          class="shrink-0 rounded-2xl border border-rose-400/45 bg-rose-500/20 px-4 py-2 text-xs font-extrabold text-rose-100 transition hover:bg-rose-500/30"
+        >🎙️ Start taleopptak</button>
+      </div>
+    </div>
+
+    <label class="mt-3.5 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-300">
+      <input type="checkbox" id="intercom-also-peers-cb" checked class="h-4 w-4 rounded accent-amber-500" />
+      <span>Send også til andre Midio-bokser på nettverket (f.eks. Kieran)</span>
+    </label>
   </div>
 </div>
 {% endblock %}
