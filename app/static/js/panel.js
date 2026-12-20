@@ -288,7 +288,7 @@
             ? tr.artwork_file
             : `/artwork/current?v=${encodeURIComponent(String(tr.artwork_file))}`)
         : "";
-      const nextSrc = tr.live_artwork_url || artFileUrl || (station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "/static/icons/icon-512.png");
+      const nextSrc = tr.live_artwork_url || artFileUrl || (station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "/static/icons/icon-512.png?v=7.9");
       if (artImg.getAttribute("src") !== nextSrc) {
         artImg.setAttribute("src", nextSrc);
         if (artBackdrop) artBackdrop.setAttribute("src", nextSrc);

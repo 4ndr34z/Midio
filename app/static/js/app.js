@@ -434,7 +434,7 @@
       if (typeof MediaMetadata !== "undefined") {
         const artwork = artworkSrc
           ? [{ src: artworkSrc, sizes: "512x512", type: artworkSrc.endsWith(".svg") ? "image/svg+xml" : "image/png" }]
-          : [{ src: "/static/icons/icon-512.png?v=3.4", sizes: "512x512", type: "image/png" }];
+          : [{ src: "/static/icons/icon-512.png?v=7.9", sizes: "512x512", type: "image/png" }];
         navigator.mediaSession.metadata = new MediaMetadata({
           title: title || "Midio",
           artist: artist || "Midio Hi-Fi",
@@ -593,8 +593,35 @@
     }
     if (heroEq) {
       heroEq.className = playing
-        ? "eq-playing flex h-3.5 shrink-0 items-end gap-0.5"
-        : "eq-idle flex h-3.5 shrink-0 items-end gap-0.5";
+        ? "eq-playing flex h-2.5 shrink-0 items-end gap-0.5"
+        : "eq-idle flex h-2.5 shrink-0 items-end gap-0.5";
+    }
+
+    // Dynamic Island «Spiller nå» i topplinjen: 100 % skjult i hvilemodus, utvides mykt når lyd spiller
+    const dynIsland = document.getElementById("top-dynamic-island");
+    const fleetBtn = document.getElementById("fleet-switcher-btn");
+    const searchBtnTop = document.getElementById("open-global-search-btn");
+    const wasIslandHidden = Boolean(dynIsland?.classList.contains("hidden"));
+    if (dynIsland) {
+      dynIsland.classList.toggle("hidden", !playing);
+      dynIsland.classList.toggle("flex", playing);
+    }
+    if (devTitle) {
+      devTitle.classList.toggle("hidden", playing);
+      devTitle.classList.toggle("md:block", playing);
+    }
+    if (fleetBtn) {
+      fleetBtn.classList.toggle("hidden", playing);
+      fleetBtn.classList.toggle("inline-flex", !playing);
+      fleetBtn.classList.toggle("lg:inline-flex", playing);
+    }
+    if (searchBtnTop) {
+      searchBtnTop.classList.toggle("hidden", playing);
+      searchBtnTop.classList.toggle("flex", !playing);
+      searchBtnTop.classList.toggle("sm:flex", playing);
+    }
+    if (playing && wasIslandHidden) {
+      window.requestAnimationFrame(() => refreshAllMarquees());
     }
 
     const pillPlayBtn = document.getElementById("btn-stop-playback");
@@ -787,7 +814,7 @@
 
     applySafeArtwork(fsImg, fsPh, mediaArtUrl, fallbackLogoUrl);
     if (fsBackdrop) {
-      const backdropTarget = mediaArtUrl || "/static/icons/icon-512.png?v=4.0";
+      const backdropTarget = mediaArtUrl || "/static/icons/icon-512.png?v=7.9";
       if (fsBackdrop.getAttribute("data-art-src") !== backdropTarget) {
         fsBackdrop.setAttribute("data-art-src", backdropTarget);
         fsBackdrop.src = backdropTarget;
@@ -1129,6 +1156,18 @@
 
     const popOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
     const extraActive = remoteSelected.length > 0 || browserAudioMode !== "off";
+    const countBadge = document.getElementById("speakers-count-badge");
+    if (countBadge) {
+      if (remoteSelected.length > 0) {
+        countBadge.textContent = String(remoteSelected.length);
+        countBadge.classList.remove("hidden");
+      } else if (browserAudioMode !== "off") {
+        countBadge.textContent = "1";
+        countBadge.classList.remove("hidden");
+      } else {
+        countBadge.classList.add("hidden");
+      }
+    }
     const fsSpBtn = document.getElementById("fs-open-speakers-btn");
     const fsSpLbl = document.getElementById("fs-speakers-label");
     if (fsSpLbl) fsSpLbl.textContent = lbl.textContent;
@@ -1139,16 +1178,16 @@
     }
     if (popOpen) {
       btn.className =
-        "inline-flex items-center gap-2 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
-      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-zinc-950");
+        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-zinc-950 sm:h-4 sm:w-4");
     } else if (extraActive) {
       btn.className =
-        "inline-flex items-center gap-2 rounded-2xl border border-emerald-400/60 bg-emerald-500/20 px-3 py-2.5 text-xs font-extrabold text-emerald-200 shadow-md transition hover:border-emerald-300 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
-      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-emerald-300");
+        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-emerald-400/55 bg-emerald-500/20 text-[11px] font-extrabold text-emerald-200 transition hover:border-emerald-300 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-emerald-300 sm:h-4 sm:w-4");
     } else {
       btn.className =
-        "inline-flex items-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:px-4";
-      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-amber-400");
+        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-amber-400 sm:h-4 sm:w-4");
     }
   }
 
@@ -4292,7 +4331,7 @@
     flBtn?.setAttribute("aria-expanded", "false");
     if (sndBtn) {
       sndBtn.className =
-        "inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-amber-500";
+        "flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9";
     }
     updateBottomSpeakersButton();
   }
@@ -4312,7 +4351,7 @@
         sndBtn?.setAttribute("aria-expanded", "true");
         if (sndBtn) {
           sndBtn.className =
-            "inline-flex items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-400 px-3 py-2.5 text-xs font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500";
+            "flex h-8 w-8 items-center justify-center rounded-full border border-amber-300 bg-amber-400 text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9";
         }
       } else if (popoverId === "fleet-popover") {
         document.getElementById("fleet-switcher-btn")?.setAttribute("aria-expanded", "true");
@@ -8378,7 +8417,7 @@
     if (titleEl) titleEl.textContent = disc.album || "Lyd-CD";
     if (artEl) artEl.textContent = [disc.artist, disc.year, `${disc.track_count || 0} ${tx("spor", "tracks")}`].filter(Boolean).join(" • ");
     if (covImg) {
-      covImg.src = disc.artwork_file ? `/artwork/current?v=${encodeURIComponent(disc.artwork_file)}` : "/static/icons/icon-192.png";
+      covImg.src = disc.artwork_file ? `/artwork/current?v=${encodeURIComponent(disc.artwork_file)}` : "/static/icons/icon-192.png?v=7.9";
     }
 
     const resBtn = document.getElementById("cd-resume-btn");
@@ -8636,7 +8675,7 @@
         const card = el("button", "group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/70 p-2.5 text-left transition hover:border-amber-400/50");
         card.type = "button";
         const img = document.createElement("img");
-        img.src = c.cover_url || "/static/icons/icon-192.png";
+        img.src = c.cover_url || "/static/icons/icon-192.png?v=7.9";
         img.alt = c.name || "";
         img.loading = "lazy";
         img.className = "aspect-square w-full rounded-xl border border-white/10 object-cover";
@@ -8864,17 +8903,17 @@
       }
     }
 
-    // Forrige/Neste knapper på flytende spillerpille: synlige på sm+ når CD eller spolbar kilde spiller
+    // Forrige/Neste knapper i Dynamic Island: synlige på lg+ når CD eller spolbar kilde spiller
     const canStepOrSeek = Boolean(
       playing && (src === "cd" || src === "podcast" || src === "library" || src === "nas" || Number(status.media_duration_sec) > 0)
     );
     const prevBtn = document.getElementById("pill-prev-btn");
     const nextBtn = document.getElementById("pill-next-btn");
     if (prevBtn) {
-      prevBtn.classList.toggle("sm:inline-flex", canStepOrSeek);
+      prevBtn.classList.toggle("lg:inline-flex", canStepOrSeek);
     }
     if (nextBtn) {
-      nextBtn.classList.toggle("sm:inline-flex", canStepOrSeek);
+      nextBtn.classList.toggle("lg:inline-flex", canStepOrSeek);
     }
 
     // Dynamisk Ambient Cover-glød når kunstverk eller kanal endres
@@ -8911,6 +8950,23 @@
       prefsBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
     });
     document.getElementById("open-admin-btn")?.addEventListener("click", closeQuickPrefs);
+    document.getElementById("quick-open-search-btn")?.addEventListener("click", () => {
+      closeQuickPrefs();
+      document.getElementById("open-global-search-btn")?.click();
+    });
+    document.getElementById("quick-open-intercom-btn")?.addEventListener("click", () => {
+      closeQuickPrefs();
+      document.getElementById("open-intercom-modal-btn")?.click();
+    });
+    document.getElementById("quick-open-history-btn")?.addEventListener("click", () => {
+      closeQuickPrefs();
+      document.getElementById("open-history-modal-btn")?.click();
+    });
+    document.getElementById("quick-open-fleet-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeQuickPrefs();
+      togglePopover("fleet-popover");
+    });
     prefsPop?.querySelectorAll("[data-set-lang]").forEach((b) => b.addEventListener("click", closeQuickPrefs));
     document.addEventListener("click", (ev) => {
       if (prefsPop && !prefsPop.classList.contains("hidden")) {
@@ -9658,7 +9714,7 @@
       : tx("Velg en favorittkanal, CD-plate, podkast eller tapsfri FLAC", "Choose a favorite station, CD, podcast, or lossless FLAC");
     const artSrc =
       document.getElementById("fs-backdrop-img")?.getAttribute("data-art-src") ||
-      "/static/icons/icon-512.png?v=4.0";
+      "/static/icons/icon-512.png?v=7.9";
 
     // Marker aktiv favorittkanal på tvers av Nordic, Hi-Fi Rack, Roon og Bento
     const activeSlug = playing && src === "radio" ? String(st.slug || "") : "";

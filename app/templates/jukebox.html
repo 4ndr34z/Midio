@@ -16,11 +16,11 @@
         aria-label="Tilbake til Midio"
         class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.07] text-sm font-bold text-zinc-200 transition hover:bg-white/15 hover:text-white"
       >&larr;</a>
-      <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-amber-400/25 via-rose-500/15 to-zinc-900 ring-1 ring-white/15">
-        <svg class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-          <path stroke-linecap="round" d="M4 13v-2m4 5V8m4 9V5m4 10V9m4 4v-2" />
-        </svg>
-      </span>
+      <img
+        src="{{ url_for('static', filename='icons/midio-icon.svg', v='7.9') }}"
+        alt="Midio"
+        class="h-10 w-10 shrink-0 rounded-xl shadow-md"
+      />
       <div class="min-w-0">
         <p class="truncate text-[10px] font-black uppercase tracking-[0.18em] text-amber-300" data-i18n="jukebox_eyebrow">{{ t.jukebox_eyebrow }}</p>
         <h1 class="truncate text-base font-extrabold text-white sm:text-lg">{{ device_name }}</h1>
@@ -66,7 +66,7 @@
     <section class="glass-panel flex items-center gap-4 rounded-[2rem] p-4 sm:p-5">
       <img
         id="jb-now-art"
-        src="{{ url_for('static', filename='icons/icon-192.png') }}"
+        src="{{ url_for('static', filename='icons/icon-192.png', v='7.9') }}"
         alt=""
         class="h-16 w-16 shrink-0 rounded-2xl border border-white/15 object-cover shadow-lg"
       />

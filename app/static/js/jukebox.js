@@ -166,7 +166,7 @@
       const artEl = document.getElementById("jb-now-art");
       if (titleEl) titleEl.textContent = np.playing ? (np.title || tx("Spiller nå", "Now playing")) : tx("Klar for kveldens første låt", "Ready for tonight's first track");
       if (artistEl) artistEl.textContent = np.playing ? ([np.artist, np.album].filter(Boolean).join(" • ") || "Midio") : "Midio Jukebox";
-      if (artEl) artEl.src = np.artwork_url || "/static/icons/icon-192.png";
+      if (artEl) artEl.src = np.artwork_url || "/static/icons/icon-192.png?v=7.9";
       renderQueue(data.queue || []);
     } catch (err) {
       if (err.status === 401) {
