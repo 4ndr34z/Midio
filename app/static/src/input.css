@@ -709,7 +709,7 @@ html[data-theme="hifi"] #fs-metadata-block {
 }
 
 html[data-theme="hifi"] #fs-now-artist,
-html[data-theme="hifi"] #panel-track-sub {
+html[data-theme="hifi"] #panel-track-artist {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
   text-transform: uppercase !important;
   letter-spacing: 0.18em !important;

@@ -220,6 +220,11 @@ PWE
       --restart unless-stopped \
       --network host \
       --security-opt no-new-privileges:true \
+      --health-cmd "wget -q -O /dev/null http://127.0.0.1:3689/api/config || exit 1" \
+      --health-interval 20s \
+      --health-timeout 4s \
+      --health-retries 3 \
+      --health-start-period 10s \
       -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
       -v /var/lib/midio/owntone-cache:/var/cache/owntone \
       -v /var/lib/midio/owntone-media:/srv/media:ro \

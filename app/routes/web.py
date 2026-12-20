@@ -441,7 +441,7 @@ def pwa_manifest():
 @web_bp.get("/sw.js")
 def pwa_service_worker():
     """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
-    sw_body = """const CACHE_NAME = 'midio-pwa-v7.9';
+    sw_body = """const CACHE_NAME = 'midio-pwa-v8.0';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });

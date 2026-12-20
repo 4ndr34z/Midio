@@ -4320,15 +4320,19 @@
     const spPop = document.getElementById("speakers-popover");
     const sndPop = document.getElementById("sound-popover");
     const flPop = document.getElementById("fleet-popover");
+    const qpPop = document.getElementById("quick-prefs-popover");
     const spBtn = document.getElementById("toggle-speakers-popover-btn");
     const sndBtn = document.getElementById("toggle-sound-popover-btn");
     const flBtn = document.getElementById("fleet-switcher-btn");
+    const qpBtn = document.getElementById("toggle-quick-prefs-btn");
     spPop?.classList.add("hidden");
     sndPop?.classList.add("hidden");
     flPop?.classList.add("hidden");
+    qpPop?.classList.add("hidden");
     spBtn?.setAttribute("aria-expanded", "false");
     sndBtn?.setAttribute("aria-expanded", "false");
     flBtn?.setAttribute("aria-expanded", "false");
+    qpBtn?.setAttribute("aria-expanded", "false");
     if (sndBtn) {
       sndBtn.className =
         "flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9";
@@ -8946,6 +8950,7 @@
       ev.stopPropagation();
       if (!prefsPop) return;
       const willOpen = prefsPop.classList.contains("hidden");
+      if (willOpen) closeAllPopovers();
       prefsPop.classList.toggle("hidden", !willOpen);
       prefsBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
     });
@@ -9220,13 +9225,14 @@
       }
 
       cachedHistoryForSearch.forEach((it) => {
-        const hay = `${it.title || ""} ${it.artist || ""} ${it.station_or_album || ""}`.toLowerCase();
+        const subMeta = [it.station_name || it.station_or_album, it.album, it.time_str].filter(Boolean).join(" · ");
+        const hay = `${it.title || ""} ${it.artist || ""} ${it.album || ""} ${it.station_name || ""} ${it.station_or_album || ""}`.toLowerCase();
         if (q && hay.includes(q)) {
           hits.push({
             badge: "HISTORIKK",
             badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
             title: `${it.artist ? it.artist + " – " : ""}${it.title || ""}`,
-            sub: it.station_or_album || it.source || "",
+            sub: subMeta || it.source || "",
             onPick: () => {
               closeGlobalSearch();
               document.getElementById("open-history-modal-btn")?.click();
@@ -9271,8 +9277,9 @@
         setTimeout(() => searchInput.focus(), 30);
       }
       const histRes = await apiRequest("/api/player/history").catch(() => null);
-      if (Array.isArray(histRes?.items)) {
-        cachedHistoryForSearch = histRes.items;
+      const histItems = histRes?.history || histRes?.items;
+      if (Array.isArray(histItems)) {
+        cachedHistoryForSearch = histItems;
         if (searchInput?.value) renderGlobalSearchHits(searchInput.value);
       }
     };
@@ -10850,6 +10857,7 @@
           t.closest("#toggle-speakers-popover-btn") ||
           t.closest("#toggle-sound-popover-btn") ||
           t.closest("#fleet-switcher-btn") ||
+          t.closest("#quick-open-fleet-btn") ||
           t.closest("#bento-open-rooms-btn") ||
           t.closest("[data-theme-open-rooms]") ||
           t.closest("#hifi-dsp-btn") ||

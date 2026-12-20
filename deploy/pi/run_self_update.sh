@@ -261,14 +261,20 @@ pulse.rules = [
 EOF
 XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" sudo -u "${HOSTD_USER}" XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" systemctl --user restart pipewire-pulse 2>/dev/null || true
 
-# Sørg for at midio-owntone monterer /var/lib/midio/owntone.conf (slik at git-treet i /opt/midio alltid er 100 % rent)
-if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf'; then
+# Sørg for at midio-owntone monterer /var/lib/midio/owntone.conf og bruker HTTP healthcheck mot OwnTone API
+if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf' || \
+   ! docker inspect midio-owntone --format '{{json .Config.Healthcheck}}' 2>/dev/null | grep -q '3689/api/config'; then
   docker rm -f midio-owntone 2>/dev/null || true
   docker run -d \
     --name midio-owntone \
     --restart unless-stopped \
     --network host \
     --security-opt no-new-privileges:true \
+    --health-cmd "wget -q -O /dev/null http://127.0.0.1:3689/api/config || exit 1" \
+    --health-interval 20s \
+    --health-timeout 4s \
+    --health-retries 3 \
+    --health-start-period 10s \
     -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
     -v /var/lib/midio/owntone-cache:/var/cache/owntone \
     -v /var/lib/midio/owntone-media:/srv/media:ro \
