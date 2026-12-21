@@ -342,16 +342,16 @@
         <button type="button" id="panel-intercom-close-btn" class="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-sm font-bold text-white">&times;</button>
       </div>
       <div class="mt-4 grid grid-cols-1 gap-2.5">
-        <button type="button" data-panel-ic-preset="dinner" data-panel-ic-msg="🍽️ Middagen er klar!" class="panel-ic-quick-btn rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-amber-100 active:scale-[0.98]">🍽️ Middagen er klar!</button>
-        <button type="button" data-panel-ic-preset="doorbell" data-panel-ic-msg="🚪 Noen er ved døra" class="panel-ic-quick-btn rounded-2xl border border-sky-400/35 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-sky-100 active:scale-[0.98]">🚪 Noen er ved døra</button>
-        <button type="button" data-panel-ic-preset="alert" data-panel-ic-msg="☕ Kaffen er klar!" class="panel-ic-quick-btn rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-emerald-100 active:scale-[0.98]">☕ Kaffen er klar!</button>
+        <button type="button" data-panel-ic-preset="dinner" data-panel-ic-msg="🍽️ Middagen er klar!" data-i18n="panel_ic_dinner" class="panel-ic-quick-btn rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-amber-100 active:scale-[0.98]">🍽️ Middagen er klar!</button>
+        <button type="button" data-panel-ic-preset="doorbell" data-panel-ic-msg="🚪 Noen er ved døra" data-i18n="panel_ic_door" class="panel-ic-quick-btn rounded-2xl border border-sky-400/35 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-sky-100 active:scale-[0.98]">🚪 Noen er ved døra</button>
+        <button type="button" data-panel-ic-preset="alert" data-panel-ic-msg="☕ Kaffen er klar!" data-i18n="panel_ic_coffee" class="panel-ic-quick-btn rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-emerald-100 active:scale-[0.98]">☕ Kaffen er klar!</button>
       </div>
       <div class="mt-4 rounded-2xl border border-white/10 bg-black/35 p-3.5">
         <button type="button" id="panel-ic-record-btn" data-i18n="panel_intercom_hold" class="w-full rounded-2xl bg-amber-500 px-4 py-3.5 text-sm font-black text-zinc-950 shadow-lg active:scale-[0.98]">{{ t.panel_intercom_hold }}</button>
-        <p id="panel-ic-status" class="mt-2 text-center text-xs font-semibold text-zinc-400">Senker musikken mykt (-18 dB) og spiller gong + melding</p>
+        <p id="panel-ic-status" data-i18n="panel_ic_sub" class="mt-2 text-center text-xs font-semibold text-zinc-400">Senker musikken mykt (-18 dB) og spiller klokkeklang + melding</p>
       </div>
       <label class="mt-3.5 flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs font-bold text-zinc-200">
-        <span>Send til alle Midio-bokser i huset</span>
+        <span data-i18n="panel_ic_all_boxes">Send til alle Midio-bokser i huset</span>
         <input type="checkbox" id="panel-ic-peers-cb" checked class="accent-amber-400" />
       </label>
     </div>
