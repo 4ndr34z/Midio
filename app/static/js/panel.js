@@ -134,6 +134,22 @@
     const clockEl = document.getElementById("panel-clock");
     if (clockEl) clockEl.textContent = `${hh}:${mm}`;
 
+    const dateEl = document.getElementById("panel-date");
+    if (dateEl) {
+      const lang = document.body?.dataset?.lang === "en" ? "en-GB" : "nb-NO";
+      const devName = rootEl?.dataset?.deviceName || "Midio";
+      try {
+        const dayStr = now.toLocaleDateString(lang, {
+          weekday: "long",
+          day: "numeric",
+          month: "short",
+        });
+        dateEl.textContent = `${dayStr} · ${devName}`;
+      } catch (_e) {
+        dateEl.textContent = devName;
+      }
+    }
+
     const mins = now.getHours() * 60 + now.getMinutes();
     const isNightHour = mins >= (22 * 60 + 30) || mins < (6 * 60 + 30);
     const idleMs = Date.now() - lastTouchTs;
@@ -262,23 +278,34 @@
       document.cookie = `midio_theme=${encodeURIComponent(st.ui_theme)}; path=/; max-age=31536000; SameSite=Lax`;
     }
     const playing = Boolean(st.playing);
+    const ssInfo = (st.atmosphere && st.atmosphere.soundscape) || {};
+    const ssOnly = !playing && Boolean(ssInfo.active);
+    const anyAudio = playing || ssOnly;
     const src = (st.source || "idle").toUpperCase();
     const tr = st.track || {};
     const station = st.station || {};
 
     const srcText = document.getElementById("panel-source-text") || document.getElementById("panel-source-badge");
     const srcDot = document.getElementById("panel-source-dot");
-    if (srcText) srcText.textContent = playing ? src : "KLAR";
+    if (srcText) srcText.textContent = playing ? src : (ssOnly ? "ATMOSFÆRE" : "KLAR");
     if (srcDot) {
-      srcDot.className = playing
+      srcDot.className = anyAudio
         ? "h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
         : "h-1.5 w-1.5 rounded-full bg-zinc-400";
     }
 
     const titleEl = document.getElementById("panel-track-title");
     const artistEl = document.getElementById("panel-track-artist");
-    if (titleEl) titleEl.textContent = playing ? (tr.title || station.name || "Spiller nå") : "Klar til avspilling";
-    if (artistEl) artistEl.textContent = playing ? (tr.artist || station.subtitle || station.name || "") : "Velg en favorittkanal eller kilde";
+    if (titleEl) {
+      titleEl.textContent = playing
+        ? (tr.title || station.name || "Spiller nå")
+        : (ssOnly ? (ssInfo.label || "Nordisk Lydlandskap") : "Klar til avspilling");
+    }
+    if (artistEl) {
+      artistEl.textContent = playing
+        ? (tr.artist || station.subtitle || station.name || "")
+        : (ssOnly ? "Nordisk Lydlandskap • Trykk Stopp for å skru av" : "Velg en favorittkanal eller kilde");
+    }
 
     const artImg = document.getElementById("panel-artwork-img");
     const artBackdrop = document.getElementById("panel-artwork-backdrop");
@@ -309,14 +336,14 @@
     const playLbl = document.getElementById("panel-play-stop-label");
     const icPlay = document.getElementById("panel-icon-play");
     const icStop = document.getElementById("panel-icon-stop");
-    if (playLbl) playLbl.textContent = playing ? "Stopp avspilling" : "Spill favoritt";
-    if (icPlay) icPlay.classList.toggle("hidden", playing);
-    if (icStop) icStop.classList.toggle("hidden", !playing);
+    if (playLbl) playLbl.textContent = anyAudio ? "Stopp avspilling" : "Spill favoritt";
+    if (icPlay) icPlay.classList.toggle("hidden", anyAudio);
+    if (icStop) icStop.classList.toggle("hidden", !anyAudio);
     if (playBtn) {
-      playBtn.classList.toggle("border-rose-400/35", playing);
-      playBtn.classList.toggle("bg-rose-500/15", playing);
-      playBtn.classList.toggle("border-white/15", !playing);
-      playBtn.classList.toggle("bg-white/[0.14]", !playing);
+      playBtn.classList.toggle("border-rose-400/35", anyAudio);
+      playBtn.classList.toggle("bg-rose-500/15", anyAudio);
+      playBtn.classList.toggle("border-white/15", !anyAudio);
+      playBtn.classList.toggle("bg-white/[0.14]", !anyAudio);
     }
 
     const muted = Boolean(st.muted);
@@ -352,6 +379,21 @@
       }
     }
 
+    const lineinBtn = document.getElementById("panel-linein-btn");
+    if (lineinBtn) {
+      const hasLineIn = Boolean(st.line_in && st.line_in.available);
+      lineinBtn.classList.toggle("hidden", !hasLineIn);
+    }
+
+    const fleetGroupBtn = document.getElementById("panel-fleet-group-btn");
+    if (fleetGroupBtn) {
+      const peerCount = Array.isArray(st.fleet?.peers) ? st.fleet.peers.length : 0;
+      fleetGroupBtn.classList.toggle("hidden", peerCount === 0);
+    }
+
+    renderPanelQuickRooms(Array.isArray(st.airplay_speakers) ? st.airplay_speakers : []);
+    renderPanelLiveWidgets(st.tv && st.tv.widgets ? st.tv.widgets : null);
+
     document.querySelectorAll(".panel-station-tile").forEach((tile) => {
       const active = playing && st.source === "radio" && String(station.id) === tile.dataset.stationId;
       tile.classList.toggle("border-amber-400/55", active);
@@ -363,6 +405,87 @@
 
     renderPanelIntercomBanner(st.announcement_banner || null);
     renderPanelAtmosphereCanvas(st.atmosphere || null);
+  }
+
+  let lastPanelRoomsSig = "";
+  let pendingRoomId = "";
+
+  function renderPanelQuickRooms(speakers) {
+    const wrap = document.getElementById("panel-rooms-quick");
+    if (!wrap) return;
+    if (!speakers || speakers.length === 0) {
+      wrap.classList.add("hidden");
+      wrap.classList.remove("flex");
+      lastPanelRoomsSig = "";
+      return;
+    }
+    const sig = speakers.map((s) => `${s.id}:${s.selected ? 1 : 0}:${s.volume ?? ""}:${pendingRoomId === s.id ? "p" : ""}`).join("|");
+    if (sig === lastPanelRoomsSig) return;
+    lastPanelRoomsSig = sig;
+    while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+    wrap.classList.remove("hidden");
+    wrap.classList.add("flex");
+
+    speakers.forEach((sp) => {
+      const active = Boolean(sp.selected);
+      const busy = pendingRoomId === sp.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.disabled = busy;
+      btn.className = active
+        ? "inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/30 active:scale-95"
+        : "inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12 active:scale-95";
+      const dot = document.createElement("span");
+      dot.className = active
+        ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]"
+        : "h-2 w-2 rounded-full bg-zinc-500";
+      const lbl = document.createElement("span");
+      lbl.textContent = active && sp.volume != null ? `${sp.name || sp.id} (${sp.volume}%)` : (sp.name || sp.id);
+      btn.appendChild(dot);
+      btn.appendChild(lbl);
+      btn.addEventListener("click", async () => {
+        if (pendingRoomId) return;
+        pendingRoomId = sp.id;
+        lastPanelRoomsSig = "";
+        renderPanelQuickRooms(speakers);
+        try {
+          const r = await api("/api/player/speakers", "POST", { speaker_id: sp.id, selected: !active });
+          pendingRoomId = "";
+          lastPanelRoomsSig = "";
+          if (r && r.status) renderStatus(r.status);
+        } catch (_e) {
+          pendingRoomId = "";
+          lastPanelRoomsSig = "";
+          showPanelToast("Kunne ikke endre rom", true);
+        }
+      });
+      wrap.appendChild(btn);
+    });
+  }
+
+  function renderPanelLiveWidgets(widgets) {
+    if (!widgets || typeof widgets !== "object") return;
+    const strip = document.getElementById("panel-widgets-strip");
+    const wPill = document.getElementById("panel-weather-pill");
+    const wTemp = document.getElementById("panel-weather-temp");
+    const wSub = document.getElementById("panel-weather-sub");
+    const cPill = document.getElementById("panel-cal-pill");
+    const cBadge = document.getElementById("panel-cal-badge");
+    const cHead = document.getElementById("panel-cal-headline");
+
+    const hasW = Boolean(widgets.weather && widgets.weather.temp_c != null);
+    const hasC = Boolean(widgets.calendar && widgets.calendar.headline);
+    if (strip) strip.classList.toggle("hidden", !hasW && !hasC);
+    if (wPill) wPill.classList.toggle("hidden", !hasW);
+    if (hasW) {
+      if (wTemp) wTemp.textContent = `${Math.round(Number(widgets.weather.temp_c))}°C · ${widgets.weather.place || ""}`;
+      if (wSub) wSub.textContent = widgets.weather.summary ? `· ${widgets.weather.summary}` : "";
+    }
+    if (cPill) cPill.classList.toggle("hidden", !hasC);
+    if (hasC) {
+      if (cBadge) cBadge.textContent = widgets.calendar.badge || "";
+      if (cHead) cHead.textContent = widgets.calendar.headline || "";
+    }
   }
 
   let dismissedPanelBannerId = "";
@@ -442,9 +565,11 @@
         const info = res.programs[ch] || (ch.startsWith("p1_") ? res.programs.p1 : null);
         if (!info) return;
         const progEl = tile.querySelector(".panel-nrk-prog");
+        const metaWrap = tile.querySelector(".panel-nrk-meta");
         const timeEl = tile.querySelector(".panel-nrk-time");
         const barEl = tile.querySelector(".panel-nrk-bar");
         if (progEl && info.program_title) progEl.textContent = info.program_title;
+        if (metaWrap) metaWrap.classList.remove("hidden");
         if (timeEl) timeEl.textContent = info.time_span || "DIREKTE";
         if (barEl) barEl.setAttribute("width", String(info.progress_pct || 0));
       });
@@ -501,11 +626,12 @@
     document.getElementById("panel-artwork-backdrop")?.classList.toggle("hidden", showAnalogVu);
     document.getElementById("panel-vu-canvas")?.classList.toggle("hidden", !showAnalogVu);
     const badgeTxt = document.getElementById("panel-viz-badge-text");
-    if (badgeTxt) badgeTxt.textContent = showAnalogVu ? "Vis omslag" : "Analog VU";
+    if (badgeTxt) badgeTxt.textContent = showAnalogVu ? "Omslag" : "VU";
   });
 
   document.getElementById("panel-play-stop-btn")?.addEventListener("click", async () => {
-    if (curStatus && curStatus.playing) {
+    const ssActive = Boolean(curStatus && curStatus.atmosphere && curStatus.atmosphere.soundscape && curStatus.atmosphere.soundscape.active);
+    if (curStatus && (curStatus.playing || ssActive)) {
       const r = await api("/api/player/stop", "POST", {});
       if (r && r.status) renderStatus(r.status);
     } else {
@@ -605,7 +731,7 @@
     }
     const rBtn = document.getElementById("panel-ic-record-btn");
     if (rBtn) {
-      rBtn.textContent = "🎙 Trykk for å ta opp tale";
+      rBtn.textContent = (window.MidioI18n && window.MidioI18n.t) ? window.MidioI18n.t("panel_intercom_hold") : "🎙 Trykk for å ta opp tale";
       rBtn.className = "w-full rounded-2xl bg-amber-500 px-4 py-3.5 text-sm font-black text-zinc-950 shadow-lg active:scale-[0.98]";
     }
   }
@@ -694,7 +820,7 @@
       };
       panelRec.start();
       if (rBtn) {
-        rBtn.textContent = "⏹ Send talemelding nå";
+        rBtn.textContent = (window.MidioI18n && window.MidioI18n.t) ? window.MidioI18n.t("panel_intercom_send") : "⏹ Send talemelding nå";
         rBtn.className = "w-full animate-pulse rounded-2xl bg-rose-500 px-4 py-3.5 text-sm font-black text-white shadow-lg";
       }
       if (stEl) stEl.textContent = "🔴 Tar opp tale nå (maks 15 sek)...";

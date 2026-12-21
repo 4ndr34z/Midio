@@ -221,13 +221,15 @@ html[data-theme="nordic"] #midio-top-header-pill {
 
 /* Arkitektoniske 8px B&O-knapper over hele appen og på /panel */
 html[data-theme="nordic"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#btn-stop-playback):not(#quick-prefs-popover *),
+html[data-theme="nordic"] #midio-top-header-pill #header-standby-clock-link,
 html[data-theme="nordic"] main button:not(#nordic-play-btn):not([data-pick-theme]),
 html[data-theme="nordic"] #wall-panel-root button:not(#panel-viz-stage),
-html[data-theme="nordic"] #wall-panel-root header a {
+html[data-theme="nordic"] #wall-panel-root header a:not(#panel-brand-link) {
   border-radius: 0.5rem !important;
 }
 
-html[data-theme="nordic"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#btn-stop-playback):not(#quick-prefs-popover *) {
+html[data-theme="nordic"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#btn-stop-playback):not(#quick-prefs-popover *),
+html[data-theme="nordic"] #midio-top-header-pill #header-standby-clock-link {
   background: #191c23 !important;
   border: 1px solid rgba(212, 163, 89, 0.28) !important;
   color: #e6be7a !important;
@@ -515,11 +517,12 @@ html[data-theme="hifi"] .spatial-sheet {
 /* Fysiske mekaniske 3D maskinvarebrytere over hele appen i Hi-Fi Studio Rack */
 .hifi-hw-key,
 html[data-theme="hifi"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#quick-prefs-popover *),
+html[data-theme="hifi"] #midio-top-header-pill #header-standby-clock-link,
 html[data-theme="hifi"] main button:not(.hifi-console-row):not(#hifi-intercom-btn):not([data-pick-theme]),
 html[data-theme="hifi"] .spatial-dock .main-view-tab,
 html[data-theme="hifi"] #fullscreen-player-modal button:not(#fs-artwork-frame),
 html[data-theme="hifi"] #wall-panel-root button:not(#panel-viz-stage):not(.panel-station-tile),
-html[data-theme="hifi"] #wall-panel-root header a {
+html[data-theme="hifi"] #wall-panel-root header a:not(#panel-brand-link) {
   border-radius: 0.25rem !important;
   background: linear-gradient(180deg, #2a2f3a 0%, #171a22 54%, #0f1117 100%) !important;
   border: 1px solid #3d4454 !important;
@@ -833,7 +836,8 @@ html[data-theme="roon"] #admin-modal .glass-inset {
 
 /* Roon hvite papirknapper med tynn ramme & mørke espresso-blekk hovedknapper */
 html[data-theme="roon"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#btn-stop-playback):not(#quick-prefs-popover *),
-html[data-theme="roon"] #wall-panel-root > header a,
+html[data-theme="roon"] #midio-top-header-pill #header-standby-clock-link,
+html[data-theme="roon"] #wall-panel-root > header a:not(#panel-brand-link),
 html[data-theme="roon"] #wall-panel-root > header button,
 html[data-theme="roon"] #admin-modal button:not(.admin-tab-btn):not(.bg-amber-500):not(.bg-emerald-500),
 html[data-theme="roon"] main button:not(.roon-ink-btn):not(.roon-station-pill):not(.station-card):not(.panel-station-tile):not(.bg-amber-500):not(.from-amber-400):not(.bg-emerald-500):not(.bg-white\/15) {
@@ -905,26 +909,70 @@ html[data-theme="roon"] main .text-amber-300,
 html[data-theme="roon"] main .text-amber-400,
 html[data-theme="roon"] #admin-modal .text-amber-300,
 html[data-theme="roon"] #admin-modal .text-amber-400,
+html[data-theme="roon"] #wall-panel-root > header .text-amber-100,
 html[data-theme="roon"] #wall-panel-root > header .text-amber-300 {
   color: #9a3412 !important;
 }
 
+html[data-theme="roon"] main .text-sky-100,
 html[data-theme="roon"] main .text-sky-200,
 html[data-theme="roon"] main .text-sky-300,
 html[data-theme="roon"] #wall-panel-root > header .text-sky-300 {
   color: #0369a1 !important;
 }
 
+html[data-theme="roon"] main .text-emerald-100,
 html[data-theme="roon"] main .text-emerald-200,
 html[data-theme="roon"] main .text-emerald-300,
 html[data-theme="roon"] #wall-panel-root > header .text-emerald-300 {
   color: #047857 !important;
 }
 
+html[data-theme="roon"] main .text-purple-100,
+html[data-theme="roon"] main .text-purple-200,
+html[data-theme="roon"] main .text-purple-300 {
+  color: #6b21a8 !important;
+}
+
+html[data-theme="roon"] main .text-rose-100,
+html[data-theme="roon"] main .text-rose-200,
+html[data-theme="roon"] main .text-rose-300 {
+  color: #be123c !important;
+}
+
+html[data-theme="roon"] #live-announcement-banner,
+html[data-theme="roon"] #panel-intercom-banner {
+  background: #fef3c7 !important;
+  border-color: #d97706 !important;
+  box-shadow: 0 10px 26px -12px rgba(154, 52, 18, 0.25) !important;
+}
+
+html[data-theme="roon"] #live-announcement-title,
+html[data-theme="roon"] #panel-intercom-banner-title {
+  color: #9a3412 !important;
+}
+
+html[data-theme="roon"] #live-announcement-msg,
+html[data-theme="roon"] #panel-intercom-banner-msg,
+html[data-theme="roon"] #live-announcement-dismiss,
+html[data-theme="roon"] #panel-intercom-banner-close {
+  color: #171614 !important;
+}
+
+html[data-theme="roon"] #live-announcement-dismiss,
+html[data-theme="roon"] #panel-intercom-banner-close {
+  background: #ffffff !important;
+  border-color: #d97706 !important;
+}
+
+html[data-theme="roon"] main .bg-black\/35,
 html[data-theme="roon"] main .bg-black\/40,
 html[data-theme="roon"] main .bg-black\/45,
 html[data-theme="roon"] main .bg-black\/50,
 html[data-theme="roon"] main .bg-black\/30,
+html[data-theme="roon"] main .bg-zinc-950\/60,
+html[data-theme="roon"] main .bg-zinc-950\/70,
+html[data-theme="roon"] main .bg-zinc-900\/90,
 html[data-theme="roon"] #admin-modal .bg-black\/40 {
   background-color: #e4dfd4 !important;
   border-color: #cfc8ba !important;
@@ -1060,6 +1108,14 @@ html[data-theme="roon"] #panel-viz-stage {
   border: 1px solid #c7bfb0 !important;
   background: #ebe6dc !important;
   box-shadow: 0 26px 60px -16px rgba(28, 25, 23, 0.28) !important;
+}
+
+html[data-theme="roon"] .panel-viz-scrim {
+  opacity: 0 !important;
+}
+
+html[data-theme="roon"] #panel-artwork-backdrop {
+  opacity: 0.08 !important;
 }
 
 html[data-theme="roon"] #fs-now-title {
@@ -1292,11 +1348,12 @@ html[data-theme="bento"] #panel-play-stop-btn svg {
 
 /* 12px taktile Bento-knapper i topplinje, hovedvisning, fullskjerm og veggpanel */
 html[data-theme="bento"] #midio-top-header-pill button:not([data-jump-view]):not(#open-fullscreen-player-btn):not(#btn-stop-playback):not(#quick-prefs-popover *),
+html[data-theme="bento"] #midio-top-header-pill #header-standby-clock-link,
 html[data-theme="bento"] main button:not(#bento-play-btn):not(#bento-prev-btn):not(#bento-next-btn):not([data-pick-theme]),
 html[data-theme="bento"] .spatial-dock .main-view-tab,
 html[data-theme="bento"] #fullscreen-player-modal button:not(#fs-artwork-frame),
 html[data-theme="bento"] #wall-panel-root button:not(#panel-viz-stage),
-html[data-theme="bento"] #wall-panel-root header a {
+html[data-theme="bento"] #wall-panel-root header a:not(#panel-brand-link) {
   border-radius: 0.75rem !important;
 }
 

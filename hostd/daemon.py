@@ -1864,13 +1864,18 @@ class MidioStateEngine:
         """Starter/stopper AirPlay 2 (OwnTone), synkron multirom PCM-bro og lokal PipeWire/HDMI/BT sømløst midt i avspilling."""
         want_airplay, want_local = self._active_engine_targets()
         sdr_mode = self.rtlsdr.status().get("active_mode")
+        ss_active = bool(self.atmosphere.soundscape.status().get("active"))
         with self._lock:
             active_src = self.source
             is_playing = self.playing
             is_fm_bus = active_src == "dab_fm" and sdr_mode == "fm"
-            is_inbound_ext = is_playing and (
-                active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
-                or is_fm_bus
+            is_standalone_ss = (not is_playing or active_src == "idle") and ss_active
+            is_inbound_ext = is_standalone_ss or (
+                is_playing
+                and (
+                    active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+                    or is_fm_bus
+                )
             )
             is_live_internal = (
                 is_playing
@@ -1887,19 +1892,30 @@ class MidioStateEngine:
                 if not was_bridge:
                     return
 
-        # 1. Innkommende / buss-basert strømming (CD 2x PCM, AirPlay 2, Spotify, Bluetooth, Line-In, FM SDR, /cast, Miracast, HDMI-video):
+        # 1. Innkommende / buss-basert strømming (CD 2x PCM, Nordisk Lydlandskap alene, AirPlay 2, Spotify, Bluetooth, Line-In, FM SDR, /cast, Miracast, HDMI-video):
         #    PipeWire (midio_input_bus) ruter allerede synkront til HDMI/Bluetooth; her videresendes
         #    PCM-strømmen sanntids til OwnTone FIFO dersom ett eller flere eksterne AirPlay 2-rom er valgt!
         if is_inbound_ext:
             with self._playback_io_lock:
+                ss_still = bool(self.atmosphere.soundscape.status().get("active"))
                 with self._lock:
-                    still_ext = self.playing and (
-                        self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
-                        or (self.source == "dab_fm" and self.rtlsdr.status().get("active_mode") == "fm")
+                    still_ext = (
+                        ((not self.playing or self.source == "idle") and ss_still)
+                        or (
+                            self.playing
+                            and (
+                                self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+                                or (self.source == "dab_fm" and self.rtlsdr.status().get("active_mode") == "fm")
+                            )
+                        )
                     )
                     vol, muted = self.volume, self.muted
                 if not still_ext:
                     self.backend.stop_inbound_pipe_feeder()
+                    if was_bridge and not self.playing:
+                        self.airplay_sender.stop()
+                    with self._lock:
+                        self.inbound_airplay_bridge_active = False
                     return
 
                 if want_airplay:
@@ -2870,6 +2886,7 @@ class MidioStateEngine:
         self.line_in.stop_routing()
         self.rtlsdr.stop()
         self.usb_cd.stop_playback()
+        self.atmosphere.soundscape.set_soundscape(mode="off")
         self._cancel_trueroom_resources()
         # Tilbakestill midlertidig VU/RTA/3D-visning til standard Albumcover når avspillingen stoppes
         if self.video.tv_widgets.get_now_playing_viz() != "cover":
@@ -3110,7 +3127,8 @@ class MidioStateEngine:
                 self._tick_media_progress()
                 with self._lock:
                     playing_now = bool(self.playing)
-                if playing_now or self.video._active_media_kind not in {"idle", "hud"} or self.video._uxplay_client_connected:
+                ss_now = bool(self.atmosphere.soundscape.status().get("active"))
+                if playing_now or ss_now or self.video._active_media_kind not in {"idle", "hud"} or self.video._uxplay_client_connected:
                     self._last_user_activity_mono = time.monotonic()
                     self._cec_auto_standby_sent = False
                 else:
@@ -3277,9 +3295,10 @@ class MidioStateEngine:
         self._set_web_banner(f"Lyden fulgte deg til {peer_label}", title="FØLG MEG I HUSET", duration_sec=8.0)
 
     def _tick_inbound_bridge_watchdog(self) -> None:
+        ss_active = bool(self.atmosphere.soundscape.status().get("active"))
         with self._lock:
             bridge_on = self.inbound_airplay_bridge_active
-            is_active = self.playing and self.source != "idle"
+            is_active = (self.playing and self.source != "idle") or ss_active
         if is_active and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
             self._reconcile_live_output_engines()
 
@@ -3441,6 +3460,7 @@ class MidioStateEngine:
 
     def _tick_sleep_timer(self) -> None:
         fade_apply: tuple[int, bool] | None = None
+        ss_active = bool(self.atmosphere.soundscape.status().get("active"))
         with self._lock:
             if self.sleep_until_ts <= 0:
                 return
@@ -3449,7 +3469,7 @@ class MidioStateEngine:
                 self.sleep_until_ts = 0.0
                 restore_vol = self.pre_fade_volume
                 self.sleep_fade_active = False
-            elif rem <= 15.0 and self.playing:
+            elif rem <= 15.0 and (self.playing or ss_active):
                 self.sleep_fade_active = True
                 faded = max(3, int(round(self.pre_fade_volume * (rem / 15.0))))
                 self.volume = faded
@@ -6531,12 +6551,20 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             return {"ok": True, "atmosphere": st_atm}
         if cmd == "soundscape_set":
+            was_active = bool(self.atmosphere.soundscape.status().get("active"))
             ss_st = self.atmosphere.soundscape.set_soundscape(
                 mode=str(req["mode"]) if req.get("mode") is not None else None,
                 volume_pct=int(req["volume_pct"]) if req.get("volume_pct") is not None else None,
             )
+            now_active = bool(ss_st.get("active"))
             with self._lock:
                 self._bump_rev_locked()
+            if was_active != now_active:
+                threading.Thread(
+                    target=self._reconcile_live_output_engines,
+                    name="soundscape-bridge",
+                    daemon=True,
+                ).start()
             return {"ok": True, "soundscape": ss_st, "atmosphere": self.atmosphere.status()}
         if cmd == "follow_me_status":
             return {"ok": True, "follow_me": self.follow_me.status()}
@@ -6600,7 +6628,10 @@ def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHan
             except Exception as exc:
                 logger.warning("RPC-feil: %s", exc)
                 resp = {"ok": False, "error": "Intern RPC-feil"}
-            self.wfile.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            try:
+                self.wfile.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
     return RpcHandler
 

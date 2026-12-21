@@ -129,6 +129,12 @@ class VinylStudioRipper:
     def status(self) -> dict[str, Any]:
         inp = self._resolve_input_cb() if self._resolve_input_cb else None
         with self._lock:
+            rel_folder = ""
+            if self._dest_dir:
+                try:
+                    rel_folder = str(Path(self._dest_dir).relative_to(self.library_root))
+                except ValueError:
+                    rel_folder = ""
             return {
                 "active": bool(self._active),
                 "waiting_for_needle": bool(self._waiting_for_needle),
@@ -145,6 +151,7 @@ class VinylStudioRipper:
                 "current_track_num": self._current_track_num,
                 "current_track_sec": round(self._current_track_sec, 1),
                 "dest_dir": self._dest_dir,
+                "rel_folder": rel_folder,
                 "tracks": list(self._saved_tracks),
                 "last_error": self._last_error,
                 "started_at": self._started_at,
@@ -395,6 +402,7 @@ class VinylStudioRipper:
                     "album": self._session_album or dest_folder.name,
                     "duration_sec": int(round(dur_s)),
                     "filename": final_flac.name,
+                    "path": str(final_flac),
                     "identified": False,
                 }
                 with self._lock:
@@ -561,6 +569,7 @@ class VinylStudioRipper:
                         "album": use_alb,
                         "duration_sec": 1,
                         "filename": out_flac.name,
+                        "path": str(out_flac),
                         "identified": True,
                     }
                 )
@@ -695,6 +704,7 @@ class VinylStudioRipper:
                         tr["artist"] = final_artist
                         tr["album"] = final_album
                         tr["filename"] = new_path.name
+                        tr["path"] = str(new_path)
                         tr["identified"] = True
                         break
             self._notify_change()

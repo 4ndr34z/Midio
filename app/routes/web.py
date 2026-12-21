@@ -396,7 +396,7 @@ def pwa_manifest():
         "scope": "/",
         "display": "standalone",
         "display_override": ["standalone", "minimal-ui"],
-        "orientation": "portrait-primary",
+        "orientation": "any",
         "background_color": "#06070b",
         "theme_color": "#06070b",
         "icons": [
@@ -441,7 +441,7 @@ def pwa_manifest():
 @web_bp.get("/sw.js")
 def pwa_service_worker():
     """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
-    sw_body = """const CACHE_NAME = 'midio-pwa-v8.0';
+    sw_body = """const CACHE_NAME = 'midio-pwa-v9.1';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });

@@ -225,7 +225,7 @@
         <span id="volume-value" class="w-8 text-right font-mono text-[10px] font-black text-amber-300">55 %</span>
       </div>
 
-      <!-- 2. Lydprofil & 10-bånds EQ -->
+      <!-- 2. Lydprofil, 10-bånds EQ & Nordisk Atmosfære -->
       <button
         type="button"
         id="toggle-sound-popover-btn"
@@ -233,7 +233,7 @@
         aria-controls="sound-popover"
         data-i18n-title="pop_sound_heading"
         title="{{ t.pop_sound_heading }}"
-        class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9"
+        class="relative flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9"
       >
         <svg class="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <line x1="4" y1="21" x2="4" y2="14" />
@@ -246,6 +246,7 @@
           <line x1="9" y1="8" x2="15" y2="8" />
           <line x1="17" y1="16" x2="23" y2="16" />
         </svg>
+        <span id="sound-active-dot" class="pointer-events-none absolute -right-0.5 -top-0.5 hidden h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]"></span>
       </button>
 
       <!-- 3. Globalt Hurtigsøk (⌘K) -->
@@ -306,6 +307,20 @@
           <circle cx="16.5" cy="10.5" r="1" fill="currentColor" />
         </svg>
       </button>
+
+      <!-- 6B. 1-trykks Hvileklokke / Kjøkkenmodus (/panel) på iPad & Desktop -->
+      <a
+        href="/panel"
+        id="header-standby-clock-link"
+        title="Hvileklokke & Kjøkkenmodus (/panel)"
+        aria-label="Hvileklokke"
+        class="hidden h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-amber-300/45 hover:bg-white/[0.14] sm:h-9 sm:w-9 md:flex"
+      >
+        <svg class="h-3.5 w-3.5 text-sky-300 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="2" y="4" width="20" height="16" rx="3" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l2.5 1.5" />
+        </svg>
+      </a>
 
       <!-- 7. Hurtigmeny (Språk NO/EN, Mobil-snarveier til Søk/Intercom/Historikk/Flåte, Tema, Veggpanel & Admin) -->
       <div class="relative">
@@ -460,27 +475,27 @@
         </div>
 
         <!-- ===================================================================
-             TEMA 1: NORDIC EDITORIAL (Bang & Olufsen Calm – 2-kolonners galleri)
+             TEMA 1: NORDIC EDITORIAL (Bang & Olufsen Calm – 2-kolonners galleri også på stående iPad)
              =================================================================== -->
-        <section id="theme-nordic-deck" class="grid-cols-1 gap-6 lg:grid-cols-12">
+        <section id="theme-nordic-deck" class="grid-cols-1 gap-5 md:grid-cols-12 lg:gap-6">
           <!-- Venstre tårn: NOW PLAYING + ROOMS & VOLUMES -->
-          <div class="flex flex-col gap-5 lg:col-span-5">
-            <div class="nordic-surface p-6">
+          <div class="flex flex-col gap-5 md:col-span-5">
+            <div class="nordic-surface p-5 sm:p-6">
               <div class="flex items-center justify-between">
-                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-zinc-400">SPILES NÅ</span>
+                <span class="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-zinc-400">SPILLES NÅ</span>
                 <span id="nordic-codec-pill" class="rounded border border-[#d4a359]/30 bg-[#d4a359]/10 px-2 py-0.5 font-mono text-[10px] font-bold text-[#e6be7a]">16-BIT PCM</span>
               </div>
 
-              <div class="mx-auto mt-5 aspect-square w-full max-w-[15.5rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-2xl">
+              <div class="mx-auto mt-4 aspect-square w-full max-w-[13.5rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-2xl lg:max-w-[15rem]">
                 <img id="nordic-cover-img" src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}" alt="Albumcover" class="h-full w-full object-cover" />
               </div>
 
-              <div class="mt-5 text-center">
-                <h2 id="nordic-track-title" class="truncate text-xl font-extrabold tracking-tight text-white">Klar til avspilling</h2>
+              <div class="mt-4 text-center">
+                <h2 id="nordic-track-title" class="truncate text-lg font-extrabold tracking-tight text-white sm:text-xl">Klar til avspilling</h2>
                 <p id="nordic-track-sub" class="mt-1 truncate text-xs font-medium text-zinc-400">Velg en favorittkanal eller fysisk kilde</p>
               </div>
 
-              <div class="mt-5 flex items-center justify-center gap-4">
+              <div class="mt-5 flex items-center justify-center gap-3.5">
                 <button type="button" id="nordic-prev-btn" class="nordic-icon-btn flex h-10 w-10 items-center justify-center text-zinc-300 hover:text-white" title="Forrige / -15s">
                   <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
                 </button>
@@ -508,68 +523,8 @@
             </div>
           </div>
 
-          <!-- Høyre flate: FYSISKE KILDER + TYPOGRAFISKE FAVORITTER -->
-          <div class="flex flex-col gap-6 lg:col-span-7">
-            <div>
-              <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-base font-extrabold tracking-tight text-white">Fysiske Kilder &amp; Arkiv</h2>
-                <button type="button" data-jump-view="library" class="text-xs font-bold text-[#d4a359] hover:underline">Åpne kildearkiv &rarr;</button>
-              </div>
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button type="button" data-theme-source="cd" class="nordic-surface group flex flex-col justify-between p-4 text-left transition hover:border-[#d4a359]/55">
-                  <div class="flex items-center gap-3.5">
-                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
-                      <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" /></svg>
-                    </span>
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-bold text-white">Audio CD</p>
-                      <p id="nordic-cd-sub" class="truncate text-xs text-zinc-400">Optisk drivverk • Klar</p>
-                    </div>
-                  </div>
-                  <div class="mt-3.5 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-zinc-400">
-                    <span>Bit-perfekt avspilling</span>
-                    <span class="h-2 w-2 rounded-full bg-[#d4a359]"></span>
-                  </div>
-                </button>
-
-                <button type="button" data-theme-source="vinyl" class="nordic-surface group flex flex-col justify-between p-4 text-left transition hover:border-[#d4a359]/55">
-                  <div class="flex items-center gap-3.5">
-                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
-                      <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2" /><path d="M18 6l-3 6" /></svg>
-                    </span>
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-bold text-white">Platespiller</p>
-                      <p class="truncate text-xs text-zinc-400">Phono Line-In • Auto Vinyl-ID</p>
-                    </div>
-                  </div>
-                  <div class="mt-3.5 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-zinc-400">
-                    <span>Analog inngang</span>
-                    <span class="h-2 w-2 rounded-full bg-zinc-600 group-hover:bg-[#d4a359]"></span>
-                  </div>
-                </button>
-
-                <button type="button" data-theme-source="local" class="nordic-surface group flex items-center gap-3.5 p-4 text-left transition hover:border-[#d4a359]/55">
-                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" d="M4 13v-2m4 5V8m4 9V5m4 10V9m4 4v-2" /></svg>
-                  </span>
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-bold text-white">FLAC &amp; NAS-bibliotek</p>
-                    <p class="truncate text-xs text-zinc-400">Tapsfritt Hi-Fi-arkiv &amp; opplasting</p>
-                  </div>
-                </button>
-
-                <button type="button" data-theme-source="dab" class="nordic-surface group flex items-center gap-3.5 p-4 text-left transition hover:border-[#d4a359]/55">
-                  <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M7 7l9-4" /></svg>
-                  </span>
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-bold text-white">DAB+ &amp; FM</p>
-                    <p class="truncate text-xs text-zinc-400">Luftbåren mottaker uten nett</p>
-                  </div>
-                </button>
-              </div>
-            </div>
-
+          <!-- Høyre flate: FAVORITTER ØVERST + KOMPAKTE FYSISKE KILDER UNDER -->
+          <div class="flex flex-col gap-6 md:col-span-7">
             <div>
               <div class="mb-3 flex items-center justify-between">
                 <h2 class="text-base font-extrabold tracking-tight text-white">Radio Favoritter</h2>
@@ -582,17 +537,68 @@
                   data-action="play-station"
                   data-slug="{{ st.slug }}"
                   data-theme-fav-slug="{{ st.slug }}"
-                  class="nordic-surface nordic-fav-card group flex items-center justify-between gap-3 p-4 text-left transition hover:border-[#d4a359]/60"
+                  class="nordic-surface nordic-fav-card group flex items-center justify-between gap-3 p-3.5 text-left transition hover:border-[#d4a359]/60"
                 >
-                  <div class="min-w-0">
-                    <p class="truncate text-sm font-extrabold text-white group-hover:text-[#e6be7a]">{{ st.name }}</p>
-                    <p class="mt-0.5 truncate text-[11px] text-zinc-400">{{ st.subtitle or st.region }}</p>
+                  <div class="flex min-w-0 items-center gap-3">
+                    <img src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}" alt="{{ st.name }}" loading="lazy" class="h-10 w-10 shrink-0 rounded-md border border-white/10 bg-zinc-950 object-cover" />
+                    <div class="min-w-0">
+                      <p class="truncate text-sm font-extrabold text-white group-hover:text-[#e6be7a]">{{ st.name }}</p>
+                      <p class="mt-0.5 truncate text-[11px] text-zinc-400">{{ st.subtitle or st.region }}</p>
+                    </div>
                   </div>
                   <span class="nordic-fav-play shrink-0 text-[#d4a359]">
                     <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="6 4 20 12 6 20 6 4" /></svg>
                   </span>
                 </button>
                 {% endfor %}
+              </div>
+            </div>
+
+            <div>
+              <div class="mb-3 flex items-center justify-between">
+                <h2 class="text-base font-extrabold tracking-tight text-white">Fysiske Kilder &amp; Arkiv</h2>
+                <button type="button" data-jump-view="library" class="text-xs font-bold text-[#d4a359] hover:underline">Åpne kildearkiv &rarr;</button>
+              </div>
+              <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button type="button" data-theme-source="cd" class="nordic-surface group flex items-center gap-3.5 p-3.5 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">Audio CD</p>
+                    <p id="nordic-cd-sub" class="truncate text-xs text-zinc-400">Optisk drivverk • Klar</p>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="vinyl" class="nordic-surface group flex items-center gap-3.5 p-3.5 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2" /><path d="M18 6l-3 6" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">Platespiller</p>
+                    <p class="truncate text-xs text-zinc-400">Phono Line-In • Auto Vinyl-ID</p>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="local" class="nordic-surface group flex items-center gap-3.5 p-3.5 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" d="M4 13v-2m4 5V8m4 9V5m4 10V9m4 4v-2" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">FLAC &amp; NAS-bibliotek</p>
+                    <p class="truncate text-xs text-zinc-400">Tapsfritt Hi-Fi-arkiv &amp; opplasting</p>
+                  </div>
+                </button>
+
+                <button type="button" data-theme-source="dab" class="nordic-surface group flex items-center gap-3.5 p-3.5 text-left transition hover:border-[#d4a359]/55">
+                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-[#d4a359]">
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M7 7l9-4" /></svg>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-white">DAB+ &amp; FM</p>
+                    <p class="truncate text-xs text-zinc-400">Luftbåren mottaker uten nett</p>
+                  </div>
+                </button>
               </div>
             </div>
           </div>
@@ -732,25 +738,25 @@
         <!-- ===================================================================
              TEMA 4: ROON EDITORIAL MAGAZINE (Varmt papir, Serif-oppslag & hvite piller)
              =================================================================== -->
-        <section id="theme-roon-deck" class="space-y-8">
+        <section id="theme-roon-deck" class="space-y-6">
           <!-- Redaksjonelt Hero-oppslag: Stort cover + Serif tittel/metadata + Live Tekst/Program-kort -->
-          <div class="roon-editorial-spread grid grid-cols-1 items-center gap-6 rounded-2xl border border-stone-300/80 bg-white/90 p-5 shadow-sm sm:p-7 lg:grid-cols-12">
-            <div class="flex flex-col gap-5 sm:flex-row sm:items-center lg:col-span-7">
-              <div class="mx-auto aspect-square w-44 shrink-0 overflow-hidden rounded-xl border border-stone-300 bg-stone-900 shadow-[0_18px_38px_-12px_rgba(28,25,23,0.35)] sm:mx-0 sm:w-52">
+          <div class="roon-editorial-spread grid grid-cols-1 items-center gap-5 rounded-2xl border border-stone-300/80 bg-white/90 p-5 shadow-sm sm:p-6 md:grid-cols-12">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center md:col-span-7">
+              <div class="mx-auto aspect-square w-36 shrink-0 overflow-hidden rounded-xl border border-stone-300 bg-stone-900 shadow-[0_18px_38px_-12px_rgba(28,25,23,0.35)] sm:mx-0 sm:w-44 lg:w-48">
                 <img id="roon-cover-img" src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}" alt="Omslag" class="h-full w-full object-cover" />
               </div>
               <div class="min-w-0 flex-1">
                 <p id="roon-eyebrow" class="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-800">REDAKSJONELL OVERSIKT • HI-FI</p>
-                <h2 id="roon-track-title" class="roon-serif-heading mt-1.5 line-clamp-2 text-2xl font-bold leading-tight text-stone-900 sm:text-4xl">Klar til avspilling</h2>
-                <p id="roon-track-artist" class="mt-1.5 truncate text-sm font-medium text-stone-600 sm:text-base">Velg en radiokanal, CD-plate eller tapsfri FLAC-fil</p>
+                <h2 id="roon-track-title" class="roon-serif-heading mt-1.5 line-clamp-2 text-2xl font-bold leading-tight text-stone-900 lg:text-3xl">Klar til avspilling</h2>
+                <p id="roon-track-artist" class="mt-1.5 truncate text-sm font-medium text-stone-600">Velg en radiokanal, CD-plate eller tapsfri FLAC-fil</p>
 
-                <div class="mt-4 flex flex-wrap items-center gap-2">
+                <div class="mt-3.5 flex flex-wrap items-center gap-2">
                   <span id="roon-pill-source" class="rounded-full border border-stone-300 bg-[#f6f3ec] px-3 py-1 text-[11px] font-bold text-stone-800">Klar</span>
                   <span id="roon-pill-quality" class="rounded-full border border-stone-300 bg-[#f6f3ec] px-3 py-1 font-mono text-[11px] font-semibold text-stone-700">44.1 kHz • Lossless</span>
                   <button type="button" data-theme-open-rooms="1" id="roon-pill-rooms" class="rounded-full border border-stone-300 bg-white px-3 py-1 text-[11px] font-bold text-stone-800 transition hover:bg-stone-100">Velg rom &rarr;</button>
                 </div>
 
-                <div class="mt-5 flex flex-wrap items-center gap-2.5">
+                <div class="mt-4 flex flex-wrap items-center gap-2.5">
                   <button type="button" id="roon-play-btn" class="roon-ink-btn inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-extrabold shadow-sm transition">
                     <span id="roon-play-label">&#9654; Spill favoritt</span>
                   </button>
@@ -760,15 +766,15 @@
             </div>
 
             <!-- Høyre: Varmt elfenbenskort for Sangtekst / Programomtale & Hurtigkilder -->
-            <div class="rounded-2xl border border-stone-300/70 bg-[#ebe6dc] p-5 lg:col-span-5">
+            <div class="rounded-2xl border border-stone-300/70 bg-[#ebe6dc] p-4 sm:p-5 md:col-span-5">
               <div class="flex items-center justify-between">
                 <span class="font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-stone-600">LYTTENOTAT &amp; KILDER • LIVE</span>
                 <button type="button" id="roon-history-btn" class="text-xs font-bold text-amber-900 hover:underline">Låthistorikk &rarr;</button>
               </div>
-              <p id="roon-live-note" class="roon-serif-heading mt-3 line-clamp-3 text-sm leading-relaxed text-stone-800 sm:text-base">
+              <p id="roon-live-note" class="roon-serif-heading mt-2.5 line-clamp-3 text-sm leading-relaxed text-stone-800">
                 Midio strømmer tapsfri lyd til AirPlay 2, HDMI og lokale Hi-Fi-utganger med synkroniserte sangtekster og direkte programoversikt.
               </p>
-              <div class="mt-4 grid grid-cols-2 gap-2 border-t border-stone-400/30 pt-3.5">
+              <div class="mt-3.5 grid grid-cols-2 gap-2 border-t border-stone-400/30 pt-3">
                 <button type="button" data-theme-source="cd" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">💿 CD-spiller</button>
                 <button type="button" data-theme-source="local" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">🎼 FLAC &amp; NAS</button>
                 <button type="button" data-theme-source="vinyl" class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-left text-xs font-bold text-stone-900 transition hover:bg-stone-50">⚫ Vinyl Line-In</button>
@@ -783,7 +789,7 @@
               <h3 class="roon-serif-heading text-lg font-bold text-stone-900">Favorittkanaler</h3>
               <button type="button" data-jump-view="radio" class="text-xs font-bold text-amber-900 hover:underline">Hele radiokatalogen ({{ stations|length }}) &rarr;</button>
             </div>
-            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {% for st in favorites %}
               <button
                 type="button"
@@ -941,56 +947,243 @@
         </section>
 
         <!-- ===================================================================
-             TEMA 2 (STANDARD): SPATIAL GLASS & DYNAMIC COVER GLOW
+             TEMA 2 (STANDARD): SPATIAL GLASS & DYNAMIC COVER GLOW (iPad- & Kjøkken-optimalisert)
              =================================================================== -->
-        <div id="spatial-listen-content" class="space-y-8">
-        <!-- 1. KILDER – Taktile Spatial Glass-kort (CD-spiller, Vinyl, DAB+, FLAC & NAS) -->
-        <section aria-labelledby="spatial-sources-heading">
-          <div class="mb-3.5 flex items-center justify-between px-1">
-            <h2 id="spatial-sources-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg">Kilder</h2>
-            <button
-              type="button"
-              data-jump-view="library"
-              class="text-xs font-bold text-zinc-400 transition hover:text-white"
-            >Alle kilder &rarr;</button>
-          </div>
+        <div id="spatial-listen-content" class="space-y-6 sm:space-y-7">
+          <!-- 1. SPILLER NÅ + DIREKTE VOLUM & ROM (2-kolonners nettbrett-cockpit fra md: 768px) -->
+          <section aria-label="Spiller nå og romkontroll" class="grid grid-cols-1 gap-4 md:grid-cols-12">
+            <!-- Venstre (7/12): Omslag med Ambient Glød + Tittel/Program + Taktil Transport -->
+            <div class="glass-panel relative flex flex-col justify-between overflow-hidden rounded-[1.85rem] p-4 sm:p-5 md:col-span-7">
+              <img
+                id="spatial-hero-backdrop"
+                src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}"
+                alt=""
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-20 blur-3xl transition duration-700"
+              />
+              <div class="relative z-10 flex items-center gap-4 sm:gap-5">
+                <button
+                  type="button"
+                  id="spatial-hero-art-btn"
+                  title="Åpne fullskjerm, sangtekster og analoge VU-metere"
+                  class="group relative aspect-square h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-950 shadow-2xl transition hover:scale-[1.02] focus:outline-none sm:h-24 sm:w-24 lg:h-28 lg:w-28"
+                >
+                  <img
+                    id="spatial-hero-cover"
+                    src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}"
+                    alt="Spiller nå"
+                    class="h-full w-full object-cover"
+                  />
+                </button>
 
-          <div class="grid grid-cols-2 gap-3.5 sm:gap-4 lg:grid-cols-4">
-            <!-- Kort A: USB CD-spiller (Realistisk optisk CD-grafikk) -->
-            <div
-              id="spatial-card-cd"
-              role="button"
-              tabindex="0"
-              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
-            >
-              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
-                <svg id="spatial-cd-disc-svg" viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.65)] transition duration-500 group-hover:scale-105" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="cdSilverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stop-color="#f4f4f6" />
-                      <stop offset="26%" stop-color="#a1a1aa" />
-                      <stop offset="50%" stop-color="#ffffff" />
-                      <stop offset="74%" stop-color="#71717a" />
-                      <stop offset="100%" stop-color="#e4e4e7" />
-                    </linearGradient>
-                    <linearGradient id="cdPrismGrad" x1="15%" y1="0%" x2="85%" y2="100%">
-                      <stop offset="0%" stop-color="#fda4af" stop-opacity="0.28" />
-                      <stop offset="45%" stop-color="#fde68a" stop-opacity="0.12" />
-                      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.28" />
-                    </linearGradient>
-                  </defs>
-                  <circle cx="60" cy="60" r="56" fill="url(#cdSilverGrad)" />
-                  <circle cx="60" cy="60" r="56" fill="url(#cdPrismGrad)" />
-                  <circle cx="60" cy="60" r="55" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" />
-                  <circle cx="60" cy="60" r="42" fill="none" stroke="rgba(0,0,0,0.12)" stroke-width="0.6" />
-                  <circle cx="60" cy="60" r="22" fill="rgba(24,24,28,0.55)" stroke="rgba(255,255,255,0.35)" stroke-width="1.2" />
-                  <circle cx="60" cy="60" r="8.5" fill="#121116" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" />
-                </svg>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-black/35 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-amber-200">
+                      <span id="spatial-hero-dot" class="h-1.5 w-1.5 rounded-full bg-zinc-400"></span>
+                      <span id="spatial-hero-badge">KLAR</span>
+                    </span>
+                    <button
+                      type="button"
+                      id="spatial-hero-nrk-restart"
+                      class="hidden rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-sky-200 transition hover:bg-sky-500/25 active:scale-95"
+                      data-i18n="nrk_restart_short"
+                    >{{ t.nrk_restart_short }}</button>
+                  </div>
+
+                  <h2 id="spatial-hero-title" class="mt-2 line-clamp-2 text-lg font-black leading-tight tracking-tight text-white sm:text-2xl">Klar til avspilling</h2>
+                  <p id="spatial-hero-sub" class="mt-1 truncate text-xs font-medium text-zinc-300/85 sm:text-sm">Trykk på en favorittkanal eller kilde under</p>
+                </div>
               </div>
-              <div class="flex items-end justify-between gap-2">
-                <div class="min-w-0">
-                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">CD-spiller</h3>
-                  <p id="spatial-cd-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Klar for lyd-CD</p>
+
+              <div class="relative z-10 mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3.5">
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    id="spatial-hero-prev-btn"
+                    title="Forrige spor / -15 sek"
+                    aria-label="Forrige spor"
+                    class="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-white/[0.07] text-zinc-200 transition hover:bg-white/15 active:scale-95"
+                  >
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="spatial-hero-play-btn"
+                    class="inline-flex h-10 items-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-5 text-xs font-black text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-95 sm:text-sm"
+                  >
+                    <svg id="spatial-hero-play-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    <svg id="spatial-hero-stop-icon" class="hidden h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="2" />
+                    </svg>
+                    <span id="spatial-hero-play-label">Spill favoritt</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="spatial-hero-next-btn"
+                    title="Neste spor / +30 sek"
+                    aria-label="Neste spor"
+                    class="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-white/[0.07] text-zinc-200 transition hover:bg-white/15 active:scale-95"
+                  >
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
+                  </button>
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    id="spatial-hero-fs-btn"
+                    class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-xs font-bold text-zinc-100 transition hover:bg-white/15 active:scale-95"
+                  >
+                    <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                    </svg>
+                    <span>Fullskjerm</span>
+                  </button>
+                  <a
+                    href="/panel"
+                    title="Åpne ett-skjerms Hvileklokke for kjøkken-iPad"
+                    class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/10 bg-black/30 px-3.5 text-xs font-bold text-zinc-300 transition hover:border-white/25 hover:text-white active:scale-95"
+                  >
+                    <svg class="h-3.5 w-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
+                    </svg>
+                    <span class="hidden sm:inline">Hvileklokke</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <!-- Høyre (5/12): Direkte Volum & Aktive Rom (null behov for å åpne popover på iPad) -->
+            <div class="glass-panel flex flex-col justify-between rounded-[1.85rem] p-4 sm:p-5 md:col-span-5">
+              <div>
+                <div class="mb-2.5 flex items-center justify-between">
+                  <span class="text-xs font-extrabold uppercase tracking-[0.15em] text-zinc-300">Volum &amp; Rom</span>
+                  <button type="button" data-theme-open-rooms="1" class="text-xs font-bold text-amber-300 transition hover:text-amber-200">Romvalg &amp; scener &rarr;</button>
+                </div>
+
+                <div class="glass-inset rounded-2xl px-3 py-2.5">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      id="spatial-hero-mute-btn"
+                      aria-label="Demp lyd"
+                      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-200 transition hover:bg-white/15 active:scale-95"
+                    >
+                      <svg id="spatial-mute-off" class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      </svg>
+                      <svg id="spatial-mute-on" class="hidden h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M22 9l-6 6M16 9l6 6" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      id="spatial-vol-down"
+                      aria-label="Senk volum"
+                      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-sm font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+                    >&minus;</button>
+                    <input
+                      id="spatial-hero-vol-slider"
+                      type="range"
+                      min="0"
+                      max="100"
+                      value="55"
+                      aria-label="{{ t.master_volume }}"
+                      class="hifi-range w-full"
+                    />
+                    <button
+                      type="button"
+                      id="spatial-vol-up"
+                      aria-label="Øk volum"
+                      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-sm font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+                    >+</button>
+                    <span id="spatial-hero-vol-val" class="w-10 shrink-0 text-right font-mono text-xs font-black text-amber-300">55%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="spatial-rooms-list" class="midio-scroll mt-3 max-h-32 space-y-2 overflow-y-auto pr-0.5">
+                <p class="px-1 text-xs text-zinc-400">Lokal Hi-Fi / HDMI-utgang klar</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. HUSETS FAVORITTER – Øverst under Spiller nå (Rutenett på iPad/Desktop, karusell på mobil) -->
+          <section aria-labelledby="spatial-fav-heading">
+            <div class="mb-3 flex items-center justify-between px-1">
+              <div class="flex items-center gap-2">
+                <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]"></span>
+                <h2 id="spatial-fav-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="fav_heading">{{ t.fav_heading }}</h2>
+              </div>
+              <button
+                type="button"
+                data-jump-view="radio"
+                class="text-xs font-bold text-amber-300/90 transition hover:text-amber-200"
+              >Alle kanaler ({{ stations|length }}) &rarr;</button>
+            </div>
+            <div id="spatial-favorites-row" class="midio-snap-row midio-scroll md:grid md:grid-cols-3 md:gap-3 md:overflow-visible md:pb-0 lg:grid-cols-4">
+              {% for st in favorites %}
+                {{ spatial_favorite_tile(st, t) }}
+              {% else %}
+                <p class="glass-card col-span-full w-full rounded-3xl p-5 text-sm text-zinc-300" data-i18n="fav_empty">{{ t.fav_empty }}</p>
+              {% endfor %}
+            </div>
+          </section>
+
+          <!-- 3. FYSISKE KILDER & ARKIV – Kompakte, horisontale Spatial Glass-fliser under Favoritter -->
+          <section aria-labelledby="spatial-sources-heading">
+            <div class="mb-3 flex items-center justify-between px-1">
+              <h2 id="spatial-sources-heading" class="text-sm font-extrabold uppercase tracking-[0.14em] text-zinc-300">Kilder &amp; Arkiv</h2>
+              <button
+                type="button"
+                data-jump-view="library"
+                class="text-xs font-bold text-zinc-400 transition hover:text-white"
+              >Åpne kildearkiv &rarr;</button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <!-- Kort A: USB CD-spiller -->
+              <div
+                id="spatial-card-cd"
+                role="button"
+                tabindex="0"
+                class="spatial-source-card group flex cursor-pointer items-center justify-between gap-3 p-3.5 sm:p-4"
+              >
+                <div class="flex min-w-0 items-center gap-3.5">
+                  <div class="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                    <svg id="spatial-cd-disc-svg" viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_6px_14px_rgba(0,0,0,0.65)] transition duration-500 group-hover:scale-105" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="cdSilverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stop-color="#f4f4f6" />
+                          <stop offset="26%" stop-color="#a1a1aa" />
+                          <stop offset="50%" stop-color="#ffffff" />
+                          <stop offset="74%" stop-color="#71717a" />
+                          <stop offset="100%" stop-color="#e4e4e7" />
+                        </linearGradient>
+                        <linearGradient id="cdPrismGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+                          <stop offset="0%" stop-color="#fda4af" stop-opacity="0.28" />
+                          <stop offset="45%" stop-color="#fde68a" stop-opacity="0.12" />
+                          <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.28" />
+                        </linearGradient>
+                      </defs>
+                      <circle cx="60" cy="60" r="56" fill="url(#cdSilverGrad)" />
+                      <circle cx="60" cy="60" r="56" fill="url(#cdPrismGrad)" />
+                      <circle cx="60" cy="60" r="55" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" />
+                      <circle cx="60" cy="60" r="22" fill="rgba(24,24,28,0.55)" stroke="rgba(255,255,255,0.35)" stroke-width="1.2" />
+                      <circle cx="60" cy="60" r="8.5" fill="#121116" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" />
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <h3 class="truncate text-sm font-black tracking-tight text-white">CD-spiller</h3>
+                    <p id="spatial-cd-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Klar for lyd-CD</p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1003,41 +1196,37 @@
                   </svg>
                 </button>
               </div>
-            </div>
 
-            <!-- Kort B: Vinyl / Platespiller (Realistisk LP & tonearm) -->
-            <div
-              id="spatial-card-vinyl"
-              role="button"
-              tabindex="0"
-              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
-            >
-              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
-                <svg viewBox="0 0 128 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.75)] transition duration-500 group-hover:scale-105" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="lpSheen" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stop-color="#27272a" />
-                      <stop offset="46%" stop-color="#09090b" />
-                      <stop offset="53%" stop-color="#3f3f46" />
-                      <stop offset="100%" stop-color="#09090b" />
-                    </linearGradient>
-                  </defs>
-                  <circle cx="56" cy="60" r="54" fill="url(#lpSheen)" stroke="rgba(255,255,255,0.16)" stroke-width="1" />
-                  <circle cx="56" cy="60" r="45" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="0.8" />
-                  <circle cx="56" cy="60" r="36" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="0.8" />
-                  <circle cx="56" cy="60" r="27" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="0.8" />
-                  <circle cx="56" cy="60" r="16" fill="#d97706" opacity="0.88" />
-                  <circle cx="56" cy="60" r="3.5" fill="#e4e4e7" />
-                  <!-- Tonearm -->
-                  <circle cx="110" cy="22" r="7" fill="#a1a1aa" stroke="#27272a" stroke-width="1.5" />
-                  <path d="M 110 22 L 104 68 L 84 85" fill="none" stroke="#e4e4e7" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-                  <rect x="78" y="82" width="9" height="5" rx="1.2" transform="rotate(-35 82 84)" fill="#f4f4f5" />
-                </svg>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <div class="min-w-0">
-                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">Vinyl</h3>
-                  <p id="spatial-vinyl-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Linjeinngang • Vinyl-ID</p>
+              <!-- Kort B: Vinyl / Platespiller -->
+              <div
+                id="spatial-card-vinyl"
+                role="button"
+                tabindex="0"
+                class="spatial-source-card group flex cursor-pointer items-center justify-between gap-3 p-3.5 sm:p-4"
+              >
+                <div class="flex min-w-0 items-center gap-3.5">
+                  <div class="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                    <svg viewBox="0 0 128 120" class="h-full w-full drop-shadow-[0_6px_14px_rgba(0,0,0,0.75)] transition duration-500 group-hover:scale-105" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="lpSheen" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stop-color="#27272a" />
+                          <stop offset="46%" stop-color="#09090b" />
+                          <stop offset="53%" stop-color="#3f3f46" />
+                          <stop offset="100%" stop-color="#09090b" />
+                        </linearGradient>
+                      </defs>
+                      <circle cx="56" cy="60" r="54" fill="url(#lpSheen)" stroke="rgba(255,255,255,0.18)" stroke-width="1.2" />
+                      <circle cx="56" cy="60" r="38" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="1" />
+                      <circle cx="56" cy="60" r="16" fill="#d97706" opacity="0.9" />
+                      <circle cx="56" cy="60" r="3.5" fill="#e4e4e7" />
+                      <circle cx="110" cy="22" r="7" fill="#a1a1aa" stroke="#27272a" stroke-width="1.5" />
+                      <path d="M 110 22 L 104 68 L 84 85" fill="none" stroke="#e4e4e7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <h3 class="truncate text-sm font-black tracking-tight text-white">Vinyl</h3>
+                    <p id="spatial-vinyl-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Linjeinngang • Vinyl-ID</p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1050,94 +1239,69 @@
                   </svg>
                 </button>
               </div>
-            </div>
 
-            <!-- Kort C: DAB+ & FM Luftbåren Radio -->
-            <div
-              id="spatial-card-dab"
-              role="button"
-              tabindex="0"
-              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
-            >
-              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
-                <svg viewBox="0 0 128 110" class="h-full w-full text-zinc-100 drop-shadow-[0_10px_18px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
-                  <path d="M24 38a36 36 0 0 0 0 42M15 29a49 49 0 0 0 0 60" stroke="currentColor" stroke-opacity="0.38" stroke-width="2.5" stroke-linecap="round" />
-                  <path d="M104 38a36 36 0 0 1 0 42M113 29a49 49 0 0 1 0 60" stroke="currentColor" stroke-opacity="0.38" stroke-width="2.5" stroke-linecap="round" />
-                  <line x1="46" y1="36" x2="78" y2="20" stroke="#e4e4e7" stroke-width="2.5" stroke-linecap="round" />
-                  <rect x="38" y="36" width="52" height="40" rx="8" fill="rgba(228,228,231,0.9)" />
-                  <rect x="44" y="43" width="24" height="10" rx="2.5" fill="#18181b" />
-                  <circle cx="77" cy="61" r="7.5" fill="#18181b" />
-                  <circle cx="48" cy="62" r="2.2" fill="#27272a" />
-                  <circle cx="56" cy="62" r="2.2" fill="#27272a" />
-                </svg>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <div class="min-w-0">
-                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">DAB+ &amp; FM</h3>
-                  <p id="spatial-dab-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Direkte • Luftbåren tuner</p>
+              <!-- Kort C: DAB+ & FM Luftbåren Radio -->
+              <div
+                id="spatial-card-dab"
+                role="button"
+                tabindex="0"
+                class="spatial-source-card group flex cursor-pointer items-center justify-between gap-3 p-3.5 sm:p-4"
+              >
+                <div class="flex min-w-0 items-center gap-3.5">
+                  <div class="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                    <svg viewBox="0 0 128 110" class="h-full w-full text-zinc-100 drop-shadow-[0_6px_12px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
+                      <path d="M22 36a36 36 0 0 0 0 44M106 36a36 36 0 0 1 0 44" stroke="currentColor" stroke-opacity="0.4" stroke-width="3" stroke-linecap="round" />
+                      <line x1="44" y1="34" x2="80" y2="16" stroke="#e4e4e7" stroke-width="3" stroke-linecap="round" />
+                      <rect x="34" y="34" width="60" height="46" rx="9" fill="rgba(228,228,231,0.92)" />
+                      <rect x="42" y="42" width="26" height="12" rx="3" fill="#18181b" />
+                      <circle cx="80" cy="63" r="8.5" fill="#18181b" />
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <h3 class="truncate text-sm font-black tracking-tight text-white">DAB+ &amp; FM</h3>
+                    <p id="spatial-dab-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Direkte • Luftbåren tuner</p>
+                  </div>
                 </div>
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
                   <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
                 </span>
               </div>
-            </div>
 
-            <!-- Kort D: Lokalt FLAC & NAS Musikkarkiv -->
-            <div
-              id="spatial-card-flac"
-              role="button"
-              tabindex="0"
-              class="spatial-source-card group flex min-h-[11.5rem] cursor-pointer flex-col justify-between p-4 sm:min-h-[13rem] sm:p-5"
-            >
-              <div class="relative mx-auto my-1 flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
-                <svg viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_10px_20px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
-                  <rect x="28" y="18" width="64" height="64" rx="14" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.18)" />
-                  <rect x="22" y="26" width="76" height="72" rx="16" fill="rgba(32,28,31,0.88)" stroke="rgba(255,255,255,0.24)" stroke-width="1.4" />
-                  <path d="M40 66v-8m10 14V52m10 20V44m10 24V50m10 16v-8" stroke="#fbbf24" stroke-width="3.5" stroke-linecap="round" />
-                </svg>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <div class="min-w-0">
-                  <h3 class="truncate text-sm font-black tracking-tight text-white sm:text-base">FLAC &amp; NAS</h3>
-                  <p id="spatial-flac-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Tapsfritt Hi-Fi-arkiv</p>
+              <!-- Kort D: Lokalt FLAC & NAS Musikkarkiv -->
+              <div
+                id="spatial-card-flac"
+                role="button"
+                tabindex="0"
+                class="spatial-source-card group flex cursor-pointer items-center justify-between gap-3 p-3.5 sm:p-4"
+              >
+                <div class="flex min-w-0 items-center gap-3.5">
+                  <div class="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                    <svg viewBox="0 0 120 120" class="h-full w-full drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)] transition duration-500 group-hover:scale-105" fill="none" aria-hidden="true">
+                      <rect x="26" y="16" width="68" height="68" rx="14" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.18)" />
+                      <rect x="18" y="24" width="84" height="78" rx="16" fill="rgba(32,28,31,0.9)" stroke="rgba(255,255,255,0.24)" stroke-width="1.6" />
+                      <path d="M38 68v-10m11 16V52m11 22V42m11 26V48m11 18v-10" stroke="#fbbf24" stroke-width="4.2" stroke-linecap="round" />
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <h3 class="truncate text-sm font-black tracking-tight text-white">FLAC &amp; NAS</h3>
+                    <p id="spatial-flac-sub" class="mt-0.5 truncate text-[11px] font-medium text-zinc-300/85">Tapsfritt Hi-Fi-arkiv</p>
+                  </div>
                 </div>
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-zinc-200 transition group-hover:bg-white/20">
                   <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
                 </span>
               </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 2. FAVORITTER & PODKAST (Kvadratiske omslagsrader som i Alternativ 2-mockupen) -->
-        <div class="grid grid-cols-1 gap-8 xl:grid-cols-12">
-          <!-- Favorittkanaler -->
-          <section aria-labelledby="spatial-fav-heading" class="xl:col-span-7">
-            <div class="mb-3.5 flex items-center justify-between px-1">
-              <h2 id="spatial-fav-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="fav_heading">{{ t.fav_heading }}</h2>
-              <button
-                type="button"
-                data-jump-view="radio"
-                class="text-xs font-bold text-zinc-400 transition hover:text-white"
-              >Alle kanaler ({{ stations|length }}) &rarr;</button>
-            </div>
-            <div id="spatial-favorites-row" class="midio-snap-row midio-scroll">
-              {% for st in favorites %}
-                {{ spatial_favorite_tile(st, t) }}
-              {% else %}
-                <p class="glass-card w-full rounded-3xl p-5 text-sm text-zinc-300" data-i18n="fav_empty">{{ t.fav_empty }}</p>
-              {% endfor %}
             </div>
           </section>
 
-          <!-- Podkast på forsiden -->
-          <section aria-labelledby="spatial-pod-heading" class="xl:col-span-5">
-            <div class="mb-3.5 flex items-center justify-between px-1">
-              <h2 id="spatial-pod-heading" class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</h2>
+          <!-- 4. PODKAST PÅ FORSIDEN -->
+          <section aria-labelledby="spatial-pod-heading">
+            <div class="mb-3 flex items-center justify-between px-1">
+              <h2 id="spatial-pod-heading" class="text-sm font-extrabold uppercase tracking-[0.14em] text-zinc-300" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</h2>
               <button
                 type="button"
                 data-jump-view="podcasts"
@@ -1149,32 +1313,30 @@
               <button
                 type="button"
                 data-spatial-podcast-id="{{ pf.id }}"
-                class="group relative aspect-square w-36 shrink-0 overflow-hidden rounded-[1.45rem] border border-white/10 bg-zinc-900/80 p-3.5 text-left shadow-xl transition-all duration-300 hover:-translate-y-1 hover:border-white/25 sm:w-44"
+                class="glass-card group flex w-60 shrink-0 items-center gap-3 rounded-2xl p-3 text-left transition-all duration-200 hover:-translate-y-0.5 sm:w-64"
               >
                 <img
                   src="{{ url_for('web.serve_logo', filename=pf.logo_filename) }}"
                   alt="{{ pf.title }}"
                   loading="lazy"
-                  class="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                  class="h-12 w-12 shrink-0 rounded-xl border border-white/10 object-cover shadow-md transition duration-300 group-hover:scale-105"
                 />
-                <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent"></div>
-                <div class="relative z-10 flex h-full flex-col justify-end">
+                <div class="min-w-0 flex-1">
                   <p class="truncate text-[10px] font-extrabold uppercase tracking-wider text-amber-300">{{ pf.author }}</p>
-                  <h3 class="mt-0.5 line-clamp-2 text-sm font-black leading-tight text-white">{{ pf.title }}</h3>
+                  <h3 class="mt-0.5 truncate text-sm font-extrabold text-white group-hover:text-amber-200">{{ pf.title }}</h3>
                 </div>
               </button>
               {% else %}
               <button
                 type="button"
                 data-jump-view="podcasts"
-                class="glass-card flex h-36 w-full flex-col items-center justify-center rounded-3xl p-5 text-center text-xs font-bold text-zinc-300 transition hover:text-white sm:h-44"
+                class="glass-card flex w-full items-center justify-center rounded-2xl p-4 text-center text-xs font-bold text-zinc-300 transition hover:text-white"
               >
                 <span>🎙️ Søk og følg podkaster fra NRK &amp; Apple Podcasts &rarr;</span>
               </button>
               {% endfor %}
             </div>
           </section>
-        </div>
         </div>
       </div>
 
@@ -1616,10 +1778,10 @@
             </div>
           </div>
 
-          <!-- 3E. Vinyl & Kassett-Studio (Automatisk LP-/Kassett-digitalisering til FLAC med rillestillhets-splitting + Vinyl-ID) -->
+          <!-- 3E. Vinyl & Kassett-Studio (Direkte Platespiller-lytting + Automatisk LP-/Kassett-digitalisering til FLAC + Vinyl-ID) -->
           <div id="lib-pane-vinyl" class="mt-4 hidden space-y-4">
             <div class="glass-inset rounded-2xl border border-purple-400/30 p-4 sm:p-5">
-              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                 <div>
                   <div class="flex flex-wrap items-center gap-2">
                     <span id="vstudio-status-dot" class="h-2.5 w-2.5 rounded-full bg-zinc-500"></span>
@@ -1629,15 +1791,18 @@
                   <p class="mt-1 text-xs text-zinc-400" data-i18n="vstudio_sub">{{ t.vstudio_sub }}</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" id="vstudio-start-btn" data-i18n="vstudio_start_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">{{ t.vstudio_start_btn }}</button>
-                  <button type="button" id="vstudio-stop-btn" data-i18n="vstudio_stop_btn" class="hidden rounded-xl border border-rose-400/45 bg-rose-500/20 px-4 py-2 text-xs font-extrabold text-rose-200 hover:bg-rose-500/30">{{ t.vstudio_stop_btn }}</button>
+                  <button type="button" id="vstudio-listen-btn" data-i18n="vstudio_listen_btn" class="rounded-xl border border-purple-400/40 bg-purple-500/15 px-3.5 py-2 text-xs font-extrabold text-purple-200 transition hover:bg-purple-500/25">{{ t.vstudio_listen_btn }}</button>
+                  <button type="button" id="vstudio-start-btn" data-i18n="vstudio_start_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition hover:bg-amber-400">{{ t.vstudio_start_btn }}</button>
+                  <button type="button" id="vstudio-stop-btn" data-i18n="vstudio_stop_btn" class="hidden rounded-xl border border-rose-400/45 bg-rose-500/20 px-4 py-2 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/30">{{ t.vstudio_stop_btn }}</button>
                 </div>
               </div>
 
+              <p id="vstudio-no-usb-hint" data-i18n="vstudio_no_usb_hint" class="mt-3 hidden rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-amber-200">{{ t.vstudio_no_usb_hint }}</p>
+
               <div class="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <input id="vstudio-artist-input" type="text" maxlength="110" data-i18n-placeholder="vstudio_artist_ph" placeholder="{{ t.vstudio_artist_ph }}" class="rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500" />
-                <input id="vstudio-album-input" type="text" maxlength="130" data-i18n-placeholder="vstudio_album_ph" placeholder="{{ t.vstudio_album_ph }}" class="rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500" />
-                <select id="vstudio-side-select" class="rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-2 text-xs font-bold text-amber-200">
+                <input id="vstudio-artist-input" type="text" maxlength="110" data-i18n-placeholder="vstudio_artist_ph" placeholder="{{ t.vstudio_artist_ph }}" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                <input id="vstudio-album-input" type="text" maxlength="130" data-i18n-placeholder="vstudio_album_ph" placeholder="{{ t.vstudio_album_ph }}" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                <select id="vstudio-side-select" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-bold text-amber-200 focus:border-amber-400 focus:outline-none">
                   <option value="Side A">Side A</option>
                   <option value="Side B">Side B</option>
                   <option value="Side C">Side C</option>
@@ -1645,10 +1810,13 @@
                 </select>
               </div>
 
-              <div class="mt-3.5 rounded-xl border border-white/10 bg-black/35 p-3">
-                <div class="flex items-center justify-between text-xs">
-                  <span id="vstudio-live-state" class="font-bold text-zinc-200">Klar – trykk Start og senk stiften</span>
-                  <span id="vstudio-dbfs-label" class="font-mono text-[11px] font-bold text-purple-300">-90.0 dBFS</span>
+              <div class="mt-3.5 rounded-xl border border-white/10 bg-black/40 p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span id="vstudio-live-state" class="font-bold text-zinc-200" data-i18n="vstudio_ready_hint">{{ t.vstudio_ready_hint }}</span>
+                  <div class="flex items-center gap-2.5">
+                    <button type="button" id="vstudio-open-lib-btn" data-i18n="vstudio_open_lib_btn" class="hidden text-[11px] font-extrabold text-amber-300 hover:underline">{{ t.vstudio_open_lib_btn }}</button>
+                    <span id="vstudio-dbfs-label" class="font-mono text-[11px] font-bold text-purple-300">-90.0 dBFS</span>
+                  </div>
                 </div>
                 <canvas id="vstudio-meter-canvas" width="480" height="14" class="mt-2 h-3 w-full rounded-full bg-zinc-900"></canvas>
               </div>
@@ -2596,16 +2764,19 @@
         <span data-i18n="fm_enable_cb">{{ t.fm_enable_cb }}</span>
       </label>
       <select id="fm-mode-select" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-bold text-sky-200">
-        <option value="move">Flytt lyden etter meg</option>
-        <option value="expand">Utvid til rommet jeg går inn i</option>
+        <option value="move" data-i18n="fm_mode_move">{{ t.fm_mode_move }}</option>
+        <option value="expand" data-i18n="fm_mode_expand">{{ t.fm_mode_expand }}</option>
       </select>
     </div>
-    <p id="fm-tracked-status" class="mt-2 font-mono text-[11px] text-zinc-300">Ingen enhet valgt ennå</p>
+    <div class="mt-2 flex items-center justify-between gap-2">
+      <p id="fm-tracked-status" class="min-w-0 truncate font-mono text-[11px] text-zinc-300"></p>
+      <button type="button" id="fm-clear-btn" data-i18n="fm_clear_btn" class="hidden shrink-0 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold text-zinc-300 hover:bg-white/15 hover:text-white">{{ t.fm_clear_btn }}</button>
+    </div>
     <div id="fm-discovered-list" class="mt-2 space-y-1"></div>
   </div>
 </div>
 
-<!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Sleep-timer & Mottakere (Spatial Glass Bottom Sheet) -->
+<!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Nordisk Atmosfære & Sleep-timer (Spatial Glass) -->
 <div
   id="sound-popover"
   role="dialog"
@@ -2627,8 +2798,14 @@
     >&times;</button>
   </div>
 
-  <!-- Lydutgangsvelger for lagret EQ-kurve + Hurtigprofiler -->
-  <div class="mt-3.5 space-y-2.5">
+  <!-- To-faners hurtigvelger: 1) EQ & Romkorreksjon  2) Atmosfære & Søvn (ingen lang skrolling på mobil!) -->
+  <div class="glass-inset mt-3 grid grid-cols-2 gap-1 rounded-2xl p-1" role="tablist">
+    <button type="button" data-sound-tab="eq" data-i18n="snd_tab_eq" class="sound-tab-btn rounded-xl bg-amber-500 py-1.5 text-xs font-extrabold text-zinc-950 shadow">{{ t.snd_tab_eq }}</button>
+    <button type="button" data-sound-tab="atm" data-i18n="snd_tab_atm" class="sound-tab-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.snd_tab_atm }}</button>
+  </div>
+
+  <!-- FANE 1: Lydutgangsvelger, 10-bånds EQ, Loudness, TrueRoom & 2.1 Delefilter -->
+  <div id="sound-pane-eq" class="mt-3.5 space-y-2.5">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 flex-1 items-center gap-1.5">
         <label for="eq-output-select" class="shrink-0 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="eq_output_label">{{ t.eq_output_label }}</label>
@@ -2786,69 +2963,71 @@
     </details>
   </div>
 
-  <!-- ✨ Levende Atmosfære (100 % Offline Nordisk Lydlandskap + Albumcover-Rytmelys / WLED) -->
-  <div class="mt-3.5 rounded-2xl border border-amber-400/25 bg-amber-500/[0.07] p-3">
-    <div class="flex items-center justify-between gap-2">
-      <div>
-        <p class="text-xs font-extrabold text-amber-200" data-i18n="atm_heading">{{ t.atm_heading }}</p>
-        <p class="text-[10px] text-zinc-400" data-i18n="atm_sub">{{ t.atm_sub }}</p>
-      </div>
-      <svg id="atm-palette-dots" width="46" height="14" viewBox="0 0 46 14" aria-label="Album palette">
-        <circle id="atm-dot-0" cx="7" cy="7" r="5.5" fill="#f59e0b" />
-        <circle id="atm-dot-1" cx="23" cy="7" r="5.5" fill="#fbbf24" />
-        <circle id="atm-dot-2" cx="39" cy="7" r="5.5" fill="#38bdf8" />
-      </svg>
-    </div>
-
-    <div class="mt-2.5 flex flex-wrap gap-1.5">
-      <button type="button" data-ss-mode="off" data-i18n="ss_off" class="ss-mode-btn rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950">{{ t.ss_off }}</button>
-      <button type="button" data-ss-mode="fireplace" data-i18n="ss_fireplace" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_fireplace }}</button>
-      <button type="button" data-ss-mode="coastal_rain" data-i18n="ss_rain" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_rain }}</button>
-      <button type="button" data-ss-mode="night_forest" data-i18n="ss_forest" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_forest }}</button>
-      <button type="button" data-ss-mode="vinyl_warmth" data-i18n="ss_vinyl" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_vinyl }}</button>
-    </div>
-
-    <div class="mt-2.5 flex items-center gap-2.5">
-      <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Miks</span>
-      <input id="ss-vol-slider" type="range" min="5" max="100" value="24" class="hifi-range flex-1" />
-      <span id="ss-vol-label" class="w-8 text-right font-mono text-[11px] font-bold text-amber-300">24%</span>
-    </div>
-
-    <details class="mt-2.5 border-t border-white/10 pt-2">
-      <summary class="cursor-pointer text-[11px] font-extrabold text-amber-200/90" data-i18n="atm_wled_summary">{{ t.atm_wled_summary }}</summary>
-      <div class="mt-2 space-y-2 text-[11px]">
-        <label class="flex items-center gap-2 text-zinc-200">
-          <input type="checkbox" id="atm-wled-enable-cb" class="accent-amber-500" />
-          <span data-i18n="atm_wled_enable">{{ t.atm_wled_enable }}</span>
-        </label>
-        <div class="grid grid-cols-3 gap-1.5">
-          <input id="atm-wled-host-input" type="text" placeholder="WLED IP (192.168.x.x)" class="col-span-2 rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-white" />
-          <input id="atm-wled-leds-input" type="number" min="1" max="490" value="60" title="Antall LEDs" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 font-mono text-[11px] text-white" />
+  <!-- FANE 2: ✨ Levende Atmosfære (Nordisk Lydlandskap + Sleep-timer + WLED/Smarthus Rytmelys) -->
+  <div id="sound-pane-atm" class="mt-3.5 hidden space-y-3.5">
+    <div class="rounded-2xl border border-amber-400/25 bg-amber-500/[0.07] p-3.5">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <p class="text-xs font-extrabold text-amber-200" data-i18n="atm_heading">{{ t.atm_heading }}</p>
+          <p class="mt-0.5 text-[10px] text-zinc-400" data-i18n="atm_sub">{{ t.atm_sub }}</p>
         </div>
-        <input id="atm-mqtt-topic-input" type="text" placeholder="MQTT Lys-topic (f.eks. zigbee2mqtt/stue/set)" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-white" />
-        <div class="flex items-center justify-between">
-          <label class="inline-flex items-center gap-1.5 text-zinc-300">
-            <input type="checkbox" id="atm-wled-bass-cb" checked class="accent-amber-500" />
-            <span data-i18n="atm_wled_bass">{{ t.atm_wled_bass }}</span>
+        <svg id="atm-palette-dots" width="46" height="14" viewBox="0 0 46 14" aria-label="Album palette">
+          <circle id="atm-dot-0" cx="7" cy="7" r="5.5" fill="#f59e0b" />
+          <circle id="atm-dot-1" cx="23" cy="7" r="5.5" fill="#fbbf24" />
+          <circle id="atm-dot-2" cx="39" cy="7" r="5.5" fill="#38bdf8" />
+        </svg>
+      </div>
+
+      <div class="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        <button type="button" data-ss-mode="off" data-i18n="ss_off" class="ss-mode-btn rounded-xl bg-amber-500 px-2.5 py-2 text-[11px] font-extrabold text-zinc-950">{{ t.ss_off }}</button>
+        <button type="button" data-ss-mode="fireplace" data-i18n="ss_fireplace" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_fireplace }}</button>
+        <button type="button" data-ss-mode="coastal_rain" data-i18n="ss_rain" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_rain }}</button>
+        <button type="button" data-ss-mode="night_forest" data-i18n="ss_forest" class="ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-200 hover:bg-white/10">{{ t.ss_forest }}</button>
+        <button type="button" data-ss-mode="vinyl_warmth" data-i18n="ss_vinyl" class="ss-mode-btn col-span-2 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-200 hover:bg-white/10 sm:col-span-2">{{ t.ss_vinyl }}</button>
+      </div>
+
+      <div class="mt-3 flex items-center gap-2.5">
+        <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="ss_mix_label">{{ t.ss_mix_label }}</span>
+        <input id="ss-vol-slider" type="range" min="5" max="100" value="24" class="hifi-range flex-1" />
+        <span id="ss-vol-label" class="w-8 text-right font-mono text-[11px] font-bold text-amber-300">24%</span>
+      </div>
+
+      <details class="mt-3 border-t border-white/10 pt-2.5">
+        <summary class="cursor-pointer text-[11px] font-extrabold text-amber-200/90" data-i18n="atm_wled_summary">{{ t.atm_wled_summary }}</summary>
+        <div class="mt-2 space-y-2 text-[11px]">
+          <label class="flex items-center gap-2 text-zinc-200">
+            <input type="checkbox" id="atm-wled-enable-cb" class="accent-amber-500" />
+            <span data-i18n="atm_wled_enable">{{ t.atm_wled_enable }}</span>
           </label>
-          <button type="button" id="atm-save-btn" data-i18n="atm_save_btn" class="rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.atm_save_btn }}</button>
+          <div class="grid grid-cols-3 gap-1.5">
+            <input id="atm-wled-host-input" type="text" placeholder="WLED IP (192.168.x.x)" class="col-span-2 rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-white" />
+            <input id="atm-wled-leds-input" type="number" min="1" max="490" value="60" title="Antall LEDs" class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 font-mono text-[11px] text-white" />
+          </div>
+          <input id="atm-mqtt-topic-input" type="text" placeholder="MQTT Lys-topic (f.eks. zigbee2mqtt/stue/set)" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-white" />
+          <div class="flex items-center justify-between">
+            <label class="inline-flex items-center gap-1.5 text-zinc-300">
+              <input type="checkbox" id="atm-wled-bass-cb" checked class="accent-amber-500" />
+              <span data-i18n="atm_wled_bass">{{ t.atm_wled_bass }}</span>
+            </label>
+            <button type="button" id="atm-save-btn" data-i18n="atm_save_btn" class="rounded-xl bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.atm_save_btn }}</button>
+          </div>
         </div>
-      </div>
-    </details>
-  </div>
-
-  <!-- Sleep-timer -->
-  <div class="mt-4">
-    <div class="flex items-center justify-between px-0.5">
-      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-300" data-i18n="sleep_title">{{ t.sleep_title }}</span>
-      <span class="text-[11px] text-zinc-500" data-i18n="sleep_sub">{{ t.sleep_sub }}</span>
+      </details>
     </div>
-    <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
-      <button type="button" data-sleep-min="0" data-i18n="sleep_off" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.sleep_off }}</button>
-      <button type="button" data-sleep-min="15" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">15m</button>
-      <button type="button" data-sleep-min="30" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">30m</button>
-      <button type="button" data-sleep-min="60" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">60m</button>
-      <button type="button" data-sleep-min="90" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">90m</button>
+
+    <!-- Sleep-timer (demper både musikk og Nordisk Lydlandskap mykt ved innsovning) -->
+    <div>
+      <div class="flex items-center justify-between px-0.5">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-300" data-i18n="sleep_title">{{ t.sleep_title }}</span>
+        <span class="text-[11px] text-zinc-500" data-i18n="sleep_sub">{{ t.sleep_sub }}</span>
+      </div>
+      <div class="glass-inset mt-2 grid grid-cols-5 gap-1 rounded-2xl p-1">
+        <button type="button" data-sleep-min="0" data-i18n="sleep_off" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.sleep_off }}</button>
+        <button type="button" data-sleep-min="15" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">15m</button>
+        <button type="button" data-sleep-min="30" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">30m</button>
+        <button type="button" data-sleep-min="60" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">60m</button>
+        <button type="button" data-sleep-min="90" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">90m</button>
+      </div>
     </div>
   </div>
 

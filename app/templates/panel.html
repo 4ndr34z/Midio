@@ -4,189 +4,191 @@
 {% block content %}
 <main
   id="wall-panel-root"
-  class="panel-awake mx-auto flex min-h-screen max-w-7xl select-none flex-col justify-between gap-4 overflow-x-hidden p-3.5 sm:p-6"
+  data-device-name="{{ device_name }}"
+  class="panel-awake mx-auto flex min-h-[100dvh] max-w-7xl select-none flex-col justify-between gap-3 overflow-x-hidden p-3 sm:p-5 md:h-[100dvh] md:overflow-hidden"
 >
-  <!-- Innkommende Hus-Intercom / Følg meg-varselbanner på veggpanelet -->
-  <div id="panel-intercom-banner" role="alert" class="hidden items-center justify-between gap-3 rounded-[1.5rem] border border-amber-400/50 bg-amber-500/20 px-5 py-3.5 shadow-2xl backdrop-blur-xl">
+  <!-- Innkommende Hus-Intercom / Følg meg-varselbanner -->
+  <div id="panel-intercom-banner" role="alert" class="hidden shrink-0 items-center justify-between gap-3 rounded-2xl border border-amber-400/50 bg-amber-500/20 px-4 py-2.5 shadow-2xl backdrop-blur-xl">
     <div class="min-w-0">
-      <p id="panel-intercom-banner-title" class="font-mono text-[11px] font-black uppercase tracking-[0.2em] text-amber-200">HUS-INTERCOM</p>
-      <p id="panel-intercom-banner-msg" class="truncate text-base font-black text-white sm:text-lg"></p>
+      <p id="panel-intercom-banner-title" class="font-mono text-[10px] font-black uppercase tracking-[0.2em] text-amber-200">HUS-INTERCOM</p>
+      <p id="panel-intercom-banner-msg" class="truncate text-sm font-black text-white sm:text-base"></p>
     </div>
-    <button type="button" id="panel-intercom-banner-close" class="rounded-full border border-white/20 bg-black/35 px-3 py-1.5 text-xs font-extrabold text-white">&times;</button>
+    <button type="button" id="panel-intercom-banner-close" class="rounded-full border border-white/20 bg-black/35 px-3 py-1 text-xs font-extrabold text-white">&times;</button>
   </div>
-  <!-- SPATIAL GLASS TOPPLINJE: Klokke, Yr-vær, Familiekalender (0 horisontal overflow) & Nattmodus -->
-  <header class="glass-panel rounded-[2rem] p-4 sm:px-6 sm:py-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3.5">
+
+  <!-- SLANK AMBIENT TOPPLINJE: Dato, Yr-vær, Neste avtale & Hurtigknapper (én rolig rad uten tunge bokser) -->
+  <header class="glass-panel flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-full px-3.5 py-2 sm:px-5 sm:py-2.5">
+    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 sm:gap-3.5">
+      <a href="/" id="panel-brand-link" class="flex shrink-0 items-center gap-2.5 text-left transition hover:opacity-90" title="Åpne hovedvisningen">
         <img
           src="{{ url_for('static', filename='icons/midio-icon.svg', v='7.9') }}"
           alt="Midio"
-          class="h-11 w-11 shrink-0 rounded-[0.8rem] shadow-md"
+          class="h-8 w-8 shrink-0 rounded-[0.6rem] shadow-md sm:h-9 sm:w-9"
         />
-        <div class="min-w-0">
-          <p id="panel-clock" class="font-mono text-3xl font-black leading-none tracking-tight text-white sm:text-5xl">--:--</p>
-          <p id="panel-date" class="mt-1 truncate text-[11px] font-extrabold uppercase tracking-[0.2em] text-zinc-400">{{ device_name }}</p>
-        </div>
-      </div>
+        <span id="panel-date" class="truncate text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200 sm:text-[13px]">{{ device_name }}</span>
+      </a>
 
-      <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          id="panel-intercom-open-btn"
-          class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
-        >
-          <span data-i18n="panel_intercom_btn">{{ t.panel_intercom_btn }}</span>
-        </button>
-        <button
-          type="button"
-          id="panel-theme-btn"
-          title="Bytt tema (1–5)"
-          class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
-        >
-          <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.62-.23-1.2-.62-1.65a1.5 1.5 0 0 1 1.12-2.5H17a5 5 0 0 0 5-5c0-4.42-4.48-8.35-10-8.35Z" />
-          </svg>
-          <span id="panel-theme-label">Tema</span>
-        </button>
-        <button
-          type="button"
-          id="panel-night-toggle"
-          class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
-        >
-          <svg class="h-3.5 w-3.5 text-indigo-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
-          </svg>
-          <span data-i18n="panel_night_btn">{{ t.panel_night_btn }}</span>
-        </button>
-        <a
-          href="/"
-          class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.12] px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:bg-white/20 active:scale-95"
-          data-i18n="panel_full_ui_link"
-        >{{ t.panel_full_ui_link }}</a>
-      </div>
-    </div>
-
-    {% set has_widgets = (tv_widgets.weather or tv_widgets.calendar) %}
-    <div
-      id="panel-widgets-strip"
-      class="{% if not has_widgets %}hidden {% endif %}mt-3.5 grid grid-cols-1 gap-2.5 border-t border-white/[0.07] pt-3.5 sm:grid-cols-2"
-    >
+      {% set has_widgets = (tv_widgets.weather or tv_widgets.calendar) %}
       <div
-        id="panel-weather-pill"
-        class="{% if not tv_widgets.weather %}hidden {% endif %}flex min-w-0 items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3.5 py-2.5"
+        id="panel-widgets-strip"
+        class="{% if not has_widgets %}hidden {% endif %}flex min-w-0 flex-wrap items-center gap-2"
       >
-        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/25">
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <div
+          id="panel-weather-pill"
+          class="{% if not tv_widgets.weather %}hidden {% endif %}inline-flex min-w-0 items-center gap-2 rounded-full border border-white/10 bg-black/30 px-3 py-1"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
           </svg>
-        </span>
-        <div class="min-w-0 flex-1">
-          <p id="panel-weather-temp" class="truncate text-sm font-extrabold text-white">
-            {% if tv_widgets.weather %}{{ tv_widgets.weather.place }} · {{ tv_widgets.weather.temp_c|round(0)|int }}°C{% else %}Namsos{% endif %}
-          </p>
-          <p id="panel-weather-sub" class="truncate text-xs font-medium text-zinc-300/85">
-            {% if tv_widgets.weather %}{{ tv_widgets.weather.summary }} · {{ tv_widgets.weather.wind_ms }} m/s{% endif %}
-          </p>
+          <span id="panel-weather-temp" class="truncate text-xs font-extrabold text-white">
+            {% if tv_widgets.weather %}{{ tv_widgets.weather.temp_c|round(0)|int }}°C · {{ tv_widgets.weather.place }}{% endif %}
+          </span>
+          <span id="panel-weather-sub" class="hidden truncate text-[11px] font-medium text-zinc-300 lg:inline">
+            {% if tv_widgets.weather and tv_widgets.weather.summary %}· {{ tv_widgets.weather.summary }}{% endif %}
+          </span>
         </div>
-      </div>
 
-      <div
-        id="panel-cal-pill"
-        class="{% if not tv_widgets.calendar %}hidden {% endif %}flex min-w-0 items-center gap-3 rounded-2xl border px-3.5 py-2.5 {% if tv_widgets.calendar and tv_widgets.calendar.busy %}border-rose-400/30 bg-rose-500/10 text-rose-100{% else %}border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100{% endif %}"
-      >
-        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full {% if tv_widgets.calendar and tv_widgets.calendar.busy %}bg-rose-500/20 text-rose-300 ring-1 ring-rose-400/30{% else %}bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30{% endif %}">
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <div
+          id="panel-cal-pill"
+          class="{% if not tv_widgets.calendar %}hidden {% endif %}inline-flex max-w-xs items-center gap-2 rounded-full border px-3 py-1 {% if tv_widgets.calendar and tv_widgets.calendar.busy %}border-rose-400/35 bg-rose-500/15 text-rose-100{% else %}border-emerald-400/30 bg-emerald-500/10 text-emerald-100{% endif %}"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 {% if tv_widgets.calendar and tv_widgets.calendar.busy %}text-rose-300{% else %}text-emerald-300{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
             <rect x="3" y="4" width="18" height="18" rx="3" />
             <path stroke-linecap="round" d="M16 2v4M8 2v4M3 10h18" />
           </svg>
-        </span>
-        <div class="min-w-0 flex-1">
-          <p id="panel-cal-badge" class="truncate text-[11px] font-black uppercase tracking-wider {% if tv_widgets.calendar and tv_widgets.calendar.busy %}text-rose-300{% else %}text-emerald-300{% endif %}">
+          <span id="panel-cal-badge" class="shrink-0 text-[10px] font-black uppercase tracking-wider {% if tv_widgets.calendar and tv_widgets.calendar.busy %}text-rose-300{% else %}text-emerald-300{% endif %}">
             {% if tv_widgets.calendar %}{{ tv_widgets.calendar.badge }}{% endif %}
-          </p>
-          <p id="panel-cal-headline" class="truncate text-xs font-semibold text-white/90">
+          </span>
+          <span id="panel-cal-headline" class="truncate text-xs font-semibold text-white/90">
             {% if tv_widgets.calendar %}{{ tv_widgets.calendar.headline }}{% endif %}
-          </p>
+          </span>
         </div>
       </div>
     </div>
+
+    <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <button
+        type="button"
+        id="panel-intercom-open-btn"
+        title="Hus-Intercom & Kunngjøring"
+        class="inline-flex h-9 items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
+      >
+        <span data-i18n="panel_intercom_btn">{{ t.panel_intercom_btn }}</span>
+      </button>
+      <button
+        type="button"
+        id="panel-theme-btn"
+        title="Bytt tema (1–5)"
+        class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+      >
+        <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.62-.23-1.2-.62-1.65a1.5 1.5 0 0 1 1.12-2.5H17a5 5 0 0 0 5-5c0-4.42-4.48-8.35-10-8.35Z" />
+        </svg>
+        <span id="panel-theme-label" class="hidden sm:inline">Tema</span>
+      </button>
+      <button
+        type="button"
+        id="panel-night-toggle"
+        title="Nattdemping"
+        class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+      >
+        <svg class="h-3.5 w-3.5 text-indigo-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+        </svg>
+        <span class="hidden lg:inline" data-i18n="panel_night_btn">{{ t.panel_night_btn }}</span>
+      </button>
+      <a
+        href="/"
+        class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.14] px-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-white/25 active:scale-95"
+        data-i18n="panel_full_ui_link"
+      >{{ t.panel_full_ui_link }}</a>
+    </div>
   </header>
 
-  <!-- HOVEDFLATE: Venstre = Spilles nå / Analoge VU-metere + Volum, Høyre = Favorittfliser + Rom-scener -->
-  <div class="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-    <!-- Venstre kolonne (5/12): Omslag med Ambient Glød / Analog VU + Taktil Transport & Volum -->
-    <section class="glass-panel flex flex-col justify-between rounded-[2rem] p-4 sm:p-6 lg:col-span-5">
-      <div>
+  <!-- ETT-SKJERMS HOVEDFLATE (0 scrolling på både stående og liggende iPad) -->
+  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3.5 md:grid-cols-12">
+    <!-- VENSTRE (6/12): Stor Kjøkkenklokke + Spilles nå / Analog VU + Taktil Hurtigvolum -->
+    <section class="glass-panel flex min-h-0 flex-col justify-between rounded-[2rem] p-4 sm:p-6 md:col-span-6">
+      <!-- 1. Stor, lettlest kjøkkenklokke -->
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p id="panel-clock" class="font-mono text-6xl font-black leading-none tracking-tight text-white tabular-nums sm:text-7xl lg:text-[5.25rem]">--:--</p>
+        </div>
+        <div class="flex flex-col items-end gap-1.5 pt-1">
+          <span id="panel-source-badge" class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1 text-[10px] font-extrabold uppercase tracking-widest text-amber-200">
+            <span id="panel-source-dot" class="h-1.5 w-1.5 rounded-full bg-zinc-400"></span>
+            <span id="panel-source-text">KLAR</span>
+          </span>
+          <button
+            type="button"
+            id="panel-nrk-restart-btn"
+            class="hidden rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1 text-[11px] font-extrabold text-sky-200 active:scale-95"
+            data-i18n="nrk_restart_short"
+          >{{ t.nrk_restart_short }}</button>
+        </div>
+      </div>
+
+      <!-- 2. Spilles nå-kort med Omslag / Analog VU-veksler -->
+      <div class="my-auto py-3">
         <button
           type="button"
           id="panel-viz-stage"
-          class="group relative flex aspect-[16/11] w-full items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/10 bg-zinc-950/75 text-left shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
-          title="Trykk for å bytte mellom Albumcover og Analoge VU-metere"
+          class="group relative flex w-full items-center gap-4 overflow-hidden rounded-[1.5rem] border border-white/12 bg-zinc-950/70 p-3.5 text-left shadow-[0_18px_44px_rgba(0,0,0,0.5)] transition hover:border-white/25 sm:p-4"
+          title="Trykk for å bytte mellom Omslag og Analoge VU-metere"
         >
-          <!-- Mykt uskarp bakgrunn av aktivt omslag + Levende Atmosfære-palett -->
           <img
             id="panel-artwork-backdrop"
             src="/static/icons/icon-512.png?v=7.9"
             alt=""
             aria-hidden="true"
-            class="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-40 blur-2xl transition duration-700"
+            class="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-35 blur-2xl transition duration-700"
           />
-          <canvas id="panel-atmosphere-canvas" width="240" height="150" class="pointer-events-none absolute inset-0 h-full w-full opacity-45"></canvas>
-          <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-black/25"></div>
+          <canvas id="panel-atmosphere-canvas" width="240" height="150" class="pointer-events-none absolute inset-0 h-full w-full opacity-40"></canvas>
+          <div class="panel-viz-scrim pointer-events-none absolute inset-0 bg-gradient-to-r from-black/65 via-black/40 to-black/65"></div>
 
-          <!-- Skarpt kvadratisk Hi-Fi omslag sentrert -->
-          <div id="panel-artwork-wrap" class="relative z-10 aspect-square h-[82%] overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl transition duration-300 group-hover:scale-[1.02]">
-            <img
-              id="panel-artwork-img"
-              src="/static/icons/icon-512.png?v=7.9"
-              alt="Cover"
-              class="h-full w-full object-cover"
-            />
+          <!-- Standardmodus: Skarpt omslag + tydelig tittel & program -->
+          <div id="panel-artwork-wrap" class="relative z-10 flex w-full min-w-0 items-center gap-4">
+            <div class="aspect-square h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl sm:h-24 sm:w-24 lg:h-28 lg:w-28">
+              <img
+                id="panel-artwork-img"
+                src="/static/icons/icon-512.png?v=7.9"
+                alt="Cover"
+                class="h-full w-full object-cover"
+              />
+            </div>
+            <div class="min-w-0 flex-1 pr-14">
+              <h1 id="panel-track-title" class="line-clamp-2 text-lg font-black leading-snug tracking-tight text-white sm:text-2xl">Klar til avspilling</h1>
+              <p id="panel-track-artist" class="mt-1 truncate text-xs font-medium text-zinc-300 sm:text-sm">Trykk på en favorittkanal til høyre</p>
+            </div>
           </div>
 
+          <!-- VU-modus: Analoge stereo VU-metere i full bredde -->
           <canvas
             id="panel-vu-canvas"
             width="640"
             height="400"
-            class="relative z-10 hidden h-full w-full"
+            class="relative z-10 hidden aspect-[16/9] max-h-48 w-full rounded-xl"
           ></canvas>
 
           <span
             id="panel-viz-badge"
-            class="absolute right-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-100 backdrop-blur-md transition group-hover:bg-white/20"
+            class="absolute right-3 top-3 z-20 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-100 backdrop-blur-md transition group-hover:bg-white/20"
           >
             <svg class="h-3 w-3 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path stroke-linecap="round" d="M4 19a9 9 0 0 1 16 0M12 19l4-7" />
             </svg>
-            <span id="panel-viz-badge-text">Analog VU</span>
+            <span id="panel-viz-badge-text">VU</span>
           </span>
         </button>
-
-        <div class="mt-4">
-          <div class="flex items-center justify-between gap-2">
-            <span id="panel-source-badge" class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1 text-[10px] font-extrabold uppercase tracking-widest text-amber-200">
-              <span id="panel-source-dot" class="h-1.5 w-1.5 rounded-full bg-zinc-400"></span>
-              <span id="panel-source-text">KLAR</span>
-            </span>
-            <button
-              type="button"
-              id="panel-nrk-restart-btn"
-              class="hidden rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 active:scale-95"
-              data-i18n="nrk_restart_short"
-            >{{ t.nrk_restart_short }}</button>
-          </div>
-          <h1 id="panel-track-title" class="mt-2.5 line-clamp-2 text-xl font-black leading-tight tracking-tight text-white sm:text-2xl">Klar til avspilling</h1>
-          <p id="panel-track-artist" class="mt-1 truncate text-sm font-medium text-zinc-400">Velg en favorittkanal eller kilde</p>
-        </div>
       </div>
 
-      <!-- Taktile Spatial Glass hovedknapper & presis volumglider -->
-      <div class="mt-5 space-y-4 border-t border-white/[0.08] pt-4">
+      <!-- 3. Taktil Play/Stopp & Hurtigvolum -->
+      <div class="space-y-3 border-t border-white/[0.08] pt-3.5">
         <div class="flex items-center gap-2.5">
           <button
             type="button"
             id="panel-play-stop-btn"
-            class="flex h-13 flex-1 items-center justify-center gap-2.5 rounded-full border border-white/15 bg-white/[0.14] px-6 py-3.5 text-sm font-extrabold text-white shadow-lg backdrop-blur-md transition hover:bg-white/[0.22] active:scale-[0.98] sm:text-base"
+            class="flex h-12 flex-1 items-center justify-center gap-2.5 rounded-full border border-white/15 bg-white/[0.14] px-5 text-sm font-extrabold text-white shadow-lg backdrop-blur-md transition hover:bg-white/[0.22] active:scale-[0.98] sm:text-base"
           >
             <svg id="panel-icon-play" class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <polygon points="6 4 20 12 6 20 6 4" />
@@ -200,7 +202,7 @@
           <button
             type="button"
             id="panel-mute-btn"
-            class="flex h-13 w-13 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.07] p-3.5 text-zinc-100 transition hover:bg-white/15 active:scale-95"
+            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.07] text-zinc-100 transition hover:bg-white/15 active:scale-95"
             aria-label="Demp lyd"
           >
             <svg id="panel-icon-unmuted" class="h-5 w-5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
@@ -214,66 +216,64 @@
           </button>
         </div>
 
-        <div class="glass-inset rounded-2xl px-3.5 py-3">
-          <div class="mb-2 flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-zinc-400">
-            <span>Volum</span>
-            <span id="panel-vol-value" class="font-mono text-xs font-black text-amber-300">55%</span>
-          </div>
-          <div class="flex items-center gap-2.5">
-            <button
-              type="button"
-              id="panel-vol-down"
-              aria-label="Senk volum"
-              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-base font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
-            >&minus;</button>
-            <input
-              id="panel-vol-slider"
-              type="range"
-              min="0"
-              max="100"
-              value="55"
-              class="hifi-range w-full cursor-pointer"
-            />
-            <button
-              type="button"
-              id="panel-vol-up"
-              aria-label="Øk volum"
-              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-base font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
-            >+</button>
-          </div>
+        <div class="glass-inset flex items-center gap-2.5 rounded-2xl px-3 py-2.5">
+          <button
+            type="button"
+            id="panel-vol-down"
+            aria-label="Senk volum"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-lg font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+          >&minus;</button>
+          <input
+            id="panel-vol-slider"
+            type="range"
+            min="0"
+            max="100"
+            value="55"
+            aria-label="Volum"
+            class="hifi-range w-full cursor-pointer"
+          />
+          <button
+            type="button"
+            id="panel-vol-up"
+            aria-label="Øk volum"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-lg font-bold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+          >+</button>
+          <span id="panel-vol-value" class="w-12 shrink-0 text-right font-mono text-xs font-black text-amber-300">55%</span>
         </div>
       </div>
     </section>
 
-    <!-- Høyre kolonne (7/12): Taktile Favorittkanaler + Rom-scener & Hurtigkilder -->
-    <section class="flex flex-col justify-between gap-4 lg:col-span-7">
-      <div class="glass-panel flex-1 rounded-[2rem] p-4 sm:p-6">
-        <div class="mb-3.5 flex items-center justify-between">
+    <!-- HØYRE (6/12): Ren 2x3 Favorittflate (uten døde fremdriftslinjer) + Direkte Rom- & Kildevalg -->
+    <section class="flex min-h-0 flex-col justify-between gap-3.5 md:col-span-6">
+      <div class="glass-panel flex min-h-0 flex-1 flex-col rounded-[2rem] p-4 sm:p-5">
+        <div class="mb-3 flex shrink-0 items-center justify-between">
           <h2 class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-300" data-i18n="panel_favs_heading">{{ t.panel_favs_heading }}</h2>
-          <a href="/" class="text-xs font-bold text-zinc-400 transition hover:text-white">Alle kanaler &rarr;</a>
+          <a href="/" class="text-xs font-bold text-amber-300/90 transition hover:text-amber-200">Hele katalogen &rarr;</a>
         </div>
-        <div id="panel-favorites-grid" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+        <div id="panel-favorites-grid" class="grid flex-1 auto-rows-fr grid-cols-2 gap-2.5">
           {% for s in favorites %}
           <button
             type="button"
             data-station-id="{{ s.id }}"
             data-station-slug="{{ s.slug }}"
             data-nrk-channel="{{ s.nrk_channel_id or '' }}"
-            class="panel-station-tile group relative flex flex-col justify-between overflow-hidden rounded-[1.35rem] border border-white/[0.07] bg-white/[0.04] p-3.5 text-left transition duration-200 hover:border-white/20 hover:bg-white/[0.07] active:scale-[0.98]"
+            class="panel-station-tile group relative flex flex-col justify-center overflow-hidden rounded-[1.35rem] border border-white/[0.07] bg-white/[0.04] px-3.5 py-2.5 text-left transition duration-200 hover:border-white/20 hover:bg-white/[0.08] active:scale-[0.98]"
           >
             <div class="flex items-center gap-3">
               <img
                 src="{{ url_for('web.serve_logo', filename=s.logo_filename) }}"
                 alt="{{ s.name }}"
-                class="h-12 w-12 shrink-0 rounded-2xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10"
+                class="h-11 w-11 shrink-0 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10"
               />
               <div class="min-w-0 flex-1">
                 <p class="truncate text-sm font-extrabold text-white transition group-hover:text-amber-200">{{ s.name }}</p>
                 <p class="panel-nrk-prog mt-0.5 truncate text-xs font-medium text-zinc-400">{{ s.subtitle or s.region or s.category|upper }}</p>
               </div>
             </div>
-            <div class="mt-2.5">
-              <p class="panel-nrk-time font-mono text-[10px] text-zinc-500">&nbsp;</p>
+            <div class="panel-nrk-meta mt-2 hidden">
+              <div class="flex items-center justify-between gap-2">
+                <p class="panel-nrk-time font-mono text-[10px] text-zinc-400"></p>
+              </div>
               <svg class="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
                 <rect class="panel-nrk-bar fill-amber-400" x="0" y="0" width="0" height="4" rx="2"></rect>
               </svg>
@@ -283,26 +283,33 @@
         </div>
       </div>
 
-      <!-- Hurtigvalg for Rom-scener, Synkronisert Flåte, CD & Platespiller -->
-      <div class="glass-panel rounded-[2rem] p-4 sm:px-6 sm:py-4">
-        <p class="mb-3 text-[11px] font-extrabold uppercase tracking-[0.16em] text-zinc-400" data-i18n="panel_scenes_heading">{{ t.panel_scenes_heading }}</p>
-        <div class="flex flex-wrap gap-2">
+      <!-- Direkte Rom-knapper & Hurtigkilder -->
+      <div class="glass-panel shrink-0 rounded-[2rem] p-4 sm:px-5 sm:py-4">
+        <div class="mb-2.5 flex items-center justify-between">
+          <p class="text-[11px] font-extrabold uppercase tracking-[0.16em] text-zinc-400" data-i18n="panel_scenes_heading">{{ t.panel_scenes_heading }}</p>
+          <a href="/" class="text-[11px] font-bold text-zinc-400 transition hover:text-white">Innstillinger &rarr;</a>
+        </div>
+
+        <!-- Dynamiske 1-trykks AirPlay-rom (fylles fra /api/player/status i panel.js) -->
+        <div id="panel-rooms-quick" class="mb-2 hidden flex-wrap gap-1.5"></div>
+
+        <div class="flex flex-wrap gap-1.5">
           <button
             type="button"
             data-preset-id="0"
-            class="panel-preset-btn rounded-full border border-white/12 bg-white/[0.07] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-white/15 active:scale-95"
+            class="panel-preset-btn rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-white/15 active:scale-95"
           >Kun her</button>
           {% for rp in room_presets %}
           <button
             type="button"
             data-preset-id="{{ rp.id }}"
-            class="panel-preset-btn rounded-full border border-amber-400/30 bg-amber-500/12 px-4 py-2.5 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/20 active:scale-95"
+            class="panel-preset-btn rounded-full border border-amber-400/30 bg-amber-500/12 px-3.5 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/20 active:scale-95"
           >{{ rp.name }}</button>
           {% endfor %}
           <button
             type="button"
             id="panel-cd-btn"
-            class="hidden items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-4 py-2.5 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95"
+            class="hidden items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95"
           >
             <svg class="h-3.5 w-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="12" cy="12" r="9" />
@@ -312,22 +319,22 @@
           </button>
           <button
             type="button"
-            id="panel-fleet-group-btn"
-            class="rounded-full border border-emerald-400/30 bg-emerald-500/12 px-4 py-2.5 text-xs font-extrabold text-emerald-100 transition hover:bg-emerald-500/20 active:scale-95"
-            data-i18n="fleet_group_all_btn"
-          >{{ t.fleet_group_all_btn }}</button>
-          <button
-            type="button"
             id="panel-linein-btn"
-            class="rounded-full border border-purple-400/30 bg-purple-500/12 px-4 py-2.5 text-xs font-extrabold text-purple-100 transition hover:bg-purple-500/20 active:scale-95"
+            class="hidden rounded-full border border-purple-400/30 bg-purple-500/12 px-3.5 py-2 text-xs font-extrabold text-purple-100 transition hover:bg-purple-500/20 active:scale-95"
             data-i18n="linein_pill_btn"
           >{{ t.linein_pill_btn }}</button>
+          <button
+            type="button"
+            id="panel-fleet-group-btn"
+            class="hidden rounded-full border border-emerald-400/30 bg-emerald-500/12 px-3.5 py-2 text-xs font-extrabold text-emerald-100 transition hover:bg-emerald-500/20 active:scale-95"
+            data-i18n="fleet_group_all_btn"
+          >{{ t.fleet_group_all_btn }}</button>
         </div>
       </div>
     </section>
   </div>
 
-  <!-- Taktil Hus-Intercom-modal for Veggpanel (/panel) -->
+  <!-- Taktil Hus-Intercom-modal for Hvileklokke (/panel) -->
   <div id="panel-intercom-modal" role="dialog" aria-modal="true" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4 backdrop-blur-xl">
     <div class="glass-panel w-full max-w-md rounded-[2rem] border border-amber-400/30 p-5 shadow-2xl">
       <div class="flex items-center justify-between border-b border-white/10 pb-3">
@@ -353,5 +360,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/panel.js', v='9.0') }}" defer></script>
+<script src="{{ url_for('static', filename='js/panel.js', v='9.1') }}" defer></script>
 {% endblock %}
