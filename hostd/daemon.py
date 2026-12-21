@@ -37,9 +37,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from hostd.backends.airplay_sender import OwnToneMultiroomController
+from hostd.backends.atmosphere import AtmosphereEngine
 from hostd.backends.audio_meter import PipeWireAudioMeter
 from hostd.backends.ble_proximity import detect_primary_lan_ipv4
 from hostd.backends.cec_remote import CecRemoteListener
+from hostd.backends.follow_me import FollowMeProximityCoordinator
 from hostd.backends.hardware_controls import HardwareControlsManager
 from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
@@ -55,6 +57,7 @@ from hostd.backends.usb_cd import UsbCdController
 from hostd.backends.usb_linein import UsbLineInController
 from hostd.backends.video_player import VideoController
 from hostd.backends.vinyl_id import VinylIdRecognizer
+from hostd.backends.vinyl_ripper import VinylStudioRipper
 from hostd.icy_watcher import IcyStreamWatcher
 from hostd.live_metadata import enrich_live_playback_metadata, resolve_live_art_file
 
@@ -242,6 +245,29 @@ class MidioStateEngine:
             device_name=self.device_name,
             is_simulator=self.backend.is_simulator,
         )
+        lib_root_path = (self.state_dir / "owntone-media") if self.backend.is_simulator else Path("/var/lib/midio/owntone-media")
+        self.vinyl_ripper = VinylStudioRipper(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            library_root=lib_root_path,
+            is_simulator=self.backend.is_simulator,
+            resolve_input_cb=self.line_in.resolve_active_input,
+            get_acoustid_key_cb=lambda: str(self.vinyl_id._cfg.get("acoustid_client_key") or ""),
+            on_state_change_cb=self._on_cd_state_changed,
+        )
+        self.atmosphere = AtmosphereEngine(
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            get_bass_energy_cb=self._get_live_bass_energy,
+        )
+        self.follow_me = FollowMeProximityCoordinator(
+            state_dir=self.state_dir,
+            self_node_label=self.device_name,
+            is_simulator=self.backend.is_simulator,
+            is_bt_audio_busy_cb=lambda: bool(self.playing and self.backend.has_selected_bluetooth_speakers()),
+            on_handoff_target_cb=self._on_follow_me_handoff,
+        )
+        self._web_announcement_banner: dict[str, Any] | None = None
 
         # Sangtekst-klokke (Live Lyrics) + Sosial Jukebox / Fest-kø
         self.track_started_ts = time.time()
@@ -3111,10 +3137,13 @@ class MidioStateEngine:
                     self._tick_dab_and_radio_fallback()
                     self._tick_track_history()
                     self._tick_fleet_peer_metadata_sync()
+                    self._refresh_atmosphere_palette()
                     if self.mqtt.status().get("connected"):
                         self.mqtt.publish_state(self.get_status())
                 if tick_count % 4 == 0:
                     self._tick_inbound_bridge_watchdog()
+                if tick_count % 8 == 0:
+                    self._tick_follow_me_peer_rssi()
                 if tick_count % 30 == 0:
                     self._tick_nightly_auto_update()
                 if tick_count % 60 == 0:
@@ -3124,6 +3153,128 @@ class MidioStateEngine:
                         self.airplay_sender.sync_owntone_config(allow_restart=True)
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
+
+    def _get_live_bass_energy(self) -> float:
+        with self._lock:
+            is_play = bool(self.playing)
+        if not is_play:
+            return 0.0
+        wled_active = bool(self.atmosphere._cfg.get("wled_enabled") and self.atmosphere._cfg.get("wled_bass_reactive"))
+        snap = self.audio_meter.get_snapshot(mark_subscriber=wled_active)
+        spec = snap.get("spectrum")
+        if isinstance(spec, list) and len(spec) >= 4:
+            return round(max(0.0, min(1.0, sum(float(x) for x in spec[:4]) / 4.0)), 3)
+        return 0.0
+
+    def _refresh_atmosphere_palette(self) -> None:
+        with self._lock:
+            art_f = str(self.artwork_file or "")
+            acc = str((self.current_station or {}).get("accent_color") or "")
+        art_path = ""
+        if art_f:
+            if Path(art_f).is_file():
+                art_path = art_f
+            else:
+                res = resolve_live_art_file(art_f)
+                if res:
+                    art_path = str(res)
+        self.atmosphere.update_artwork(art_path or None, fallback_accent=acc)
+
+    def _set_web_banner(self, message: str, title: str = "KUNNGJØRING", duration_sec: float = 14.0) -> None:
+        now = time.time()
+        with self._lock:
+            self._web_announcement_banner = {
+                "id": secrets.token_hex(4),
+                "title": (title or "KUNNGJØRING").strip()[:36],
+                "message": (message or "").strip()[:140],
+                "created_at": now,
+                "expires_at": now + max(4.0, min(45.0, float(duration_sec))),
+            }
+            self._bump_rev_locked()
+
+    def _get_active_web_banner_locked(self) -> dict[str, Any] | None:
+        b = self._web_announcement_banner
+        if not isinstance(b, dict):
+            return None
+        if float(b.get("expires_at") or 0.0) <= time.time():
+            self._web_announcement_banner = None
+            return None
+        return dict(b)
+
+    def _tick_follow_me_peer_rssi(self) -> None:
+        st_fm = self.follow_me.status()
+        if not st_fm.get("enabled") or not st_fm.get("tracked_hash") or self.backend.is_simulator:
+            return
+        t_hash = str(st_fm["tracked_hash"])
+        peers = self.discover_lan_midio_peers(force=False)
+        readings: list[dict[str, Any]] = []
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        for p in peers:
+            p_ip = str(p.get("ip") or "").strip()
+            if not p_ip:
+                continue
+            p_id = str(p.get("fleet_id") or p.get("hostname") or p_ip)
+            p_name = str(p.get("display_name") or p.get("hostname") or p_ip)
+            for proto in ("https", "http"):
+                url = f"{proto}://{p_ip}/api/player/fleet/presence-rssi?hash={t_hash}"
+                try:
+                    req = urllib.request.Request(
+                        url,
+                        headers={"Accept": "application/json", "User-Agent": "MidioFollowMe/1.0", "X-Midio-Fleet-Sync": "1"},
+                    )
+                    cm = urllib.request.urlopen(req, timeout=1.6, context=ssl_ctx) if proto == "https" else urllib.request.urlopen(req, timeout=1.4)
+                    with cm as resp:
+                        data = json.loads(resp.read(16_384).decode("utf-8", errors="replace"))
+                        if isinstance(data, dict) and data.get("ok"):
+                            readings.append({
+                                "peer_id": p_id,
+                                "name": p_name,
+                                "host": str(p.get("hostname_local") or p_ip),
+                                "rssi_dbm": data.get("rssi_dbm") if data.get("fresh") else None,
+                                "updated_at": data.get("updated_at") or time.time(),
+                            })
+                            break
+                except Exception:
+                    continue
+        if readings:
+            self.follow_me.update_peer_readings(readings)
+
+    def _on_follow_me_handoff(self, target_owner_id: str) -> None:
+        """Utfører myk 2-sekunders sample-synkronisert volum-crossfade mellom Midio-bokser når brukeren bytter rom."""
+        with self._lock:
+            is_play = bool(self.playing)
+            base_vol = max(20, min(90, int(self.volume)))
+        if not is_play:
+            return
+        mode = str(self.follow_me.status().get("config", {}).get("mode") or "move")
+        peers = self.discover_lan_midio_peers(force=False)
+        logger.info("Følg meg i huset: bruker beveget seg til '%s' (modus=%s) – fader lyd mykt over!", target_owner_id, mode)
+
+        if target_owner_id == "self":
+            if mode == "move":
+                self.fleet_sync_group(enable=False)
+            self._set_web_banner(f"Lyden fulgte deg til {self.device_name}", title="FØLG MEG I HUSET", duration_sec=8.0)
+            return
+
+        hit = next(
+            (
+                p
+                for p in peers
+                if target_owner_id in {str(p.get("fleet_id") or ""), str(p.get("hostname") or ""), str(p.get("ip") or "")}
+            ),
+            None,
+        )
+        if not hit:
+            return
+        peer_label = str(hit.get("display_name") or hit.get("hostname") or target_owner_id)
+        self.fleet_sync_group(peer_names=[peer_label], enable=True, group_volume=base_vol)
+        if mode == "move" and not self.backend.is_simulator:
+            # I 'move'-modus dempes lokalt HDMI-rom forsiktig slik at lyden følger brukeren inn i naboboksen uten å vekke forlatt rom
+            if self.backend.has_selected_hdmi_speaker():
+                self.backend.set_hdmi_speaker_state(selected=False)
+        self._set_web_banner(f"Lyden fulgte deg til {peer_label}", title="FØLG MEG I HUSET", duration_sec=8.0)
 
     def _tick_inbound_bridge_watchdog(self) -> None:
         with self._lock:
@@ -3449,10 +3600,14 @@ class MidioStateEngine:
                 "homekit": self.homekit.status(),
                 "line_in": self.line_in.status(),
                 "vinyl_id": self.vinyl_id.status(),
+                "vinyl_studio": self.vinyl_ripper.status(),
                 "usb_cd": self.usb_cd.status(),
                 "rtlsdr": self.rtlsdr.status(),
                 "squeezelite": self.squeezelite.status(),
                 "jukebox": self.jukebox_status(),
+                "atmosphere": self.atmosphere.status(),
+                "follow_me": self.follow_me.status(),
+                "announcement_banner": self._get_active_web_banner_locked(),
                 "track_elapsed_sec": self._current_lyrics_elapsed_sec_locked(),
                 "lyrics_offset_sec": round(float(self.lyrics_offset_sec), 2),
                 "mqtt": self.mqtt.status(),
@@ -4538,11 +4693,15 @@ class MidioStateEngine:
     def apply_fleet_peer_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
         ann = payload.get("announcement")
         if isinstance(ann, dict) and str(ann.get("message") or "").strip():
+            ann_msg = str(ann.get("message") or "").strip()[:140]
+            ann_title = str(ann.get("title") or "KUNNGJØRING").strip()[:36]
+            ann_dur = float(ann.get("duration_sec") or 12.0)
             self.video.show_announcement_banner(
-                str(ann.get("message") or "").strip()[:140],
-                title=str(ann.get("title") or "KUNNGJØRING").strip()[:36],
-                duration_sec=float(ann.get("duration_sec") or 10.0),
+                ann_msg,
+                title=ann_title,
+                duration_sec=ann_dur,
             )
+            self._set_web_banner(ann_msg, title=ann_title, duration_sec=max(12.0, ann_dur))
             if ann.get("play_local"):
                 self.play_intercom_announcement(
                     message=str(ann.get("message") or "")[:140],
@@ -4874,7 +5033,8 @@ class MidioStateEngine:
         banner_msg = clean_msg or default_labels.get(clean_preset, "🔔 Kunngjøring")
 
         if not skip_banner:
-            self.video.show_announcement_banner(banner_msg, title="KUNNGJØRING", duration_sec=10.0)
+            self.video.show_announcement_banner(banner_msg, title="KUNNGJØRING", duration_sec=12.0)
+            self._set_web_banner(banner_msg, title=f"INTERCOM · {self.device_name.upper()}", duration_sec=14.0)
 
         # Dekod evt. innspilt mikrofon-lyd (WebM/Opus/MP4/WAV) ELLER syntetiser naturlig norsk tale (Piper / espeak-ng)
         voice_pcm = b""
@@ -5164,6 +5324,25 @@ class MidioStateEngine:
                 self.backend.set_eq_config(preset=val.lower())
         elif act == "linein":
             self.start_line_in()
+        elif act == "soundscape":
+            self.atmosphere.soundscape.set_soundscape(mode=val.lower() or "off")
+        elif act == "intercom":
+            if val.startswith("{"):
+                try:
+                    ic_obj = json.loads(val)
+                    if isinstance(ic_obj, dict):
+                        self.play_intercom_announcement(
+                            message=str(ic_obj.get("message") or "")[:140],
+                            preset=str(ic_obj.get("preset") or "chime")[:24],
+                            also_peers=bool(ic_obj.get("also_peers", True)),
+                            announce_volume=int(ic_obj.get("announce_volume") or 72),
+                        )
+                except Exception:
+                    pass
+            elif val.lower() in {"dinner", "doorbell", "alert", "chime"}:
+                self.play_intercom_announcement(preset=val.lower(), also_peers=True)
+            elif val:
+                self.play_intercom_announcement(message=val[:140], preset="chime", also_peers=True)
         elif act == "nrk_restart":
             with self._lock:
                 cur_st = dict(self.current_station) if isinstance(self.current_station, dict) else None
@@ -6326,6 +6505,55 @@ class MidioStateEngine:
             except ValueError:
                 return {"ok": False, "error": "Ugyldig IP-svar"}
             return {"ok": True, "host": raw_host, "ip": str(ip_obj)}
+        if cmd == "vinyl_rip_status":
+            return {"ok": True, "vinyl_studio": self.vinyl_ripper.status()}
+        if cmd == "vinyl_rip_start":
+            opts = req.get("options") if isinstance(req.get("options"), dict) else req
+            ok_v, msg_v = self.vinyl_ripper.start_session(opts)
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_v, "message": msg_v, "vinyl_studio": self.vinyl_ripper.status()}
+        if cmd == "vinyl_rip_stop":
+            st_v = self.vinyl_ripper.stop_session()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "vinyl_studio": st_v}
+        if cmd == "atmosphere_status":
+            self._refresh_atmosphere_palette()
+            return {"ok": True, "atmosphere": self.atmosphere.status()}
+        if cmd == "atmosphere_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            try:
+                st_atm = self.atmosphere.configure(cfg_in)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "atmosphere": st_atm}
+        if cmd == "soundscape_set":
+            ss_st = self.atmosphere.soundscape.set_soundscape(
+                mode=str(req["mode"]) if req.get("mode") is not None else None,
+                volume_pct=int(req["volume_pct"]) if req.get("volume_pct") is not None else None,
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "soundscape": ss_st, "atmosphere": self.atmosphere.status()}
+        if cmd == "follow_me_status":
+            return {"ok": True, "follow_me": self.follow_me.status()}
+        if cmd == "follow_me_scan":
+            devs = self.follow_me.scan_nearby_devices()
+            return {"ok": True, "discovered": devs, "follow_me": self.follow_me.status()}
+        if cmd == "follow_me_config":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            try:
+                st_fm = self.follow_me.configure(cfg_in)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "follow_me": st_fm}
+        if cmd == "follow_me_peer_rssi":
+            return {"ok": True, **self.follow_me.get_rssi_for_hash(str(req.get("mac_hash") or ""))}
         return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
 
     def shutdown(self) -> None:
@@ -6337,6 +6565,9 @@ class MidioStateEngine:
             self._live_meta_thread.join(timeout=1.5)
         self._stop_avahi_fleet_publisher()
         self.audio_meter.shutdown()
+        self.vinyl_ripper.shutdown()
+        self.atmosphere.shutdown()
+        self.follow_me.shutdown()
         self.vinyl_id.shutdown()
         self.usb_cd.shutdown()
         self.rtlsdr.stop()

@@ -153,6 +153,7 @@ class MidioMqttBridge:
         self._favorite_names: list[str] = []
         self._scene_names: list[str] = ["Kun denne boksen", "Grupper hele flåten"]
         self._last_state_json = ""
+        self._last_light_hex = ""
         self._last_discovery_sig = ""
 
         self._load()
@@ -300,6 +301,10 @@ class MidioMqttBridge:
         tv_obj = status_dict.get("tv") or {}
         casting = bool(src in {"webrtc", "screencast", "miracast", "video"} or tv_obj.get("webrtc_active") or tv_obj.get("screencast_active"))
         dsp = status_dict.get("dsp") or {}
+        atm = status_dict.get("atmosphere") or {}
+        ss = atm.get("soundscape") or {}
+        primary_hex = str(atm.get("primary_hex") or "#f59e0b")
+        primary_rgb = atm.get("primary_rgb") if isinstance(atm.get("primary_rgb"), list) and len(atm.get("primary_rgb")) == 3 else [245, 158, 11]
 
         state_payload = {
             "play": "ON" if playing else "OFF",
@@ -313,13 +318,27 @@ class MidioMqttBridge:
             "eq_preset": str(dsp.get("profile") or "flat"),
             "loudness": "ON" if dsp.get("loudness_enabled") else "OFF",
             "tv_casting": "ON" if casting else "OFF",
+            "soundscape": str(ss.get("mode") or "off"),
+            "album_hex": primary_hex,
+            "album_rgb": primary_rgb,
         }
         encoded = json.dumps(state_payload, ensure_ascii=False, sort_keys=True)
+        light_topic = str((atm.get("config") or {}).get("mqtt_light_topic") or "").strip()
+        send_light = False
         with self._lock:
             if not force and encoded == self._last_state_json:
                 return
             self._last_state_json = encoded
+            if playing and light_topic and primary_hex != self._last_light_hex:
+                self._last_light_hex = primary_hex
+                send_light = True
         self._send_packet(_build_publish_packet(f"{base}/state", encoded, retain=True))
+        if send_light and "/" in light_topic and not light_topic.startswith("$"):
+            light_msg = json.dumps(
+                {"state": "ON", "color": {"r": int(primary_rgb[0]), "g": int(primary_rgb[1]), "b": int(primary_rgb[2])}},
+                ensure_ascii=False,
+            )
+            self._send_packet(_build_publish_packet(light_topic, light_msg, retain=False))
 
     def publish_ha_discovery(self) -> None:
         with self._lock:
@@ -485,6 +504,38 @@ class MidioMqttBridge:
                     "value_template": "{{ value_json.tv_casting }}",
                     "payload_on": "ON",
                     "payload_off": "OFF",
+                },
+            ),
+            (
+                "select",
+                "soundscape",
+                {
+                    "name": "Nordisk Lydlandskap",
+                    "icon": "mdi:pine-tree",
+                    "options": ["off", "fireplace", "coastal_rain", "night_forest", "vinyl_warmth"],
+                    "state_topic": state_topic,
+                    "value_template": "{{ value_json.soundscape }}",
+                    "command_topic": f"{base}/cmd/soundscape",
+                },
+            ),
+            (
+                "sensor",
+                "album_palette",
+                {
+                    "name": "Albumcover Fargepalett",
+                    "icon": "mdi:palette",
+                    "state_topic": state_topic,
+                    "value_template": "{{ value_json.album_hex }}",
+                },
+            ),
+            (
+                "button",
+                "intercom_dinner",
+                {
+                    "name": "Hus-Intercom: Middagen er klar!",
+                    "icon": "mdi:bullhorn",
+                    "command_topic": f"{base}/cmd/intercom",
+                    "payload_press": "dinner",
                 },
             ),
         ]

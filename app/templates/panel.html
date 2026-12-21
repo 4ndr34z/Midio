@@ -6,6 +6,14 @@
   id="wall-panel-root"
   class="panel-awake mx-auto flex min-h-screen max-w-7xl select-none flex-col justify-between gap-4 overflow-x-hidden p-3.5 sm:p-6"
 >
+  <!-- Innkommende Hus-Intercom / Følg meg-varselbanner på veggpanelet -->
+  <div id="panel-intercom-banner" role="alert" class="hidden items-center justify-between gap-3 rounded-[1.5rem] border border-amber-400/50 bg-amber-500/20 px-5 py-3.5 shadow-2xl backdrop-blur-xl">
+    <div class="min-w-0">
+      <p id="panel-intercom-banner-title" class="font-mono text-[11px] font-black uppercase tracking-[0.2em] text-amber-200">HUS-INTERCOM</p>
+      <p id="panel-intercom-banner-msg" class="truncate text-base font-black text-white sm:text-lg"></p>
+    </div>
+    <button type="button" id="panel-intercom-banner-close" class="rounded-full border border-white/20 bg-black/35 px-3 py-1.5 text-xs font-extrabold text-white">&times;</button>
+  </div>
   <!-- SPATIAL GLASS TOPPLINJE: Klokke, Yr-vær, Familiekalender (0 horisontal overflow) & Nattmodus -->
   <header class="glass-panel rounded-[2rem] p-4 sm:px-6 sm:py-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -22,6 +30,13 @@
       </div>
 
       <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          id="panel-intercom-open-btn"
+          class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
+        >
+          <span data-i18n="panel_intercom_btn">{{ t.panel_intercom_btn }}</span>
+        </button>
         <button
           type="button"
           id="panel-theme-btn"
@@ -108,7 +123,7 @@
           class="group relative flex aspect-[16/11] w-full items-center justify-center overflow-hidden rounded-[1.65rem] border border-white/10 bg-zinc-950/75 text-left shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
           title="Trykk for å bytte mellom Albumcover og Analoge VU-metere"
         >
-          <!-- Mykt uskarp bakgrunn av aktivt omslag (eliminerer svarte sørgerender på sidene!) -->
+          <!-- Mykt uskarp bakgrunn av aktivt omslag + Levende Atmosfære-palett -->
           <img
             id="panel-artwork-backdrop"
             src="/static/icons/icon-512.png?v=7.9"
@@ -116,6 +131,7 @@
             aria-hidden="true"
             class="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-40 blur-2xl transition duration-700"
           />
+          <canvas id="panel-atmosphere-canvas" width="240" height="150" class="pointer-events-none absolute inset-0 h-full w-full opacity-45"></canvas>
           <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-black/25"></div>
 
           <!-- Skarpt kvadratisk Hi-Fi omslag sentrert -->
@@ -310,9 +326,32 @@
       </div>
     </section>
   </div>
+
+  <!-- Taktil Hus-Intercom-modal for Veggpanel (/panel) -->
+  <div id="panel-intercom-modal" role="dialog" aria-modal="true" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4 backdrop-blur-xl">
+    <div class="glass-panel w-full max-w-md rounded-[2rem] border border-amber-400/30 p-5 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-white/10 pb-3">
+        <h3 class="text-base font-black text-white" data-i18n="panel_intercom_title">{{ t.panel_intercom_title }}</h3>
+        <button type="button" id="panel-intercom-close-btn" class="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-sm font-bold text-white">&times;</button>
+      </div>
+      <div class="mt-4 grid grid-cols-1 gap-2.5">
+        <button type="button" data-panel-ic-preset="dinner" data-panel-ic-msg="🍽️ Middagen er klar!" class="panel-ic-quick-btn rounded-2xl border border-amber-400/40 bg-amber-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-amber-100 active:scale-[0.98]">🍽️ Middagen er klar!</button>
+        <button type="button" data-panel-ic-preset="doorbell" data-panel-ic-msg="🚪 Noen er ved døra" class="panel-ic-quick-btn rounded-2xl border border-sky-400/35 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-sky-100 active:scale-[0.98]">🚪 Noen er ved døra</button>
+        <button type="button" data-panel-ic-preset="alert" data-panel-ic-msg="☕ Kaffen er klar!" class="panel-ic-quick-btn rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3.5 text-left text-sm font-extrabold text-emerald-100 active:scale-[0.98]">☕ Kaffen er klar!</button>
+      </div>
+      <div class="mt-4 rounded-2xl border border-white/10 bg-black/35 p-3.5">
+        <button type="button" id="panel-ic-record-btn" data-i18n="panel_intercom_hold" class="w-full rounded-2xl bg-amber-500 px-4 py-3.5 text-sm font-black text-zinc-950 shadow-lg active:scale-[0.98]">{{ t.panel_intercom_hold }}</button>
+        <p id="panel-ic-status" class="mt-2 text-center text-xs font-semibold text-zinc-400">Senker musikken mykt (-18 dB) og spiller gong + melding</p>
+      </div>
+      <label class="mt-3.5 flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs font-bold text-zinc-200">
+        <span>Send til alle Midio-bokser i huset</span>
+        <input type="checkbox" id="panel-ic-peers-cb" checked class="accent-amber-400" />
+      </label>
+    </div>
+  </div>
 </main>
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/panel.js', v='8.0') }}" defer></script>
+<script src="{{ url_for('static', filename='js/panel.js', v='9.0') }}" defer></script>
 {% endblock %}

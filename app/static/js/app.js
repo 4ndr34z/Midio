@@ -8767,6 +8767,10 @@
     if (status.usb_cd) renderUsbCdView(status.usb_cd);
     if (status.rtlsdr) renderRtlSdrView(status.rtlsdr);
     if (status.jukebox) renderJukeboxHostView(status.jukebox);
+    if (status.vinyl_studio) renderVinylStudioView(status.vinyl_studio);
+    if (status.atmosphere) renderAtmosphereView(status.atmosphere);
+    if (status.follow_me) renderFollowMeView(status.follow_me);
+    renderLiveAnnouncementBanner(status.announcement_banner || null);
 
     if (status.track_elapsed_sec != null) {
       liveLyricsState.baseElapsedSec = Number(status.track_elapsed_sec);
@@ -8778,7 +8782,7 @@
   }
 
   function switchLibrarySubtab(tab) {
-    activeLibSubtab = ["local", "nas", "cd", "dab"].includes(tab) ? tab : "local";
+    activeLibSubtab = ["local", "nas", "cd", "dab", "vinyl"].includes(tab) ? tab : "local";
     document.querySelectorAll(".lib-subtab-btn").forEach((b) => {
       const act = b.getAttribute("data-lib-subtab") === activeLibSubtab;
       b.className = act
@@ -8789,8 +8793,220 @@
     document.getElementById("lib-pane-nas")?.classList.toggle("hidden", activeLibSubtab !== "nas");
     document.getElementById("lib-pane-cd")?.classList.toggle("hidden", activeLibSubtab !== "cd");
     document.getElementById("lib-pane-dab")?.classList.toggle("hidden", activeLibSubtab !== "dab");
-    document.getElementById("lib-search-wrap")?.classList.toggle("hidden", activeLibSubtab === "cd" || activeLibSubtab === "dab");
+    document.getElementById("lib-pane-vinyl")?.classList.toggle("hidden", activeLibSubtab !== "vinyl");
+    document.getElementById("lib-search-wrap")?.classList.toggle("hidden", activeLibSubtab === "cd" || activeLibSubtab === "dab" || activeLibSubtab === "vinyl");
     if (activeLibSubtab === "nas") loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+  }
+
+  let dismissedBannerId = "";
+
+  function renderLiveAnnouncementBanner(banner) {
+    const wrap = document.getElementById("live-announcement-banner");
+    if (!wrap) return;
+    if (!banner || !banner.message || banner.id === dismissedBannerId) {
+      wrap.classList.add("hidden");
+      wrap.classList.remove("flex");
+      return;
+    }
+    const tEl = document.getElementById("live-announcement-title");
+    const mEl = document.getElementById("live-announcement-msg");
+    if (tEl) tEl.textContent = banner.title || "KUNNGJØRING";
+    if (mEl) mEl.textContent = banner.message;
+    wrap.dataset.bannerId = banner.id || "";
+    wrap.classList.remove("hidden");
+    wrap.classList.add("flex");
+  }
+
+  function renderVinylStudioView(vs) {
+    if (!vs || typeof vs !== "object") return;
+    const dot = document.getElementById("vstudio-status-dot");
+    const badge = document.getElementById("vstudio-input-badge");
+    const startBtn = document.getElementById("vstudio-start-btn");
+    const stopBtn = document.getElementById("vstudio-stop-btn");
+    const stateEl = document.getElementById("vstudio-live-state");
+    const dbEl = document.getElementById("vstudio-dbfs-label");
+    const active = Boolean(vs.active);
+
+    if (dot) {
+      dot.className = active
+        ? (vs.waiting_for_needle ? "h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" : "h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500")
+        : (vs.input_available ? "h-2.5 w-2.5 rounded-full bg-emerald-400" : "h-2.5 w-2.5 rounded-full bg-zinc-500");
+    }
+    if (badge) badge.textContent = vs.input_name || tx("Ingen USB Line-In", "No USB Line-In");
+    startBtn?.classList.toggle("hidden", active);
+    stopBtn?.classList.toggle("hidden", !active);
+
+    const lvl = Number(vs.level_dbfs ?? -90);
+    if (dbEl) dbEl.textContent = `${lvl.toFixed(1)} dBFS`;
+    if (stateEl) {
+      if (active && vs.waiting_for_needle) {
+        stateEl.textContent = tx("Venter på at stiften senkes på platen...", "Waiting for needle drop...");
+      } else if (active) {
+        stateEl.textContent = `${tx("Tar opp spor", "Recording track")} ${vs.current_track_num} (${vs.current_track_sec || 0}s) → FLAC`;
+      } else if (vs.last_error) {
+        stateEl.textContent = vs.last_error;
+      } else if (Array.isArray(vs.tracks) && vs.tracks.length > 0) {
+        stateEl.textContent = `${tx("Ferdig lagret i Bibliotek", "Saved to Library")}: ${vs.tracks.length} ${tx("FLAC-spor", "FLAC tracks")}`;
+      } else {
+        stateEl.textContent = tx("Klar – trykk Start og senk stiften", "Ready – press Start and drop the needle");
+      }
+    }
+
+    const cv = document.getElementById("vstudio-meter-canvas");
+    if (cv && cv.getContext) {
+      const ctx = cv.getContext("2d");
+      const w = cv.width;
+      const h = cv.height;
+      ctx.clearRect(0, 0, w, h);
+      const pct = Math.max(0, Math.min(1, (lvl + 65) / 65));
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, "#a855f7");
+      grad.addColorStop(0.7, "#34d399");
+      grad.addColorStop(1, "#f59e0b");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, Math.round(w * pct), h);
+      const thrX = Math.round(w * Math.max(0, Math.min(1, (Number(vs.split_threshold_dbfs ?? -38) + 65) / 65)));
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.fillRect(thrX, 0, 2, h);
+    }
+
+    const list = document.getElementById("vstudio-tracks-list");
+    if (list && Array.isArray(vs.tracks)) {
+      const sig = vs.tracks.map((t) => `${t.num}:${t.title}:${t.identified}`).join("|");
+      if (list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        clearChildren(list);
+        vs.tracks.forEach((tr) => {
+          const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-950/60 px-3 py-2 text-xs");
+          const left = el("div", "flex min-w-0 items-center gap-2.5");
+          left.appendChild(el("span", "font-mono font-bold text-purple-300", String(tr.num).padStart(2, "0")));
+          left.appendChild(el("span", "truncate font-bold text-white", `${tr.artist} – ${tr.title}`));
+          const tag = el(
+            "span",
+            tr.identified
+              ? "shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300"
+              : "shrink-0 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-300",
+            tr.identified ? "Vinyl-ID FLAC" : "FLAC"
+          );
+          row.appendChild(left);
+          row.appendChild(tag);
+          list.appendChild(row);
+        });
+      }
+    }
+  }
+
+  function renderAtmosphereView(atm) {
+    if (!atm || typeof atm !== "object") return;
+    const pal = Array.isArray(atm.palette) && atm.palette.length >= 3 ? atm.palette : ["#f59e0b", "#fbbf24", "#38bdf8"];
+    ["atm-dot-0", "atm-dot-1", "atm-dot-2"].forEach((id, idx) => {
+      document.getElementById(id)?.setAttribute("fill", pal[idx] || "#f59e0b");
+    });
+
+    const ss = atm.soundscape || {};
+    const curMode = ss.mode || "off";
+    document.querySelectorAll(".ss-mode-btn").forEach((btn) => {
+      const act = btn.getAttribute("data-ss-mode") === curMode;
+      btn.className = act
+        ? "ss-mode-btn rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950"
+        : "ss-mode-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10";
+    });
+    const volSl = document.getElementById("ss-vol-slider");
+    const volLbl = document.getElementById("ss-vol-label");
+    if (volSl && document.activeElement !== volSl && ss.volume_pct != null) {
+      volSl.value = String(ss.volume_pct);
+    }
+    if (volLbl && ss.volume_pct != null) volLbl.textContent = `${ss.volume_pct}%`;
+
+    const cfg = atm.config || {};
+    const wEn = document.getElementById("atm-wled-enable-cb");
+    const wHost = document.getElementById("atm-wled-host-input");
+    const wLeds = document.getElementById("atm-wled-leds-input");
+    const wTopic = document.getElementById("atm-mqtt-topic-input");
+    const wBass = document.getElementById("atm-wled-bass-cb");
+    if (wEn && document.activeElement !== wEn) wEn.checked = Boolean(cfg.wled_enabled);
+    if (wHost && document.activeElement !== wHost && cfg.wled_host != null) wHost.value = cfg.wled_host;
+    if (wLeds && document.activeElement !== wLeds && cfg.wled_led_count != null) wLeds.value = String(cfg.wled_led_count);
+    if (wTopic && document.activeElement !== wTopic && cfg.mqtt_light_topic != null) wTopic.value = cfg.mqtt_light_topic;
+    if (wBass && document.activeElement !== wBass && cfg.wled_bass_reactive != null) wBass.checked = Boolean(cfg.wled_bass_reactive);
+
+    const fsCv = document.getElementById("fs-atmosphere-canvas");
+    if (fsCv && fsCv.getContext) {
+      const ctx = fsCv.getContext("2d");
+      const w = fsCv.width;
+      const h = fsCv.height;
+      const bass = Number(atm.bass_energy || 0);
+      const rBoost = Math.round(w * (0.52 + bass * 0.22));
+      ctx.clearRect(0, 0, w, h);
+      const g1 = ctx.createRadialGradient(w * 0.25, h * 0.28, 8, w * 0.25, h * 0.28, rBoost);
+      g1.addColorStop(0, pal[0]);
+      g1.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g1;
+      ctx.fillRect(0, 0, w, h);
+
+      const g2 = ctx.createRadialGradient(w * 0.78, h * 0.72, 8, w * 0.78, h * 0.72, rBoost);
+      g2.addColorStop(0, pal[2]);
+      g2.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g2;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }
+
+  function renderFollowMeView(fm) {
+    if (!fm || typeof fm !== "object") return;
+    const cfg = fm.config || {};
+    const enCb = document.getElementById("fm-enable-cb");
+    const modeSel = document.getElementById("fm-mode-select");
+    const stTxt = document.getElementById("fm-tracked-status");
+    if (enCb && document.activeElement !== enCb) enCb.checked = Boolean(fm.enabled);
+    if (modeSel && document.activeElement !== modeSel && cfg.mode) modeSel.value = cfg.mode;
+
+    if (stTxt) {
+      if (!cfg.tracked_mac) {
+        stTxt.textContent = tx("Trykk «Skann nærhet» for å velge telefon, klokke eller brikke", "Click 'Scan nearby' to pick your phone, watch, or tag");
+      } else {
+        const locRssi = fm.local_rssi_dbm != null ? `${fm.local_rssi_dbm} dBm` : "—";
+        const peerParts = (fm.peers || [])
+          .filter((p) => p && p.rssi_dbm != null)
+          .map((p) => `${p.name}: ${p.rssi_dbm} dBm`);
+        stTxt.textContent = `${cfg.tracked_label || cfg.tracked_mac} • ${tx("Her", "Here")}: ${locRssi}${peerParts.length ? " | " + peerParts.join(" | ") : ""}`;
+      }
+    }
+
+    const list = document.getElementById("fm-discovered-list");
+    if (list && Array.isArray(fm.discovered) && fm.discovered.length > 0) {
+      const sig = `${cfg.tracked_mac}:${fm.discovered.map((d) => `${d.mac}:${d.rssi_dbm}`).join("|")}`;
+      if (list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        clearChildren(list);
+        fm.discovered.slice(0, 6).forEach((dev) => {
+          const isPicked = cfg.tracked_mac && cfg.tracked_mac.toUpperCase() === String(dev.mac || "").toUpperCase();
+          const btn = el(
+            "button",
+            isPicked
+              ? "flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/20 px-2.5 py-1.5 text-left text-[11px] font-extrabold text-white"
+              : "flex w-full items-center justify-between rounded-xl border border-white/10 bg-black/30 px-2.5 py-1.5 text-left text-[11px] font-semibold text-zinc-200 hover:bg-white/10"
+          );
+          btn.type = "button";
+          btn.appendChild(el("span", "truncate", `${isPicked ? "✓ " : ""}${dev.name || dev.mac}`));
+          btn.appendChild(el("span", "ml-2 shrink-0 font-mono text-[10px] text-sky-300", `${dev.rssi_dbm} dBm`));
+          btn.addEventListener("click", async () => {
+            try {
+              const res = await apiRequest("/api/player/follow-me/config", "POST", {
+                tracked_mac: dev.mac,
+                tracked_label: dev.name || dev.mac,
+                enabled: true,
+              });
+              if (res.follow_me) renderFollowMeView(res.follow_me);
+              showToast(`${tx("Følger nå", "Now following")}: ${dev.name || dev.mac}`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          list.appendChild(btn);
+        });
+      }
+    }
   }
 
   function applySpatialAmbientGlowColors(r1, g1, b1, r2, g2, b2) {
@@ -10579,6 +10795,94 @@
         showToast(err.message, true);
       }
     });
+
+    // 9. Generasjon 9: Vinyl & Kassett-Studio, Levende Atmosfære & Følg meg i huset
+    document.getElementById("live-announcement-dismiss")?.addEventListener("click", () => {
+      const wrap = document.getElementById("live-announcement-banner");
+      if (wrap?.dataset.bannerId) dismissedBannerId = wrap.dataset.bannerId;
+      wrap?.classList.add("hidden");
+      wrap?.classList.remove("flex");
+    });
+
+    document.getElementById("vstudio-start-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/vinyl-studio/start", "POST", {
+          artist: (document.getElementById("vstudio-artist-input")?.value || "").trim(),
+          album: (document.getElementById("vstudio-album-input")?.value || "").trim(),
+          side_label: document.getElementById("vstudio-side-select")?.value || "Side A",
+        });
+        if (res.vinyl_studio) renderVinylStudioView(res.vinyl_studio);
+        showToast(res.message || tx("Vinyl-Studio klar – senk stiften!", "Vinyl Studio ready – drop the needle!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("vstudio-stop-btn")?.addEventListener("click", async () => {
+      const res = await apiRequest("/api/player/vinyl-studio/stop", "POST", {}).catch(() => null);
+      if (res?.vinyl_studio) renderVinylStudioView(res.vinyl_studio);
+      showToast(tx("LP-opptak lagret i FLAC-biblioteket!", "LP recording saved to FLAC library!"));
+    });
+
+    document.querySelectorAll(".ss-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.getAttribute("data-ss-mode") || "off";
+        const vol = Number(document.getElementById("ss-vol-slider")?.value || 24);
+        try {
+          const res = await apiRequest("/api/player/atmosphere/soundscape", "POST", { mode, volume_pct: vol });
+          if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+    let ssVolT = null;
+    document.getElementById("ss-vol-slider")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value || 24);
+      const lbl = document.getElementById("ss-vol-label");
+      if (lbl) lbl.textContent = `${v}%`;
+      clearTimeout(ssVolT);
+      ssVolT = setTimeout(() => {
+        apiRequest("/api/player/atmosphere/soundscape", "POST", { volume_pct: v }).catch(() => null);
+      }, 150);
+    });
+    document.getElementById("atm-save-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/atmosphere/config", "POST", {
+          wled_enabled: Boolean(document.getElementById("atm-wled-enable-cb")?.checked),
+          wled_host: (document.getElementById("atm-wled-host-input")?.value || "").trim(),
+          wled_led_count: Number(document.getElementById("atm-wled-leds-input")?.value || 60),
+          mqtt_light_topic: (document.getElementById("atm-mqtt-topic-input")?.value || "").trim(),
+          wled_bass_reactive: Boolean(document.getElementById("atm-wled-bass-cb")?.checked),
+        });
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("Atmosfære-lys lagret!", "Atmosphere lighting saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("fm-scan-btn")?.addEventListener("click", async () => {
+      showToast(tx("Skanner Bluetooth-nærhet...", "Scanning nearby Bluetooth devices..."));
+      try {
+        const res = await apiRequest("/api/player/follow-me/scan", "POST", {});
+        if (res.follow_me) renderFollowMeView(res.follow_me);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    const saveFollowMeToggle = async () => {
+      try {
+        const res = await apiRequest("/api/player/follow-me/config", "POST", {
+          enabled: Boolean(document.getElementById("fm-enable-cb")?.checked),
+          mode: document.getElementById("fm-mode-select")?.value || "move",
+        });
+        if (res.follow_me) renderFollowMeView(res.follow_me);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("fm-enable-cb")?.addEventListener("change", saveFollowMeToggle);
+    document.getElementById("fm-mode-select")?.addEventListener("change", saveFollowMeToggle);
   }
 
   // --- Event Listeners ---

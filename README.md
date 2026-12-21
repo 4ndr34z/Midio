@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Gjør en Raspberry Pi om til et komplett, selvhostet Hi-Fi-, Multi-rom-, Vinyl-, CD-, DAB+/FM-, Veggpanel- og TV-system for hele hjemmet, hytta og møterommet.</strong><br/>
-  Midio TrueRoom &amp; 2.1 Linkwitz-Riley Subwoofer-delefilter &bull; Analoge VU-metere, 24-bånds RTA &amp; Live Lyrics &bull; Vinyl-ID (Chromaprint) &amp; USB Line-In &bull; USB CD-spiller &amp; Auto-FLAC-Ripper &bull; DAB+/FM Offline-beredskap (RTL-SDR) &bull; Navidrome / Subsonic / Jellyfin &amp; Squeezelite &bull; Fest-Jukebox (`/jukebox`) &bull; Veggpanel (`/panel`) &bull; MQTT + Home Assistant &bull; Multi-Pi Fleet Audio
+  Midio TrueRoom &amp; 2.1 Linkwitz-Riley Subwoofer-delefilter &bull; Analoge VU-metere, 24-bånds RTA &amp; Live Lyrics &bull; Vinyl-ID &amp; Vinyl/Kassett-Studio (Auto-LP&rarr;FLAC) &bull; USB CD-spiller &amp; Auto-FLAC-Ripper &bull; DAB+/FM Offline-beredskap (RTL-SDR) &bull; Levende Atmosfære (WLED Rytmelys + Offline Nordisk Lydlandskap) &bull; Hus-Intercom &amp; «Følg meg i huset» (Bluetooth Nærhets-Handoff) &bull; Navidrome / Subsonic / Jellyfin &amp; Squeezelite &bull; Fest-Jukebox (`/jukebox`) &bull; Veggpanel (`/panel`) &bull; MQTT + Home Assistant &bull; Multi-Pi Fleet Audio
 </p>
 
 ---

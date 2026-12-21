@@ -360,6 +360,50 @@
       tile.classList.toggle("border-white/[0.07]", !active);
       tile.classList.toggle("bg-white/[0.04]", !active);
     });
+
+    renderPanelIntercomBanner(st.announcement_banner || null);
+    renderPanelAtmosphereCanvas(st.atmosphere || null);
+  }
+
+  let dismissedPanelBannerId = "";
+
+  function renderPanelIntercomBanner(banner) {
+    const box = document.getElementById("panel-intercom-banner");
+    if (!box) return;
+    if (!banner || !banner.message || banner.id === dismissedPanelBannerId) {
+      box.classList.add("hidden");
+      box.classList.remove("flex");
+      return;
+    }
+    const tEl = document.getElementById("panel-intercom-banner-title");
+    const mEl = document.getElementById("panel-intercom-banner-msg");
+    if (tEl) tEl.textContent = banner.title || "HUS-INTERCOM";
+    if (mEl) mEl.textContent = banner.message;
+    box.dataset.bannerId = banner.id || "";
+    box.classList.remove("hidden");
+    box.classList.add("flex");
+  }
+
+  function renderPanelAtmosphereCanvas(atm) {
+    const cv = document.getElementById("panel-atmosphere-canvas");
+    if (!cv || !cv.getContext || !atm || !Array.isArray(atm.palette)) return;
+    const ctx = cv.getContext("2d");
+    const w = cv.width;
+    const h = cv.height;
+    const pal = atm.palette;
+    const bass = Number(atm.bass_energy || 0);
+    const rad = Math.round(w * (0.55 + bass * 0.25));
+    ctx.clearRect(0, 0, w, h);
+    const g1 = ctx.createRadialGradient(w * 0.2, h * 0.25, 6, w * 0.2, h * 0.25, rad);
+    g1.addColorStop(0, pal[0] || "#f59e0b");
+    g1.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, w, h);
+    const g2 = ctx.createRadialGradient(w * 0.82, h * 0.78, 6, w * 0.82, h * 0.78, rad);
+    g2.addColorStop(0, pal[2] || "#38bdf8");
+    g2.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, w, h);
   }
 
   async function pollVizFast() {
@@ -537,6 +581,130 @@
   document.getElementById("panel-linein-btn")?.addEventListener("click", async () => {
     const r = await api("/api/player/linein/start", "POST", {});
     if (r && r.status) renderStatus(r.status);
+  });
+
+  // --- Veggpanel Hus-Intercom (Hurtigmeldinger + Mikrofonopptak) ---
+  const icModal = document.getElementById("panel-intercom-modal");
+  let panelRec = null;
+  let panelStream = null;
+  let panelChunks = [];
+  let panelRecTimer = null;
+
+  function stopPanelMic() {
+    if (panelRecTimer) {
+      clearTimeout(panelRecTimer);
+      panelRecTimer = null;
+    }
+    if (panelRec && panelRec.state !== "inactive") {
+      try { panelRec.stop(); } catch (_e) {}
+    }
+    panelRec = null;
+    if (panelStream) {
+      panelStream.getTracks().forEach((t) => t.stop());
+      panelStream = null;
+    }
+    const rBtn = document.getElementById("panel-ic-record-btn");
+    if (rBtn) {
+      rBtn.textContent = "🎙 Trykk for å ta opp tale";
+      rBtn.className = "w-full rounded-2xl bg-amber-500 px-4 py-3.5 text-sm font-black text-zinc-950 shadow-lg active:scale-[0.98]";
+    }
+  }
+
+  function closePanelIntercom() {
+    stopPanelMic();
+    icModal?.classList.add("hidden");
+    icModal?.classList.remove("flex");
+  }
+
+  async function sendPanelIntercom({ message = "", preset = "chime", audio_b64 = "" }) {
+    const alsoPeers = Boolean(document.getElementById("panel-ic-peers-cb")?.checked);
+    const r = await api("/api/player/intercom", "POST", {
+      message,
+      preset,
+      audio_b64,
+      also_peers: alsoPeers,
+      announce_volume: 74,
+    });
+    if (r && r.ok) {
+      showPanelToast("Sendt til høyttalere og skjermer!");
+      closePanelIntercom();
+      pollStatusAndViz();
+    } else {
+      showPanelToast((r && r.error) || "Kunne ikke sende melding");
+    }
+  }
+
+  document.getElementById("panel-intercom-banner-close")?.addEventListener("click", () => {
+    const box = document.getElementById("panel-intercom-banner");
+    if (box?.dataset.bannerId) dismissedPanelBannerId = box.dataset.bannerId;
+    box?.classList.add("hidden");
+    box?.classList.remove("flex");
+  });
+  document.getElementById("panel-intercom-open-btn")?.addEventListener("click", () => {
+    icModal?.classList.remove("hidden");
+    icModal?.classList.add("flex");
+  });
+  document.getElementById("panel-intercom-close-btn")?.addEventListener("click", closePanelIntercom);
+  icModal?.addEventListener("click", (ev) => {
+    if (ev.target === icModal) closePanelIntercom();
+  });
+  document.querySelectorAll(".panel-ic-quick-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sendPanelIntercom({
+        preset: btn.getAttribute("data-panel-ic-preset") || "chime",
+        message: btn.getAttribute("data-panel-ic-msg") || "",
+      });
+    });
+  });
+  document.getElementById("panel-ic-record-btn")?.addEventListener("click", async () => {
+    const rBtn = document.getElementById("panel-ic-record-btn");
+    const stEl = document.getElementById("panel-ic-status");
+    if (panelRec && panelRec.state === "recording") {
+      panelRec.stop();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      showPanelToast("Krever HTTPS for mikrofontilgang");
+      return;
+    }
+    try {
+      panelStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      panelChunks = [];
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "");
+      panelRec = mime ? new MediaRecorder(panelStream, { mimeType: mime }) : new MediaRecorder(panelStream);
+      panelRec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) panelChunks.push(e.data);
+      };
+      panelRec.onstop = () => {
+        const blob = new Blob(panelChunks, { type: mime || "audio/webm" });
+        stopPanelMic();
+        if (stEl) stEl.textContent = "Sender talemelding...";
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const s = String(reader.result || "");
+          const b64 = s.includes(",") ? s.split(",", 2)[1] : "";
+          if (b64) {
+            await sendPanelIntercom({ message: "🎙️ Talemelding fra veggpanel", preset: "chime", audio_b64: b64 });
+          }
+          if (stEl) stEl.textContent = "Senker musikken mykt (-18 dB) og spiller gong + melding";
+        };
+        reader.readAsDataURL(blob);
+      };
+      panelRec.start();
+      if (rBtn) {
+        rBtn.textContent = "⏹ Send talemelding nå";
+        rBtn.className = "w-full animate-pulse rounded-2xl bg-rose-500 px-4 py-3.5 text-sm font-black text-white shadow-lg";
+      }
+      if (stEl) stEl.textContent = "🔴 Tar opp tale nå (maks 15 sek)...";
+      panelRecTimer = setTimeout(() => {
+        if (panelRec && panelRec.state === "recording") panelRec.stop();
+      }, 15000);
+    } catch (_err) {
+      stopPanelMic();
+      showPanelToast("Fikk ikke tilgang til mikrofonen");
+    }
   });
 
   syncPanelThemeUi(document.documentElement.dataset.theme || "spatial");

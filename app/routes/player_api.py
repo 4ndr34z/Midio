@@ -3785,3 +3785,108 @@ def player_fleet_sync_meta():
     return jsonify({"ok": bool(resp.get("ok"))})
 
 
+# --- Generasjon 9: Vinyl & Kassett-Studio, Levende Atmosfære (WLED + Lydlandskap) & Følg meg i huset ---
+@player_api_bp.get("/vinyl-studio")
+@lan_session_required
+def player_vinyl_studio_status():
+    resp = hostd_rpc({"cmd": "vinyl_rip_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "vinyl_studio": resp.get("vinyl_studio", {})})
+
+
+@player_api_bp.post("/vinyl-studio/start")
+@lan_session_required
+def player_vinyl_studio_start():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "vinyl_rip_start", "options": body}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error") or resp.get("message") or "Kunne ikke starte Vinyl-Studio."}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/vinyl-studio/stop")
+@lan_session_required
+def player_vinyl_studio_stop():
+    resp = hostd_rpc({"cmd": "vinyl_rip_stop"}, timeout=8.0)
+    return jsonify(resp)
+
+
+@player_api_bp.get("/atmosphere")
+@lan_session_required
+def player_atmosphere_status():
+    resp = hostd_rpc({"cmd": "atmosphere_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "atmosphere": resp.get("atmosphere", {})})
+
+
+@player_api_bp.post("/atmosphere/config")
+@lan_session_required
+def player_atmosphere_config():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "atmosphere_config", "config": body}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre atmosfære-innstillinger.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/atmosphere/soundscape")
+@lan_session_required
+def player_atmosphere_soundscape():
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, Any] = {"cmd": "soundscape_set"}
+    if body.get("mode") is not None:
+        payload["mode"] = str(body.get("mode") or "off").strip().lower()[:24]
+    if body.get("volume_pct") is not None:
+        try:
+            payload["volume_pct"] = max(5, min(100, int(body["volume_pct"])))
+        except (TypeError, ValueError):
+            pass
+    resp = hostd_rpc(payload, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": "Kunne ikke oppdatere Nordisk Lydlandskap."}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.get("/follow-me")
+@lan_session_required
+def player_follow_me_status():
+    resp = hostd_rpc({"cmd": "follow_me_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "follow_me": resp.get("follow_me", {})})
+
+
+@player_api_bp.post("/follow-me/scan")
+@lan_session_required
+def player_follow_me_scan():
+    resp = hostd_rpc({"cmd": "follow_me_scan"}, timeout=10.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/follow-me/config")
+@lan_session_required
+def player_follow_me_config():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "follow_me_config", "config": body}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre Følg meg-oppsett.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.get("/fleet/presence-rssi")
+def player_fleet_presence_rssi():
+    """Returnerer lokal RSSI for en SHA-256-hashet Bluetooth-enhet til andre Midio-bokser på privat LAN."""
+    try:
+        rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
+        if not (rem_ip.is_private or rem_ip.is_loopback):
+            return jsonify({"ok": False, "error": "Kun tillatt på privat LAN."}), 403
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig avsender-IP."}), 403
+
+    if request.headers.get("X-Midio-Fleet-Sync") != "1":
+        return jsonify({"ok": False, "error": "Mangler flåte-header."}), 403
+
+    mac_hash = re.sub(r"[^a-f0-9]", "", str(request.args.get("hash") or "").lower())[:24]
+    if len(mac_hash) < 12:
+        return jsonify({"ok": False, "error": "Ugyldig enhets-hash."}), 400
+
+    resp = hostd_rpc({"cmd": "follow_me_peer_rssi", "mac_hash": mac_hash}, timeout=3.5)
+    return jsonify(resp)
+
+
