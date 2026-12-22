@@ -47,7 +47,23 @@ ALLOWED_AUDIOBOOK_UPLOAD_EXTS = {
     ".png",
     ".webp",
     ".txt",
+    ".nfo",
     ".json",
+}
+ALLOWED_AUDIOBOOK_AUDIO_EXTS = {
+    ".m4b",
+    ".m4a",
+    ".mp4",
+    ".mp3",
+    ".opus",
+    ".ogg",
+    ".oga",
+    ".flac",
+    ".aac",
+    ".wav",
+    ".wma",
+    ".aa",
+    ".aaxc",
 }
 IGNORED_UPLOAD_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 AUDIOBOOK_MIN_FREE_BYTES = 512 * 1024 * 1024  # 512 MB sikkerhetsreserve på SD/NVMe
@@ -429,8 +445,8 @@ def sanitize_audiobook_upload_path(raw_rel_path: str, raw_subfolder: str = "") -
     raw_parts = [p.strip() for p in f"{dec_sub}/{dec_rel}".split("/") if p.strip()]
     if not raw_parts:
         raise ValidationError("Mangler filnavn for lydbok-opplasting.")
-    if len(raw_parts) > 6:
-        raw_parts = [*raw_parts[:3], " - ".join(raw_parts[3:-1]), raw_parts[-1]]
+    if len(raw_parts) > 12:
+        raw_parts = [*raw_parts[:8], " - ".join(raw_parts[8:-1]), raw_parts[-1]]
 
     clean_parts: list[str] = []
     for idx, part in enumerate(raw_parts):
@@ -471,71 +487,46 @@ def load_audiobook_nas_config(conn: Any) -> dict[str, Any]:
     raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
     if not isinstance(raw, dict):
         raw = {}
+    uname = str(raw.get("username") or "").strip()[:96]
+    mode = str(raw.get("auth_mode") or ("credentials" if uname else "anonymous")).strip().lower()
+    if mode not in {"anonymous", "credentials"}:
+        mode = "credentials" if uname else "anonymous"
     return {
         "enabled": bool(raw.get("enabled", False)),
         "protocol": str(raw.get("protocol") or "smb").strip().lower(),
+        "auth_mode": mode,
         "host": str(raw.get("host") or "").strip(),
         "share": str(raw.get("share") or "").strip(),
-        "username": str(raw.get("username") or "").strip()[:96],
+        "subdir": str(raw.get("subdir") or "").strip(),
+        "username": uname,
         "domain": str(raw.get("domain") or "").strip()[:64],
+        "smb_version": str(raw.get("smb_version") or "auto").strip().lower(),
         "password_enc": str(raw.get("password_enc") or ""),
     }
 
 
 def public_audiobook_nas_view(cfg: dict[str, Any]) -> dict[str, Any]:
+    uname = str(cfg.get("username") or "")
+    mode = str(cfg.get("auth_mode") or ("credentials" if uname else "anonymous"))
     return {
         "enabled": bool(cfg.get("enabled", False)),
         "protocol": str(cfg.get("protocol") or "smb"),
+        "auth_mode": mode if mode in {"anonymous", "credentials"} else "anonymous",
         "host": str(cfg.get("host") or ""),
         "share": str(cfg.get("share") or ""),
-        "username": str(cfg.get("username") or ""),
+        "subdir": str(cfg.get("subdir") or ""),
+        "username": uname,
         "domain": str(cfg.get("domain") or ""),
+        "smb_version": str(cfg.get("smb_version") or "auto"),
         "has_password": bool(cfg.get("password_enc")),
     }
 
 
 def validate_and_save_audiobook_nas_config(conn: Any, cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    from app.services.nas_music import decrypt_nas_secret, encrypt_nas_secret
+    from app.services.nas_music import build_normalized_smb_config
 
     existing = load_audiobook_nas_config(conn)
-    enabled = bool(cfg_in.get("enabled", True))
-    proto = str(cfg_in.get("protocol") or existing.get("protocol") or "smb").strip().lower()
-    if proto not in {"smb", "nfs"}:
-        raise ValidationError("Protokoll må være SMB/CIFS eller NFS.")
-
-    host = str(cfg_in.get("host") if "host" in cfg_in else existing.get("host") or "").strip().lower().rstrip("/")
-    if host.startswith("//"):
-        host = host.lstrip("/")
-    share = str(cfg_in.get("share") if "share" in cfg_in else existing.get("share") or "").strip().replace("\\", "/").strip("/")
-
-    if enabled:
-        if not host or not _HOST_RE.match(host):
-            raise ValidationError("Skriv inn gyldig IP-adresse eller vertsnavn til NAS (f.eks. 192.168.16.10 eller synology.local).")
-        if not share or ".." in share.split("/") or not _SHARE_RE.match(share):
-            raise ValidationError("Skriv inn delt mappenavn på NAS (f.eks. audiobooks eller media/lydboker).")
-
-    username = str(cfg_in.get("username") if "username" in cfg_in else existing.get("username") or "").strip()[:96]
-    domain = str(cfg_in.get("domain") if "domain" in cfg_in else existing.get("domain") or "").strip()[:64]
-    raw_pw = str(cfg_in.get("password") or "")
-    if raw_pw:
-        pw_enc = encrypt_nas_secret(raw_pw)
-        plain_pw = raw_pw
-    elif cfg_in.get("clear_password"):
-        pw_enc = ""
-        plain_pw = ""
-    else:
-        pw_enc = existing.get("password_enc") or ""
-        plain_pw = decrypt_nas_secret(pw_enc) if pw_enc else ""
-
-    stored = {
-        "enabled": enabled,
-        "protocol": proto,
-        "host": host,
-        "share": share,
-        "username": username,
-        "domain": domain,
-        "password_enc": pw_enc,
-    }
+    stored, mount_payload = build_normalized_smb_config(existing, cfg_in)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -546,15 +537,6 @@ def validate_and_save_audiobook_nas_config(conn: Any, cfg_in: dict[str, Any]) ->
             (json.dumps(stored, ensure_ascii=False),),
         )
     conn.commit()
-    mount_payload = {
-        "enabled": enabled,
-        "protocol": proto,
-        "host": host,
-        "share": share,
-        "username": username,
-        "password": plain_pw,
-        "domain": domain,
-    }
     return stored, mount_payload
 
 
@@ -627,6 +609,247 @@ def push_audiobook_sync_to_peers_async(
                 logger.debug("Lydbok-flåtesynk mot %s hoppet over: %s", target_host, exc)
 
     threading.Thread(target=_worker, name="ab-fleet-sync", daemon=True).start()
+
+
+def get_audiobooks_nas_root() -> Path:
+    cfg_dir = ""
+    try:
+        from flask import current_app
+
+        if current_app:
+            cfg_dir = str(current_app.config.get("AUDIOBOOKS_NAS_DIR") or "")
+    except Exception:
+        cfg_dir = ""
+    return Path(cfg_dir or os.environ.get("MIDIO_AUDIOBOOKS_NAS_DIR", "/var/lib/midio/audiobooks-nas"))
+
+
+def sanitize_public_book_files(book: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fjerner interne serverstier (abs_path) og returnerer kun trygg nedlastingsmetadata per lydfil."""
+    raw_files = book.get("files") or []
+    out: list[dict[str, Any]] = []
+    for idx, fe in enumerate(raw_files):
+        if not isinstance(fe, dict):
+            continue
+        ext = str(fe.get("ext") or Path(str(fe.get("file_rel_path") or "")).suffix).lower()
+        out.append(
+            {
+                "file_index": int(fe.get("file_index", idx)),
+                "start_sec": max(0, int(fe.get("start_sec") or 0)),
+                "end_sec": max(0, int(fe.get("end_sec") or 0)),
+                "duration_sec": max(1, int(fe.get("duration_sec") or 1)),
+                "size_bytes": max(0, int(fe.get("size_bytes") or 0)),
+                "ext": ext,
+                "mime_type": str(fe.get("mime_type") or "audio/mp4"),
+                "needs_ios_aac": ext in {".opus", ".ogg", ".oga"},
+            }
+        )
+    return out
+
+
+def resolve_audiobook_download_path(book: dict[str, Any], file_index: int) -> tuple[Path, str]:
+    """Validerer og finner eksakt filsti for nedlasting av en lydbokfil innenfor lokal- eller NAS-rot (støtter undermapper, blokkerer traversal/symlinker)."""
+    raw_files = book.get("files") or []
+    if file_index < 0 or file_index >= len(raw_files):
+        raise ValidationError("Ugyldig filindeks i lydboken.")
+    fe = raw_files[file_index]
+    rel_path = str(fe.get("file_rel_path") or "").replace("\\", "/").strip().lstrip("/")
+    if not rel_path or "\x00" in rel_path:
+        raise ValidationError("Mangler filsti for lydboken.")
+
+    parts = [p for p in rel_path.split("/") if p]
+    if not parts or any(p in {".", ".."} for p in parts):
+        raise ValidationError("Ugyldig filsti i lydboken.")
+
+    base_root = get_audiobooks_nas_root() if book.get("source_kind") == "nas" else get_audiobooks_root()
+    if not base_root.is_dir():
+        raise ValidationError("Lydbok-lagringskatalogen er ikke tilgjengelig.")
+    resolved_root = base_root.resolve()
+
+    cur = resolved_root
+    for seg in parts:
+        cur = cur / seg
+        if cur.is_symlink():
+            raise ValidationError("Symlinker er ikke tillatt ved nedlasting fra lydbok-arkivet.")
+
+    try:
+        safe_path = cur.resolve(strict=True)
+    except OSError as exc:
+        raise ValidationError("Lydbokfilen er ikke tilgjengelig på lagringsmediet.") from exc
+
+    if not safe_path.is_relative_to(resolved_root) or safe_path == resolved_root:
+        raise ValidationError("Tilgang utenfor tillatt lydbok-katalog ble avvist.")
+    if not safe_path.is_file():
+        raise ValidationError("Lydbokfilen er ikke tilgjengelig på lagringsmediet.")
+    ext = safe_path.suffix.lower()
+    if ext not in ALLOWED_AUDIOBOOK_AUDIO_EXTS:
+        raise ValidationError("Ikke tillatt lydfiltype.")
+    mime = str(fe.get("mime_type") or "audio/mp4")
+    return safe_path, mime
+
+
+def merge_offline_client_sync(
+    conn: Any,
+    *,
+    profile_slug: Any = None,
+    progress_items: list[dict[str, Any]] | None = None,
+    bookmark_items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Fletter inn frakoblede posisjonsoppdateringer og bokmerker fra PWA ('På farten') med nyeste-tidsstempel-vinner."""
+    prof = resolve_profile(conn, profile_slug)
+    profile_id = int(prof["id"])
+    now_ts = time.time()
+
+    updated_books: list[str] = []
+    added_bookmarks = 0
+    pushed_progress: list[dict[str, Any]] = []
+    pushed_bookmarks: list[dict[str, Any]] = []
+
+    with conn.cursor() as cur:
+        for item in (progress_items or [])[:60]:
+            if not isinstance(item, dict):
+                continue
+            buid = str(item.get("book_uid") or "").strip()[:220]
+            if not buid or not _BOOK_UID_RE.match(buid):
+                continue
+
+            raw_client_ts = float(item.get("updated_epoch") or now_ts)
+            # Beskytt mot fremtidig klokkeskjevhet på klienten (maks +60s foran serverklokke)
+            client_ts = max(1_600_000_000.0, min(raw_client_ts, now_ts + 60.0))
+
+            cur.execute(
+                "SELECT EXTRACT(EPOCH FROM updated_at) AS cur_epoch FROM audiobook_progress WHERE profile_id = %s AND book_uid = %s",
+                (profile_id, buid),
+            )
+            cur_row = cur.fetchone()
+            cur_epoch = float(cur_row["cur_epoch"]) if (cur_row and cur_row.get("cur_epoch") is not None) else 0.0
+
+            if client_ts >= (cur_epoch - 0.5):
+                sk = str(item.get("source_kind") or "local")
+                if sk not in {"local", "nas"}:
+                    sk = "local"
+                b_pos = max(0, int(item.get("book_position_sec") or 0))
+                b_dur = max(0, int(item.get("book_duration_sec") or 0))
+                spd = max(0.75, min(2.0, round(float(item.get("playback_speed") or 1.0), 2)))
+                if item.get("completed") is None:
+                    is_comp = bool(b_dur > 60 and b_pos >= max(b_dur - 15, int(b_dur * 0.992)))
+                else:
+                    is_comp = bool(item.get("completed"))
+                ts_dt = dt.datetime.fromtimestamp(client_ts, tz=dt.timezone.utc)
+
+                cur.execute(
+                    """
+                    INSERT INTO audiobook_progress (
+                        profile_id, book_uid, book_title, author, narrator, cover_filename,
+                        source_kind, rel_path, chapter_index, chapter_title, file_rel_path,
+                        file_position_sec, book_position_sec, book_duration_sec,
+                        playback_speed, completed, last_paused_at, updated_at
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s, %s, %s
+                    )
+                    ON CONFLICT (profile_id, book_uid) DO UPDATE SET
+                        book_title = CASE WHEN EXCLUDED.book_title <> '' THEN EXCLUDED.book_title ELSE audiobook_progress.book_title END,
+                        author = CASE WHEN EXCLUDED.author <> '' THEN EXCLUDED.author ELSE audiobook_progress.author END,
+                        narrator = CASE WHEN EXCLUDED.narrator <> '' THEN EXCLUDED.narrator ELSE audiobook_progress.narrator END,
+                        chapter_index = EXCLUDED.chapter_index,
+                        chapter_title = EXCLUDED.chapter_title,
+                        book_position_sec = EXCLUDED.book_position_sec,
+                        book_duration_sec = GREATEST(audiobook_progress.book_duration_sec, EXCLUDED.book_duration_sec),
+                        playback_speed = EXCLUDED.playback_speed,
+                        completed = EXCLUDED.completed,
+                        last_paused_at = EXCLUDED.last_paused_at,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING profile_id, book_uid, book_title, author, narrator, source_kind, rel_path,
+                              chapter_index, chapter_title, file_rel_path, file_position_sec,
+                              book_position_sec, book_duration_sec, playback_speed::float AS playback_speed,
+                              completed, EXTRACT(EPOCH FROM updated_at) AS updated_epoch
+                    """,
+                    (
+                        profile_id,
+                        buid,
+                        str(item.get("book_title") or "Lydbok").strip()[:240],
+                        str(item.get("author") or "").strip()[:180],
+                        str(item.get("narrator") or "").strip()[:180],
+                        str(item.get("cover_filename") or "").strip()[:255],
+                        sk,
+                        str(item.get("rel_path") or "").strip()[:500],
+                        max(0, int(item.get("chapter_index") or 0)),
+                        str(item.get("chapter_title") or "").strip()[:240],
+                        str(item.get("file_rel_path") or "").strip()[:500],
+                        max(0, int(item.get("file_position_sec") or 0)),
+                        b_pos,
+                        b_dur,
+                        spd,
+                        is_comp,
+                        ts_dt,
+                        ts_dt,
+                    ),
+                )
+                saved_row = cur.fetchone()
+                updated_books.append(buid)
+                if saved_row:
+                    pushed_progress.append(dict(saved_row))
+
+        for bm in (bookmark_items or [])[:80]:
+            if not isinstance(bm, dict):
+                continue
+            buid = str(bm.get("book_uid") or "").strip()[:220]
+            if not buid or not _BOOK_UID_RE.match(buid):
+                continue
+            bpos = max(0, int(bm.get("book_position_sec") or 0))
+            bnote = str(bm.get("note") or "Bokmerke").strip()[:260]
+            bkind = str(bm.get("kind") or "manual")
+            if bkind not in {"manual", "sleep_guard"}:
+                bkind = "manual"
+            cur.execute(
+                """
+                SELECT 1 FROM audiobook_bookmarks
+                WHERE profile_id = %s AND book_uid = %s AND book_position_sec = %s AND note = %s
+                LIMIT 1
+                """,
+                (profile_id, buid, bpos, bnote),
+            )
+            if not cur.fetchone():
+                cur.execute(
+                    """
+                    INSERT INTO audiobook_bookmarks (
+                        profile_id, book_uid, book_position_sec, chapter_index, chapter_title, note, kind
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id, profile_id, book_uid, book_position_sec, chapter_index, chapter_title, note, kind
+                    """,
+                    (
+                        profile_id,
+                        buid,
+                        bpos,
+                        max(0, int(bm.get("chapter_index") or 0)),
+                        str(bm.get("chapter_title") or "")[:240],
+                        bnote,
+                        bkind,
+                    ),
+                )
+                ins_bm = cur.fetchone()
+                added_bookmarks += 1
+                if ins_bm:
+                    pushed_bookmarks.append(dict(ins_bm))
+
+    conn.commit()
+
+    # Synkroniser umiddelbart videre til sammenkoblede Midio-bokser i huset (f.eks. midio.local <-> kieran.local)
+    for pr_item in pushed_progress:
+        push_audiobook_sync_to_peers_async(profile=prof, progress=pr_item, bookmarks=pushed_bookmarks, force=True)
+    if not pushed_progress and pushed_bookmarks:
+        push_audiobook_sync_to_peers_async(profile=prof, progress=None, bookmarks=pushed_bookmarks, force=True)
+
+    server_progress = get_profile_progress_list(conn, profile_id)
+    return {
+        "ok": True,
+        "profile": prof,
+        "updated_books": updated_books,
+        "added_bookmarks": added_bookmarks,
+        "server_progress": server_progress,
+    }
 
 
 def apply_incoming_fleet_audiobook_sync(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:

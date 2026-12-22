@@ -22,7 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --gid 10001 midio \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin midio \
-    && mkdir -p /app /app/tls-default /var/lib/midio/logos /var/lib/midio/audiobooks /run/midio /srv/midio/static /srv/midio/tls \
+    && mkdir -p /app /app/tls-default /var/lib/midio/logos /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /run/midio /srv/midio/static /srv/midio/tls \
     && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
        -keyout /app/tls-default/midio.key -out /app/tls-default/midio.crt \
        -subj "/CN=midio.local" \

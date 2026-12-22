@@ -41,9 +41,12 @@ from app.services.acme_dns import (
 from app.services.backup_sync import VALID_CATEGORIES, export_backup_bundle, import_backup_bundle
 from app.services.nas_music import (
     encrypt_nas_secret,
+    load_music_smb_config,
     load_nas_config,
+    public_music_smb_view,
     public_nas_config_view,
     test_nas_connection,
+    validate_and_save_music_smb_config,
     validate_nas_base_url,
 )
 from app.services.country_packs import (
@@ -280,9 +283,16 @@ def admin_overview():
             )
             podcast_feeds = cur.fetchall()
         nas_cfg_pub = public_nas_config_view(load_nas_config(conn))
+        music_smb_pub = public_music_smb_view(load_music_smb_config(conn))
+        from app.services.audiobooks import load_audiobook_nas_config, public_audiobook_nas_view
+        ab_nas_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn))
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
+    smb_st_resp = hostd_rpc({"cmd": "music_smb_status"}, timeout=4.0)
+    music_smb_pub["mount"] = smb_st_resp.get("smb_mount", {}) if smb_st_resp.get("ok") else {"mounted": False}
+    ab_st_resp = hostd_rpc({"cmd": "audiobook_nas_status"}, timeout=4.0)
+    ab_nas_pub["mount"] = ab_st_resp.get("nas_mount", {}) if ab_st_resp.get("ok") else {"mounted": False}
     hw_resp = hostd_rpc({"cmd": "hw_test"})
     hw_report = hw_resp.get("hardware", {}) if hw_resp.get("ok") else {}
     upd_resp = hostd_rpc({"cmd": "update_status", "force_check": False})
@@ -291,6 +301,8 @@ def admin_overview():
     dev_identity = id_resp.get("identity", {}) if id_resp.get("ok") else (host_status.get("device_identity") or {})
     w_resp = hostd_rpc({"cmd": "tv_widgets_get", "refresh": False})
     tv_widgets = w_resp.get("widgets", {}) if w_resp.get("ok") else ((host_status.get("tv") or {}).get("widgets") or {})
+    ms_resp = hostd_rpc({"cmd": "media_scan_status"}, timeout=3.0)
+    media_scan = ms_resp if ms_resp.get("ok") else {"interval_mode": "daily"}
 
     return jsonify({
         "ok": True,
@@ -321,6 +333,9 @@ def admin_overview():
         "squeezelite": host_status.get("squeezelite", {}),
         "jukebox": host_status.get("jukebox", {}),
         "nas_music": nas_cfg_pub,
+        "music_smb": music_smb_pub,
+        "audiobook_nas": ab_nas_pub,
+        "media_scan": media_scan,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -1369,6 +1384,42 @@ def admin_save_mqtt():
     return jsonify({"ok": True, "mqtt": resp.get("mqtt", {})})
 
 
+@admin_api_bp.post("/mqtt/discover")
+@admin_required
+def admin_discover_mqtt():
+    resp = hostd_rpc({"cmd": "mqtt_discover"}, timeout=12.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke søke på lokalnettet.")}), 502
+    return jsonify({"ok": True, "devices": resp.get("devices", [])})
+
+
+@admin_api_bp.post("/mqtt/test")
+@admin_required
+def admin_test_mqtt():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    resp = hostd_rpc({"cmd": "mqtt_test", "config": cfg_in}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke teste MQTT-tilkobling.")}), 502
+    return jsonify({"ok": True, "test": resp.get("test", {})})
+
+
+@admin_api_bp.post("/mqtt/republish")
+@admin_required
+def admin_republish_mqtt():
+    resp = hostd_rpc({"cmd": "mqtt_republish"}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke synkronisere Home Assistant-entiteter.")}), 502
+    return jsonify(
+        {
+            "ok": True,
+            "republished": bool(resp.get("republished")),
+            "entity_count": int(resp.get("entity_count") or 15),
+            "mqtt": resp.get("mqtt", {}),
+        }
+    )
+
+
 @admin_api_bp.post("/linein")
 @admin_required
 def admin_save_linein():
@@ -1458,6 +1509,60 @@ def admin_save_nas_music():
         conn.commit()
     log_audit_event("nas_music_updated", _client_ip(), {"enabled": enabled, "provider": provider, "base_url": clean_base})
     return jsonify({"ok": True, "nas_music": public_nas_config_view(new_cfg), "message": test_msg})
+
+
+@admin_api_bp.get("/music-smb")
+@admin_required
+def admin_get_music_smb():
+    with get_db_conn() as conn:
+        cfg = load_music_smb_config(conn)
+    m_resp = hostd_rpc({"cmd": "music_smb_status"}, timeout=5.0)
+    return jsonify({
+        "ok": True,
+        "smb": public_music_smb_view(cfg),
+        "mount": m_resp.get("smb_mount", {}) if m_resp.get("ok") else {"mounted": False},
+    })
+
+
+@admin_api_bp.post("/music-smb")
+@admin_required
+def admin_save_music_smb():
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    try:
+        with get_db_conn() as conn:
+            stored, mount_payload = validate_and_save_music_smb_config(conn, cfg_in)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    if stored["enabled"]:
+        m_resp = hostd_rpc({"cmd": "music_smb_mount", "config": mount_payload}, timeout=24.0)
+        if not m_resp.get("ok"):
+            return jsonify({
+                "ok": False,
+                "error": m_resp.get("error", "Kunne ikke koble til SMB-musikkmappen."),
+                "smb": public_music_smb_view(stored),
+            }), 400
+    else:
+        m_resp = hostd_rpc({"cmd": "music_smb_unmount"}, timeout=12.0)
+
+    log_audit_event(
+        "music_smb_updated",
+        _client_ip(),
+        {
+            "enabled": stored["enabled"],
+            "protocol": stored["protocol"],
+            "auth_mode": stored["auth_mode"],
+            "host": stored["host"],
+            "share": stored["share"],
+            "subdir": stored["subdir"],
+        },
+    )
+    return jsonify({
+        "ok": True,
+        "smb": public_music_smb_view(stored),
+        "mount": m_resp,
+    })
 
 
 @admin_api_bp.post("/squeezelite")
@@ -1557,5 +1662,31 @@ def admin_save_audiobook_nas():
         "nas": public_audiobook_nas_view(stored),
         "mount": m_resp,
     })
+
+
+@admin_api_bp.post("/media-scan")
+@admin_required
+def admin_media_scan_control():
+    body = request.get_json(silent=True) or {}
+    resp: dict[str, Any] = {}
+    if "interval_mode" in body and body["interval_mode"] is not None:
+        mode = str(body["interval_mode"]).strip().lower()
+        if mode not in {"daily", "6h", "1h", "manual"}:
+            return jsonify({"ok": False, "error": "Ugyldig skanneintervall."}), 400
+        resp = hostd_rpc({"cmd": "media_scan_config", "interval_mode": mode}, timeout=5.0)
+        log_audit_event("media_scan_interval_updated", _client_ip(), {"interval_mode": mode})
+
+    if body.get("run_now"):
+        target = str(body.get("target") or "all").strip().lower()
+        if target not in {"all", "music", "audiobooks"}:
+            return jsonify({"ok": False, "error": "Ugyldig skannemål."}), 400
+        resp = hostd_rpc({"cmd": "media_scan_run", "target": target}, timeout=8.0)
+        log_audit_event("media_scan_triggered", _client_ip(), {"target": target})
+
+    if not resp:
+        resp = hostd_rpc({"cmd": "media_scan_status"}, timeout=4.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke kommunisere med skannemotoren.")}), 502
+    return jsonify({"ok": True, "media_scan": resp})
 
 

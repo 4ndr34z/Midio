@@ -21,6 +21,10 @@
   let browserAudioMode = "off"; // off | only | both
   let activeBrowserStreamKey = "";
   let lastKnownStatus = null;
+  let lastHomeServerStatus = null;
+  let consecutiveStatusFailures = 0;
+  let initialOfflineAutoSwitched = false;
+  let didInitialOfflineSync = false;
   let volumeDebounce = null;
   let librarySearchDebounce = null;
   let speakerSliderBusyUntil = 0;
@@ -59,6 +63,8 @@
   let lastQrSignature = "";
   let lastHotspotQrSig = "";
   let openAdminToCountryTab = false;
+  let pendingAdminTabAfterLogin = "";
+  let pendingAdminFocusSelector = "";
   let fsSeekDragging = false;
   let fsKioskActive = false;
   let fsWakeLock = null;
@@ -370,9 +376,300 @@
     }
   }
 
+  // --- Felles lasteindikator & dobbeltrykk-vern for oppstart av lydbok, radio, CD, bibliotek m.m. ---
+  let lastPlaybackTriggerEl = null;
+  let lastPlaybackTriggerAt = 0;
+  let playbackLoadingSeq = 0;
+  let playbackLoadingHideTimer = null;
+  const inFlightPlaybackPromises = new Map();
+  const activeBusyElements = new Set();
+
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      const t =
+        ev.target instanceof Element
+          ? ev.target.closest("button, [role='button'], [data-action='play-station'], .station-card, .spatial-source-card, .cursor-pointer")
+          : null;
+      if (t) {
+        lastPlaybackTriggerEl = t;
+        lastPlaybackTriggerAt = Date.now();
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && ev.target instanceof Element) {
+        const t = ev.target.closest("button, [role='button'], [data-action='play-station'], .station-card, .spatial-source-card, .cursor-pointer");
+        if (t) {
+          lastPlaybackTriggerEl = t;
+          lastPlaybackTriggerAt = Date.now();
+        }
+      }
+    },
+    { capture: true }
+  );
+
+  function isPlaybackStartingNow() {
+    return inFlightPlaybackPromises.size > 0;
+  }
+
+  function syncDynamicIslandLoadingSpinner(loading) {
+    const spin = document.getElementById("pill-loading-spinner");
+    const playIcon = document.getElementById("pill-play-icon");
+    const stopIcon = document.getElementById("pill-stop-icon");
+    const pillBtn = document.getElementById("btn-stop-playback");
+    if (!spin) return;
+    if (loading) {
+      spin.classList.remove("hidden");
+      playIcon?.classList.add("hidden");
+      stopIcon?.classList.add("hidden");
+    } else {
+      spin.classList.add("hidden");
+      const isPlaying = pillBtn?.dataset.playing === "1";
+      playIcon?.classList.toggle("hidden", isPlaying);
+      stopIcon?.classList.toggle("hidden", !isPlaying);
+    }
+  }
+
+  function clearElementPlaybackBusy() {
+    document.querySelectorAll(".midio-loader-node").forEach((n) => n.remove());
+    activeBusyElements.forEach((elNode) => {
+      elNode.classList.remove("midio-play-busy", "midio-stop-busy", "midio-play-busy-rel", "midio-play-busy-compact");
+      elNode.removeAttribute("data-midio-loading");
+    });
+    activeBusyElements.clear();
+  }
+
+  function markTriggerElementBusy(rawEl, kind = "start") {
+    if (!rawEl || !(rawEl instanceof Element) || !rawEl.isConnected) return;
+    clearElementPlaybackBusy();
+
+    const isStop = kind === "stop";
+    const busyRingCls = isStop ? "midio-stop-busy" : "midio-play-busy";
+    const accentSpinCls = isStop ? "text-rose-300" : "text-amber-300";
+    const rect = rawEl.getBoundingClientRect();
+    const hasImg = Boolean(rawEl.querySelector("img"));
+    const txtLen = (rawEl.textContent || "").trim().length;
+
+    // 1. Små og sirkulære ikonknapper (f.eks. Stopp i topplinje, Nordic/Bento runde knapper, ▶ på CD/NAS, ⟲ NRK)
+    if (!hasImg && rect.width > 0 && (rect.width <= 56 || (rect.width <= 68 && txtLen <= 2))) {
+      const needRel = window.getComputedStyle(rawEl).position === "static";
+      rawEl.classList.add(busyRingCls);
+      if (needRel) rawEl.classList.add("midio-play-busy-rel");
+      rawEl.setAttribute("data-midio-loading", "1");
+      const overlay = el("span", "midio-loader-node midio-loader-overlay");
+      const szCls = rect.width >= 46 ? "h-5 w-5" : "h-3.5 w-3.5";
+      overlay.appendChild(createSpinnerSvg(`midio-loader-svg ${szCls} animate-spin ${accentSpinCls}`));
+      rawEl.appendChild(overlay);
+      activeBusyElements.add(rawEl);
+      return;
+    }
+
+    // 2. Kort / fliser (f.eks. radiokanaler, favorittfliser, Spatial CD-kort, albumkort)
+    const cardHost =
+      rawEl.matches(".station-card, .spatial-source-card, [data-theme-source]")
+        ? rawEl
+        : rawEl.closest(".station-card, .spatial-source-card") || (hasImg ? rawEl.closest(".glass-card, .glass-inset") || rawEl : null);
+    if (cardHost) {
+      const needRel = window.getComputedStyle(cardHost).position === "static";
+      cardHost.classList.add(busyRingCls);
+      if (needRel) cardHost.classList.add("midio-play-busy-rel");
+      cardHost.setAttribute("data-midio-loading", "1");
+      const badge = el(
+        "span",
+        `midio-loader-node pointer-events-none absolute right-2.5 top-2.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full border ${
+          isStop ? "border-rose-400/55" : "border-amber-400/55"
+        } bg-zinc-950/90 shadow-lg`
+      );
+      badge.appendChild(createSpinnerSvg(`midio-loader-svg h-3.5 w-3.5 animate-spin ${accentSpinCls}`));
+      cardHost.appendChild(badge);
+      activeBusyElements.add(cardHost);
+      return;
+    }
+
+    // 3. Vanlige handlingsknapper og sporrader (f.eks. «STOPP» i fullskjerm, «Stopp» på forsiden, «▶ Spill», kapittelrad)
+    const isLightBgBtn = /\btext-zinc-950\b/.test(rawEl.className || "");
+    const spinCls = isLightBgBtn
+      ? "midio-loader-svg h-3.5 w-3.5 shrink-0 animate-spin text-zinc-950"
+      : `midio-loader-svg h-3.5 w-3.5 shrink-0 animate-spin ${accentSpinCls}`;
+    rawEl.classList.add(busyRingCls, "midio-play-busy-compact");
+    rawEl.setAttribute("data-midio-loading", "1");
+    const inlineWrap = el("span", "midio-loader-node mr-1.5 inline-flex shrink-0 items-center");
+    inlineWrap.appendChild(createSpinnerSvg(spinCls));
+    rawEl.prepend(inlineWrap);
+    activeBusyElements.add(rawEl);
+  }
+
+  function showPlaybackLoadingUi(labelText, kind = "start") {
+    if (playbackLoadingHideTimer) {
+      clearTimeout(playbackLoadingHideTimer);
+      playbackLoadingHideTimer = null;
+    }
+    const isStop = kind === "stop";
+    const pill = document.getElementById("playback-loading-pill");
+    const lbl = document.getElementById("playback-loading-label");
+    if (lbl) lbl.textContent = labelText || (isStop ? tx("Stopper...", "Stopping...") : tx("Starter...", "Starting..."));
+    if (pill) {
+      pill.classList.remove("hidden");
+      pill.classList.add("inline-flex");
+      pill.classList.toggle("border-rose-400/55", isStop);
+      pill.classList.toggle("text-rose-100", isStop);
+      pill.classList.toggle("border-amber-400/50", !isStop);
+      pill.classList.toggle("text-amber-100", !isStop);
+      const pillSvg = pill.querySelector("svg");
+      if (pillSvg) {
+        pillSvg.classList.toggle("text-rose-400", isStop);
+        pillSvg.classList.toggle("text-amber-400", !isStop);
+      }
+    }
+    syncDynamicIslandLoadingSpinner(true);
+    const freshTrigger = Date.now() - lastPlaybackTriggerAt < 2500 ? lastPlaybackTriggerEl : null;
+    if (freshTrigger) {
+      markTriggerElementBusy(freshTrigger, kind);
+    }
+  }
+
+  function hidePlaybackLoadingUi(immediate = false) {
+    if (inFlightPlaybackPromises.size > 0 && !immediate) return;
+    const finishHide = () => {
+      playbackLoadingHideTimer = null;
+      if (inFlightPlaybackPromises.size > 0) return;
+      const pill = document.getElementById("playback-loading-pill");
+      if (pill) {
+        pill.classList.add("hidden");
+        pill.classList.remove("inline-flex");
+      }
+      syncDynamicIslandLoadingSpinner(false);
+      clearElementPlaybackBusy();
+    };
+    if (immediate) {
+      if (playbackLoadingHideTimer) clearTimeout(playbackLoadingHideTimer);
+      finishHide();
+    } else {
+      if (playbackLoadingHideTimer) clearTimeout(playbackLoadingHideTimer);
+      playbackLoadingHideTimer = setTimeout(finishHide, 180);
+    }
+  }
+
+  function getPlaybackActionMeta(url, method, payload) {
+    if (method !== "POST" || typeof url !== "string") return null;
+    const pathOnly = url.split("?")[0];
+    // Start-handlinger
+    if (pathOnly === "/api/player/play") return { label: tx("Starter radio...", "Starting radio..."), kind: "start" };
+    if (pathOnly === "/api/player/nrk/restart") return { label: tx("Starter forfra...", "Restarting program..."), kind: "start" };
+    if (pathOnly === "/api/player/audiobooks/play") return { label: tx("Starter lydbok...", "Starting audiobook..."), kind: "start" };
+    if (pathOnly === "/api/player/audiobooks/chapter") return { label: tx("Bytter kapittel...", "Changing chapter..."), kind: "start" };
+    if (pathOnly === "/api/player/cd/play") {
+      return {
+        label:
+          payload && Number(payload.track_num) > 0
+            ? tx(`Starter CD-spor ${payload.track_num}...`, `Starting CD track ${payload.track_num}...`)
+            : tx("Starter CD...", "Starting CD..."),
+        kind: "start",
+      };
+    }
+    if (pathOnly === "/api/player/library/play") return { label: tx("Starter låt...", "Starting track..."), kind: "start" };
+    if (pathOnly === "/api/player/nas/play") return { label: tx("Starter fra NAS...", "Starting from NAS..."), kind: "start" };
+    if (pathOnly === "/api/player/podcasts/play") return { label: tx("Starter podkast...", "Starting podcast..."), kind: "start" };
+    if (pathOnly === "/api/player/linein/start" || pathOnly === "/api/player/vinyl-studio/start") {
+      return { label: tx("Starter platespiller...", "Starting turntable..."), kind: "start" };
+    }
+    if (pathOnly === "/api/player/rtlsdr/fm" || pathOnly === "/api/player/rtlsdr/dab") {
+      return { label: tx("Starter DAB+ / FM...", "Starting DAB+ / FM..."), kind: "start" };
+    }
+    if (pathOnly === "/api/player/queue/next") return { label: tx("Neste spor...", "Next track..."), kind: "start" };
+    if (pathOnly === "/api/player/tv/play-local" || pathOnly === "/api/player/tv/play-url") {
+      return { label: tx("Starter video...", "Starting video..."), kind: "start" };
+    }
+    // Stopp- og pause-handlinger
+    if (pathOnly === "/api/player/stop") return { label: tx("Stopper...", "Stopping..."), kind: "stop" };
+    if (pathOnly === "/api/player/vinyl-studio/stop") {
+      return { label: tx("Lagrer og stopper...", "Saving and stopping..."), kind: "stop" };
+    }
+    if (pathOnly === "/api/player/tv/screencast/stop") {
+      return { label: tx("Stopper skjermdeling...", "Stopping screen share..."), kind: "stop" };
+    }
+    if (pathOnly === "/api/player/tv/control") {
+      if (payload?.action === "stop") return { label: tx("Stopper...", "Stopping..."), kind: "stop" };
+      if (payload?.action === "toggle_pause") return { label: tx("Pauser / fortsetter...", "Toggling pause..."), kind: "stop" };
+    }
+    if (pathOnly === "/api/player/fleet/action" && payload?.action === "stop") {
+      return { label: tx("Stopper...", "Stopping..."), kind: "stop" };
+    }
+    if (pathOnly === "/api/player/atmosphere/soundscape" && payload?.mode) {
+      return payload.mode === "off"
+        ? { label: tx("Stopper lydlandskap...", "Stopping soundscape..."), kind: "stop" }
+        : { label: tx("Starter lydlandskap...", "Starting soundscape..."), kind: "start" };
+    }
+    if (pathOnly === "/api/player/cd/cancel-rip" || pathOnly === "/api/player/audiobooks/cd-rip/cancel") {
+      return { label: tx("Avbryter...", "Cancelling..."), kind: "stop" };
+    }
+    if (pathOnly === "/api/player/cd/eject") {
+      return { label: tx("Løser ut CD...", "Ejecting CD..."), kind: "stop" };
+    }
+    return null;
+  }
+
+  async function runWithPlaybackLoading(labelText, dedupKey, asyncFn, kind = "start") {
+    if (dedupKey && inFlightPlaybackPromises.has(dedupKey)) {
+      return inFlightPlaybackPromises.get(dedupKey);
+    }
+    const seq = (playbackLoadingSeq += 1);
+    const startedAt = Date.now();
+    showPlaybackLoadingUi(labelText, kind);
+
+    const taskPromise = (async () => {
+      try {
+        const res = await asyncFn();
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 280) {
+          await new Promise((r) => setTimeout(r, 280 - elapsed));
+        }
+        return res;
+      } catch (err) {
+        if (seq === playbackLoadingSeq) {
+          hidePlaybackLoadingUi(true);
+        }
+        throw err;
+      } finally {
+        if (dedupKey) inFlightPlaybackPromises.delete(dedupKey);
+        if (seq === playbackLoadingSeq || inFlightPlaybackPromises.size === 0) {
+          hidePlaybackLoadingUi(false);
+        }
+      }
+    })();
+
+    if (dedupKey) {
+      inFlightPlaybackPromises.set(dedupKey, taskPromise);
+    }
+    return taskPromise;
+  }
+
   async function apiRequest(url, method = "GET", payload = null) {
+    const actionMeta = getPlaybackActionMeta(url, method, payload);
+    if (actionMeta) {
+      let keySuffix = "";
+      try {
+        keySuffix = payload ? JSON.stringify(payload) : "";
+      } catch (_e) {}
+      return runWithPlaybackLoading(
+        actionMeta.label,
+        `${method}:${url}:${keySuffix}`,
+        () => apiRequestCore(url, method, payload),
+        actionMeta.kind
+      );
+    }
+    return apiRequestCore(url, method, payload);
+  }
+
+  async function apiRequestCore(url, method = "GET", payload = null) {
     const opts = {
       method,
+      cache: "no-store",
       headers: {
         Accept: "application/json",
       },
@@ -585,28 +882,33 @@
     if (devTitle && status.device_name) devTitle.textContent = status.device_name;
 
     const source = status.source || "idle";
+    const isLocalDeviceAb = Boolean(status.local_device_playback && source === "audiobook");
+    const localAbPaused = Boolean(isLocalDeviceAb && status.paused);
     const playing = Boolean(status.playing) && source !== "idle";
+    const abSessionActive = playing || localAbPaused;
 
     const sourceLabel = document.getElementById("source-label");
     const sourceDot = document.getElementById("source-dot");
     const heroEq = document.getElementById("hero-eq");
     if (sourceLabel) sourceLabel.textContent = getSourceLabel(source);
     const ssInfo = status.atmosphere?.soundscape || {};
-    const ssOnlyActive = !playing && Boolean(ssInfo.active);
-    const anyAudioActive = playing || ssOnlyActive;
+    const ssOnlyActive = !abSessionActive && Boolean(ssInfo.active);
+    const anyAudioActive = abSessionActive || ssOnlyActive;
 
     if (sourceDot) {
-      sourceDot.className = anyAudioActive
+      sourceDot.className = playing || ssOnlyActive
         ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
-        : "h-2 w-2 rounded-full bg-zinc-500";
+        : localAbPaused
+          ? "h-2 w-2 rounded-full bg-amber-400"
+          : "h-2 w-2 rounded-full bg-zinc-500";
     }
     if (heroEq) {
-      heroEq.className = anyAudioActive
+      heroEq.className = playing || ssOnlyActive
         ? "eq-playing flex h-2.5 shrink-0 items-end gap-0.5"
         : "eq-idle flex h-2.5 shrink-0 items-end gap-0.5";
     }
 
-    // Dynamic Island «Spiller nå» i topplinjen: 100 % skjult i hvilemodus, utvides mykt når lyd eller Nordisk Lydlandskap spiller
+    // Dynamic Island «Spiller nå» i topplinjen: 100 % skjult i hvilemodus, utvides mykt når lyd eller lokal lydbok er aktiv
     const dynIsland = document.getElementById("top-dynamic-island");
     const fleetBtn = document.getElementById("fleet-switcher-btn");
     const searchBtnTop = document.getElementById("open-global-search-btn");
@@ -640,19 +942,29 @@
     const fsPlayIcon = document.getElementById("fs-play-icon");
     const fsStopIcon = document.getElementById("fs-stop-icon");
     const fsStopLbl = document.getElementById("fs-stop-label");
-    const transportActionLabel = anyAudioActive ? tx("Stopp", "Stop") : tx("Spill favoritt", "Play favorite");
+    const showStopOrPauseIcon = isLocalDeviceAb ? playing : anyAudioActive;
+    const transportActionLabel = isLocalDeviceAb
+      ? (playing ? tx("Pause", "Pause") : tx("Fortsett", "Resume"))
+      : (anyAudioActive ? tx("Stopp", "Stop") : tx("Spill favoritt", "Play favorite"));
     if (pillPlayBtn) {
-      pillPlayBtn.dataset.playing = anyAudioActive ? "1" : "0";
+      pillPlayBtn.dataset.playing = showStopOrPauseIcon ? "1" : "0";
       pillPlayBtn.setAttribute("aria-label", transportActionLabel);
       pillPlayBtn.setAttribute("title", transportActionLabel);
     }
-    pillPlayIcon?.classList.toggle("hidden", anyAudioActive);
-    pillStopIcon?.classList.toggle("hidden", !anyAudioActive);
-    if (fsPlayBtn) {
-      fsPlayBtn.dataset.playing = anyAudioActive ? "1" : "0";
+    if (isPlaybackStartingNow()) {
+      pillPlayIcon?.classList.add("hidden");
+      pillStopIcon?.classList.add("hidden");
+      document.getElementById("pill-loading-spinner")?.classList.remove("hidden");
+    } else {
+      document.getElementById("pill-loading-spinner")?.classList.add("hidden");
+      pillPlayIcon?.classList.toggle("hidden", showStopOrPauseIcon);
+      pillStopIcon?.classList.toggle("hidden", !showStopOrPauseIcon);
     }
-    fsPlayIcon?.classList.toggle("hidden", anyAudioActive);
-    fsStopIcon?.classList.toggle("hidden", !anyAudioActive);
+    if (fsPlayBtn) {
+      fsPlayBtn.dataset.playing = showStopOrPauseIcon ? "1" : "0";
+    }
+    fsPlayIcon?.classList.toggle("hidden", showStopOrPauseIcon);
+    fsStopIcon?.classList.toggle("hidden", !showStopOrPauseIcon);
     if (fsStopLbl) {
       fsStopLbl.textContent = transportActionLabel;
     }
@@ -666,7 +978,7 @@
 
     const station = status.station;
     const track = status.track || {};
-    const isSeekable = playing && (source === "podcast" || source === "audiobook" || source === "library" || source === "nas" || source === "cd" || source === "video");
+    const isSeekable = abSessionActive && (source === "podcast" || source === "audiobook" || source === "library" || source === "nas" || source === "cd" || source === "video");
 
     let activeSlug = "";
     let mediaArtUrl = "";
@@ -680,7 +992,7 @@
     let fsTitleText = "";
     let fsAlbumText = "";
 
-    if (playing) {
+    if (abSessionActive) {
       if ((source === "radio" || source === "alarm") && station) {
         activeSlug = station.slug || "";
         const stName = station.name || tx("Nettradio", "Live Radio");
@@ -758,11 +1070,12 @@
         const spdNum = Number(ab.playback_speed || 1);
         const spdTxt = `${spdNum % 1 === 0 ? spdNum.toFixed(1) : spdNum}×`;
         const profLbl = ab.profile_name ? ` • ${ab.profile_name}` : "";
+        const devTag = isLocalDeviceAb ? ` • 📱 ${tx("Denne enheten", "This device")}` : "";
 
         mediaArtist = abAuthor;
         mediaTitle = abTitle;
         mediaAlbum = chapLbl;
-        fsHeaderSourceText = `${getSourceLabel("audiobook")}${profLbl}`;
+        fsHeaderSourceText = `${getSourceLabel("audiobook")}${profLbl}${devTag}`;
         fsArtistText = ab.narrator ? `${abAuthor} • ${tx("Lest av", "Read by")} ${ab.narrator}` : abAuthor;
         fsTitleText = abTitle;
         fsAlbumText = chapLbl;
@@ -770,7 +1083,11 @@
         setMarqueeText(nowArtist, `${abAuthor}${profLbl}`);
         setMarqueeText(nowTitle, abTitle);
         if (nowAlbum) nowAlbum.textContent = chapLbl;
-        if (techBadge) techBadge.textContent = `${tx("LYDBOK", "AUDIOBOOK")} • ${spdTxt}`;
+        if (techBadge) {
+          techBadge.textContent = isLocalDeviceAb
+            ? `📱 ${tx("DENNE ENHETEN", "THIS DEVICE")} • ${spdTxt}`
+            : `${tx("LYDBOK", "AUDIOBOOK")} • ${spdTxt}`;
+        }
 
         const artToken = String(track.artwork_file || "").trim();
         fallbackLogoUrl = ab.cover_url || "";
@@ -841,7 +1158,9 @@
       applySafeArtwork(nowImg, nowPh, "", "");
     }
 
-    updateMediaSession(playing, mediaArtist, mediaTitle, mediaAlbum, mediaArtUrl, isSeekable);
+    if (!isLocalDeviceAb) {
+      updateMediaSession(playing, mediaArtist, mediaTitle, mediaAlbum, mediaArtUrl, isSeekable);
+    }
 
     // Synkroniser Fullskjerm-spiller («Spilles nå»-visning med stort albumbilde & interaktiv tidslinje)
     const fsSourceDot = document.getElementById("fs-source-dot");
@@ -901,7 +1220,7 @@
 
     const fsAbToolbar = document.getElementById("fs-audiobook-toolbar");
     if (fsAbToolbar) {
-      const isAbPlaying = Boolean(playing && source === "audiobook");
+      const isAbPlaying = Boolean(abSessionActive && source === "audiobook");
       fsAbToolbar.classList.toggle("hidden", !isAbPlaying);
       fsAbToolbar.classList.toggle("flex", isAbPlaying);
       if (isAbPlaying) {
@@ -913,9 +1232,18 @@
         if (eocBtn) {
           const eocOn = status.sleep_mode === "end_of_chapter";
           eocBtn.classList.toggle("bg-indigo-500", eocOn);
+          eocBtn.classList.toggle("border-indigo-300", eocOn);
           eocBtn.classList.toggle("text-white", eocOn);
-          eocBtn.classList.toggle("bg-indigo-500/15", !eocOn);
-          eocBtn.classList.toggle("text-indigo-200", !eocOn);
+          eocBtn.classList.toggle("bg-white/[0.07]", !eocOn);
+          eocBtn.classList.toggle("border-white/12", !eocOn);
+          eocBtn.classList.toggle("text-zinc-200", !eocOn);
+        }
+        const handoffBtn = document.getElementById("fs-ab-handoff-btn");
+        if (handoffBtn) {
+          handoffBtn.classList.toggle("hidden", Boolean(abState.offlineOnTheGo));
+          handoffBtn.textContent = isLocalDeviceAb
+            ? tx("🏠 Hjemme", "🏠 Home")
+            : tx("📱 Enhet", "📱 Device");
         }
       }
     }
@@ -2234,27 +2562,63 @@
     }
   }
 
-  // --- Sanntids Server-Sent Events (SSE) med automatisk polling-reserve ---
+  // --- Sanntids Server-Sent Events (SSE) med automatisk polling-reserve og «På farten» offline-deteksjon ---
+  function handleIncomingServerStatus(srvStatus) {
+    if (!srvStatus) return;
+    consecutiveStatusFailures = 0;
+    if (abState.offlineOnTheGo) {
+      setOfflineOnTheGo(false);
+    } else if (!didInitialOfflineSync && window.MidioOfflineAb) {
+      didInitialOfflineSync = true;
+      window.MidioOfflineAb.syncPendingWithServer(abState.profileSlug).then((res) => {
+        if (res && res.synced > 0) loadAudiobooksOverview(false);
+      });
+    }
+    if (srvStatus.ui_build_id && window.MidioI18n?.checkBuildId) {
+      if (window.MidioI18n.checkBuildId(srvStatus.ui_build_id)) return;
+    }
+    const prevHomePlaying = Boolean(lastHomeServerStatus?.playing && (lastHomeServerStatus?.source || "idle") !== "idle");
+    const nextHomePlaying = Boolean(srvStatus.playing && (srvStatus.source || "idle") !== "idle");
+    lastHomeServerStatus = srvStatus;
+
+    if (window.MidioOfflineAb?.isActive()) {
+      // Hvis enheten kun står på lokal pause og noen starter avspilling på hjemmeanlegget, la hjemmeanlegget ta over
+      if (!window.MidioOfflineAb.isPlaying() && !prevHomePlaying && nextHomePlaying) {
+        window.MidioOfflineAb.stopLocal().then(() => renderStatus(srvStatus));
+        return;
+      }
+      // Ellers lar vi den aktive lokale hodetelefon-/enhetsspilleren eie spiller-UI-et
+      return;
+    }
+    renderStatus(srvStatus);
+  }
+
   function connectRealtimeSSE() {
-    if (typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined" || abState.offlineOnTheGo) return;
+    if (typeof navigator.onLine === "boolean" && !navigator.onLine) {
+      setOfflineOnTheGo(true);
+      return;
+    }
     if (sseSource) {
       try {
         sseSource.close();
       } catch (_e) {
         // Stille
       }
+      sseSource = null;
     }
     try {
       sseSource = new EventSource("/api/player/events");
       sseSource.onopen = () => {
         sseHealthy = true;
+        if (abState.offlineOnTheGo) setOfflineOnTheGo(false);
       };
       sseSource.onmessage = (ev) => {
         sseHealthy = true;
         try {
           const parsed = JSON.parse(ev.data);
           if (parsed && parsed.status) {
-            renderStatus(parsed.status);
+            handleIncomingServerStatus(parsed.status);
           }
         } catch (_e) {
           // Ignorer ufullstendig linje
@@ -2269,12 +2633,21 @@
   }
 
   async function refreshPlayerStatus(force = false) {
+    if (typeof navigator.onLine === "boolean" && !navigator.onLine) {
+      setOfflineOnTheGo(true);
+      return;
+    }
     if (!force && (document.hidden || sseHealthy)) return;
     try {
       const data = await apiRequest("/api/player/status");
-      if (data.status) renderStatus(data.status);
+      if (data && data.status) {
+        handleIncomingServerStatus(data.status);
+      }
     } catch (_err) {
-      // Stille ved kortvarig nettverksglipp
+      consecutiveStatusFailures += 1;
+      if (consecutiveStatusFailures >= 2 || (force && !lastHomeServerStatus)) {
+        setOfflineOnTheGo(true);
+      }
     }
   }
 
@@ -2507,8 +2880,23 @@
   }
 
   async function stopPlayback() {
+    if (window.MidioOfflineAb?.isActive()) {
+      await runWithPlaybackLoading(
+        tx("Stopper...", "Stopping..."),
+        "LOCAL_AB_STOP",
+        () => window.MidioOfflineAb.stopLocal(),
+        "stop"
+      );
+      if (!abState.offlineOnTheGo && lastHomeServerStatus) {
+        renderStatus(lastHomeServerStatus);
+      }
+      showToast(tx("Lokal avspilling stoppet.", "Local playback stopped."));
+      return;
+    }
+    if (abState.offlineOnTheGo) return;
     try {
       const data = await apiRequest("/api/player/stop", "POST", {});
+      lastHomeServerStatus = data.status;
       renderStatus(data.status);
       showToast(tx("Avspilling stoppet.", "Playback stopped."));
     } catch (err) {
@@ -2517,6 +2905,32 @@
   }
 
   async function togglePlayOrFirstFavorite() {
+    if (window.MidioOfflineAb?.isActive()) {
+      if (window.MidioOfflineAb.isPlaying()) {
+        await runWithPlaybackLoading(
+          tx("Pauser...", "Pausing..."),
+          "LOCAL_AB_PAUSE",
+          () => window.MidioOfflineAb.pauseLocal(),
+          "stop"
+        );
+      } else {
+        await runWithPlaybackLoading(
+          tx("Fortsetter...", "Resuming..."),
+          "LOCAL_AB_RESUME",
+          () => window.MidioOfflineAb.resumeLocal(),
+          "start"
+        );
+      }
+      return;
+    }
+    if (abState.offlineOnTheGo) {
+      if (abState.continueBooks.length > 0) {
+        await playAudiobook(abState.continueBooks[0].book_uid);
+      } else if (abState.books.length > 0) {
+        await playAudiobook(abState.books[0].book_uid);
+      }
+      return;
+    }
     const ssActiveNow = Boolean(lastKnownStatus?.atmosphere?.soundscape?.active);
     if (lastKnownStatus && ((lastKnownStatus.playing && (lastKnownStatus.source || "idle") !== "idle") || ssActiveNow)) {
       await stopPlayback();
@@ -2530,6 +2944,11 @@
   }
 
   async function seekMedia(deltaSec) {
+    if (window.MidioOfflineAb?.isActive()) {
+      await window.MidioOfflineAb.seekRelativeLocal(deltaSec);
+      return;
+    }
+    if (abState.offlineOnTheGo) return;
     try {
       const data = await apiRequest("/api/player/seek", "POST", { delta_sec: deltaSec });
       const audioEl = document.getElementById("browser-local-audio");
@@ -2540,7 +2959,10 @@
           // Stille
         }
       }
-      if (data.status) renderStatus(data.status);
+      if (data.status) {
+        lastHomeServerStatus = data.status;
+        renderStatus(data.status);
+      }
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2583,6 +3005,11 @@
     if (mobVolVal) mobVolVal.textContent = `${clamped} %`;
     if (fsVolVal) fsVolVal.textContent = `${clamped} %`;
     if (audioEl) audioEl.volume = clamped / 100;
+    if (window.MidioOfflineAb?.isActive()) {
+      window.MidioOfflineAb.setLocalVolume(clamped, muted);
+      return;
+    }
+    if (abState.offlineOnTheGo) return;
 
     const payload = { volume: clamped };
     if (muted !== null) {
@@ -2872,8 +3299,8 @@
             "p",
             "glass-inset rounded-2xl p-4 text-center text-xs text-zinc-400",
             tx(
-              "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) funnet i /var/lib/midio/owntone-media ennå.",
-              "No local video files (.mp4 / .mkv / .mov / .webm) found in /var/lib/midio/owntone-media yet."
+              "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) i mediebiblioteket ennå.",
+              "No local video files (.mp4 / .mkv / .mov / .webm) in the media library yet."
             )
           )
         );
@@ -4119,11 +4546,163 @@
     }
   }
 
+  const musicSmbState = {
+    authMode: "anonymous",
+    formTouched: false,
+    activeNasSmbFolder: "",
+    lastInfo: null,
+  };
+
+  function autoSplitSmbUncInputs(hostInp, shareInp, subInp) {
+    if (!hostInp) return;
+    let raw = String(hostInp.value || "").trim();
+    if (!raw) return;
+    if (/^(smb|cifs):\/\//i.test(raw)) {
+      try {
+        const u = new URL(raw);
+        const segs = decodeURIComponent(u.pathname || "").split("/").filter(Boolean);
+        if (u.hostname) hostInp.value = u.hostname;
+        if (segs.length >= 1 && shareInp && !shareInp.value.trim()) {
+          shareInp.value = segs[0];
+          if (segs.length >= 2 && subInp && !subInp.value.trim()) {
+            subInp.value = segs.slice(1).join("/");
+          }
+        }
+      } catch (_e) {}
+      return;
+    }
+    const norm = raw.replace(/\\/g, "/");
+    if (norm.startsWith("//") || norm.replace(/^\/+|\/+$/g, "").includes("/")) {
+      const segs = norm.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (segs.length >= 1) {
+        hostInp.value = segs[0];
+        if (segs.length >= 2 && shareInp && !shareInp.value.trim()) {
+          shareInp.value = segs[1];
+          if (segs.length >= 3 && subInp && !subInp.value.trim()) {
+            subInp.value = segs.slice(2).join("/");
+          }
+        }
+      }
+    }
+  }
+
+  function setMusicSmbAuthMode(mode) {
+    const clean = mode === "credentials" ? "credentials" : "anonymous";
+    musicSmbState.authMode = clean;
+    document.querySelectorAll(".msmb-auth-mode-btn").forEach((btn) => {
+      const on = btn.getAttribute("data-msmb-auth") === clean;
+      btn.className = on
+        ? "msmb-auth-mode-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
+        : "msmb-auth-mode-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+    });
+    const proto = document.getElementById("music-smb-proto")?.value || "smb";
+    document.getElementById("music-smb-creds-wrap")?.classList.toggle("hidden", proto === "nfs");
+    document.getElementById("music-smb-user-pass-row")?.classList.toggle("hidden", proto === "nfs" || clean !== "credentials");
+  }
+
+  function renderMusicSmbSummary(smb) {
+    if (!smb || typeof smb !== "object") return;
+    musicSmbState.lastInfo = smb;
+    const mounted = Boolean(smb.mount?.mounted);
+    const sharePath = smb.host
+      ? `//${smb.host}/${smb.share || ""}${smb.subdir ? "/" + smb.subdir : ""}`
+      : (smb.mount?.source || "");
+    const authTag = smb.auth_mode === "credentials"
+      ? tx("Brukernavn/passord", "Credentials")
+      : tx("Anonym / Gjest", "Anonymous / Guest");
+
+    ["music-smb-state-dot", "nas-smb-dot"].forEach((id) => {
+      const dot = document.getElementById(id);
+      if (dot) {
+        dot.className = mounted
+          ? "h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+          : "h-2.5 w-2.5 rounded-full bg-zinc-500";
+      }
+    });
+
+    const badge = document.getElementById("music-smb-status-badge");
+    if (badge) {
+      badge.textContent = mounted
+        ? `${tx("Tilkoblet", "Mounted")} (${(smb.protocol || "smb").toUpperCase()})`
+        : tx("Ikke tilkoblet", "Not mounted");
+      badge.className = mounted
+        ? "rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
+        : "rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+    }
+
+    const msg = document.getElementById("music-smb-status-msg");
+    if (msg) {
+      msg.textContent = mounted && sharePath ? `${sharePath} • ${authTag}` : "";
+    }
+
+    const nasSub = document.getElementById("nas-smb-subline");
+    if (nasSub) {
+      nasSub.textContent = mounted && sharePath
+        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath} (${authTag})`
+        : tx("Ingen SMB-mappe tilkoblet ennå – trykk «SMB-mappe» for å koble til anonymt eller med passord.", "No SMB share mounted yet — tap 'SMB Share' to connect anonymously or with credentials.");
+    }
+
+    const admSum = document.getElementById("admin-music-smb-summary");
+    if (admSum) {
+      admSum.textContent = mounted && sharePath
+        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath} (${authTag})`
+        : tx("Ikke tilkoblet", "Not mounted");
+    }
+
+    const pwInp = document.getElementById("music-smb-pass");
+    if (pwInp) {
+      pwInp.placeholder = smb.has_password
+        ? tx("•••••••• (lagret kryptert – tomt beholder)", "•••••••• (saved encrypted — blank keeps)")
+        : tx("SMB-passord (krypteres)", "SMB password (encrypted)");
+    }
+
+    if (!musicSmbState.formTouched) {
+      const pSel = document.getElementById("music-smb-proto");
+      const hInp = document.getElementById("music-smb-host");
+      const sInp = document.getElementById("music-smb-share");
+      const subInp = document.getElementById("music-smb-subdir");
+      const uInp = document.getElementById("music-smb-user");
+      const dInp = document.getElementById("music-smb-domain");
+      const vSel = document.getElementById("music-smb-vers");
+      if (pSel && smb.protocol) pSel.value = smb.protocol;
+      if (hInp && smb.host != null) hInp.value = smb.host || "";
+      if (sInp && smb.share != null) sInp.value = smb.share || "";
+      if (subInp && smb.subdir != null) subInp.value = smb.subdir || "";
+      if (uInp && smb.username != null) uInp.value = smb.username || "";
+      if (dInp && smb.domain != null) dInp.value = smb.domain || "";
+      if (vSel && smb.smb_version) vSel.value = smb.smb_version;
+      setMusicSmbAuthMode(smb.auth_mode || (smb.username ? "credentials" : "anonymous"));
+    }
+  }
+
+  async function openAdminSettingsTab(tabId = "tab-hardware", focusSelector = "") {
+    if (isAdmin) {
+      openModal("admin-modal");
+      activateAdminTab(tabId);
+      await loadAdminOverview();
+      if (focusSelector) {
+        document.querySelector(focusSelector)?.focus();
+      }
+    } else {
+      pendingAdminTabAfterLogin = tabId;
+      pendingAdminFocusSelector = focusSelector;
+      openModal("login-modal");
+      document.getElementById("admin-pin-input")?.focus();
+    }
+  }
+
   function renderLocalLibraryList(tracks, folders) {
     const wrap = document.getElementById("library-tracks-list");
     const foldersBar = document.getElementById("library-folders-bar");
     const playAllBtn = document.getElementById("lib-play-all-btn");
     if (!wrap) return;
+
+    const cleanFolderDisplay = (rawFolder) => {
+      const fStr = String(rawFolder || "").trim();
+      if (fStr === "SMB") return tx("Delt mappe", "Shared folder");
+      if (fStr.startsWith("SMB/")) return fStr.slice(4);
+      return fStr;
+    };
 
     if (foldersBar) {
       clearChildren(foldersBar);
@@ -4145,8 +4724,8 @@
           return chip;
         };
         foldersBar.appendChild(makeFolderChip("", `${tx("Alle", "All")} (${tracks.length})`));
-        folders.forEach((f) => {
-          foldersBar.appendChild(makeFolderChip(f.name, `📁 ${f.name} (${f.count})`));
+        (folders || []).forEach((f) => {
+          foldersBar.appendChild(makeFolderChip(f.name, `📁 ${cleanFolderDisplay(f.name)} (${f.count})`));
         });
       }
     }
@@ -4167,8 +4746,8 @@
           "p",
           "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
           tx(
-            "Ingen lokale lydfiler funnet ennå. Trykk «Velg filer» eller «Velg mappe» over (eller dra og slipp FLAC/MP3-mapper rett inn) for å laste opp musikk!",
-            "No local audio files found yet. Tap 'Select files' or 'Select folder' above (or drag and drop FLAC/MP3 folders) to upload music!"
+            "Ingen musikkfiler i biblioteket ennå. Last opp filer/mapper over, eller legg til delt nettverksmappe under Innstillinger → Lagring.",
+            "No music files in the library yet. Upload files/folders above, or connect a shared folder under Settings → Storage."
           )
         )
       );
@@ -4182,7 +4761,7 @@
       );
       const left = el("div", "min-w-0 flex-1");
       left.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
-      const subParts = [tr.artist, tr.album || tr.folder].filter(Boolean);
+      const subParts = [tr.artist, tr.album || cleanFolderDisplay(tr.folder)].filter(Boolean);
       left.appendChild(el("p", "mt-0.5 truncate text-xs text-zinc-400", subParts.join(" • ")));
 
       const right = el("div", "flex shrink-0 items-center gap-2.5");
@@ -4218,6 +4797,7 @@
       if (activeLocalLibraryFolder && !folders.some((f) => f.name === activeLocalLibraryFolder)) {
         activeLocalLibraryFolder = "";
       }
+      if (data.smb) renderMusicSmbSummary(data.smb);
       updateLibraryDiskBadge(data.disk);
       renderLocalLibraryList(localLibraryAllTracks, folders);
     } catch (err) {
@@ -6200,8 +6780,8 @@
     document.querySelectorAll(".admin-tab-btn").forEach((b) => {
       const match = b.getAttribute("data-admin-tab") === tabId;
       b.className = match
-        ? "admin-tab-btn inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-extrabold text-white shadow"
-        : "admin-tab-btn inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-zinc-400 hover:text-white";
+        ? "admin-tab-btn inline-flex shrink-0 items-center gap-2.5 rounded-xl bg-white/15 px-3.5 py-2.5 text-left text-xs font-extrabold text-white shadow md:w-full"
+        : "admin-tab-btn inline-flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold text-zinc-400 transition hover:bg-white/[0.06] hover:text-white md:w-full";
     });
     document.querySelectorAll(".admin-tab-panel").forEach((panel) => {
       panel.classList.toggle("hidden", panel.id !== tabId);
@@ -8026,28 +8606,57 @@
     const mqUser = document.getElementById("mqtt-user-input");
     const mqPass = document.getElementById("mqtt-pass-input");
     const mqTopic = document.getElementById("mqtt-topic-info");
+    const mqRepubBtn = document.getElementById("mqtt-republish-btn");
+    const mqWizard = document.getElementById("mqtt-wizard-details");
 
     if (mqtt && typeof mqtt === "object") {
       const mcfg = mqtt.config || {};
-      if (mqCb && mcfg.enabled != null) mqCb.checked = Boolean(mcfg.enabled);
-      if (mqHost && mcfg.broker_host != null) mqHost.value = mcfg.broker_host;
-      if (mqPort && mcfg.broker_port != null) mqPort.value = String(mcfg.broker_port);
-      if (mqUser && mcfg.username != null) mqUser.value = mcfg.username;
-      if (mqPass) mqPass.value = mcfg.has_password ? "********" : "";
+      const entCount = Number(mqtt.entity_count || 15);
+      if (mqCb && document.activeElement !== mqCb && mcfg.enabled != null) mqCb.checked = Boolean(mcfg.enabled);
+      if (mqHost && document.activeElement !== mqHost && mcfg.broker_host != null) mqHost.value = mcfg.broker_host;
+      if (mqPort && document.activeElement !== mqPort && mcfg.broker_port != null) mqPort.value = String(mcfg.broker_port);
+      if (mqUser && document.activeElement !== mqUser && mcfg.username != null) mqUser.value = mcfg.username;
+      if (mqPass && document.activeElement !== mqPass) mqPass.value = mcfg.has_password ? "********" : "";
+      if (mqRepubBtn) {
+        mqRepubBtn.classList.toggle("hidden", !mqtt.connected);
+      }
+      if (mqWizard && !mqWizard.dataset.userToggled) {
+        if (!mcfg.broker_host || (mqtt.enabled && !mqtt.connected && mqtt.last_error_code === "connection_refused")) {
+          mqWizard.open = true;
+        }
+      }
       if (mqBadge) {
         if (mqtt.connected) {
-          mqBadge.textContent = tx("Tilkoblet Home Assistant", "Connected to Home Assistant");
-          mqBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
+          mqBadge.textContent = tx(
+            `Tilkoblet • ${entCount} entiteter`,
+            `Connected • ${entCount} entities`
+          );
+          mqBadge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-extrabold text-emerald-200";
         } else if (mqtt.enabled) {
-          mqBadge.textContent = mqtt.last_error ? tx("Feil ved tilkobling", "Connection error") : tx("Kobler til...", "Connecting...");
-          mqBadge.className = "rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-300";
+          if (mqtt.last_error_code === "auth_failed") {
+            mqBadge.textContent = tx("Feil brukernavn/passord", "Auth failed");
+            mqBadge.className = "rounded-full border border-rose-400/50 bg-rose-500/20 px-2.5 py-1 text-[11px] font-extrabold text-rose-200";
+          } else if (mqtt.last_error_code === "connection_refused") {
+            mqBadge.textContent = tx("Port stengt (sjekk Mosquitto)", "Port closed (check Mosquitto)");
+            mqBadge.className = "rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11px] font-extrabold text-amber-200";
+          } else {
+            mqBadge.textContent = mqtt.last_error ? tx("Feil ved tilkobling", "Connection error") : tx("Kobler til...", "Connecting...");
+            mqBadge.className = "rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-extrabold text-amber-300";
+          }
         } else {
           mqBadge.textContent = tx("Av", "Off");
-          mqBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-400";
+          mqBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-400";
         }
       }
       if (mqTopic) {
-        mqTopic.textContent = mqtt.last_error ? mqtt.last_error : (mqtt.base_topic ? `Topic: ${mqtt.base_topic}/#` : "");
+        if (mqtt.last_error) {
+          mqTopic.textContent = mqtt.last_error;
+          mqTopic.className = "font-mono text-[11px] text-amber-300";
+        } else {
+          const txRx = mqtt.connected ? ` • TX ${Number(mqtt.messages_tx || 0)} / RX ${Number(mqtt.messages_rx || 0)}` : "";
+          mqTopic.textContent = mqtt.base_topic ? `Topic: ${mqtt.base_topic}/#${txRx}` : "";
+          mqTopic.className = "truncate font-mono text-[11px] text-zinc-300";
+        }
       }
     }
   }
@@ -8278,20 +8887,306 @@
       }
     });
 
-    // 5. MQTT & Home Assistant Auto-Discovery
-    document.getElementById("mqtt-config-form")?.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const cfg = {
+    // 5. MQTT & Home Assistant Auto-Discovery (med LAN-søk, tilkoblingstest og oppsettsveiviser)
+    const mqWizardEl = document.getElementById("mqtt-wizard-details");
+    mqWizardEl?.addEventListener("toggle", () => {
+      mqWizardEl.dataset.userToggled = "1";
+    });
+
+    function isSafeLocalHttpUrl(rawUrl) {
+      return typeof rawUrl === "string" && /^https?:\/\/(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\/?$/.test(rawUrl.trim());
+    }
+
+    function renderMqttFeedbackBox(tone, titleText, detailText, haUrl) {
+      const box = document.getElementById("mqtt-test-feedback");
+      if (!box) return;
+      box.replaceChildren();
+      box.classList.remove("hidden");
+      if (tone === "ok") {
+        box.className = "mt-3 rounded-xl border border-emerald-400/45 bg-emerald-500/15 p-3 text-xs text-emerald-100";
+      } else if (tone === "warn") {
+        box.className = "mt-3 rounded-xl border border-amber-400/45 bg-amber-500/15 p-3 text-xs text-amber-100";
+      } else {
+        box.className = "mt-3 rounded-xl border border-rose-400/45 bg-rose-500/15 p-3 text-xs text-rose-100";
+      }
+      const hdr = document.createElement("div");
+      hdr.className = "flex flex-wrap items-center justify-between gap-2";
+      const strong = document.createElement("p");
+      strong.className = "font-extrabold";
+      strong.textContent = titleText;
+      hdr.appendChild(strong);
+      if (isSafeLocalHttpUrl(haUrl)) {
+        const link = document.createElement("a");
+        link.href = haUrl.trim();
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.className = "rounded-lg border border-white/20 bg-zinc-950/60 px-2.5 py-1 text-[11px] font-extrabold text-white hover:border-white/40";
+        link.textContent = tx("Åpne Home Assistant ↗", "Open Home Assistant ↗");
+        hdr.appendChild(link);
+      }
+      box.appendChild(hdr);
+      if (detailText) {
+        const p = document.createElement("p");
+        p.className = "mt-1 text-[11px] leading-relaxed opacity-95";
+        p.textContent = detailText;
+        box.appendChild(p);
+      }
+    }
+
+    function readMqttFormConfig() {
+      return {
         enabled: Boolean(document.getElementById("mqtt-enable-cb")?.checked),
         broker_host: (document.getElementById("mqtt-host-input")?.value || "").trim(),
         broker_port: Number(document.getElementById("mqtt-port-input")?.value || "1883"),
         username: (document.getElementById("mqtt-user-input")?.value || "").trim(),
         password: document.getElementById("mqtt-pass-input")?.value || "",
       };
+    }
+
+    function applyDiscoveredMqttDevice(dev) {
+      const hostEl = document.getElementById("mqtt-host-input");
+      const portEl = document.getElementById("mqtt-port-input");
+      const cbEl = document.getElementById("mqtt-enable-cb");
+      const userEl = document.getElementById("mqtt-user-input");
+      if (hostEl && dev.ip) hostEl.value = String(dev.ip);
+      if (portEl) portEl.value = String(dev.mqtt_port || 1883);
+      if (cbEl) cbEl.checked = true;
+      if (dev.is_homeassistant && !dev.mqtt_open) {
+        if (mqWizardEl) mqWizardEl.open = true;
+        renderMqttFeedbackBox(
+          "warn",
+          tx(`Valgte Home Assistant på ${dev.ip}`, `Selected Home Assistant at ${dev.ip}`),
+          tx(
+            "Home Assistant svarer på webgrensesnittet, men MQTT-port 1883 er ikke åpen ennå. Følg Steg 1 og 2 i veiviseren over for å starte «Mosquitto broker», og klikk deretter «Test tilkobling».",
+            "Home Assistant is online, but MQTT port 1883 is not open yet. Follow Step 1 and 2 in the guide above to start 'Mosquitto broker', then click 'Test connection'."
+          ),
+          dev.ha_web_url
+        );
+      } else {
+        renderMqttFeedbackBox(
+          "ok",
+          tx(`Fylte inn ${dev.ip}:${dev.mqtt_port || 1883}`, `Filled in ${dev.ip}:${dev.mqtt_port || 1883}`),
+          tx(
+            "Skriv inn Home Assistant-brukernavn og passord (hvis påkrevd), og klikk «Test tilkobling» eller «Lagre & koble til».",
+            "Enter your Home Assistant username and password (if required), then click 'Test connection' or 'Save & connect'."
+          ),
+          dev.ha_web_url
+        );
+      }
+      if (userEl && !userEl.value.trim()) {
+        userEl.focus();
+      }
+    }
+
+    document.getElementById("mqtt-pass-toggle-btn")?.addEventListener("click", () => {
+      const passEl = document.getElementById("mqtt-pass-input");
+      const btnEl = document.getElementById("mqtt-pass-toggle-btn");
+      if (!passEl || !btnEl) return;
+      const showPlain = passEl.type === "password";
+      passEl.type = showPlain ? "text" : "password";
+      btnEl.textContent = showPlain ? tx("Skjul", "Hide") : tx("Vis", "Show");
+    });
+
+    document.getElementById("mqtt-discover-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("mqtt-discover-btn");
+      const panel = document.getElementById("mqtt-discovered-panel");
+      if (!btn || !panel) return;
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = tx("⏳ Søker på lokalnettet...", "⏳ Scanning LAN...");
+      try {
+        const res = await apiRequest("/api/admin/mqtt/discover", "POST", {});
+        const devices = Array.isArray(res.devices) ? res.devices : [];
+        panel.replaceChildren();
+        panel.classList.remove("hidden");
+
+        if (!devices.length) {
+          const emptyMsg = document.createElement("p");
+          emptyMsg.className = "text-xs text-zinc-300";
+          emptyMsg.textContent = tx(
+            "Fant ingen Home Assistant eller MQTT-broker automatisk på dette subnettet. Hvis den står på et annet VLAN, skriv inn IP-adressen manuelt under og trykk «Test tilkobling».",
+            "No Home Assistant or MQTT broker found automatically on this subnet. If it is on another VLAN, enter its IP address below and click 'Test connection'."
+          );
+          panel.appendChild(emptyMsg);
+          return;
+        }
+
+        const heading = document.createElement("p");
+        heading.className = "text-[11px] font-extrabold text-sky-200";
+        heading.textContent = tx(
+          `Fant ${devices.length} enhet${devices.length === 1 ? "" : "er"} på lokalnettet:`,
+          `Found ${devices.length} device${devices.length === 1 ? "" : "s"} on your local network:`
+        );
+        panel.appendChild(heading);
+
+        devices.forEach((dev) => {
+          const row = document.createElement("div");
+          row.className = "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-2";
+
+          const left = document.createElement("div");
+          left.className = "min-w-0";
+          const title = document.createElement("p");
+          title.className = "text-xs font-extrabold text-white";
+          const kindLabel = dev.is_homeassistant ? "Home Assistant" : "MQTT Broker";
+          const hostSuffix = dev.hostname && dev.hostname !== dev.ip ? ` (${dev.hostname})` : "";
+          title.textContent = `${kindLabel} • ${dev.ip}${hostSuffix}`;
+          left.appendChild(title);
+
+          const sub = document.createElement("p");
+          if (dev.mqtt_open) {
+            sub.className = "mt-0.5 text-[11px] font-semibold text-emerald-300";
+            sub.textContent = tx(
+              `✓ MQTT-broker klar på port ${dev.mqtt_port || 1883}`,
+              `✓ MQTT broker ready on port ${dev.mqtt_port || 1883}`
+            );
+          } else {
+            sub.className = "mt-0.5 text-[11px] font-semibold text-amber-300";
+            sub.textContent = tx(
+              "Home Assistant er oppe – installer «Mosquitto broker» for å åpne port 1883",
+              "Home Assistant is online – install 'Mosquitto broker' to open port 1883"
+            );
+          }
+          left.appendChild(sub);
+          row.appendChild(left);
+
+          const actions = document.createElement("div");
+          actions.className = "flex flex-wrap items-center gap-1.5";
+          if (isSafeLocalHttpUrl(dev.ha_web_url)) {
+            const openHa = document.createElement("a");
+            openHa.href = dev.ha_web_url.trim();
+            openHa.target = "_blank";
+            openHa.rel = "noopener noreferrer";
+            openHa.className = "rounded-lg border border-white/15 bg-zinc-950 px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:border-white/35 hover:text-white";
+            openHa.textContent = tx("Åpne HA ↗", "Open HA ↗");
+            actions.appendChild(openHa);
+          }
+          const useBtn = document.createElement("button");
+          useBtn.type = "button";
+          useBtn.className = "rounded-lg bg-sky-400 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-sky-300";
+          useBtn.textContent = tx("Velg denne", "Select");
+          useBtn.addEventListener("click", () => applyDiscoveredMqttDevice(dev));
+          actions.appendChild(useBtn);
+
+          row.appendChild(actions);
+          panel.appendChild(row);
+        });
+
+        const hostInput = document.getElementById("mqtt-host-input");
+        if (devices.length === 1 && hostInput && !hostInput.value.trim()) {
+          applyDiscoveredMqttDevice(devices[0]);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
+    });
+
+    document.getElementById("mqtt-test-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("mqtt-test-btn");
+      if (!btn) return;
+      const cfg = readMqttFormConfig();
+      if (!cfg.broker_host) {
+        renderMqttFeedbackBox(
+          "warn",
+          tx("Mangler IP-adresse eller vertsnavn", "Missing IP address or hostname"),
+          tx(
+            "Klikk «Søk etter Home Assistant» øverst til høyre for å finne den automatisk, eller skriv inn IP-adressen.",
+            "Click 'Scan for Home Assistant' at the top right to find it automatically, or type its IP address."
+          ),
+          ""
+        );
+        return;
+      }
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = tx("⏳ Tester...", "⏳ Testing...");
+      try {
+        const res = await apiRequest("/api/admin/mqtt/test", "POST", { config: cfg });
+        const t = res.test || {};
+        if (t.ok) {
+          const entCount = Number(t.entity_count || 15);
+          renderMqttFeedbackBox(
+            "ok",
+            tx(
+              `✓ Tilkobling til MQTT vellykket (${t.latency_ms || 1} ms)!`,
+              `✓ MQTT connection successful (${t.latency_ms || 1} ms)!`
+            ),
+            tx(
+              `Klikk «Lagre & koble til» for å aktivere og publisere alle ${entCount} Midio-kontroller til Home Assistant.`,
+              `Click 'Save & connect' to enable and publish all ${entCount} Midio controls to Home Assistant.`
+            ),
+            t.ha_web_url
+          );
+        } else if (t.stage === "mqtt_missing_on_ha") {
+          if (mqWizardEl) mqWizardEl.open = true;
+          renderMqttFeedbackBox(
+            "warn",
+            tx("Home Assistant funnet, men MQTT-porten er ikke åpen ennå", "Home Assistant found, but MQTT port is closed"),
+            t.message || tx("Installer og start «Mosquitto broker» i Home Assistant (se Steg 1 og 2 over).", "Install and start 'Mosquitto broker' in Home Assistant (see Step 1 and 2 above)."),
+            t.ha_web_url
+          );
+        } else if (t.stage === "auth_failed") {
+          renderMqttFeedbackBox(
+            "err",
+            tx("MQTT-broker svarte, men avviste brukernavn eller passord", "MQTT broker rejected username or password"),
+            tx(
+              "Skriv inn brukernavnet og passordet til en brukerkonto i Home Assistant (Mosquitto bruker Home Assistant sine egne brukere).",
+              "Enter the username and password of a Home Assistant user account (Mosquitto authenticates against Home Assistant users)."
+            ),
+            t.ha_web_url
+          );
+        } else {
+          renderMqttFeedbackBox(
+            "err",
+            tx("Kunne ikke koble til MQTT-broker", "Could not connect to MQTT broker"),
+            t.message || tx("Kontroller IP-adresse, port 1883 og at Home Assistant er slått på.", "Verify IP address, port 1883, and that Home Assistant is running."),
+            t.ha_web_url
+          );
+        }
+      } catch (err) {
+        renderMqttFeedbackBox("err", tx("Tilkoblingstest feilet", "Connection test failed"), err.message, "");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
+    });
+
+    document.getElementById("mqtt-republish-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("mqtt-republish-btn");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/mqtt/republish", "POST", {});
+        if (res.mqtt) renderAdminLineInAndMqtt(null, res.mqtt, null);
+        const cnt = Number(res.entity_count || 15);
+        if (res.republished) {
+          showToast(tx(`${cnt} Home Assistant-entiteter synkronisert!`, `${cnt} Home Assistant entities synced!`));
+        } else {
+          showToast(tx("Ikke tilkoblet MQTT ennå – forsøker å koble til på nytt.", "Not connected to MQTT yet – attempting reconnect."), true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("mqtt-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cfg = readMqttFormConfig();
+      if (cfg.broker_host && !cfg.enabled) {
+        const cbEl = document.getElementById("mqtt-enable-cb");
+        if (cbEl) {
+          cbEl.checked = true;
+          cfg.enabled = true;
+        }
+      }
       try {
         const res = await apiRequest("/api/admin/mqtt", "POST", { config: cfg });
         renderAdminLineInAndMqtt(null, res.mqtt, null);
-        showToast(tx("MQTT & Home Assistant-innstillinger lagret!", "MQTT & Home Assistant settings saved!"));
+        showToast(tx("Home Assistant & MQTT-innstillinger lagret!", "Home Assistant & MQTT settings saved!"));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -8656,7 +9551,6 @@
         disc.tracks.forEach((tr) => {
           const playThisTrack = async () => {
             try {
-              showToast(`${tx("Starter spor", "Starting track")} ${tr.num}: ${tr.title}...`);
               const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.num });
               if (res.status) renderStatus(res.status);
             } catch (err) {
@@ -8805,22 +9699,36 @@
       if (activeNasDetail?.kind === "playlist") qs.set("playlist_id", activeNasDetail.id);
 
       const res = await apiRequest(`/api/player/nas/browse?${qs.toString()}`);
-      if (badge && res.nas) badge.textContent = res.nas.server_label || "NAS";
+      if (res.smb) renderMusicSmbSummary(res.smb);
+      if (badge && res.nas) badge.textContent = res.nas.server_label || "Medieserver";
       clearChildren(grid);
       clearChildren(tracksWrap);
 
       if (!res.configured) {
         grid.className = "block";
-        grid.appendChild(
+        const box = el(
+          "div",
+          "flex flex-col items-center gap-3 rounded-2xl border border-dashed border-white/15 p-6 text-center"
+        );
+        box.appendChild(
           el(
             "p",
-            "rounded-2xl border border-dashed border-white/15 p-6 text-center text-xs text-zinc-400",
+            "max-w-md text-xs leading-relaxed text-zinc-400",
             tx(
-              "Koble til Navidrome, Subsonic eller Jellyfin under Innstillinger → Maskinvare → NAS-musikkbibliotek.",
-              "Connect Navidrome, Subsonic, or Jellyfin under Settings → Hardware → NAS Music Library."
+              "Har du en Navidrome-, Subsonic- eller Jellyfin-server? Koble den til under Innstillinger → Lagring.",
+              "Running a Navidrome, Subsonic, or Jellyfin server? Connect it under Settings → Storage."
             )
           )
         );
+        const openBtn = el(
+          "button",
+          "rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25",
+          tx("Åpne Innstillinger → Lagring", "Open Settings → Storage")
+        );
+        openBtn.type = "button";
+        openBtn.addEventListener("click", () => openAdminSettingsTab("tab-storage"));
+        box.appendChild(openBtn);
+        grid.appendChild(box);
         detailBox?.classList.add("hidden");
         return;
       }
@@ -8896,10 +9804,44 @@
     }
   }
 
+  function renderAdminMediaScan(ms) {
+    if (!ms || typeof ms !== "object") return;
+    const sel = document.getElementById("admin-media-scan-interval");
+    if (sel && ms.interval_mode) {
+      sel.value = ms.interval_mode;
+    }
+    const badge = document.getElementById("admin-media-scan-badge");
+    if (badge) {
+      const abScan = ms.audiobooks || {};
+      const muScan = ms.music || {};
+      const isScanning = Boolean(abScan.scanning || muScan.scanning);
+      if (isScanning) {
+        const progPart = abScan.total > 0 ? ` (${abScan.processed || 0}/${abScan.total})` : "";
+        badge.textContent = `${tx("Skanner nå", "Scanning")}${progPart}...`;
+        badge.className = "self-start rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-bold text-amber-200 sm:self-center";
+      } else {
+        const ts = Number(ms.last_scan_ts || abScan.last_scan_ts || 0);
+        const booksCnt = Number(abScan.books_count || 0);
+        if (ts > 0) {
+          const dt = new Date(ts * 1000);
+          const hhmm = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          badge.textContent = `${tx("Sist skannet", "Last scan")}: ${hhmm} • ${booksCnt} ${tx("lydbøker", "audiobooks")}`;
+        } else {
+          badge.textContent = tx("Klar", "Ready");
+        }
+        badge.className = "self-start rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200 sm:self-center";
+      }
+    }
+  }
+
   function renderAdminEighthGen(data) {
     if (!data || typeof data !== "object") return;
     const vidCb = document.getElementById("vinyl-id-enable-cb");
     if (vidCb && data.vinyl_id) vidCb.checked = Boolean(data.vinyl_id.enabled);
+
+    if (data.media_scan) {
+      renderAdminMediaScan(data.media_scan);
+    }
 
     if (data.nas_music) {
       const n = data.nas_music;
@@ -8913,6 +9855,12 @@
       if (nUrl && n.base_url != null) nUrl.value = n.base_url;
       if (nUser && n.username != null) nUser.value = n.username;
       if (nBadge) nBadge.textContent = n.enabled && n.base_url ? tx("Aktiv", "Active") : tx("Av", "Off");
+    }
+    if (data.music_smb) {
+      renderMusicSmbSummary(data.music_smb);
+    }
+    if (data.audiobook_nas) {
+      renderAudiobookNasSummary(data.audiobook_nas);
     }
     if (data.squeezelite) {
       const sqCb = document.getElementById("sq-enable-cb");
@@ -9181,6 +10129,63 @@
     if (wLeds && document.activeElement !== wLeds && cfg.wled_led_count != null) wLeds.value = String(cfg.wled_led_count);
     if (wTopic && document.activeElement !== wTopic && cfg.mqtt_light_topic != null) wTopic.value = cfg.mqtt_light_topic;
     if (wBass && document.activeElement !== wBass && cfg.wled_bass_reactive != null) wBass.checked = Boolean(cfg.wled_bass_reactive);
+
+    // Philips Hue Bridge tilstand & romliste
+    const hue = atm.hue || {};
+    const huePaired = Boolean(hue.paired || cfg.hue_paired);
+    const hueBadge = document.getElementById("atm-hue-status-badge");
+    if (hueBadge) {
+      if (huePaired) {
+        const bName = hue.bridge_ip || hue.bridge_name || "Hue";
+        hueBadge.textContent = hue.enabled ? `● ${bName}` : `${tx("Paret", "Paired")} (${bName})`;
+        hueBadge.className = hue.enabled
+          ? "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-200"
+          : "rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200";
+      } else {
+        hueBadge.textContent = tx("Ikke tilkoblet", "Not connected");
+        hueBadge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-400";
+      }
+    }
+    document.getElementById("atm-hue-setup-box")?.classList.toggle("hidden", huePaired);
+    document.getElementById("atm-hue-controls-box")?.classList.toggle("hidden", !huePaired);
+    document.getElementById("atm-hue-unpair-btn")?.classList.toggle("hidden", !huePaired);
+
+    const hueIpInp = document.getElementById("atm-hue-ip-input");
+    if (hueIpInp && document.activeElement !== hueIpInp && (hue.bridge_ip || cfg.hue_bridge_ip)) {
+      hueIpInp.value = hue.bridge_ip || cfg.hue_bridge_ip || "";
+    }
+    const hueEnCb = document.getElementById("atm-hue-enable-cb");
+    if (hueEnCb && document.activeElement !== hueEnCb) {
+      hueEnCb.checked = Boolean(hue.enabled ?? cfg.hue_enabled);
+    }
+    const hueBriSl = document.getElementById("atm-hue-bri-slider");
+    const hueBriLbl = document.getElementById("atm-hue-bri-label");
+    const briVal = Number(hue.brightness_pct ?? cfg.hue_brightness_pct ?? 65);
+    if (hueBriSl && document.activeElement !== hueBriSl) {
+      hueBriSl.value = String(briVal);
+    }
+    if (hueBriLbl) hueBriLbl.textContent = `${briVal}%`;
+
+    const hueGrpSel = document.getElementById("atm-hue-group-select");
+    if (hueGrpSel && document.activeElement !== hueGrpSel) {
+      const grps = Array.isArray(hue.groups) && hue.groups.length
+        ? hue.groups
+        : [{ id: String(hue.group_id || cfg.hue_group_id || "0"), name: hue.group_name || cfg.hue_group_name || tx("Alle Hue-lys", "All Hue lights"), lights_count: 0 }];
+      const curGid = String(hue.group_id || cfg.hue_group_id || "0");
+      const sig = `${curGid}|${grps.map((g) => `${g.id}:${g.name}:${g.lights_count || 0}`).join(",")}`;
+      if (hueGrpSel.dataset.sig !== sig) {
+        hueGrpSel.dataset.sig = sig;
+        clearChildren(hueGrpSel);
+        grps.forEach((g) => {
+          const opt = document.createElement("option");
+          opt.value = String(g.id);
+          const cnt = Number(g.lights_count || 0);
+          opt.textContent = cnt > 0 ? `${g.name} (${cnt} ${tx("lys", "lights")})` : g.name;
+          if (String(g.id) === curGid) opt.selected = true;
+          hueGrpSel.appendChild(opt);
+        });
+      }
+    }
 
     const fsCv = document.getElementById("fs-atmosphere-canvas");
     if (fsCv && fsCv.getContext) {
@@ -10794,6 +11799,117 @@
       }
     });
 
+    // 4A-2. Automatisk & manuell skanning av Musikk og Lydbøker
+    document.getElementById("lib-user-rescan-btn")?.addEventListener("click", async () => {
+      try {
+        showToast(tx("Skanner etter ny musikk i bakgrunnen...", "Scanning for new music in background..."));
+        await apiRequest("/api/player/library/rescan", "POST", {});
+        const qVal = document.getElementById("library-search")?.value?.trim() || "";
+        setTimeout(() => loadLocalLibrary(qVal), 1400);
+        setTimeout(() => loadLocalLibrary(qVal), 4500);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("admin-media-scan-interval")?.addEventListener("change", async (ev) => {
+      try {
+        const res = await apiRequest("/api/admin/media-scan", "POST", { interval_mode: ev.target.value });
+        if (res?.media_scan) renderAdminMediaScan(res.media_scan);
+        showToast(tx("Intervall for automatisk skanning lagret.", "Automatic scan interval saved."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("admin-media-scan-now-btn")?.addEventListener("click", async () => {
+      try {
+        showToast(tx("Starter bakgrunnsskanning av musikk og lydbøker...", "Starting background scan of music and audiobooks..."));
+        const res = await apiRequest("/api/admin/media-scan", "POST", { run_now: true, target: "all" });
+        if (res?.media_scan) renderAdminMediaScan(res.media_scan);
+        loadAudiobooksOverview(false);
+        const qVal = document.getElementById("library-search")?.value?.trim() || "";
+        setTimeout(() => loadLocalLibrary(qVal), 1800);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // 4B. SMB / Nettverksmappe for Musikk (under Innstillinger -> Lagring)
+    document.querySelectorAll(".msmb-auth-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        musicSmbState.formTouched = true;
+        setMusicSmbAuthMode(btn.getAttribute("data-msmb-auth") || "anonymous");
+      });
+    });
+    document.getElementById("music-smb-proto")?.addEventListener("change", () => {
+      musicSmbState.formTouched = true;
+      setMusicSmbAuthMode(musicSmbState.authMode);
+    });
+    document.getElementById("music-smb-host")?.addEventListener("blur", () => {
+      autoSplitSmbUncInputs(
+        document.getElementById("music-smb-host"),
+        document.getElementById("music-smb-share"),
+        document.getElementById("music-smb-subdir")
+      );
+    });
+    document.getElementById("music-smb-form")?.addEventListener("input", () => {
+      musicSmbState.formTouched = true;
+    });
+    document.getElementById("music-smb-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      autoSplitSmbUncInputs(
+        document.getElementById("music-smb-host"),
+        document.getElementById("music-smb-share"),
+        document.getElementById("music-smb-subdir")
+      );
+      try {
+        showToast(tx("Kobler til SMB-musikkmappe...", "Mounting SMB music share..."));
+        const res = await apiRequest("/api/admin/music-smb", "POST", {
+          enabled: true,
+          protocol: document.getElementById("music-smb-proto")?.value || "smb",
+          auth_mode: musicSmbState.authMode,
+          host: document.getElementById("music-smb-host")?.value?.trim() || "",
+          share: document.getElementById("music-smb-share")?.value?.trim() || "",
+          subdir: document.getElementById("music-smb-subdir")?.value?.trim() || "",
+          username: musicSmbState.authMode === "credentials" ? (document.getElementById("music-smb-user")?.value?.trim() || "") : "",
+          password: musicSmbState.authMode === "credentials" ? (document.getElementById("music-smb-pass")?.value || "") : "",
+          domain: musicSmbState.authMode === "credentials" ? (document.getElementById("music-smb-domain")?.value?.trim() || "") : "",
+          smb_version: document.getElementById("music-smb-vers")?.value || "auto",
+        });
+        const pwInp = document.getElementById("music-smb-pass");
+        if (pwInp) pwInp.value = "";
+        musicSmbState.formTouched = false;
+        renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
+        showToast(tx("SMB-musikkmappe tilkoblet! Indekserer spor...", "SMB music share mounted! Indexing tracks..."));
+        await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        if (activeLibSubtab === "nas") {
+          await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("music-smb-unmount-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/music-smb", "POST", {
+          enabled: false,
+          protocol: document.getElementById("music-smb-proto")?.value || "smb",
+          auth_mode: musicSmbState.authMode,
+          host: document.getElementById("music-smb-host")?.value?.trim() || "",
+          share: document.getElementById("music-smb-share")?.value?.trim() || "",
+          subdir: document.getElementById("music-smb-subdir")?.value?.trim() || "",
+        });
+        musicSmbState.formTouched = false;
+        renderMusicSmbSummary({ ...(res.smb || {}), mount: { mounted: false } });
+        showToast(tx("SMB-musikkmappe koblet fra.", "SMB music share unmounted."));
+        await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        if (activeLibSubtab === "nas") {
+          await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     // 5. USB CD-Spiller & FLAC-Ripper
     const playCdFromStart = async () => {
       try {
@@ -11333,17 +12449,134 @@
         apiRequest("/api/player/atmosphere/soundscape", "POST", { volume_pct: v }).catch(() => null);
       }, 150);
     });
-    document.getElementById("atm-save-btn")?.addEventListener("click", async () => {
+    const saveAtmosphereLightingConfig = async (showSavedToast = true) => {
       try {
-        const res = await apiRequest("/api/player/atmosphere/config", "POST", {
+        const payload = {
           wled_enabled: Boolean(document.getElementById("atm-wled-enable-cb")?.checked),
           wled_host: (document.getElementById("atm-wled-host-input")?.value || "").trim(),
           wled_led_count: Number(document.getElementById("atm-wled-leds-input")?.value || 60),
           mqtt_light_topic: (document.getElementById("atm-mqtt-topic-input")?.value || "").trim(),
           wled_bass_reactive: Boolean(document.getElementById("atm-wled-bass-cb")?.checked),
-        });
+          hue_enabled: Boolean(document.getElementById("atm-hue-enable-cb")?.checked),
+          hue_group_id: document.getElementById("atm-hue-group-select")?.value || "0",
+          hue_brightness_pct: Number(document.getElementById("atm-hue-bri-slider")?.value || 65),
+        };
+        const hueIpVal = (document.getElementById("atm-hue-ip-input")?.value || "").trim();
+        if (hueIpVal) payload.hue_bridge_ip = hueIpVal;
+        const res = await apiRequest("/api/player/atmosphere/config", "POST", payload);
         if (res.atmosphere) renderAtmosphereView(res.atmosphere);
-        showToast(tx("Atmosfære-lys lagret!", "Atmosphere lighting saved!"));
+        if (showSavedToast) showToast(tx("Atmosfære-lys lagret!", "Atmosphere lighting saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    document.getElementById("atm-save-btn")?.addEventListener("click", () => saveAtmosphereLightingConfig(true));
+    document.getElementById("atm-hue-enable-cb")?.addEventListener("change", () => saveAtmosphereLightingConfig(false));
+    document.getElementById("atm-hue-group-select")?.addEventListener("change", () => saveAtmosphereLightingConfig(false));
+    document.getElementById("atm-wled-bass-cb")?.addEventListener("change", () => saveAtmosphereLightingConfig(false));
+
+    let hueBriTimer = null;
+    document.getElementById("atm-hue-bri-slider")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value || 65);
+      const lbl = document.getElementById("atm-hue-bri-label");
+      if (lbl) lbl.textContent = `${v}%`;
+      clearTimeout(hueBriTimer);
+      hueBriTimer = setTimeout(() => saveAtmosphereLightingConfig(false), 220);
+    });
+
+    document.getElementById("atm-hue-discover-btn")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const hintEl = document.getElementById("atm-hue-pair-hint");
+      if (btn) btn.disabled = true;
+      showProgressToast(tx("Søker etter Philips Hue Bridge på lokalnettet...", "Searching for Philips Hue Bridge on LAN..."));
+      try {
+        const res = await apiRequest("/api/player/atmosphere/hue/discover", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        const bridges = Array.isArray(res.bridges) ? res.bridges : [];
+        if (bridges.length > 0) {
+          const ipInp = document.getElementById("atm-hue-ip-input");
+          if (ipInp) ipInp.value = bridges[0].ip;
+          if (hintEl) {
+            hintEl.textContent = tx(
+              `Fant ${bridges[0].name || "Philips Hue"} (${bridges[0].ip})! Trykk én gang på den runde knappen oppå Hue-boksen, og trykk deretter «Koble til».`,
+              `Found ${bridges[0].name || "Philips Hue"} (${bridges[0].ip})! Press the round link button on top of your Hue Bridge once, then tap "Connect".`
+            );
+            hintEl.classList.remove("hidden");
+          }
+          showToast(tx(`Fant Philips Hue Bridge (${bridges[0].ip})!`, `Found Philips Hue Bridge (${bridges[0].ip})!`));
+        } else {
+          if (hintEl) {
+            hintEl.textContent = tx(
+              "Fant ingen Hue Bridge automatisk – skriv inn IP-adressen til Hue Bridge (f.eks. 192.168.1.x), trykk knappen på Hue-boksen og velg «Koble til».",
+              "No Hue Bridge found automatically – enter your Hue Bridge IP (e.g. 192.168.1.x), press the button on the Hue Bridge, and tap \"Connect\"."
+            );
+            hintEl.classList.remove("hidden");
+          }
+          showToast(tx("Fant ingen Hue Bridge automatisk – skriv inn IP manuelt.", "No Hue Bridge auto-discovered – enter IP manually."), true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("atm-hue-pair-btn")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const hintEl = document.getElementById("atm-hue-pair-hint");
+      const ipVal = (document.getElementById("atm-hue-ip-input")?.value || "").trim();
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/player/atmosphere/hue/pair", "POST", { bridge_ip: ipVal });
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        if (res.paired) {
+          hintEl?.classList.add("hidden");
+          showToast(tx("Philips Hue tilkoblet! Velg ønsket rom i listen.", "Philips Hue connected! Pick your room from the list."));
+        } else if (res.needs_button_press) {
+          if (hintEl) {
+            hintEl.textContent =
+              res.message ||
+              tx(
+                "Trykk én gang på den runde knappen oppå Philips Hue-boksen, og trykk deretter «Koble til» innen 30 sekunder.",
+                "Press the round button on top of your Philips Hue Bridge once, then tap \"Connect\" within 30 seconds."
+              );
+            hintEl.classList.remove("hidden");
+          }
+          showToast(tx("Trykk på den runde knappen oppå Hue-boksen og prøv igjen!", "Press the round button on top of your Hue Bridge and tap Connect!"), true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("atm-hue-refresh-groups-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/atmosphere/hue/groups", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("Oppdaterte rom og soner fra Philips Hue!", "Refreshed rooms and zones from Philips Hue!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("atm-hue-test-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/atmosphere/hue/test", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("Sendte atmosfærefarger til valgt Philips Hue-rom!", "Sent atmosphere colors to selected Philips Hue room!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("atm-hue-unpair-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/atmosphere/hue/unpair", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("Philips Hue koblet fra.", "Philips Hue disconnected."));
       } catch (err) {
         showToast(err.message, true);
       }
@@ -11416,6 +12649,16 @@
         return "felles";
       }
     })(),
+    playbackTarget: (() => {
+      try {
+        return window.localStorage.getItem("midio_ab_target") === "device" ? "device" : "home";
+      } catch (_e) {
+        return "home";
+      }
+    })(),
+    offlineOnTheGo: false,
+    offlineMap: new Map(), // book_uid -> offline book record
+    liveDownloads: new Map(), // book_uid -> { state, percent, downloaded_bytes, total_bytes }
     profile: { id: 1, slug: "felles", display_name: "Felles", avatar_color: "#f59e0b", is_default: true },
     profiles: [],
     books: [],
@@ -11425,10 +12668,250 @@
     openBookUid: "",
     openBook: null,
     openBookmarks: [],
+    detailTab: "chapters",
     nasFormTouched: false,
     cdRipPollTimer: null,
     uploading: false,
   };
+
+  function isBookActiveNow(bookUid) {
+    if (!bookUid || lastKnownStatus?.source !== "audiobook") return false;
+    if (lastKnownStatus?.audiobook?.book_uid !== bookUid) return false;
+    return Boolean(lastKnownStatus?.playing || (lastKnownStatus?.local_device_playback && lastKnownStatus?.paused));
+  }
+
+  function syncPlaybackTargetButtonsUi() {
+    const effectiveTarget = abState.offlineOnTheGo ? "device" : abState.playbackTarget;
+    document.querySelectorAll(".ab-target-btn").forEach((btn) => {
+      const tgt = btn.getAttribute("data-ab-target") || "home";
+      const active = tgt === effectiveTarget;
+      const disabledHome = abState.offlineOnTheGo && tgt === "home";
+      const isCompact = Boolean(btn.closest("#audiobook-detail-modal"));
+      const padCls = isCompact ? "px-2.5 py-1 text-[11px]" : "px-3 py-1.5 text-xs";
+      if (active) {
+        btn.className =
+          tgt === "device"
+            ? `ab-target-btn rounded-full bg-sky-400 ${padCls} font-extrabold text-zinc-950 shadow transition`
+            : `ab-target-btn rounded-full bg-amber-500 ${padCls} font-extrabold text-zinc-950 shadow transition`;
+      } else if (disabledHome) {
+        btn.className = `ab-target-btn rounded-full ${padCls} font-semibold text-zinc-500 opacity-50 transition`;
+      } else {
+        btn.className = `ab-target-btn rounded-full ${padCls} font-bold text-zinc-300 transition hover:text-white`;
+      }
+    });
+  }
+
+  async function refreshOfflineStorageBadges() {
+    if (!window.MidioOfflineAb) return;
+    try {
+      const sum = await window.MidioOfflineAb.getStorageSummary();
+      const devBadge = document.getElementById("ab-device-storage-badge");
+      const bannerPill = document.getElementById("ab-offline-storage-pill");
+      const usedTxt = formatBytesHuman(sum.used_bytes || 0);
+      const booksWord = sum.ready_count === 1 ? tx("bok", "book") : tx("bøker", "books");
+      if (bannerPill) {
+        bannerPill.textContent = `${sum.ready_count} ${booksWord} • ${usedTxt}`;
+      }
+      if (devBadge) {
+        if (sum.ready_count > 0 || sum.used_bytes > 0) {
+          devBadge.textContent = `📱 ${sum.ready_count} ${booksWord} (${usedTxt})`;
+          devBadge.classList.remove("hidden");
+        } else {
+          devBadge.classList.add("hidden");
+        }
+      }
+    } catch (_e) {}
+  }
+
+  function setOfflineOnTheGo(nextOffline) {
+    const isOff = Boolean(nextOffline);
+    const wasOff = abState.offlineOnTheGo;
+    abState.offlineOnTheGo = isOff;
+
+    document.getElementById("ab-offline-banner")?.classList.toggle("hidden", !isOff);
+    document.getElementById("ab-toggle-tools-btn")?.classList.toggle("hidden", isOff);
+    document.getElementById("ab-toggle-upload-btn")?.classList.toggle("hidden", isOff);
+    document.getElementById("ab-toggle-cdrip-btn")?.classList.toggle("hidden", isOff);
+    document.getElementById("ab-toggle-nas-btn")?.classList.toggle("hidden", isOff);
+    document.getElementById("ab-rescan-btn")?.classList.toggle("hidden", isOff);
+    document.getElementById("ab-toggle-new-profile-btn")?.classList.toggle("hidden", isOff);
+    if (isOff) {
+      const toolsDrawer = document.getElementById("ab-tools-drawer");
+      toolsDrawer?.classList.add("hidden");
+      toolsDrawer?.classList.remove("flex");
+      document.getElementById("ab-disk-badge")?.classList.add("hidden");
+      document.getElementById("ab-upload-panel")?.classList.add("hidden");
+      document.getElementById("ab-cdrip-panel")?.classList.add("hidden");
+      document.getElementById("ab-nas-panel")?.classList.add("hidden");
+    }
+    syncPlaybackTargetButtonsUi();
+
+    if (isOff && !wasOff) {
+      if (sseSource) {
+        try {
+          sseSource.close();
+        } catch (_e) {}
+        sseSource = null;
+      }
+      sseHealthy = false;
+      loadAudiobooksOverview(false);
+      if (!initialOfflineAutoSwitched && activeMainView === "listen" && !window.location.hash) {
+        initialOfflineAutoSwitched = true;
+        switchMainView("audiobooks");
+      }
+    } else if (!isOff && wasOff) {
+      connectRealtimeSSE();
+      if (window.MidioOfflineAb) {
+        window.MidioOfflineAb.syncPendingWithServer(abState.profileSlug).then((res) => {
+          if (res && res.synced > 0) {
+            showToast(tx("Synkroniserte lydbokposisjon og bokmerker til huset!", "Synced audiobook position and bookmarks to home server!"));
+          }
+          loadAudiobooksOverview(false);
+        });
+      } else {
+        loadAudiobooksOverview(false);
+      }
+    }
+  }
+
+  async function setAudiobookPlaybackTarget(target, { triggerHandoff = true } = {}) {
+    const want = target === "device" ? "device" : "home";
+    if (abState.offlineOnTheGo && want === "home") {
+      showToast(
+        tx(
+          "Ingen kontakt med hjemmeserveren akkurat nå – spiller direkte på denne enheten.",
+          "Home server unreachable right now – playing directly on this device."
+        )
+      );
+      syncPlaybackTargetButtonsUi();
+      return;
+    }
+    abState.playbackTarget = want;
+    try {
+      window.localStorage.setItem("midio_ab_target", want);
+    } catch (_e) {}
+    syncPlaybackTargetButtonsUi();
+
+    if (!triggerHandoff || !window.MidioOfflineAb) return;
+
+    // 1-trykks sømløs overføring: Hjemmehøyttalere -> Denne enheten
+    if (
+      want === "device" &&
+      !window.MidioOfflineAb.isActive() &&
+      lastHomeServerStatus?.playing &&
+      lastHomeServerStatus?.source === "audiobook" &&
+      lastHomeServerStatus?.audiobook?.book_uid
+    ) {
+      const uid = lastHomeServerStatus.audiobook.book_uid;
+      const pos = Math.max(0, Number(lastHomeServerStatus.media_position_sec) || 0);
+      const spd = Number(lastHomeServerStatus.audiobook.playback_speed || 1.0);
+      try {
+        apiRequestCore("/api/player/stop", "POST", {}).catch(() => {});
+        await runWithPlaybackLoading(
+          tx("Flytter til enhet...", "Moving to device..."),
+          `HANDOFF_DEV:${uid}`,
+          () =>
+            window.MidioOfflineAb.playBookLocally(uid, {
+              profileSlug: abState.profileSlug,
+              profileName: abState.profile?.display_name || "Felles",
+              startSec: pos,
+              speed: spd,
+              smartRewind: false,
+            }),
+          "start"
+        );
+        showToast(tx("📱 Flyttet lydboken sømløst til denne enheten!", "📱 Seamlessly moved audiobook to this device!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    // 1-trykks sømløs overføring: Denne enheten -> Hjemmehøyttalere
+    if (want === "home" && window.MidioOfflineAb.isActive()) {
+      const uid = window.MidioOfflineAb.getActiveBookUid();
+      const pos = window.MidioOfflineAb.getCurrentPositionSec();
+      const spd = window.MidioOfflineAb.getCurrentSpeed();
+      if (!uid) return;
+      try {
+        await window.MidioOfflineAb.stopLocal();
+        await window.MidioOfflineAb.syncPendingWithServer(abState.profileSlug);
+        const res = await apiRequest("/api/player/audiobooks/play", "POST", {
+          book_uid: uid,
+          profile: abState.profileSlug,
+          start_sec: pos,
+          speed: spd,
+          smart_rewind: false,
+        });
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
+        showToast(tx("🏠 Flyttet lydboken sømløst til hjemmehøyttalerne!", "🏠 Seamlessly moved audiobook to home speakers!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  }
+
+  async function startOfflineBookDownload(bookUid) {
+    if (!bookUid || !window.MidioOfflineAb) return;
+    if (abState.offlineOnTheGo) {
+      showToast(tx("Koble til hjemmenettverket for å laste ned nye lydbøker.", "Connect to home Wi-Fi to download new audiobooks."), true);
+      return;
+    }
+    if (window.MidioOfflineAb.isDownloading(bookUid)) {
+      window.MidioOfflineAb.pauseDownload(bookUid);
+      showToast(tx("Nedlasting satt på pause (kan fortsettes når som helst).", "Download paused (can resume anytime)."));
+      return;
+    }
+    showToast(tx("⬇ Laster ned lydbok til denne enheten for frakoblet bruk...", "⬇ Downloading audiobook to this device for offline listening..."));
+    try {
+      await window.MidioOfflineAb.downloadBookForOffline(bookUid, abState.profileSlug);
+      showToast(tx("✓ Lydboken er lagret på enheten og klar til turen!", "✓ Audiobook saved on device and ready for offline listening!"));
+      await loadAudiobooksOverview(false);
+      if (abState.openBookUid === bookUid) {
+        openAudiobookDetailModal(bookUid);
+      }
+    } catch (err) {
+      if (err && err.name !== "AbortError") {
+        showToast(err.message || tx("Nedlasting feilet.", "Download failed."), true);
+      }
+    }
+  }
+
+  function mergeOfflineOverlayIntoBook(book) {
+    if (!book || !book.book_uid) return book;
+    const off = abState.offlineMap.get(book.book_uid);
+    const liveDl = abState.liveDownloads.get(book.book_uid);
+    const merged = { ...book };
+    if (off) {
+      merged.is_downloaded = Boolean(off.is_downloaded || off.offline_state === "ready");
+      merged.offline_state = off.offline_state || off.state || "";
+      merged.downloaded_bytes = Number(off.downloaded_bytes || 0);
+      merged.total_bytes = Number(off.total_bytes || book.total_size_bytes || 0);
+      if (abState.offlineOnTheGo && off.offline_cover_url) {
+        merged.cover_url = off.offline_cover_url;
+      }
+      if (off.progress) {
+        const srvEpoch = Number(merged.progress?.updated_epoch || 0);
+        const locEpoch = Number(off.progress.updated_epoch || 0);
+        if (!merged.progress || locEpoch > srvEpoch) {
+          merged.progress = { ...(merged.progress || {}), ...off.progress };
+        }
+      }
+    }
+    if (liveDl) {
+      merged.offline_state = liveDl.state;
+      merged.is_downloaded = liveDl.state === "ready";
+      if (liveDl.downloaded_bytes !== undefined) merged.downloaded_bytes = liveDl.downloaded_bytes;
+      if (liveDl.total_bytes !== undefined) merged.total_bytes = liveDl.total_bytes;
+      merged.offline_pct = liveDl.percent ?? 0;
+    } else if (merged.total_bytes > 0 && merged.downloaded_bytes > 0) {
+      merged.offline_pct = merged.is_downloaded ? 100 : Math.min(99, Math.round((merged.downloaded_bytes / merged.total_bytes) * 100));
+    }
+    return merged;
+  }
 
   function abAvatarClass(hex) {
     const h = String(hex || "").toLowerCase();
@@ -11510,6 +12993,7 @@
       pickBtn.appendChild(el("span", "", p.display_name));
       pickBtn.addEventListener("click", () => {
         abState.profileSlug = p.slug;
+        abState.profile = p;
         try {
           window.localStorage.setItem("midio_ab_profile", p.slug);
         } catch (_e) {}
@@ -11517,21 +13001,30 @@
       });
       wrap.appendChild(pickBtn);
 
-      if (!p.is_default && p.slug !== "felles") {
-        const delBtn = el("button", "ml-1 rounded-full px-1 text-[11px] font-black text-zinc-400 hover:text-rose-300", "×");
+      if (isCur && !abState.offlineOnTheGo && !p.is_default && p.slug !== "felles") {
+        const delBtn = el("button", "ml-0.5 rounded-full px-1 text-[11px] font-black text-zinc-400 hover:text-rose-300", "×");
         delBtn.type = "button";
         delBtn.title = tx("Slett lytterprofil", "Delete listener profile");
         delBtn.addEventListener("click", async (ev) => {
           ev.stopPropagation();
           try {
-            await apiRequest(`/api/player/audiobooks/profiles/${encodeURIComponent(p.id)}`, "DELETE");
-            if (abState.profileSlug === p.slug) {
-              abState.profileSlug = "felles";
+            const res = await apiRequest(`/api/player/audiobooks/profiles/${encodeURIComponent(p.id)}`, "DELETE");
+            if (Array.isArray(res?.profiles)) {
+              abState.profiles = res.profiles;
               try {
-                window.localStorage.setItem("midio_ab_profile", "felles");
+                window.localStorage.setItem("midio_ab_profiles_cache", JSON.stringify(abState.profiles));
               } catch (_e) {}
             }
-            loadAudiobooksOverview(false);
+            if (abState.profileSlug === p.slug) {
+              abState.profileSlug = "felles";
+              abState.profile =
+                abState.profiles.find((x) => x.slug === "felles") || abState.profiles[0] || abState.profile;
+              try {
+                window.localStorage.setItem("midio_ab_profile", abState.profileSlug);
+              } catch (_e) {}
+            }
+            renderAudiobookProfilesBar();
+            await loadAudiobooksOverview(false);
           } catch (err) {
             showToast(err.message, true);
           }
@@ -11542,21 +13035,20 @@
     });
   }
 
-  function createAudiobookCard(book, compactContinue = false) {
+  function createAudiobookCard(rawBook, compactContinue = false) {
+    const book = mergeOfflineOverlayIntoBook(rawBook);
     const pr = book.progress || null;
-    const isPlayingThis = Boolean(
-      lastKnownStatus?.playing &&
-      lastKnownStatus?.source === "audiobook" &&
-      lastKnownStatus?.audiobook?.book_uid === book.book_uid
-    );
+    const isPlayingThis = isBookActiveNow(book.book_uid);
+    const isDownloadingNow = Boolean(window.MidioOfflineAb?.isDownloading(book.book_uid) || book.offline_state === "downloading");
     const card = el(
       "div",
       isPlayingThis
-        ? "glass-inset group relative flex flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 shadow-lg transition sm:p-4"
-        : "glass-inset group relative flex flex-col justify-between rounded-3xl border border-white/10 p-3.5 transition hover:border-white/25 sm:p-4"
+        ? "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 shadow-lg transition sm:p-4"
+        : "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-white/10 p-3.5 transition hover:border-white/25 sm:p-4"
     );
+    card.addEventListener("click", () => openAudiobookDetailModal(book.book_uid));
 
-    const topRow = el("div", "flex cursor-pointer items-start gap-3.5");
+    const topRow = el("div", "flex items-start gap-3.5");
     const cov = document.createElement("img");
     cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
     cov.alt = book.title || "Lydbok";
@@ -11567,46 +13059,79 @@
     topRow.appendChild(cov);
 
     const info = el("div", "min-w-0 flex-1");
-    const badges = el("div", "flex flex-wrap items-center gap-1.5");
-    const srcBadge = el(
-      "span",
-      book.source_kind === "nas"
-        ? "rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-sky-200"
-        : "rounded-full border border-amber-400/30 bg-amber-500/12 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-amber-200",
-      book.source_kind === "nas" ? "NAS" : tx("LOKAL", "LOCAL")
-    );
-    badges.appendChild(srcBadge);
-    badges.appendChild(
+    info.appendChild(
       el(
-        "span",
-        "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[9px] font-bold text-zinc-300",
-        `${book.codec || "M4B"} • ${book.chapter_count || 1} ${tx("kap.", "ch.")} • ${formatBookDuration(book.duration_sec)}`
+        "h4",
+        "line-clamp-2 text-sm font-black leading-snug text-white transition group-hover:text-amber-200 sm:text-base",
+        book.title || tx("Lydbok", "Audiobook")
       )
     );
-    if (pr && pr.completed) {
-      badges.appendChild(
-        el("span", "rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[9px] font-extrabold text-emerald-200", tx("FERDIGHØRT", "COMPLETED"))
+    if (book.author) {
+      info.appendChild(el("p", "mt-0.5 truncate text-xs font-bold text-amber-300/90", book.author));
+    }
+
+    const metaParts = [formatBookDuration(book.duration_sec)];
+    if ((book.chapter_count || 1) > 1) {
+      metaParts.push(`${book.chapter_count} ${tx("kap.", "ch.")}`);
+    }
+    if (book.series) {
+      metaParts.push(book.series_part ? `${book.series} #${book.series_part}` : book.series);
+    }
+    info.appendChild(el("p", "mt-1 truncate text-[11px] font-medium text-zinc-400", metaParts.join(" • ")));
+
+    const statusRow = el("div", "mt-1.5 flex flex-wrap items-center gap-1.5");
+    if (book.is_downloaded) {
+      statusRow.appendChild(
+        el(
+          "span",
+          "rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200",
+          tx("✓ På enhet", "✓ On device")
+        )
+      );
+    } else if (isDownloadingNow) {
+      statusRow.appendChild(
+        el(
+          "span",
+          "rounded-full border border-sky-400/45 bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-sky-100",
+          `⬇ ${book.offline_pct || 0}%`
+        )
+      );
+    } else if (book.offline_state === "paused") {
+      statusRow.appendChild(
+        el(
+          "span",
+          "rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200",
+          tx("⏸ Nedl. pauset", "⏸ DL paused")
+        )
       );
     }
-    info.appendChild(badges);
-
-    info.appendChild(el("h4", "mt-1.5 line-clamp-2 text-sm font-black leading-snug text-white group-hover:text-amber-200 sm:text-base", book.title || tx("Lydbok", "Audiobook")));
-    info.appendChild(el("p", "mt-0.5 truncate text-xs font-bold text-amber-300/90", book.author || ""));
-    if (book.narrator) {
-      info.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${tx("Innleser:", "Narrator:")} ${book.narrator}`));
-    } else if (book.description && !compactContinue) {
-      info.appendChild(el("p", "mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400", book.description));
+    if (pr && pr.completed) {
+      statusRow.appendChild(
+        el(
+          "span",
+          "rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200",
+          tx("Ferdighørt", "Completed")
+        )
+      );
+    }
+    if (statusRow.childNodes.length > 0) {
+      info.appendChild(statusRow);
     }
 
     topRow.appendChild(info);
-    topRow.addEventListener("click", () => openAudiobookDetailModal(book.book_uid));
     card.appendChild(topRow);
 
     const footer = el("div", "mt-3 border-t border-white/[0.08] pt-2.5");
-    if (pr && (pr.book_position_sec > 0 || pr.completed)) {
-      const pRow = el("div", "mb-2 flex items-center justify-between gap-2 text-[11px]");
+    if (isDownloadingNow) {
+      const dlBar = document.createElement("progress");
+      dlBar.className = "midio-progress mb-2.5 h-1.5 w-full";
+      dlBar.max = 100;
+      dlBar.value = Math.min(100, Math.max(2, Number(book.offline_pct) || 0));
+      footer.appendChild(dlBar);
+    } else if (pr && (pr.book_position_sec > 0 || pr.completed)) {
+      const pRow = el("div", "mb-1.5 flex items-center justify-between gap-2 text-[11px]");
       const chTxt = pr.chapter_title || `${tx("Kapittel", "Chapter")} ${(Number(pr.chapter_index) || 0) + 1}`;
-      pRow.appendChild(el("span", "truncate font-semibold text-zinc-300", chTxt));
+      pRow.appendChild(el("span", "truncate font-medium text-zinc-400", chTxt));
       const rem = Math.max(0, (Number(book.duration_sec) || 0) - (Number(pr.book_position_sec) || 0));
       pRow.appendChild(
         el(
@@ -11627,10 +13152,10 @@
     const playBtn = el(
       "button",
       isPlayingThis
-        ? "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3.5 py-2 text-xs font-black text-emerald-100"
-        : "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-2 text-xs font-black text-zinc-950 shadow transition hover:brightness-105 active:scale-95",
+        ? "inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-4 py-1.5 text-xs font-black text-emerald-100"
+        : "inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-1.5 text-xs font-black text-zinc-950 shadow transition hover:brightness-105 active:scale-95",
       isPlayingThis
-        ? tx("Spiller nå", "Playing now")
+        ? (lastKnownStatus?.paused ? tx("⏸ Pauset", "⏸ Paused") : tx("Spiller nå", "Playing now"))
         : (pr && pr.book_position_sec > 5 && !pr.completed ? tx("▶ Fortsett", "▶ Resume") : tx("▶ Spill", "▶ Play"))
     );
     playBtn.type = "button";
@@ -11644,17 +13169,13 @@
     });
     actions.appendChild(playBtn);
 
-    const chapBtn = el(
-      "button",
-      "rounded-full border border-white/12 bg-white/[0.06] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/14",
-      tx("Kapitler & Info", "Chapters & Info")
+    const openHint = el(
+      "span",
+      "inline-flex items-center gap-1 px-2 py-1 text-xs font-bold text-zinc-400 transition group-hover:text-white",
+      tx("Åpne ›", "Open ›")
     );
-    chapBtn.type = "button";
-    chapBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openAudiobookDetailModal(book.book_uid);
-    });
-    actions.appendChild(chapBtn);
+    actions.appendChild(openHint);
+
     footer.appendChild(actions);
     card.appendChild(footer);
     return card;
@@ -11681,8 +13202,10 @@
     clearChildren(shelfGrid);
 
     const q = abState.query.trim().toLowerCase();
-    const filtered = abState.books.filter((b) => {
+    const mergedBooks = abState.books.map((b) => mergeOfflineOverlayIntoBook(b));
+    const filtered = mergedBooks.filter((b) => {
       const pr = b.progress || null;
+      if (abState.filter === "offline" && !b.is_downloaded && b.offline_state !== "downloading" && b.offline_state !== "paused") return false;
       if (abState.filter === "progress" && (!pr || pr.completed || (Number(pr.book_position_sec) || 0) < 5)) return false;
       if (abState.filter === "local" && b.source_kind !== "local") return false;
       if (abState.filter === "nas" && b.source_kind !== "nas") return false;
@@ -11695,12 +13218,28 @@
     });
 
     const cntBadge = document.getElementById("ab-count-badge");
-    if (cntBadge) cntBadge.textContent = String(abState.books.length);
+    if (cntBadge) cntBadge.textContent = String(mergedBooks.length);
 
     if (!filtered.length) {
-      const emptyMsg = abState.books.length
+      let emptyMsg = mergedBooks.length
         ? tx("Ingen lydbøker samsvarer med valgt filter eller søk.", "No audiobooks match the selected filter or search.")
-        : tr("ab_empty_shelf");
+        : abState.scanning
+          ? tx(
+              "Skanner lydbokmappe og leser ut bokmetadata i bakgrunnen – bøkene dukker opp fortløpende om få øyeblikk...",
+              "Scanning audiobook folder and reading book metadata in the background — books will appear momentarily..."
+            )
+          : tr("ab_empty_shelf");
+      if (abState.offlineOnTheGo && !mergedBooks.length) {
+        emptyMsg = tx(
+          "Ingen lydbøker er lastet ned på denne enheten ennå. Trykk ⬇ på en lydbok mens du er hjemme på Wi-Fi for å ta den med på farten!",
+          "No audiobooks downloaded on this device yet. Tap ⬇ on any audiobook while at home on Wi-Fi to take it on the go!"
+        );
+      } else if (abState.filter === "offline" && !filtered.length) {
+        emptyMsg = tx(
+          "Ingen lydbøker er lastet ned til denne enheten ennå. Trykk ⬇ på en bok i bokhyllen for å lagre den for frakoblet bruk.",
+          "No audiobooks downloaded to this device yet. Tap ⬇ on any book to save it for offline listening."
+        );
+      }
       shelfGrid.appendChild(el("p", "col-span-full rounded-2xl border border-white/10 bg-black/25 p-5 text-center text-xs text-zinc-400 sm:text-sm", emptyMsg));
       return;
     }
@@ -11710,9 +13249,26 @@
     });
   }
 
+  function setAudiobookNasAuthMode(mode) {
+    const clean = mode === "credentials" ? "credentials" : "anonymous";
+    abState.nasAuthMode = clean;
+    document.querySelectorAll(".ab-auth-mode-btn").forEach((btn) => {
+      const on = btn.getAttribute("data-ab-auth") === clean;
+      btn.className = on
+        ? "ab-auth-mode-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
+        : "ab-auth-mode-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+    });
+    const proto = document.getElementById("ab-nas-proto")?.value || "smb";
+    document.getElementById("ab-nas-smb-creds")?.classList.toggle("hidden", proto === "nfs");
+    document.getElementById("ab-nas-user-pass-row")?.classList.toggle("hidden", proto === "nfs" || clean !== "credentials");
+  }
+
   function renderAudiobookNasSummary(nas) {
     if (!nas) return;
     const mounted = Boolean(nas.mount?.mounted);
+    const authTag = nas.auth_mode === "credentials"
+      ? tx("Brukernavn/passord", "Credentials")
+      : tx("Anonym / Gjest", "Anonymous / Guest");
     const dot = document.getElementById("ab-nas-state-dot");
     if (dot) {
       dot.className = mounted
@@ -11731,27 +13287,123 @@
     const msg = document.getElementById("ab-nas-status-msg");
     if (msg) {
       msg.textContent = mounted && nas.host
-        ? `${nas.host}/${nas.share || ""}${nas.subdir ? "/" + nas.subdir : ""}`
+        ? `//${nas.host}/${nas.share || ""}${nas.subdir ? "/" + nas.subdir : ""} • ${authTag}`
         : "";
     }
-    if (!abState.nasFormTouched && nas.host) {
+    const pwInp = document.getElementById("ab-nas-pass");
+    if (pwInp) {
+      pwInp.placeholder = nas.has_password
+        ? tx("•••••••• (lagret kryptert – tomt beholder)", "•••••••• (saved encrypted — blank keeps)")
+        : tx("SMB-passord (krypteres)", "SMB password (encrypted)");
+    }
+    if (!abState.nasFormTouched) {
       const pSel = document.getElementById("ab-nas-proto");
       const hInp = document.getElementById("ab-nas-host");
       const sInp = document.getElementById("ab-nas-share");
       const subInp = document.getElementById("ab-nas-subdir");
       const uInp = document.getElementById("ab-nas-user");
+      const dInp = document.getElementById("ab-nas-domain");
       const vSel = document.getElementById("ab-nas-vers");
       if (pSel && nas.protocol) pSel.value = nas.protocol;
-      if (hInp) hInp.value = nas.host || "";
-      if (sInp) sInp.value = nas.share || "";
-      if (subInp) subInp.value = nas.subdir || "";
-      if (uInp) uInp.value = nas.username || "";
+      if (hInp && nas.host != null) hInp.value = nas.host || "";
+      if (sInp && nas.share != null) sInp.value = nas.share || "";
+      if (subInp && nas.subdir != null) subInp.value = nas.subdir || "";
+      if (uInp && nas.username != null) uInp.value = nas.username || "";
+      if (dInp && nas.domain != null) dInp.value = nas.domain || "";
       if (vSel && nas.smb_version) vSel.value = nas.smb_version;
-      document.getElementById("ab-nas-smb-creds")?.classList.toggle("hidden", nas.protocol === "nfs");
+      setAudiobookNasAuthMode(nas.auth_mode || (nas.username ? "credentials" : "anonymous"));
+    }
+  }
+
+  async function refreshOfflineMapFromIdb() {
+    abState.offlineMap.clear();
+    if (!window.MidioOfflineAb) return [];
+    const list = await window.MidioOfflineAb.listOfflineBooks(abState.profileSlug).catch(() => []);
+    list.forEach((b) => {
+      if (b && b.book_uid) abState.offlineMap.set(b.book_uid, b);
+    });
+    await refreshOfflineStorageBadges();
+    return list;
+  }
+
+  async function loadOfflineOnlyAudiobooksView() {
+    const offBooks = await refreshOfflineMapFromIdb();
+    const readyBooks = offBooks.filter((b) => b.is_downloaded || b.offline_state === "paused");
+    if (!abState.profiles.length) {
+      try {
+        const cachedProfs = JSON.parse(window.localStorage.getItem("midio_ab_profiles_cache") || "[]");
+        if (Array.isArray(cachedProfs) && cachedProfs.length) abState.profiles = cachedProfs;
+      } catch (_e) {}
+    }
+    if (!abState.profiles.length) {
+      abState.profiles = [abState.profile];
+    }
+    const foundProf = abState.profiles.find((p) => p.slug === abState.profileSlug);
+    if (foundProf) abState.profile = foundProf;
+
+    abState.books = readyBooks;
+    abState.continueBooks = readyBooks
+      .filter((b) => b.progress && !b.progress.completed && Number(b.progress.book_position_sec || 0) >= 5)
+      .sort((a, b) => Number(b.progress?.updated_epoch || 0) - Number(a.progress?.updated_epoch || 0));
+    cachedAudiobooksForSearch = abState.books;
+
+    renderAudiobookProfilesBar();
+    renderListenContinueAudiobook();
+    renderAudiobooksShelf();
+  }
+
+  function updateAudiobookScanBanner(scan) {
+    const wasScanning = Boolean(abState.scanning);
+    const isScanning = Boolean(scan && scan.scanning);
+    abState.scanning = isScanning;
+
+    const banner = document.getElementById("ab-scan-banner");
+    const txt = document.getElementById("ab-scan-banner-text");
+    const pct = document.getElementById("ab-scan-banner-pct");
+    if (banner) {
+      banner.classList.toggle("hidden", !isScanning);
+      banner.classList.toggle("flex", isScanning);
+    }
+    if (isScanning) {
+      const total = Number(scan.total || 0);
+      const proc = Number(scan.processed || 0);
+      if (txt) {
+        txt.textContent = total > 0
+          ? tx(
+              `Skanner etter lydbøker og henter bokmetadata (${proc} / ${total}) – ${abState.books.length} bøker klare...`,
+              `Scanning audiobooks and extracting metadata (${proc} / ${total}) — ${abState.books.length} books ready...`
+            )
+          : tx(
+              `Skanner lydbokmapper i bakgrunnen (${abState.books.length} bøker funnet)...`,
+              `Scanning audiobook folders in background (${abState.books.length} books found)...`
+            );
+      }
+      if (pct) {
+        pct.textContent = total > 0 ? `${Math.min(99, Math.round((proc / total) * 100))}%` : "";
+      }
+      if (abState.scanPollTimer) clearTimeout(abState.scanPollTimer);
+      abState.scanPollTimer = setTimeout(() => {
+        abState.scanPollTimer = null;
+        loadAudiobooksOverview(false);
+      }, 2400);
+    } else {
+      if (abState.scanPollTimer) {
+        clearTimeout(abState.scanPollTimer);
+        abState.scanPollTimer = null;
+      }
+      if (wasScanning) {
+        renderAdminMediaScan({ audiobooks: scan || { scanning: false, books_count: abState.books.length, last_scan_ts: Math.floor(Date.now() / 1000) } });
+      }
     }
   }
 
   async function loadAudiobooksOverview(forceRescan = false) {
+    syncPlaybackTargetButtonsUi();
+    await refreshOfflineMapFromIdb();
+    if (abState.offlineOnTheGo || (typeof navigator.onLine === "boolean" && !navigator.onLine)) {
+      await loadOfflineOnlyAudiobooksView();
+      return;
+    }
     try {
       const res = await apiRequest(
         `/api/player/audiobooks?profile=${encodeURIComponent(abState.profileSlug)}${forceRescan ? "&rescan=1" : ""}`
@@ -11760,8 +13412,15 @@
       abState.profile = res.profile || abState.profile;
       abState.profileSlug = abState.profile.slug || "felles";
       abState.profiles = Array.isArray(res.profiles) ? res.profiles : [];
-      abState.books = Array.isArray(res.books) ? res.books : [];
-      abState.continueBooks = Array.isArray(res.continue_listening) ? res.continue_listening : [];
+      try {
+        window.localStorage.setItem("midio_ab_profiles_cache", JSON.stringify(abState.profiles));
+      } catch (_e) {}
+
+      const srvBooks = (Array.isArray(res.books) ? res.books : []).map((b) => mergeOfflineOverlayIntoBook(b));
+      abState.books = srvBooks;
+      abState.continueBooks = srvBooks
+        .filter((b) => b.progress && !b.progress.completed && Number(b.progress.book_position_sec || 0) >= 5)
+        .sort((a, b) => Number(b.progress?.updated_epoch || 0) - Number(a.progress?.updated_epoch || 0));
       cachedAudiobooksForSearch = abState.books;
 
       const diskBadge = document.getElementById("ab-disk-badge");
@@ -11770,24 +13429,70 @@
         diskBadge.classList.remove("hidden");
       }
 
+      updateAudiobookScanBanner(res.scan);
       renderAudiobookProfilesBar();
       renderAudiobookNasSummary(res.nas);
       renderListenContinueAudiobook();
       renderAudiobooksShelf();
     } catch (_err) {
-      // Stille ved bakgrunnsinnlasting
+      // Fallback til nedlastede lydbøker på enheten hvis serveren ikke svarer
+      await loadOfflineOnlyAudiobooksView();
     }
   }
 
   async function playAudiobook(bookUid, extra = {}) {
     if (!bookUid) return;
+    const playOnDevice = Boolean(abState.offlineOnTheGo || abState.playbackTarget === "device");
+    if (playOnDevice && window.MidioOfflineAb) {
+      try {
+        const res = await runWithPlaybackLoading(
+          tx("Starter lydbok...", "Starting audiobook..."),
+          `LOCAL_AB:${bookUid}:${extra.chapter_index ?? ""}:${extra.start_sec ?? ""}`,
+          () =>
+            window.MidioOfflineAb.playBookLocally(bookUid, {
+              profileSlug: abState.profileSlug,
+              profileName: abState.profile?.display_name || "Felles",
+              startSec: extra.start_sec ?? null,
+              chapterIndex: extra.chapter_index ?? null,
+              speed: extra.speed ?? null,
+              smartRewind: extra.smart_rewind !== false,
+            })
+        );
+        if (res?.status) renderStatus(res.status);
+        if (Number(res?.smart_rewind_sec) > 0) {
+          showToast(
+            tx(
+              `📱 Spiller på denne enheten (spolte ${res.smart_rewind_sec}s tilbake etter pause)`,
+              `📱 Playing on this device (auto-rewound ${res.smart_rewind_sec}s after pause)`
+            )
+          );
+        } else {
+          showToast(tx("📱 Spiller lydbok på denne enheten", "📱 Playing audiobook on this device"));
+        }
+        loadAudiobooksOverview(false);
+        if (abState.openBookUid === bookUid) {
+          openAudiobookDetailModal(bookUid);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
     try {
+      if (window.MidioOfflineAb?.isActive()) {
+        await window.MidioOfflineAb.stopLocal();
+        await window.MidioOfflineAb.syncPendingWithServer(abState.profileSlug);
+      }
       const res = await apiRequest("/api/player/audiobooks/play", "POST", {
         book_uid: bookUid,
         profile: abState.profileSlug,
         ...extra,
       });
-      if (res?.status) renderStatus(res.status);
+      if (res?.status) {
+        lastHomeServerStatus = res.status;
+        renderStatus(res.status);
+      }
       if (Number(res?.smart_rewind_sec) > 0) {
         showToast(
           tx(
@@ -11803,19 +13508,65 @@
         openAudiobookDetailModal(bookUid);
       }
     } catch (err) {
+      // Hvis hjemmeserveren plutselig er utilgjengelig, men boken er lastet ned på enheten -> spill lokalt automatisk!
+      const offEntry = abState.offlineMap.get(bookUid);
+      if (offEntry && offEntry.is_downloaded && window.MidioOfflineAb) {
+        setOfflineOnTheGo(true);
+        await playAudiobook(bookUid, extra);
+        return;
+      }
       showToast(err.message, true);
     }
   }
 
+  function updateAudiobookScrollMoreHint() {
+    const wrap = document.getElementById("ab-scroll-more-wrap");
+    const scrollBox = document.getElementById("ab-detail-scroll-box");
+    const lbl = document.getElementById("ab-scroll-more-label");
+    if (!wrap || !scrollBox) return;
+    const modal = document.getElementById("audiobook-detail-modal");
+    if (!modal || modal.classList.contains("hidden") || abState.detailTab !== "chapters") {
+      wrap.classList.add("hidden");
+      wrap.classList.remove("flex");
+      return;
+    }
+    const remPx = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight;
+    const hasMore = remPx > 28;
+    const totalChaps = Array.isArray(abState.openBook?.chapters) ? abState.openBook.chapters.length : 0;
+    if (lbl && totalChaps > 0) {
+      lbl.textContent = tx(`Bla ned for alle ${totalChaps} kapitler`, `Scroll for all ${totalChaps} chapters`);
+    }
+    wrap.classList.toggle("hidden", !hasMore);
+    wrap.classList.toggle("flex", hasMore);
+  }
+
+  function switchAudiobookDetailTab(tabName) {
+    const clean = tabName === "about" || tabName === "bookmarks" ? tabName : "chapters";
+    abState.detailTab = clean;
+    document.querySelectorAll(".ab-detail-tab-btn").forEach((btn) => {
+      const active = btn.getAttribute("data-ab-detail-tab") === clean;
+      btn.className = active
+        ? "ab-detail-tab-btn inline-flex items-center justify-center gap-1.5 rounded-full bg-white/15 px-3 py-2 text-xs font-extrabold text-white shadow transition"
+        : "ab-detail-tab-btn inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold text-zinc-300 transition hover:text-white";
+    });
+    document.getElementById("ab-detail-pane-chapters")?.classList.toggle("hidden", clean !== "chapters");
+    document.getElementById("ab-detail-pane-about")?.classList.toggle("hidden", clean !== "about");
+    document.getElementById("ab-detail-pane-bookmarks")?.classList.toggle("hidden", clean !== "bookmarks");
+    window.requestAnimationFrame(updateAudiobookScrollMoreHint);
+  }
+
+  function closeAudiobookDetailDrawers() {
+    document.getElementById("ab-modal-speed-panel")?.classList.add("hidden");
+    document.getElementById("ab-modal-sleep-panel")?.classList.add("hidden");
+    document.getElementById("ab-modal-speed-toggle-btn")?.setAttribute("aria-expanded", "false");
+    document.getElementById("ab-modal-sleep-toggle-btn")?.setAttribute("aria-expanded", "false");
+  }
+
   function renderAudiobookDetailModalContent() {
-    const book = abState.openBook;
-    if (!book) return;
+    if (!abState.openBook) return;
+    const book = mergeOfflineOverlayIntoBook(abState.openBook);
     const pr = book.progress || null;
-    const isPlayingThis = Boolean(
-      lastKnownStatus?.playing &&
-      lastKnownStatus?.source === "audiobook" &&
-      lastKnownStatus?.audiobook?.book_uid === book.book_uid
-    );
+    const isPlayingThis = isBookActiveNow(book.book_uid);
     const livePos = isPlayingThis
       ? Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0)
       : Math.max(0, Number(pr?.book_position_sec) || 0);
@@ -11826,14 +13577,14 @@
       ? Math.max(0, Number(lastKnownStatus?.audiobook?.chapter_index) || 0)
       : Math.max(0, Number(pr?.chapter_index) || 0);
 
-    const srcBadge = document.getElementById("ab-modal-source-badge");
-    if (srcBadge) srcBadge.textContent = book.source_kind === "nas" ? "NAS" : tx("LOKAL", "LOCAL");
+    syncPlaybackTargetButtonsUi();
+
     const metaBadge = document.getElementById("ab-modal-meta-badge");
     if (metaBadge) {
-      metaBadge.textContent = `${book.codec || "M4B"} • ${book.chapter_count || 1} ${tx("kapitler", "chapters")} • ${formatBookDuration(dur)}`;
+      metaBadge.textContent = `${formatBookDuration(dur)} • ${book.chapter_count || 1} ${tx("kap.", "ch.")}`;
     }
     const profPill = document.getElementById("ab-modal-profile-pill");
-    if (profPill) profPill.textContent = `${tx("Lytter:", "Listener:")} ${abState.profile?.display_name || "Felles"}`;
+    if (profPill) profPill.textContent = abState.profile?.display_name || "Felles";
 
     const cov = document.getElementById("ab-modal-cover");
     if (cov) cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
@@ -11870,24 +13621,113 @@
     const resLbl = document.getElementById("ab-modal-resume-label");
     if (resLbl) {
       resLbl.textContent = isPlayingThis
-        ? tx("Åpne i fullskjerm", "Open fullscreen")
-        : (livePos > 5 && !pr?.completed ? tx("Fortsett der du slapp", "Resume listening") : tx("Spill lydbok", "Play audiobook"));
+        ? tx("Åpne spiller", "Open player")
+        : (livePos > 5 && !pr?.completed ? tx("Fortsett", "Resume") : tx("Spill lydbok", "Play audiobook"));
+    }
+
+    // Offline nedlastingsknapp, fremdriftslinje og slett-fra-enhet-knapp
+    const dlBtn = document.getElementById("ab-modal-download-btn");
+    const delOffBtn = document.getElementById("ab-modal-delete-offline-btn");
+    const dlWrap = document.getElementById("ab-modal-dl-progress-wrap");
+    const dlStatusTxt = document.getElementById("ab-modal-dl-status-text");
+    const dlPctTxt = document.getElementById("ab-modal-dl-pct-text");
+    const dlBarEl = document.getElementById("ab-modal-dl-progress");
+    const isDlActive = Boolean(window.MidioOfflineAb?.isDownloading(book.book_uid) || book.offline_state === "downloading");
+    const estBytes = Number(book.total_bytes || book.total_size_bytes || 0);
+
+    if (dlBtn) {
+      dlBtn.disabled = false;
+      if (isDlActive) {
+        dlBtn.classList.remove("hidden");
+        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-amber-400/50 bg-amber-500/20 px-4 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/30 active:scale-95";
+        dlBtn.textContent = tx("⏸ Pause", "⏸ Pause");
+      } else if (book.is_downloaded) {
+        dlBtn.classList.remove("hidden");
+        dlBtn.disabled = true;
+        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-100";
+        dlBtn.textContent = tx("✓ På enhet", "✓ On device");
+      } else if (abState.offlineOnTheGo) {
+        dlBtn.classList.add("hidden");
+      } else if (book.offline_state === "paused") {
+        dlBtn.classList.remove("hidden");
+        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-sky-400/45 bg-sky-500/20 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/30 active:scale-95";
+        dlBtn.textContent = tx("⬇ Fortsett", "⬇ Resume");
+      } else {
+        dlBtn.classList.remove("hidden");
+        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95";
+        dlBtn.textContent = tx("⬇ Enhet", "⬇ Device");
+      }
+    }
+    if (delOffBtn) {
+      const showDel = Boolean(book.is_downloaded || book.offline_state === "paused" || book.offline_state === "error");
+      delOffBtn.classList.toggle("hidden", !showDel);
+    }
+    if (dlWrap) {
+      const showProg = Boolean(isDlActive || book.offline_state === "paused");
+      dlWrap.classList.toggle("hidden", !showProg);
+      if (showProg) {
+        const dlPct = Math.min(100, Math.max(0, Number(book.offline_pct) || 0));
+        if (dlPctTxt) dlPctTxt.textContent = `${dlPct}%`;
+        if (dlBarEl) dlBarEl.value = dlPct;
+        if (dlStatusTxt) {
+          const dlBytesTxt = book.downloaded_bytes ? `${formatBytesHuman(book.downloaded_bytes)} / ${formatBytesHuman(estBytes || book.downloaded_bytes)}` : "";
+          dlStatusTxt.textContent = isDlActive
+            ? `${tx("Laster ned til enheten...", "Downloading to device...")} ${dlBytesTxt}`.trim()
+            : `${tx("Nedlasting satt på pause", "Download paused")} ${dlBytesTxt ? "(" + dlBytesTxt + ")" : ""}`.trim();
+        }
+      }
+    }
+
+    const spdChipLbl = document.getElementById("ab-modal-speed-chip-label");
+    if (spdChipLbl) spdChipLbl.textContent = formatAbSpeed(curSpd);
+    const spdToggleBtn = document.getElementById("ab-modal-speed-toggle-btn");
+    if (spdToggleBtn) {
+      const nonDefaultSpd = Math.abs(curSpd - 1) >= 0.02;
+      spdToggleBtn.className = nonDefaultSpd
+        ? "inline-flex min-h-[34px] items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-3 py-1 font-mono text-xs font-black text-amber-100 transition hover:bg-amber-500/30"
+        : "inline-flex min-h-[34px] items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-xs font-black text-amber-200 transition hover:bg-white/12";
     }
 
     document.querySelectorAll("#ab-modal-speed-row .ab-speed-pill").forEach((btn) => {
       const s = Number(btn.getAttribute("data-ab-speed") || 1);
       const active = Math.abs(s - curSpd) < 0.02;
       btn.className = active
-        ? "ab-speed-pill rounded-full bg-amber-500 px-2.5 py-1 font-mono text-xs font-black text-zinc-950 shadow"
-        : "ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white";
+        ? "ab-speed-pill rounded-full bg-amber-500 px-3 py-1.5 font-mono text-xs font-black text-zinc-950 shadow"
+        : "ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 font-mono text-xs font-bold text-zinc-300 hover:text-white";
     });
+
+    const eocOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+    const sleepRemSec = Number(lastKnownStatus?.sleep_remaining_sec || 0);
+    const sleepActive = Boolean(eocOn || sleepRemSec > 0);
+    const sleepChipLbl = document.getElementById("ab-modal-sleep-chip-label");
+    if (sleepChipLbl) {
+      if (eocOn) {
+        sleepChipLbl.textContent = tx("🌙 Kap.slutt", "🌙 End ch.");
+      } else if (sleepRemSec > 0) {
+        sleepChipLbl.textContent = `🌙 ${Math.max(1, Math.ceil(sleepRemSec / 60))}m`;
+      } else {
+        sleepChipLbl.textContent = tx("🌙 Sovetimer", "🌙 Sleep");
+      }
+    }
+    const sleepToggleBtn = document.getElementById("ab-modal-sleep-toggle-btn");
+    if (sleepToggleBtn) {
+      sleepToggleBtn.className = sleepActive
+        ? "inline-flex min-h-[34px] items-center gap-1 rounded-full border border-indigo-300/60 bg-indigo-500/25 px-3 py-1 text-xs font-extrabold text-indigo-100 transition hover:bg-indigo-500/35"
+        : "inline-flex min-h-[34px] items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 text-xs font-bold text-zinc-200 transition hover:bg-white/12";
+    }
 
     const eocBtn = document.getElementById("ab-modal-sleep-eoc-btn");
     if (eocBtn) {
-      const eocOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
       eocBtn.className = eocOn
-        ? "rounded-full border border-indigo-300 bg-indigo-500 px-3 py-1 text-xs font-extrabold text-white shadow"
-        : "rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-1 text-xs font-extrabold text-indigo-200 hover:bg-indigo-500/25";
+        ? "rounded-full border border-indigo-300 bg-indigo-500 px-3 py-1.5 text-xs font-extrabold text-white shadow"
+        : "rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-extrabold text-indigo-200 hover:bg-indigo-500/25";
+    }
+
+    const bmCnt = document.getElementById("ab-modal-bookmarks-count");
+    if (bmCnt) {
+      const nBm = abState.openBookmarks.length;
+      bmCnt.textContent = String(nBm);
+      bmCnt.classList.toggle("hidden", nBm < 1);
     }
 
     const descEl = document.getElementById("ab-modal-description");
@@ -11896,109 +13736,158 @@
         book.description ||
         tx("Ingen beskrivelse funnet i lydbokfilen ennå. Du kan legge inn beskrivelse under.", "No description embedded yet. You can add one below.");
     }
+    document.getElementById("ab-modal-edit-details")?.classList.toggle("hidden", abState.offlineOnTheGo);
 
-    const eTitle = document.getElementById("ab-edit-title");
-    const eAuth = document.getElementById("ab-edit-author");
-    const eNar = document.getElementById("ab-edit-narrator");
-    const eDesc = document.getElementById("ab-edit-desc");
-    if (eTitle) eTitle.value = book.title || "";
-    if (eAuth) eAuth.value = book.author || "";
-    if (eNar) eNar.value = book.narrator || "";
-    if (eDesc) eDesc.value = book.description || "";
+    const editForm = document.getElementById("ab-modal-edit-form");
+    const editSig = `${book.book_uid}|${book.title || ""}|${book.author || ""}|${book.narrator || ""}|${book.description || ""}`;
+    if (!editForm || editForm.dataset.editSig !== editSig) {
+      if (editForm) editForm.dataset.editSig = editSig;
+      const eTitle = document.getElementById("ab-edit-title");
+      const eAuth = document.getElementById("ab-edit-author");
+      const eNar = document.getElementById("ab-edit-narrator");
+      const eDesc = document.getElementById("ab-edit-desc");
+      if (eTitle) eTitle.value = book.title || "";
+      if (eAuth) eAuth.value = book.author || "";
+      if (eNar) eNar.value = book.narrator || "";
+      if (eDesc) eDesc.value = book.description || "";
+    }
 
-    // Bokmerker
+    // Bokmerker (bygg kun om når listen faktisk endres, så rulling aldri avbrytes av SSE)
     const bmBox = document.getElementById("ab-modal-bookmarks-list");
     if (bmBox) {
-      clearChildren(bmBox);
-      if (!abState.openBookmarks.length) {
-        bmBox.appendChild(el("p", "py-3 text-xs text-zinc-500", tx("Ingen bokmerker lagret for denne boken ennå.", "No bookmarks saved for this book yet.")));
-      } else {
-        abState.openBookmarks.forEach((bm) => {
-          const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.04] px-2.5 py-2");
-          const jumpBtn = el("button", "min-w-0 flex-1 text-left");
-          jumpBtn.type = "button";
-          const topLine = el("div", "flex items-center gap-1.5");
-          topLine.appendChild(
-            el(
-              "span",
-              "font-mono text-[11px] font-bold text-amber-300",
-              `${bm.kind === "sleep_guard" ? "🌙 " : "🔖 "}${formatCountdown(bm.book_position_sec || 0)}`
-            )
-          );
-          if (bm.chapter_title) {
-            topLine.appendChild(el("span", "truncate text-[10px] text-zinc-400", `• ${bm.chapter_title}`));
-          }
-          jumpBtn.appendChild(topLine);
-          if (bm.note) {
-            jumpBtn.appendChild(el("p", "mt-0.5 truncate text-xs font-semibold text-zinc-100", bm.note));
-          }
-          jumpBtn.addEventListener("click", () => {
-            playAudiobook(book.book_uid, { start_sec: Number(bm.book_position_sec) || 0, smart_rewind: false });
-          });
-          row.appendChild(jumpBtn);
-
-          const delBtn = el("button", "shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300", "×");
-          delBtn.type = "button";
-          delBtn.addEventListener("click", async () => {
-            try {
-              await apiRequest(`/api/player/audiobooks/bookmarks/${encodeURIComponent(bm.id)}?profile=${encodeURIComponent(abState.profileSlug)}`, "DELETE");
-              abState.openBookmarks = abState.openBookmarks.filter((x) => x.id !== bm.id);
-              renderAudiobookDetailModalContent();
-            } catch (err) {
-              showToast(err.message, true);
+      const bmSig = `${book.book_uid}|${abState.openBookmarks.map((b) => `${b.id}:${b.book_position_sec}:${b.note || ""}`).join(",")}`;
+      if (bmBox.dataset.renderSig !== bmSig) {
+        bmBox.dataset.renderSig = bmSig;
+        clearChildren(bmBox);
+        if (!abState.openBookmarks.length) {
+          bmBox.appendChild(el("p", "py-3 text-xs text-zinc-500", tx("Ingen bokmerker lagret for denne boken ennå.", "No bookmarks saved for this book yet.")));
+        } else {
+          abState.openBookmarks.forEach((bm) => {
+            const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.04] px-2.5 py-2");
+            const jumpBtn = el("button", "min-w-0 flex-1 text-left");
+            jumpBtn.type = "button";
+            const topLine = el("div", "flex items-center gap-1.5");
+            topLine.appendChild(
+              el(
+                "span",
+                "font-mono text-[11px] font-bold text-amber-300",
+                `${bm.kind === "sleep_guard" ? "🌙 " : "🔖 "}${formatCountdown(bm.book_position_sec || 0)}`
+              )
+            );
+            if (bm.chapter_title) {
+              topLine.appendChild(el("span", "truncate text-[10px] text-zinc-400", `• ${bm.chapter_title}`));
             }
+            jumpBtn.appendChild(topLine);
+            if (bm.note) {
+              jumpBtn.appendChild(el("p", "mt-0.5 truncate text-xs font-semibold text-zinc-100", bm.note));
+            }
+            jumpBtn.addEventListener("click", () => {
+              playAudiobook(book.book_uid, { start_sec: Number(bm.book_position_sec) || 0, smart_rewind: false });
+            });
+            row.appendChild(jumpBtn);
+
+            const isLocalBm = String(bm.id || "").startsWith("lbm_");
+            if (!abState.offlineOnTheGo || isLocalBm) {
+              const delBtn = el("button", "shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300", "×");
+              delBtn.type = "button";
+              delBtn.addEventListener("click", async () => {
+                try {
+                  if (isLocalBm && window.MidioOfflineAb) {
+                    await window.MidioOfflineAb.removeLocalBookmark(bm.id);
+                  } else {
+                    await apiRequest(`/api/player/audiobooks/bookmarks/${encodeURIComponent(bm.id)}?profile=${encodeURIComponent(abState.profileSlug)}`, "DELETE");
+                  }
+                  abState.openBookmarks = abState.openBookmarks.filter((x) => x.id !== bm.id);
+                  renderAudiobookDetailModalContent();
+                } catch (err) {
+                  showToast(err.message, true);
+                }
+              });
+              row.appendChild(delBtn);
+            }
+            bmBox.appendChild(row);
           });
-          row.appendChild(delBtn);
-          bmBox.appendChild(row);
-        });
+        }
       }
     }
 
-    // Kapitler
+    // Kapitler (behold DOM-nodene i ro under avspilling så iPhone touch-scroll aldri avbrytes!)
     const chList = document.getElementById("ab-modal-chapters-list");
     const chCnt = document.getElementById("ab-modal-chapters-count");
     const chaps = Array.isArray(book.chapters) ? book.chapters : [];
     if (chCnt) chCnt.textContent = `${chaps.length}`;
     if (chList) {
-      clearChildren(chList);
-      chaps.forEach((ch, idx) => {
-        const isCur = idx === activeChapIdx && (livePos > 0 || isPlayingThis);
-        const btn = el(
-          "button",
-          isCur
-            ? "flex w-full items-center justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-left transition"
-            : "flex w-full items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-2 text-left transition hover:bg-white/[0.09]"
-        );
-        btn.type = "button";
-        const left = el("div", "flex min-w-0 items-center gap-2.5");
-        left.appendChild(
-          el(
+      const hasStartedOrPlaying = livePos > 0 || isPlayingThis ? 1 : 0;
+      const chapSig = `${book.book_uid}|${chaps.length}|${activeChapIdx}|${hasStartedOrPlaying}|${isPlayingThis ? 1 : 0}`;
+      if (chList.dataset.renderSig !== chapSig) {
+        chList.dataset.renderSig = chapSig;
+        clearChildren(chList);
+        chaps.forEach((ch, idx) => {
+          const isCur = idx === activeChapIdx && Boolean(hasStartedOrPlaying);
+          const btn = el(
+            "button",
+            isCur
+              ? "flex w-full items-center justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2.5 text-left transition"
+              : "flex w-full items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-2.5 text-left transition hover:bg-white/[0.09]"
+          );
+          btn.type = "button";
+          const left = el("div", "flex min-w-0 items-center gap-2.5");
+          left.appendChild(
+            el(
+              "span",
+              isCur ? "font-mono text-xs font-black text-amber-300" : "font-mono text-xs font-bold text-zinc-500",
+              String(idx + 1).padStart(2, "0")
+            )
+          );
+          left.appendChild(el("span", "truncate text-xs font-bold text-white sm:text-[13px]", ch.title || `${tx("Kapittel", "Chapter")} ${idx + 1}`));
+          const right = el(
             "span",
-            isCur ? "font-mono text-xs font-black text-amber-300" : "font-mono text-xs font-bold text-zinc-500",
-            String(idx + 1).padStart(2, "0")
-          )
-        );
-        left.appendChild(el("span", "truncate text-xs font-bold text-white sm:text-[13px]", ch.title || `${tx("Kapittel", "Chapter")} ${idx + 1}`));
-        const right = el(
-          "span",
-          "shrink-0 font-mono text-[11px] font-semibold text-zinc-400",
-          `${formatCountdown(ch.start_sec || 0)} • ${formatBookDuration(ch.duration_sec || 60)}`
-        );
-        btn.appendChild(left);
-        btn.appendChild(right);
-        btn.addEventListener("click", () => {
-          if (isPlayingThis) {
-            apiRequest("/api/player/audiobooks/chapter", "POST", { chapter_index: idx })
-              .then((r) => {
-                if (r?.status) renderStatus(r.status);
-              })
-              .catch((err) => showToast(err.message, true));
-          } else {
-            playAudiobook(book.book_uid, { chapter_index: idx, smart_rewind: false });
-          }
+            "shrink-0 font-mono text-[11px] font-semibold text-zinc-400",
+            `${formatCountdown(ch.start_sec || 0)} • ${formatBookDuration(ch.duration_sec || 60)}`
+          );
+          btn.appendChild(left);
+          btn.appendChild(right);
+          btn.addEventListener("click", () => {
+            if (isPlayingThis) {
+              if (window.MidioOfflineAb?.isActive()) {
+                runWithPlaybackLoading(
+                  tx("Bytter kapittel...", "Changing chapter..."),
+                  `LOCAL_AB_CHAP:${idx}`,
+                  () => window.MidioOfflineAb.stepChapterLocal({ chapter_index: idx })
+                ).catch((err) => showToast(err.message, true));
+              } else {
+                apiRequest("/api/player/audiobooks/chapter", "POST", { chapter_index: idx })
+                  .then((r) => {
+                    if (r?.status) {
+                      lastHomeServerStatus = r.status;
+                      renderStatus(r.status);
+                    }
+                  })
+                  .catch((err) => showToast(err.message, true));
+              }
+            } else {
+              playAudiobook(book.book_uid, { chapter_index: idx, smart_rewind: false });
+            }
+          });
+          chList.appendChild(btn);
         });
-        chList.appendChild(btn);
-      });
+
+        // Tydelig sluttmarkør nederst så brukeren alltid vet om alle kapitler er vist
+        if (chaps.length > 0) {
+          const endSummary =
+            chaps.length === 1
+              ? tx(`1 kapittel • ${formatBookDuration(dur)} totalt`, `1 chapter • ${formatBookDuration(dur)} total`)
+              : tx(`Alle ${chaps.length} kapitler vist • ${formatBookDuration(dur)} totalt`, `All ${chaps.length} chapters shown • ${formatBookDuration(dur)} total`);
+          chList.appendChild(
+            el(
+              "p",
+              "pt-2.5 text-center text-[11px] font-semibold text-zinc-500",
+              `— ${endSummary} —`
+            )
+          );
+        }
+        window.requestAnimationFrame(updateAudiobookScrollMoreHint);
+      }
     }
   }
 
@@ -12006,18 +13895,56 @@
     if (!bookUid) return;
     const modal = document.getElementById("audiobook-detail-modal");
     if (!modal) return;
+    const isNewBook = abState.openBookUid !== bookUid;
     abState.openBookUid = bookUid;
+    if (isNewBook) {
+      switchAudiobookDetailTab("chapters");
+      closeAudiobookDetailDrawers();
+    }
     modal.classList.remove("hidden");
     modal.classList.add("flex");
+    document.body.classList.add("overflow-hidden");
+    if (isNewBook) {
+      modal.querySelector(".ab-detail-scroll")?.scrollTo({ top: 0 });
+    }
+    window.requestAnimationFrame(updateAudiobookScrollMoreHint);
+    await refreshOfflineMapFromIdb();
+
+    if (abState.offlineOnTheGo && window.MidioOfflineAb) {
+      const offDet = await window.MidioOfflineAb.getOfflineBookDetail(bookUid, abState.profileSlug);
+      if (offDet && offDet.book) {
+        abState.openBook = offDet.book;
+        abState.openBookmarks = Array.isArray(offDet.bookmarks) ? offDet.bookmarks : [];
+        renderAudiobookDetailModalContent();
+      } else {
+        showToast(tx("Denne lydboken er ikke lastet ned på enheten.", "This audiobook is not downloaded on this device."), true);
+      }
+      return;
+    }
+
     try {
       const res = await apiRequest(`/api/player/audiobooks/${encodeURIComponent(bookUid)}?profile=${encodeURIComponent(abState.profileSlug)}`);
       if (res && res.ok && res.book) {
-        abState.openBook = res.book;
-        abState.openBookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+        abState.openBook = mergeOfflineOverlayIntoBook(res.book);
+        const srvBms = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+        const locBms = window.MidioOfflineAb ? await window.MidioOfflineAb.listLocalBookmarks(abState.profileSlug, bookUid) : [];
+        const dirtyLocBms = locBms.filter((b) => b.dirty);
+        abState.openBookmarks = [...srvBms, ...dirtyLocBms].sort(
+          (a, b) => (Number(a.book_position_sec) || 0) - (Number(b.book_position_sec) || 0)
+        );
         if (res.profile) abState.profile = res.profile;
         renderAudiobookDetailModalContent();
       }
     } catch (err) {
+      if (window.MidioOfflineAb) {
+        const offDet = await window.MidioOfflineAb.getOfflineBookDetail(bookUid, abState.profileSlug);
+        if (offDet && offDet.book) {
+          abState.openBook = offDet.book;
+          abState.openBookmarks = Array.isArray(offDet.bookmarks) ? offDet.bookmarks : [];
+          renderAudiobookDetailModalContent();
+          return;
+        }
+      }
       showToast(err.message, true);
     }
   }
@@ -12026,7 +13953,13 @@
     const modal = document.getElementById("audiobook-detail-modal");
     modal?.classList.add("hidden");
     modal?.classList.remove("flex");
+    const fsModal = document.getElementById("fullscreen-player-modal");
+    if (!fsModal || fsModal.classList.contains("hidden")) {
+      document.body.classList.remove("overflow-hidden");
+    }
+    closeAudiobookDetailDrawers();
     abState.openBookUid = "";
+    updateAudiobookScrollMoreHint();
   }
 
   function syncAudiobookLiveStatus(status) {
@@ -12083,6 +14016,22 @@
     }
   }
 
+  function isAllowedAudiobookRelPath(relPath, fileName) {
+    const cleanName = String(fileName || "").trim();
+    if (!cleanName || cleanName.startsWith(".") || IGNORED_AB_FILE_RE.test(cleanName) || !ALLOWED_AB_FILE_RE.test(cleanName)) {
+      return false;
+    }
+    const segs = String(relPath || cleanName).replace(/\\/g, "/").split("/").filter(Boolean);
+    const sysDirs = new Set(["__macosx", "@eadir", "@recycle", "#recycle", ".@__thumb", "$recycle.bin", "system volume information"]);
+    for (const seg of segs) {
+      const low = seg.trim().toLowerCase();
+      if (!low || low.startsWith(".") || IGNORED_AB_FILE_RE.test(seg) || sysDirs.has(low)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function collectAudiobookDroppedEntries(dataTransfer) {
     const out = [];
     const items = Array.from(dataTransfer?.items || []);
@@ -12090,12 +14039,10 @@
       .map((it) => (typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null))
       .filter(Boolean);
 
-    const acceptAb = (name) => !IGNORED_AB_FILE_RE.test(name) && ALLOWED_AB_FILE_RE.test(name);
-
     if (!entries.length) {
       Array.from(dataTransfer?.files || []).forEach((file) => {
         const rel = file.webkitRelativePath || file.name;
-        if (acceptAb(file.name)) out.push({ file, relPath: rel });
+        if (isAllowedAudiobookRelPath(rel, file.name)) out.push({ file, relPath: rel });
       });
       return out;
     }
@@ -12106,14 +14053,15 @@
           entry.file(
             (file) => {
               const rel = prefix ? `${prefix}/${file.name}` : file.name;
-              if (acceptAb(file.name)) out.push({ file, relPath: rel });
+              if (isAllowedAudiobookRelPath(rel, file.name)) out.push({ file, relPath: rel });
               resolve();
             },
             () => resolve()
           );
         });
       } else if (entry.isDirectory) {
-        if (IGNORED_AB_FILE_RE.test(entry.name)) return;
+        const dLow = String(entry.name || "").trim().toLowerCase();
+        if (!dLow || dLow.startsWith(".") || IGNORED_AB_FILE_RE.test(entry.name) || dLow === "__macosx" || dLow === "@eadir") return;
         const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
         const reader = entry.createReader();
         while (true) {
@@ -12136,7 +14084,7 @@
 
   async function uploadAudiobookEntries(entries) {
     if (!entries.length || abState.uploading) return;
-    const valid = entries.filter((it) => it.file && it.file.size > 0 && ALLOWED_AB_FILE_RE.test(it.file.name) && !IGNORED_AB_FILE_RE.test(it.file.name));
+    const valid = entries.filter((it) => it.file && it.file.size > 0 && isAllowedAudiobookRelPath(it.relPath || it.file.name, it.file.name));
     if (!valid.length) {
       showToast(tx("Fant ingen støttede lydbokfiler i utvalget.", "No supported audiobook files found."), true);
       return;
@@ -12217,36 +14165,40 @@
       if (uid) openAudiobookDetailModal(uid);
     });
 
-    // Åpne/lukke paneler i Lydbok-fanen
+    // Tilbake til hovedsiden («Lytt nå») fra lydbokbiblioteket
+    document.getElementById("ab-back-home-btn")?.addEventListener("click", () => {
+      switchMainView("listen");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    // Samlet Verktøy-skuff + underpaneler i Lydbok-fanen
+    document.getElementById("ab-toggle-tools-btn")?.addEventListener("click", (ev) => {
+      const drawer = document.getElementById("ab-tools-drawer");
+      if (!drawer) return;
+      const willOpen = drawer.classList.contains("hidden");
+      drawer.classList.toggle("hidden", !willOpen);
+      drawer.classList.toggle("flex", willOpen);
+      ev.currentTarget?.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (!willOpen) {
+        document.getElementById("ab-upload-panel")?.classList.add("hidden");
+        document.getElementById("ab-cdrip-panel")?.classList.add("hidden");
+      }
+    });
+
     document.getElementById("ab-toggle-upload-btn")?.addEventListener("click", () => {
+      document.getElementById("ab-cdrip-panel")?.classList.add("hidden");
       document.getElementById("ab-upload-panel")?.classList.toggle("hidden");
     });
     document.getElementById("ab-toggle-cdrip-btn")?.addEventListener("click", async () => {
       const p = document.getElementById("ab-cdrip-panel");
       if (!p) return;
+      document.getElementById("ab-upload-panel")?.classList.add("hidden");
       const willShow = p.classList.contains("hidden");
       p.classList.toggle("hidden", !willShow);
       if (willShow) {
         try {
           const r = await apiRequest("/api/player/audiobooks/cd-rip/status");
           if (r?.cd_rip) renderAudiobookCdRipStatus(r.cd_rip);
-        } catch (_e) {}
-      }
-    });
-    document.getElementById("ab-toggle-nas-btn")?.addEventListener("click", async () => {
-      if (!isAdmin) {
-        document.getElementById("open-admin-btn")?.click();
-        showToast(tx("Lås opp Admin-PIN for å endre NAS-tilkobling for lydbøker.", "Unlock Admin PIN to configure Audiobook NAS."));
-        return;
-      }
-      const p = document.getElementById("ab-nas-panel");
-      if (!p) return;
-      const willShow = p.classList.contains("hidden");
-      p.classList.toggle("hidden", !willShow);
-      if (willShow) {
-        try {
-          const r = await apiRequest("/api/admin/audiobooks/nas");
-          if (r?.nas) renderAudiobookNasSummary({ ...r.nas, mount: r.mount });
         } catch (_e) {}
       }
     });
@@ -12266,6 +14218,7 @@
     });
     document.getElementById("ab-new-profile-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      const formEl = ev.currentTarget;
       const inp = document.getElementById("ab-new-profile-name");
       const col = document.getElementById("ab-new-profile-color");
       const name = inp?.value?.trim() || "";
@@ -12276,14 +14229,25 @@
           avatar_color: col?.value || "#f59e0b",
         });
         if (inp) inp.value = "";
-        ev.currentTarget.classList.add("hidden");
-        ev.currentTarget.classList.remove("flex");
+        formEl?.classList.add("hidden");
+        formEl?.classList.remove("flex");
         if (res?.profile?.slug) {
+          abState.profile = res.profile;
           abState.profileSlug = res.profile.slug;
           try {
             window.localStorage.setItem("midio_ab_profile", res.profile.slug);
           } catch (_e) {}
         }
+        if (Array.isArray(res?.profiles)) {
+          abState.profiles = res.profiles;
+          try {
+            window.localStorage.setItem("midio_ab_profiles_cache", JSON.stringify(abState.profiles));
+          } catch (_e) {}
+        } else if (res?.profile && !abState.profiles.some((p) => p.slug === res.profile.slug)) {
+          abState.profiles = [...abState.profiles, res.profile];
+        }
+        renderAudiobookProfilesBar();
+        renderListenContinueAudiobook();
         await loadAudiobooksOverview(false);
       } catch (err) {
         showToast(err.message, true);
@@ -12411,33 +14375,56 @@
       }
     });
 
-    // NAS SMB/NFS-skjema for lydbøker
-    document.getElementById("ab-nas-proto")?.addEventListener("change", (ev) => {
+    // NAS SMB/NFS-skjema for lydbøker (støtter både Anonym/Gjest og Brukernavn/Passord)
+    document.querySelectorAll(".ab-auth-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        abState.nasFormTouched = true;
+        setAudiobookNasAuthMode(btn.getAttribute("data-ab-auth") || "anonymous");
+      });
+    });
+    document.getElementById("ab-nas-proto")?.addEventListener("change", () => {
       abState.nasFormTouched = true;
-      document.getElementById("ab-nas-smb-creds")?.classList.toggle("hidden", ev.target.value === "nfs");
+      setAudiobookNasAuthMode(abState.nasAuthMode || "anonymous");
+    });
+    document.getElementById("ab-nas-host")?.addEventListener("blur", () => {
+      autoSplitSmbUncInputs(
+        document.getElementById("ab-nas-host"),
+        document.getElementById("ab-nas-share"),
+        document.getElementById("ab-nas-subdir")
+      );
     });
     document.getElementById("ab-nas-form")?.addEventListener("input", () => {
       abState.nasFormTouched = true;
     });
     document.getElementById("ab-nas-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      autoSplitSmbUncInputs(
+        document.getElementById("ab-nas-host"),
+        document.getElementById("ab-nas-share"),
+        document.getElementById("ab-nas-subdir")
+      );
+      const authMode = abState.nasAuthMode === "credentials" ? "credentials" : "anonymous";
       try {
-        showToast(tx("Kobler til NAS-lydbokmappe...", "Mounting Audiobook NAS share..."));
+        showToast(tx("Kobler til SMB/NAS-lydbokmappe...", "Mounting Audiobook SMB/NAS share..."));
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
           enabled: true,
           protocol: document.getElementById("ab-nas-proto")?.value || "smb",
+          auth_mode: authMode,
           host: document.getElementById("ab-nas-host")?.value?.trim() || "",
           share: document.getElementById("ab-nas-share")?.value?.trim() || "",
           subdir: document.getElementById("ab-nas-subdir")?.value?.trim() || "",
-          username: document.getElementById("ab-nas-user")?.value?.trim() || "",
-          password: document.getElementById("ab-nas-pass")?.value || "",
-          smb_version: document.getElementById("ab-nas-vers")?.value || "3.0",
+          username: authMode === "credentials" ? (document.getElementById("ab-nas-user")?.value?.trim() || "") : "",
+          password: authMode === "credentials" ? (document.getElementById("ab-nas-pass")?.value || "") : "",
+          domain: authMode === "credentials" ? (document.getElementById("ab-nas-domain")?.value?.trim() || "") : "",
+          smb_version: document.getElementById("ab-nas-vers")?.value || "auto",
         });
         const pwInp = document.getElementById("ab-nas-pass");
         if (pwInp) pwInp.value = "";
+        abState.nasFormTouched = false;
         renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
-        showToast(tx("NAS-lydbokmappe tilkoblet! Indekserer bøker...", "Audiobook NAS mounted! Indexing books..."));
-        await loadAudiobooksOverview(true);
+        renderAdminMediaScan({ audiobooks: { scanning: true } });
+        showToast(tx("SMB/NAS-lydbokmappe tilkoblet! Indekserer bøker i bakgrunnen...", "Audiobook SMB/NAS mounted! Indexing books in background..."));
+        await loadAudiobooksOverview(false);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -12447,31 +14434,91 @@
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
           enabled: false,
           protocol: document.getElementById("ab-nas-proto")?.value || "smb",
+          auth_mode: abState.nasAuthMode || "anonymous",
           host: document.getElementById("ab-nas-host")?.value?.trim() || "",
           share: document.getElementById("ab-nas-share")?.value?.trim() || "",
+          subdir: document.getElementById("ab-nas-subdir")?.value?.trim() || "",
         });
+        abState.nasFormTouched = false;
         renderAudiobookNasSummary({ ...(res.nas || {}), mount: { mounted: false } });
-        showToast(tx("NAS-lydbokmappe koblet fra.", "Audiobook NAS unmounted."));
+        showToast(tx("SMB/NAS-lydbokmappe koblet fra.", "Audiobook SMB/NAS unmounted."));
         await loadAudiobooksOverview(true);
       } catch (err) {
         showToast(err.message, true);
       }
     });
 
-    // Bokdetalj-modal kontroller
+    // Bokdetalj-modal kontroller (Lukk, Tilbake til Lydbøker, Tilbake til Hovedside, Faner & Skuffer)
     const abModal = document.getElementById("audiobook-detail-modal");
+    const dismissFullscreenIfOpen = () => {
+      const fsModal = document.getElementById("fullscreen-player-modal");
+      if (fsModal && !fsModal.classList.contains("hidden")) {
+        document.getElementById("close-fullscreen-player-btn")?.click();
+      }
+    };
     document.getElementById("ab-modal-close-btn")?.addEventListener("click", closeAudiobookDetailModal);
+    document.getElementById("ab-modal-back-btn")?.addEventListener("click", () => {
+      closeAudiobookDetailModal();
+      dismissFullscreenIfOpen();
+      if (activeMainView !== "audiobooks") {
+        switchMainView("audiobooks");
+      }
+    });
+    document.getElementById("ab-modal-home-btn")?.addEventListener("click", () => {
+      closeAudiobookDetailModal();
+      dismissFullscreenIfOpen();
+      switchMainView("listen");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
     abModal?.addEventListener("click", (ev) => {
       if (ev.target === abModal) closeAudiobookDetailModal();
     });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && abModal && !abModal.classList.contains("hidden")) {
+        closeAudiobookDetailModal();
+      }
+    });
+
+    // Sammenslåbare skuffer for Hastighet og Sovetimer inne i boken
+    document.getElementById("ab-modal-speed-toggle-btn")?.addEventListener("click", (ev) => {
+      const spdPanel = document.getElementById("ab-modal-speed-panel");
+      const slpPanel = document.getElementById("ab-modal-sleep-panel");
+      if (!spdPanel) return;
+      const willOpen = spdPanel.classList.contains("hidden");
+      slpPanel?.classList.add("hidden");
+      document.getElementById("ab-modal-sleep-toggle-btn")?.setAttribute("aria-expanded", "false");
+      spdPanel.classList.toggle("hidden", !willOpen);
+      ev.currentTarget?.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.getElementById("ab-modal-sleep-toggle-btn")?.addEventListener("click", (ev) => {
+      const slpPanel = document.getElementById("ab-modal-sleep-panel");
+      const spdPanel = document.getElementById("ab-modal-speed-panel");
+      if (!slpPanel) return;
+      const willOpen = slpPanel.classList.contains("hidden");
+      spdPanel?.classList.add("hidden");
+      document.getElementById("ab-modal-speed-toggle-btn")?.setAttribute("aria-expanded", "false");
+      slpPanel.classList.toggle("hidden", !willOpen);
+      ev.currentTarget?.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+
+    // Fanevelger i bokdetaljer: Kapitler | Om boken | Bokmerker
+    document.querySelectorAll(".ab-detail-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchAudiobookDetailTab(btn.getAttribute("data-ab-detail-tab") || "chapters");
+      });
+    });
+
+    // Rulle-deteksjon for «Bla ned for alle X kapitler»-indikatoren
+    const abScrollBox = document.getElementById("ab-detail-scroll-box");
+    abScrollBox?.addEventListener("scroll", updateAudiobookScrollMoreHint, { passive: true });
+    window.addEventListener("resize", updateAudiobookScrollMoreHint, { passive: true });
+    document.getElementById("ab-scroll-more-btn")?.addEventListener("click", () => {
+      if (!abScrollBox) return;
+      abScrollBox.scrollBy({ top: Math.max(220, Math.round(abScrollBox.clientHeight * 0.65)), behavior: "smooth" });
+    });
     document.getElementById("ab-modal-resume-btn")?.addEventListener("click", () => {
       if (!abState.openBookUid) return;
-      const isPlayingThis = Boolean(
-        lastKnownStatus?.playing &&
-        lastKnownStatus?.source === "audiobook" &&
-        lastKnownStatus?.audiobook?.book_uid === abState.openBookUid
-      );
-      if (isPlayingThis) {
+      if (isBookActiveNow(abState.openBookUid)) {
         closeAudiobookDetailModal();
         document.getElementById("open-fullscreen-player-btn")?.click();
       } else {
@@ -12483,6 +14530,18 @@
     });
     document.getElementById("ab-modal-complete-btn")?.addEventListener("click", async () => {
       if (!abState.openBookUid) return;
+      if (abState.offlineOnTheGo && window.MidioOfflineAb && abState.openBook) {
+        await window.MidioOfflineAb.saveLocalProgress(abState.profileSlug, abState.openBook, {
+          book_position_sec: Number(abState.openBook.duration_sec || 0),
+          completed: true,
+          mark_paused: true,
+          dirty: true,
+        });
+        showToast(tx("Markert som ferdighørt (synkroniseres automatisk hjemme).", "Marked as completed (syncs automatically at home)."));
+        await openAudiobookDetailModal(abState.openBookUid);
+        loadAudiobooksOverview(false);
+        return;
+      }
       try {
         await apiRequest("/api/player/audiobooks/mark-state", "POST", {
           book_uid: abState.openBookUid,
@@ -12497,16 +14556,72 @@
       }
     });
 
+    // Offline-nedlasting, sletting fra enheten og 1-trykks avspillingsmål (Hjemmehøyttalere <-> Denne enheten)
+    document.querySelectorAll(".ab-target-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tgt = btn.getAttribute("data-ab-target") || "home";
+        setAudiobookPlaybackTarget(tgt, { triggerHandoff: true });
+      });
+    });
+    document.getElementById("ab-modal-download-btn")?.addEventListener("click", () => {
+      if (abState.openBookUid) startOfflineBookDownload(abState.openBookUid);
+    });
+    document.getElementById("ab-modal-delete-offline-btn")?.addEventListener("click", async () => {
+      if (!abState.openBookUid || !window.MidioOfflineAb) return;
+      await window.MidioOfflineAb.deleteOfflineBook(abState.openBookUid);
+      abState.liveDownloads.delete(abState.openBookUid);
+      await refreshOfflineMapFromIdb();
+      if (abState.openBook) {
+        abState.openBook.is_downloaded = false;
+        abState.openBook.offline_state = "";
+        abState.openBook.downloaded_bytes = 0;
+        renderAudiobookDetailModalContent();
+      }
+      renderAudiobooksShelf();
+      showToast(
+        tx(
+          "Fjernet nedlastet lydfil fra enheten (lytteposisjon og bokmerker er beholdt).",
+          "Removed downloaded audio from device (listening position and bookmarks kept)."
+        )
+      );
+    });
+
     document.querySelectorAll("#ab-modal-speed-row .ab-speed-pill").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const spd = Number(btn.getAttribute("data-ab-speed") || 1);
+        closeAudiobookDetailDrawers();
+        const activeLocalForOpenBook = Boolean(
+          window.MidioOfflineAb?.isActive() && window.MidioOfflineAb.getActiveBookUid() === abState.openBookUid
+        );
+        if (activeLocalForOpenBook) {
+          await window.MidioOfflineAb.setSpeedLocal(spd);
+          if (abState.openBook) {
+            abState.openBook.progress = { ...(abState.openBook.progress || {}), playback_speed: spd };
+            renderAudiobookDetailModalContent();
+          }
+          showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(spd)}`);
+          return;
+        }
+        if (abState.offlineOnTheGo && window.MidioOfflineAb && abState.openBook) {
+          await window.MidioOfflineAb.saveLocalProgress(abState.profileSlug, abState.openBook, {
+            playback_speed: spd,
+            dirty: true,
+          });
+          abState.openBook.progress = { ...(abState.openBook.progress || {}), playback_speed: spd };
+          renderAudiobookDetailModalContent();
+          showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(spd)}`);
+          return;
+        }
         try {
           const res = await apiRequest("/api/player/audiobooks/speed", "POST", {
             speed: spd,
             book_uid: abState.openBookUid,
             profile: abState.profileSlug,
           });
-          if (res?.status) renderStatus(res.status);
+          if (res?.status) {
+            lastHomeServerStatus = res.status;
+            if (!window.MidioOfflineAb?.isActive()) renderStatus(res.status);
+          }
           if (abState.openBook) {
             abState.openBook.progress = { ...(abState.openBook.progress || {}), playback_speed: spd };
             renderAudiobookDetailModalContent();
@@ -12519,14 +14634,28 @@
     });
 
     document.getElementById("ab-modal-sleep-eoc-btn")?.addEventListener("click", async () => {
+      closeAudiobookDetailDrawers();
       const alreadyOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+      if (window.MidioOfflineAb?.isActive()) {
+        await window.MidioOfflineAb.setSleepTimerLocal(alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter" });
+        showToast(
+          alreadyOn
+            ? tx("Sovetimer skrudd av.", "Sleep timer off.")
+            : tx("Sovetimer aktiv: toner mykt ned ved kapittelslutt (bokmerke satt).", "Sleep timer set for end of chapter (bookmark saved).")
+        );
+        if (abState.openBookUid) openAudiobookDetailModal(abState.openBookUid);
+        return;
+      }
       try {
         const res = await apiRequest(
           "/api/player/sleep",
           "POST",
           alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter", profile: abState.profileSlug }
         );
-        if (res?.status) renderStatus(res.status);
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
         showToast(
           alreadyOn
             ? tx("Sovetimer skrudd av.", "Sleep timer off.")
@@ -12539,10 +14668,20 @@
     });
     document.querySelectorAll(".ab-modal-sleep-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        closeAudiobookDetailDrawers();
         const mins = Number(btn.getAttribute("data-ab-sleep-min") || 0);
+        if (window.MidioOfflineAb?.isActive()) {
+          await window.MidioOfflineAb.setSleepTimerLocal({ minutes: mins });
+          showToast(mins > 0 ? `${tx("Sovetimer:", "Sleep timer:")} ${mins} min` : tx("Sovetimer av", "Sleep timer off"));
+          if (abState.openBookUid) openAudiobookDetailModal(abState.openBookUid);
+          return;
+        }
         try {
           const res = await apiRequest("/api/player/sleep", "POST", { minutes: mins, profile: abState.profileSlug });
-          if (res?.status) renderStatus(res.status);
+          if (res?.status) {
+            lastHomeServerStatus = res.status;
+            renderStatus(res.status);
+          }
           showToast(mins > 0 ? `${tx("Sovetimer:", "Sleep timer:")} ${mins} min` : tx("Sovetimer av", "Sleep timer off"));
           if (abState.openBookUid) openAudiobookDetailModal(abState.openBookUid);
         } catch (err) {
@@ -12555,11 +14694,7 @@
       ev.preventDefault();
       if (!abState.openBookUid) return;
       const inp = document.getElementById("ab-bookmark-note-input");
-      const isPlayingThis = Boolean(
-        lastKnownStatus?.playing &&
-        lastKnownStatus?.source === "audiobook" &&
-        lastKnownStatus?.audiobook?.book_uid === abState.openBookUid
-      );
+      const isPlayingThis = isBookActiveNow(abState.openBookUid);
       const pos = isPlayingThis
         ? Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0)
         : Math.max(0, Number(abState.openBook?.progress?.book_position_sec) || 0);
@@ -12569,6 +14704,25 @@
       const chTitle = isPlayingThis
         ? (lastKnownStatus?.audiobook?.chapter_title || "")
         : (abState.openBook?.progress?.chapter_title || "");
+      const noteVal = inp?.value?.trim() || tx("Bokmerke", "Bookmark");
+
+      if (abState.offlineOnTheGo && window.MidioOfflineAb) {
+        const created = await window.MidioOfflineAb.addLocalBookmark(abState.profileSlug, {
+          book_uid: abState.openBookUid,
+          book_position_sec: pos,
+          chapter_index: chIdx,
+          chapter_title: chTitle,
+          note: noteVal,
+        });
+        if (inp) inp.value = "";
+        abState.openBookmarks = [...abState.openBookmarks, created].sort(
+          (a, b) => (Number(a.book_position_sec) || 0) - (Number(b.book_position_sec) || 0)
+        );
+        renderAudiobookDetailModalContent();
+        showToast(tx("🔖 Bokmerke lagret lokalt (synkroniseres hjemme)!", "🔖 Bookmark saved locally (syncs at home)!"));
+        return;
+      }
+
       try {
         const res = await apiRequest("/api/player/audiobooks/bookmarks", "POST", {
           book_uid: abState.openBookUid,
@@ -12576,7 +14730,7 @@
           book_position_sec: pos,
           chapter_index: chIdx,
           chapter_title: chTitle,
-          note: inp?.value?.trim() || tx("Bokmerke", "Bookmark"),
+          note: noteVal,
         });
         if (inp) inp.value = "";
         if (Array.isArray(res?.bookmarks)) {
@@ -12613,17 +14767,39 @@
 
     // Fullskjerm-spillerens dedikerte lydbok-knapper
     document.getElementById("fs-ab-prev-chap-btn")?.addEventListener("click", async () => {
+      if (window.MidioOfflineAb?.isActive()) {
+        await runWithPlaybackLoading(
+          tx("Bytter kapittel...", "Changing chapter..."),
+          "LOCAL_AB_CHAP_DELTA:-1",
+          () => window.MidioOfflineAb.stepChapterLocal(-1)
+        ).catch((err) => showToast(err.message, true));
+        return;
+      }
       try {
         const res = await apiRequest("/api/player/audiobooks/chapter", "POST", { delta: -1 });
-        if (res?.status) renderStatus(res.status);
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
       } catch (err) {
         showToast(err.message, true);
       }
     });
     document.getElementById("fs-ab-next-chap-btn")?.addEventListener("click", async () => {
+      if (window.MidioOfflineAb?.isActive()) {
+        await runWithPlaybackLoading(
+          tx("Bytter kapittel...", "Changing chapter..."),
+          "LOCAL_AB_CHAP_DELTA:1",
+          () => window.MidioOfflineAb.stepChapterLocal(1)
+        ).catch((err) => showToast(err.message, true));
+        return;
+      }
       try {
         const res = await apiRequest("/api/player/audiobooks/chapter", "POST", { delta: 1 });
-        if (res?.status) renderStatus(res.status);
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -12633,9 +14809,17 @@
       let idx = AB_SPEED_STEPS.findIndex((s) => Math.abs(s - cur) < 0.03);
       if (idx < 0) idx = 2;
       const nextSpd = AB_SPEED_STEPS[(idx + 1) % AB_SPEED_STEPS.length];
+      if (window.MidioOfflineAb?.isActive()) {
+        await window.MidioOfflineAb.setSpeedLocal(nextSpd);
+        showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(nextSpd)}`);
+        return;
+      }
       try {
         const res = await apiRequest("/api/player/audiobooks/speed", "POST", { speed: nextSpd });
-        if (res?.status) renderStatus(res.status);
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
         showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(nextSpd)}`);
       } catch (err) {
         showToast(err.message, true);
@@ -12644,14 +14828,27 @@
     document.getElementById("fs-ab-bookmark-btn")?.addEventListener("click", async () => {
       const ab = lastKnownStatus?.audiobook;
       if (!ab?.book_uid) return;
+      const pos = Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0);
+      const noteTxt = `${tx("Hurtigbokmerke", "Quick bookmark")} (${formatCountdown(pos)})`;
+      if (abState.offlineOnTheGo && window.MidioOfflineAb) {
+        await window.MidioOfflineAb.addLocalBookmark(ab.profile_slug || abState.profileSlug, {
+          book_uid: ab.book_uid,
+          book_position_sec: pos,
+          chapter_index: Number(ab.chapter_index || 0),
+          chapter_title: ab.chapter_title || "",
+          note: noteTxt,
+        });
+        showToast(tx("🔖 Bokmerke lagret lokalt!", "🔖 Bookmark saved locally!"));
+        return;
+      }
       try {
         await apiRequest("/api/player/audiobooks/bookmarks", "POST", {
           book_uid: ab.book_uid,
           profile: ab.profile_slug || abState.profileSlug,
-          book_position_sec: Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0),
+          book_position_sec: pos,
           chapter_index: Number(ab.chapter_index || 0),
           chapter_title: ab.chapter_title || "",
-          note: `${tx("Hurtigbokmerke", "Quick bookmark")} (${formatCountdown(lastKnownStatus?.media_position_sec || 0)})`,
+          note: noteTxt,
         });
         showToast(tx("🔖 Bokmerke lagret!", "🔖 Bookmark saved!"));
       } catch (err) {
@@ -12660,13 +14857,25 @@
     });
     document.getElementById("fs-ab-eoc-sleep-btn")?.addEventListener("click", async () => {
       const alreadyOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+      if (window.MidioOfflineAb?.isActive()) {
+        await window.MidioOfflineAb.setSleepTimerLocal(alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter" });
+        showToast(
+          alreadyOn
+            ? tx("Sovetimer skrudd av.", "Sleep timer off.")
+            : tx("🌙 Toner mykt ned ved kapittelslutt (bokmerke lagret).", "🌙 Fades out at end of chapter (bookmark saved).")
+        );
+        return;
+      }
       try {
         const res = await apiRequest(
           "/api/player/sleep",
           "POST",
           alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter", profile: lastKnownStatus?.audiobook?.profile_slug || abState.profileSlug }
         );
-        if (res?.status) renderStatus(res.status);
+        if (res?.status) {
+          lastHomeServerStatus = res.status;
+          renderStatus(res.status);
+        }
         showToast(
           alreadyOn
             ? tx("Sovetimer skrudd av.", "Sleep timer off.")
@@ -12680,6 +14889,59 @@
       const uid = lastKnownStatus?.audiobook?.book_uid || "";
       if (uid) openAudiobookDetailModal(uid);
     });
+    document.getElementById("fs-ab-handoff-btn")?.addEventListener("click", () => {
+      const nextTarget = window.MidioOfflineAb?.isActive() ? "home" : "device";
+      setAudiobookPlaybackTarget(nextTarget, { triggerHandoff: true });
+    });
+
+    // Koble sanntidshendelser fra lokal lydbokmotor (MidioOfflineAb) + nettleserens online/offline-signal
+    if (window.MidioOfflineAb) {
+      window.MidioOfflineAb.onStateChange((eventType, detail) => {
+        if (eventType === "status") {
+          if (window.MidioOfflineAb.isActive()) {
+            renderStatus(detail);
+          } else if (!abState.offlineOnTheGo && lastHomeServerStatus) {
+            renderStatus(lastHomeServerStatus);
+          } else {
+            renderStatus(detail);
+          }
+          return;
+        }
+        if (eventType === "download" && detail?.book_uid) {
+          if (detail.state === "deleted") {
+            abState.liveDownloads.delete(detail.book_uid);
+          } else {
+            abState.liveDownloads.set(detail.book_uid, detail);
+          }
+          if (detail.state === "ready" || detail.state === "deleted" || detail.state === "paused") {
+            refreshOfflineMapFromIdb().then(() => {
+              renderAudiobooksShelf();
+              if (abState.openBookUid === detail.book_uid) renderAudiobookDetailModalContent();
+            });
+          } else {
+            refreshOfflineStorageBadges();
+            renderAudiobooksShelf();
+            if (abState.openBookUid === detail.book_uid) renderAudiobookDetailModalContent();
+          }
+          return;
+        }
+        if (eventType === "progress") {
+          refreshOfflineMapFromIdb().then(() => {
+            renderListenContinueAudiobook();
+            if (activeMainView === "audiobooks") renderAudiobooksShelf();
+          });
+        }
+      });
+    }
+
+    window.addEventListener("offline", () => {
+      setOfflineOnTheGo(true);
+    });
+    window.addEventListener("online", () => {
+      refreshPlayerStatus(true);
+    });
+    syncPlaybackTargetButtonsUi();
+    refreshOfflineStorageBadges();
   }
 
   // --- Event Listeners ---
@@ -12943,6 +15205,10 @@
         const targetSec = Math.max(0, Number(fsSeekEl.value) || 0);
         const curSec = Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0);
         fsSeekDragging = false;
+        if (window.MidioOfflineAb?.isActive()) {
+          await window.MidioOfflineAb.seekAbsoluteLocal(Math.round(targetSec));
+          return;
+        }
         if (lastKnownStatus?.source === "audiobook") {
           try {
             const res = await apiRequest("/api/player/audiobooks/seek", "POST", { position_sec: Math.round(targetSec) });
@@ -13162,6 +15428,15 @@
     document.querySelectorAll(".sleep-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const mins = Number(btn.getAttribute("data-sleep-min") || "0");
+        if (window.MidioOfflineAb?.isActive()) {
+          await window.MidioOfflineAb.setSleepTimerLocal({ minutes: mins });
+          showToast(
+            mins > 0
+              ? tx(`Sleep-timer satt til ${mins} minutter.`, `Sleep timer set to ${mins} minutes.`)
+              : tx("Sleep-timer deaktivert.", "Sleep timer disabled.")
+          );
+          return;
+        }
         try {
           await apiRequest("/api/player/sleep", "POST", { minutes: mins });
           await refreshPlayerStatus(true);
@@ -13230,11 +15505,21 @@
           return;
         }
         openModal("admin-modal");
-        if (openAdminToCountryTab) {
+        let focusAfterLoad = "";
+        if (pendingAdminTabAfterLogin) {
+          const tId = pendingAdminTabAfterLogin;
+          focusAfterLoad = pendingAdminFocusSelector;
+          pendingAdminTabAfterLogin = "";
+          pendingAdminFocusSelector = "";
+          activateAdminTab(tId);
+        } else if (openAdminToCountryTab) {
           openAdminToCountryTab = false;
           activateAdminTab("tab-stations");
         }
         await loadAdminOverview();
+        if (focusAfterLoad) {
+          document.querySelector(focusAfterLoad)?.focus();
+        }
       } catch (err) {
         if (errEl) {
           if (err.retryAfterSec > 0) {
@@ -13307,13 +15592,21 @@
       });
     });
 
+    // Klikk på varsel om standard PIN -> hopp direkte til Sikkerhet & PIN
+    document.getElementById("default-pin-alert")?.addEventListener("click", () => {
+      activateAdminTab("tab-security");
+      document.getElementById("new-admin-pin")?.focus();
+    });
+
     // Hurtigknapp for Bluetooth nederst i Spiller-cockpit -> åpner Bluetooth-kortet i Innstillinger
     document.getElementById("cockpit-bt-btn")?.addEventListener("click", async () => {
       if (isAdmin) {
         openModal("admin-modal");
+        activateAdminTab("tab-hardware");
         await loadAdminOverview();
         document.getElementById("bt-start-pair-btn")?.scrollIntoView({ behavior: "smooth", block: "center" });
       } else {
+        pendingAdminTabAfterLogin = "tab-hardware";
         openModal("login-modal");
         document.getElementById("admin-pin-input")?.focus();
         showToast(tx("Skriv inn Admin-PIN for å åpne 2-minutters Bluetooth-paring.", "Enter Admin PIN to open 2-minute Bluetooth pairing."));
@@ -13404,7 +15697,7 @@
     document.getElementById("library-rescan-btn")?.addEventListener("click", async () => {
       try {
         await apiRequest("/api/admin/library/rescan", "POST", {});
-        showToast(tx("Skanner /var/lib/midio/owntone-media i bakgrunnen...", "Scanning /var/lib/midio/owntone-media in background..."));
+        showToast(tx("Skanner musikkbiblioteket i bakgrunnen...", "Scanning music library in background..."));
         if (activeMainView === "library") {
           setTimeout(() => loadLocalLibrary(""), 1500);
         }

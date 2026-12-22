@@ -7,6 +7,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import socket
 import ssl
@@ -555,3 +556,211 @@ def fetch_nas_cover_bytes(cfg: dict[str, Any], cover_id: str) -> tuple[bytes, st
     params["size"] = "480"
     url = f"{base}/rest/getCoverArt.view?{urllib.parse.urlencode(params)}"
     return _http_request(url, verify_tls=bool(cfg.get("verify_tls", False)), timeout=5.5, max_bytes=2_500_000)
+
+
+# -----------------------------------------------------------------------------
+# Direkte SMB/CIFS & NFS Delt Mappe for Musikk (/var/lib/midio/owntone-media/SMB)
+# + Felles normalisering/validering for både Musikk og Lydbøker
+# -----------------------------------------------------------------------------
+_SMB_HOST_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,118}[a-zA-Z0-9])?$")
+_SMB_SHARE_RE = re.compile(r"^[a-zA-Z0-9._ /+()&'ÆØÅæøåÄÖÜäöüß$-]{1,200}$")
+_SMB_USER_RE = re.compile(r"^[a-zA-Z0-9._@$-]{1,96}$")
+_SMB_DOMAIN_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+_ALLOWED_SMB_VERSIONS = {"auto", "3.1.1", "3.0", "2.1", "2.0"}
+
+
+def parse_unc_or_smb_fields(raw_host: str, raw_share: str, raw_subdir: str = "") -> tuple[str, str, str]:
+    """Splitter smb://server/share/sub, //server/share/sub eller \\\\server\\share\\sub til (host, share, subdir)."""
+    h = str(raw_host or "").strip()
+    s = str(raw_share or "").strip().replace("\\", "/")
+    sub = str(raw_subdir or "").strip().replace("\\", "/").strip("/")
+
+    if h.lower().startswith(("smb://", "cifs://")):
+        sp = urllib.parse.urlsplit(h)
+        h = (sp.hostname or "").strip()
+        url_path = urllib.parse.unquote(sp.path or "").strip("/")
+        if url_path:
+            segs = [p for p in url_path.split("/") if p]
+            if not s and segs:
+                s = segs[0]
+                if len(segs) > 1:
+                    extra = "/".join(segs[1:])
+                    sub = f"{extra}/{sub}".strip("/") if sub else extra
+            elif s and not sub and len(segs) > 1 and segs[0].lower() == s.strip("/").lower():
+                sub = "/".join(segs[1:])
+    else:
+        h_norm = h.replace("\\", "/")
+        if h_norm.startswith("//") or "/" in h_norm.strip("/"):
+            segs = [p for p in h_norm.strip("/").split("/") if p]
+            if segs:
+                h = segs[0]
+                if len(segs) >= 2 and not s:
+                    s = segs[1]
+                    if len(segs) > 2:
+                        extra = "/".join(segs[2:])
+                        sub = f"{extra}/{sub}".strip("/") if sub else extra
+
+    s_norm = s.strip("/")
+    if s_norm.lower().startswith(("smb://", "cifs://")):
+        sp = urllib.parse.urlsplit(s_norm)
+        if not h and sp.hostname:
+            h = sp.hostname
+        s_norm = urllib.parse.unquote(sp.path or "").strip("/")
+    elif s.startswith("//"):
+        segs = [p for p in s_norm.split("/") if p]
+        if not h and len(segs) >= 2:
+            h = segs[0]
+            s_norm = "/".join(segs[1:])
+
+    return h.strip().lower().rstrip("./"), s_norm[:180], sub[:180]
+
+
+def build_normalized_smb_config(existing: dict[str, Any], cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validerer SMB/NFS-konfig med eksplisitt støtte for anonym gjest og brukernavn/passord."""
+    enabled = bool(cfg_in.get("enabled", True))
+    proto = str(cfg_in.get("protocol") or existing.get("protocol") or "smb").strip().lower()
+    if proto not in {"smb", "nfs"}:
+        raise ValidationError("Protokoll må være SMB/CIFS eller NFS.")
+
+    in_host = str(cfg_in.get("host") if "host" in cfg_in else existing.get("host") or "")
+    in_share = str(cfg_in.get("share") if "share" in cfg_in else existing.get("share") or "")
+    in_subdir = str(cfg_in.get("subdir") if "subdir" in cfg_in else existing.get("subdir") or "")
+    host, share, subdir = parse_unc_or_smb_fields(in_host, in_share, in_subdir)
+
+    if enabled:
+        if not host or host in {"localhost", "127.0.0.1", "::1"} or not _SMB_HOST_RE.match(host):
+            raise ValidationError(
+                "Skriv inn gyldig IP-adresse eller vertsnavn til SMB/NAS-server (f.eks. 192.168.16.10 eller nas.local)."
+            )
+        if not share or ".." in share.split("/") or not _SMB_SHARE_RE.match(share):
+            raise ValidationError("Skriv inn delt mappenavn / share på serveren (f.eks. Musikk eller media).")
+        if subdir and (".." in subdir.split("/") or not _SMB_SHARE_RE.match(subdir)):
+            raise ValidationError("Ugyldig undermappenavn.")
+
+    raw_vers = str(cfg_in.get("smb_version") if "smb_version" in cfg_in else existing.get("smb_version") or "auto").strip().lower()
+    smb_version = raw_vers if raw_vers in _ALLOWED_SMB_VERSIONS else "auto"
+
+    in_user = str(cfg_in.get("username") if "username" in cfg_in else existing.get("username") or "").strip()[:96]
+    in_domain = str(cfg_in.get("domain") if "domain" in cfg_in else existing.get("domain") or "").strip()[:64]
+
+    raw_mode = str(cfg_in.get("auth_mode") or "").strip().lower()
+    if raw_mode in {"anonymous", "guest"}:
+        auth_mode = "anonymous"
+    elif raw_mode in {"credentials", "user", "password"}:
+        auth_mode = "credentials"
+    elif "username" in cfg_in:
+        auth_mode = "credentials" if bool(in_user) else "anonymous"
+    else:
+        auth_mode = str(existing.get("auth_mode") or ("credentials" if in_user else "anonymous"))
+        if auth_mode not in {"anonymous", "credentials"}:
+            auth_mode = "credentials" if in_user else "anonymous"
+
+    if proto == "nfs" or auth_mode == "anonymous":
+        auth_mode = "anonymous"
+        username = ""
+        domain = in_domain if (proto == "smb" and in_domain and _SMB_DOMAIN_RE.match(in_domain)) else ""
+        pw_enc = ""
+        plain_pw = ""
+    else:
+        username = in_user
+        domain = in_domain
+        if enabled and not username:
+            raise ValidationError("Skriv inn SMB-brukernavn, eller bytt til «Anonym / Gjest».")
+        if username and not _SMB_USER_RE.match(username):
+            raise ValidationError("Ugyldige tegn i SMB-brukernavn.")
+        if domain and not _SMB_DOMAIN_RE.match(domain):
+            raise ValidationError("Ugyldige tegn i SMB-domene / workgroup.")
+        raw_pw = str(cfg_in.get("password") or "")
+        if raw_pw:
+            pw_enc = encrypt_nas_secret(raw_pw)
+            plain_pw = raw_pw
+        elif cfg_in.get("clear_password"):
+            pw_enc = ""
+            plain_pw = ""
+        else:
+            pw_enc = str(existing.get("password_enc") or "")
+            plain_pw = decrypt_nas_secret(pw_enc) if pw_enc else ""
+
+    stored = {
+        "enabled": enabled,
+        "protocol": proto,
+        "auth_mode": auth_mode,
+        "host": host,
+        "share": share,
+        "subdir": subdir,
+        "username": username,
+        "domain": domain,
+        "smb_version": smb_version,
+        "password_enc": pw_enc,
+    }
+    mount_payload = {
+        "enabled": enabled,
+        "protocol": proto,
+        "auth_mode": auth_mode,
+        "host": host,
+        "share": share,
+        "subdir": subdir,
+        "username": username,
+        "password": plain_pw,
+        "domain": domain,
+        "smb_version": smb_version,
+    }
+    return stored, mount_payload
+
+
+def load_music_smb_config(conn: Any) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT value_json FROM app_settings WHERE key = 'music_smb_config' LIMIT 1")
+        row = cur.fetchone()
+    raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    uname = str(raw.get("username") or "").strip()[:96]
+    mode = str(raw.get("auth_mode") or ("credentials" if uname else "anonymous")).strip().lower()
+    if mode not in {"anonymous", "credentials"}:
+        mode = "credentials" if uname else "anonymous"
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "protocol": str(raw.get("protocol") or "smb").strip().lower(),
+        "auth_mode": mode,
+        "host": str(raw.get("host") or "").strip(),
+        "share": str(raw.get("share") or "").strip(),
+        "subdir": str(raw.get("subdir") or "").strip(),
+        "username": uname,
+        "domain": str(raw.get("domain") or "").strip()[:64],
+        "smb_version": str(raw.get("smb_version") or "auto").strip().lower(),
+        "password_enc": str(raw.get("password_enc") or ""),
+    }
+
+
+def public_music_smb_view(cfg: dict[str, Any]) -> dict[str, Any]:
+    uname = str(cfg.get("username") or "")
+    mode = str(cfg.get("auth_mode") or ("credentials" if uname else "anonymous"))
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "protocol": str(cfg.get("protocol") or "smb"),
+        "auth_mode": mode if mode in {"anonymous", "credentials"} else "anonymous",
+        "host": str(cfg.get("host") or ""),
+        "share": str(cfg.get("share") or ""),
+        "subdir": str(cfg.get("subdir") or ""),
+        "username": uname,
+        "domain": str(cfg.get("domain") or ""),
+        "smb_version": str(cfg.get("smb_version") or "auto"),
+        "has_password": bool(cfg.get("password_enc")),
+    }
+
+
+def validate_and_save_music_smb_config(conn: Any, cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    existing = load_music_smb_config(conn)
+    stored, mount_payload = build_normalized_smb_config(existing, cfg_in)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES ('music_smb_config', %s::jsonb, NOW())
+            ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()
+            """,
+            (json.dumps(stored, ensure_ascii=False),),
+        )
+    conn.commit()
+    return stored, mount_payload

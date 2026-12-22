@@ -48,7 +48,7 @@ from hostd.backends.homekit_bridge import HomeKitBridgeManager
 from hostd.backends.hw_diagnostics import run_hardware_diagnostics
 from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.lyrics_client import SHARED_LYRICS_CACHE, get_active_lyric_window
-from hostd.backends.mqtt_bridge import MidioMqttBridge
+from hostd.backends.mqtt_bridge import MidioMqttBridge, discover_lan_homeassistant_and_mqtt
 from hostd.backends.rtlsdr_radio import RtlSdrRadioController
 from hostd.backends.simulator import SimulatorBackend
 from hostd.backends.squeezelite_receiver import SqueezeliteController
@@ -251,6 +251,11 @@ class MidioStateEngine:
             is_simulator=self.backend.is_simulator,
         )
         lib_root_path = (self.state_dir / "owntone-media") if self.backend.is_simulator else Path("/var/lib/midio/owntone-media")
+        if self.backend.is_simulator and "MIDIO_OWNTONE_MEDIA_DIR" not in os.environ:
+            self.airplay_sender.media_dir = lib_root_path
+        self._music_smb_root = lib_root_path / "SMB"
+        self._sim_music_smb_mounted = False
+        self._sim_music_smb_source = ""
         self.vinyl_ripper = VinylStudioRipper(
             run_dir=self.run_dir,
             state_dir=self.state_dir,
@@ -264,6 +269,7 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             get_bass_energy_cb=self._get_live_bass_energy,
+            is_playing_cb=lambda: bool(self.playing),
         )
         self.follow_me = FollowMeProximityCoordinator(
             state_dir=self.state_dir,
@@ -278,7 +284,19 @@ class MidioStateEngine:
             is_simulator=self.backend.is_simulator,
         )
         self._ab_nas_boot_file = self.state_dir / "ab_nas_boot.json"
+        self._music_smb_boot_file = self.state_dir / "music_smb_boot.json"
+        self._media_scan_cfg_file = self.state_dir / "media_scan_config.json"
+        self._media_scan_cfg: dict[str, Any] = {
+            "interval_mode": "daily",  # "daily" | "6h" | "1h" | "manual"
+            "last_auto_scan_ts": 0,
+            "last_music_scan_ts": 0,
+        }
+        self._music_scanning = False
+        self._load_media_scan_config()
         threading.Thread(target=self._auto_remount_audiobook_nas_on_boot, name="ab-nas-boot", daemon=True).start()
+        threading.Thread(target=self._auto_remount_music_smb_on_boot, name="music-smb-boot", daemon=True).start()
+        if not self.backend.is_simulator:
+            threading.Thread(target=self._media_auto_scan_loop, name="media-auto-scan", daemon=True).start()
         self._web_announcement_banner: dict[str, Any] | None = None
 
         # Sangtekst-klokke (Live Lyrics) + Sosial Jukebox / Fest-kø
@@ -2277,14 +2295,15 @@ class MidioStateEngine:
     # --- Dedikert Lydbok-avspilling (mpv + scaletempo2 + synkron AirPlay 2 PCM-bro) ---
     def _auto_remount_audiobook_nas_on_boot(self) -> None:
         time.sleep(3.5)
-        if not self._ab_nas_boot_file.is_file():
-            return
         try:
-            cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
-            if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                st = self.audiobooks.get_nas_mount_status()
-                if not st.get("mounted"):
-                    self.audiobooks.mount_nas_share(cfg)
+            if self._ab_nas_boot_file.is_file():
+                cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
+                    st = self.audiobooks.get_nas_mount_status()
+                    if not st.get("mounted"):
+                        self.audiobooks.mount_nas_share(cfg)
+                        return
+            self.audiobooks.start_background_scan(force=False, reason="boot")
         except Exception as exc:
             logger.debug("Auto-remount av lydbok-NAS ved boot feilet: %s", exc)
 
@@ -2298,6 +2317,274 @@ class MidioStateEngine:
             tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
             os.chmod(tmp, 0o600)
             tmp.replace(self._ab_nas_boot_file)
+        except OSError:
+            pass
+
+    # --- SMB/CIFS & NFS Musikkbibliotek (/var/lib/midio/owntone-media/SMB) ---
+    def _nas_hook_path(self) -> Path:
+        cand = Path("/opt/midio/hostd/hooks/manage_audiobook_nas.py")
+        if cand.is_file():
+            return cand
+        return Path(__file__).resolve().parent / "hooks" / "manage_audiobook_nas.py"
+
+    def get_music_smb_status(self) -> dict[str, Any]:
+        if self.backend.is_simulator:
+            has_files = self._music_smb_root.is_dir() and any(self._music_smb_root.iterdir())
+            mounted = bool(self._sim_music_smb_mounted or has_files)
+            return {
+                "ok": True,
+                "mounted": mounted,
+                "target": str(self._music_smb_root),
+                "source": (self._sim_music_smb_source or "simulator://smb/music") if mounted else "",
+                "fstype": "sim" if mounted else "",
+            }
+        hook = self._nas_hook_path()
+        if not hook.is_file():
+            return {"ok": False, "mounted": False, "target": str(self._music_smb_root), "error": "SMB-hook mangler."}
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "status", "--target", "music"],
+                capture_output=True,
+                text=True,
+                timeout=6.0,
+                check=False,
+            )
+            data = json.loads((res.stdout or "{}").strip() or "{}")
+            if isinstance(data, dict) and "mounted" in data:
+                return data
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return {
+            "ok": True,
+            "mounted": os.path.ismount(self._music_smb_root),
+            "target": str(self._music_smb_root),
+            "source": "",
+            "fstype": "",
+        }
+
+    def mount_music_smb(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        if self.backend.is_simulator:
+            self._music_smb_root.mkdir(parents=True, exist_ok=True)
+            sub = str(cfg.get("subdir") or "").strip("/")
+            share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
+            self._sim_music_smb_mounted = True
+            self._sim_music_smb_source = f"//{cfg.get('host', '')}/{share_disp}"
+            with self._lock:
+                self._bump_rev_locked()
+            return {
+                "ok": True,
+                "mounted": True,
+                "target": str(self._music_smb_root),
+                "source": self._sim_music_smb_source,
+                "fstype": "sim",
+                "auth_mode": str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials")),
+            }
+        hook = self._nas_hook_path()
+        payload = {
+            "target": "music",
+            "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
+            "auth_mode": str(cfg.get("auth_mode") or "").strip().lower(),
+            "host": str(cfg.get("host") or "").strip(),
+            "share": str(cfg.get("share") or "").strip(),
+            "subdir": str(cfg.get("subdir") or "").strip(),
+            "username": str(cfg.get("username") or "").strip(),
+            "password": str(cfg.get("password") or ""),
+            "domain": str(cfg.get("domain") or "").strip(),
+            "smb_version": str(cfg.get("smb_version") or "auto").strip().lower(),
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+        }
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "mount"],
+                input=json.dumps(payload, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                timeout=22.0,
+                check=False,
+            )
+            data = json.loads((res.stdout or "{}").strip() or "{}")
+            if isinstance(data, dict):
+                if data.get("ok"):
+                    self.airplay_sender.rescan_local_library()
+                    with self._lock:
+                        self._bump_rev_locked()
+                return data
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"Kunne ikke montere SMB-musikkmappe: {exc}"}
+        return {"ok": False, "error": "Ukjent feil ved SMB-montering."}
+
+    def unmount_music_smb(self) -> dict[str, Any]:
+        if self.backend.is_simulator:
+            self._sim_music_smb_mounted = False
+            self._sim_music_smb_source = ""
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "mounted": False, "target": str(self._music_smb_root)}
+        hook = self._nas_hook_path()
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "music"],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            data = json.loads((res.stdout or "{}").strip() or "{}")
+            self.airplay_sender.rescan_local_library()
+            with self._lock:
+                self._bump_rev_locked()
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"Kunne ikke koble fra SMB-musikkmappe: {exc}"}
+        return {"ok": True, "mounted": False}
+
+    def _auto_remount_music_smb_on_boot(self) -> None:
+        time.sleep(4.0)
+        try:
+            if self._music_smb_boot_file.is_file():
+                cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
+                    st = self.get_music_smb_status()
+                    if not st.get("mounted"):
+                        self.mount_music_smb(cfg)
+                        return
+            self.airplay_sender.rescan_local_library()
+            self._media_scan_cfg["last_music_scan_ts"] = int(time.time())
+        except Exception as exc:
+            logger.debug("Auto-remount av musikk-SMB ved boot feilet: %s", exc)
+
+    def _load_media_scan_config(self) -> None:
+        if not self._media_scan_cfg_file.is_file():
+            return
+        try:
+            raw = json.loads(self._media_scan_cfg_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                mode = str(raw.get("interval_mode") or "daily").strip().lower()
+                if mode in {"daily", "6h", "1h", "manual"}:
+                    self._media_scan_cfg["interval_mode"] = mode
+                if raw.get("last_auto_scan_ts"):
+                    self._media_scan_cfg["last_auto_scan_ts"] = int(raw["last_auto_scan_ts"])
+                if raw.get("last_music_scan_ts"):
+                    self._media_scan_cfg["last_music_scan_ts"] = int(raw["last_music_scan_ts"])
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_media_scan_config(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._media_scan_cfg_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._media_scan_cfg, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._media_scan_cfg_file)
+        except OSError:
+            pass
+
+    def set_media_scan_interval(self, interval_mode: str) -> dict[str, Any]:
+        clean = str(interval_mode or "daily").strip().lower()
+        if clean not in {"daily", "6h", "1h", "manual"}:
+            clean = "daily"
+        self._media_scan_cfg["interval_mode"] = clean
+        self._save_media_scan_config()
+        return self.get_media_scan_status()
+
+    def get_media_scan_status(self) -> dict[str, Any]:
+        ab_scan = self.audiobooks.get_scan_status()
+        last_ab = int(ab_scan.get("last_scan_ts") or 0)
+        last_mu = int(self._media_scan_cfg.get("last_music_scan_ts") or 0)
+        return {
+            "ok": True,
+            "interval_mode": self._media_scan_cfg.get("interval_mode", "daily"),
+            "last_auto_scan_ts": int(self._media_scan_cfg.get("last_auto_scan_ts") or 0),
+            "last_scan_ts": max(last_ab, last_mu),
+            "audiobooks": ab_scan,
+            "music": {
+                "scanning": bool(self._music_scanning),
+                "last_scan_ts": last_mu,
+            },
+        }
+
+    def trigger_media_scan(self, target: str = "all", reason: str = "manual") -> dict[str, Any]:
+        tgt = str(target or "all").strip().lower()
+        if tgt not in {"all", "music", "audiobooks"}:
+            tgt = "all"
+
+        def _bg_music_and_remount() -> None:
+            try:
+                if tgt in {"all", "audiobooks"} and self._ab_nas_boot_file.is_file():
+                    try:
+                        ab_cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
+                        if isinstance(ab_cfg, dict) and ab_cfg.get("enabled") and ab_cfg.get("host") and ab_cfg.get("share"):
+                            if not self.audiobooks.get_nas_mount_status().get("mounted"):
+                                self.audiobooks.mount_nas_share(ab_cfg)
+                    except Exception:
+                        pass
+                if tgt in {"all", "music"}:
+                    self._music_scanning = True
+                    if self._music_smb_boot_file.is_file():
+                        try:
+                            mu_cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
+                            if isinstance(mu_cfg, dict) and mu_cfg.get("enabled") and mu_cfg.get("host") and mu_cfg.get("share"):
+                                if not self.get_music_smb_status().get("mounted"):
+                                    self.mount_music_smb(mu_cfg)
+                        except Exception:
+                            pass
+                    self.airplay_sender.rescan_local_library()
+                    self._media_scan_cfg["last_music_scan_ts"] = int(time.time())
+                    self._save_media_scan_config()
+            finally:
+                self._music_scanning = False
+
+        if tgt in {"all", "audiobooks"}:
+            self.audiobooks.start_background_scan(force=True, reason=reason)
+
+        if self.backend.is_simulator:
+            _bg_music_and_remount()
+        else:
+            if tgt in {"all", "music"}:
+                self._music_scanning = True
+            threading.Thread(target=_bg_music_and_remount, name="midio-media-rescan", daemon=True).start()
+
+        if reason == "scheduled":
+            self._media_scan_cfg["last_auto_scan_ts"] = int(time.time())
+            self._save_media_scan_config()
+
+        return self.get_media_scan_status()
+
+    def _media_auto_scan_loop(self) -> None:
+        # Vent til oppstartsmontering av SMB er ferdig før periodisk planlegger starter
+        if self._stop_event.wait(25.0):
+            return
+        if not self._media_scan_cfg.get("last_auto_scan_ts"):
+            self._media_scan_cfg["last_auto_scan_ts"] = int(time.time())
+            self._save_media_scan_config()
+
+        interval_map = {
+            "1h": 3600,
+            "6h": 21600,
+            "daily": 86400,
+        }
+        while not self._stop_event.wait(60.0):
+            mode = str(self._media_scan_cfg.get("interval_mode") or "daily").strip().lower()
+            period_sec = interval_map.get(mode)
+            if not period_sec:
+                continue
+            last_ts = int(self._media_scan_cfg.get("last_auto_scan_ts") or 0)
+            now_ts = int(time.time())
+            if (now_ts - last_ts) >= period_sec:
+                logger.info("Starter planlagt automatisk skanning av musikk og lydbøker (%s)...", mode)
+                self.trigger_media_scan(target="all", reason="scheduled")
+
+    def save_music_smb_boot_cache(self, cfg: dict[str, Any] | None) -> None:
+        try:
+            if not cfg or not cfg.get("enabled"):
+                self._music_smb_boot_file.unlink(missing_ok=True)
+                return
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._music_smb_boot_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self._music_smb_boot_file)
         except OSError:
             pass
 
@@ -3464,8 +3751,15 @@ class MidioStateEngine:
             is_play = bool(self.playing)
         if not is_play:
             return 0.0
-        wled_active = bool(self.atmosphere._cfg.get("wled_enabled") and self.atmosphere._cfg.get("wled_bass_reactive"))
-        snap = self.audio_meter.get_snapshot(mark_subscriber=wled_active)
+        cfg_atm = self.atmosphere._cfg
+        light_bass_active = bool(
+            (
+                (cfg_atm.get("wled_enabled") and cfg_atm.get("wled_host"))
+                or (cfg_atm.get("hue_enabled") and cfg_atm.get("hue_app_key"))
+            )
+            and cfg_atm.get("wled_bass_reactive")
+        )
+        snap = self.audio_meter.get_snapshot(mark_subscriber=light_bass_active)
         spec = snap.get("spectrum")
         if isinstance(spec, list) and len(spec) >= 4:
             return round(max(0.0, min(1.0, sum(float(x) for x in spec[:4]) / 4.0)), 3)
@@ -6253,9 +6547,31 @@ class MidioStateEngine:
         if cmd == "seek_media":
             return self.seek_media(int(req.get("delta_sec", 0)))
         if cmd == "library_list":
-            return {"ok": True, "tracks": self.airplay_sender.list_local_library(str(req.get("query", "")))}
+            return {
+                "ok": True,
+                "tracks": self.airplay_sender.list_local_library(str(req.get("query", ""))),
+                "smb_mount": self.get_music_smb_status(),
+            }
         if cmd == "library_rescan":
-            return {"ok": self.airplay_sender.rescan_local_library()}
+            self.trigger_media_scan(target="music", reason="manual")
+            return {"ok": True, "media_scan": self.get_media_scan_status()}
+        if cmd == "media_scan_status":
+            return self.get_media_scan_status()
+        if cmd == "media_scan_config":
+            return self.set_media_scan_interval(str(req.get("interval_mode") or "daily"))
+        if cmd == "media_scan_run":
+            return self.trigger_media_scan(target=str(req.get("target") or "all"), reason="manual")
+        if cmd == "music_smb_status":
+            return {"ok": True, "smb_mount": self.get_music_smb_status()}
+        if cmd == "music_smb_mount":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
+            res_m = self.mount_music_smb(cfg_in)
+            if res_m.get("ok"):
+                self.save_music_smb_boot_cache({**cfg_in, "enabled": True})
+            return res_m
+        if cmd == "music_smb_unmount":
+            self.save_music_smb_boot_cache(None)
+            return self.unmount_music_smb()
         if cmd == "tv_list_videos":
             return {
                 "ok": True,
@@ -6754,6 +7070,14 @@ class MidioStateEngine:
                 return {"ok": True, "mqtt": self.mqtt.configure(cfg_in)}
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+        if cmd == "mqtt_discover":
+            own_ip = "" if self.backend.is_simulator else detect_primary_lan_ipv4()
+            return {"ok": True, "devices": discover_lan_homeassistant_and_mqtt(own_lan_ip=own_ip)}
+        if cmd == "mqtt_test":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return {"ok": True, "test": self.mqtt.test_connection(cfg_in)}
+        if cmd == "mqtt_republish":
+            return {"ok": True, **self.mqtt.republish_now(self.get_status())}
         if cmd == "set_audio_sync":
             if not self.backend.is_simulator:
                 self._active_engine_targets()
@@ -6838,12 +7162,22 @@ class MidioStateEngine:
                 query=str(req.get("query") or ""),
                 force_rescan=bool(req.get("force_rescan", False)),
             )
-            return {"ok": True, "books": books, "nas_mount": self.audiobooks.get_nas_mount_status()}
+            return {
+                "ok": True,
+                "books": books,
+                "scan": self.audiobooks.get_scan_status(),
+                "nas_mount": self.audiobooks.get_nas_mount_status(),
+            }
         if cmd == "audiobook_get":
             b = self.audiobooks.get_book(str(req.get("book_uid") or ""))
             if not b:
                 return {"ok": False, "error": "Fant ikke lydboken."}
             return {"ok": True, "book": b}
+        if cmd == "audiobook_transcode_aac":
+            return self.audiobooks.ensure_aac_compat_file(
+                str(req.get("book_uid") or ""),
+                int(req.get("file_index") or 0),
+            )
         if cmd == "audiobook_play":
             return self.play_audiobook(
                 book_uid=str(req.get("book_uid") or ""),
@@ -7007,12 +7341,45 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "atmosphere": st_atm}
+        if cmd == "atmosphere_hue_discover":
+            res_disc = self.atmosphere.discover_hue()
+            with self._lock:
+                self._bump_rev_locked()
+            return res_disc
+        if cmd == "atmosphere_hue_pair":
+            try:
+                res_pair = self.atmosphere.pair_hue_bridge(str(req.get("bridge_ip") or ""))
+            except (ValueError, ConnectionError, PermissionError) as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return res_pair
+        if cmd == "atmosphere_hue_groups":
+            try:
+                res_grp = self.atmosphere.refresh_hue_groups()
+            except (ValueError, ConnectionError, PermissionError) as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return res_grp
+        if cmd == "atmosphere_hue_test":
+            try:
+                res_tst = self.atmosphere.test_hue_lights()
+            except (ValueError, ConnectionError, PermissionError) as exc:
+                return {"ok": False, "error": str(exc)}
+            return res_tst
+        if cmd == "atmosphere_hue_unpair":
+            res_unp = self.atmosphere.unpair_hue_bridge()
+            with self._lock:
+                self._bump_rev_locked()
+            return res_unp
         if cmd == "soundscape_set":
             was_active = bool(self.atmosphere.soundscape.status().get("active"))
             ss_st = self.atmosphere.soundscape.set_soundscape(
                 mode=str(req["mode"]) if req.get("mode") is not None else None,
                 volume_pct=int(req["volume_pct"]) if req.get("volume_pct") is not None else None,
             )
+            self.atmosphere._hue_wake_event.set()
             now_active = bool(ss_st.get("active"))
             with self._lock:
                 self._bump_rev_locked()

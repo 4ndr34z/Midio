@@ -731,6 +731,8 @@ class OwnToneMultiroomController:
                 {
                     "uri": "sim:track:1",
                     "path": "/app/hostd/assets/fallback_alarm.wav",
+                    "folder": "",
+                    "is_smb": False,
                     "title": "Nordisk Morgenakkord (Demo WAV)",
                     "artist": "Midio Studio",
                     "album": "Lokalt Hi-Fi Testbibliotek",
@@ -740,6 +742,8 @@ class OwnToneMultiroomController:
                 {
                     "uri": "sim:track:2",
                     "path": "/app/hostd/assets/fallback_alarm.wav",
+                    "folder": "",
+                    "is_smb": False,
                     "title": "Quiet Winter Fjord (FLAC 24/96)",
                     "artist": "Nils Petter Molvær (Demo)",
                     "album": "NAS /srv/media/FLAC",
@@ -747,19 +751,60 @@ class OwnToneMultiroomController:
                     "codec": "FLAC",
                 },
             ]
+            if self.media_dir.is_dir():
+                sim_media_root = str(self.media_dir.resolve())
+                audio_exts_sim = {
+                    ".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus",
+                    ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv", ".dsf", ".dff",
+                }
+                for root_dir, dirs, files in os.walk(self.media_dir):
+                    dirs[:] = sorted(
+                        d for d in dirs
+                        if not d.startswith((".", "@", "#"))
+                        and d.strip().lower() not in {"__macosx", "$recycle.bin", "system volume information", "lost+found"}
+                    )
+                    for fname in sorted(files):
+                        ext = os.path.splitext(fname)[1].lower()
+                        if fname.startswith(".") or ext not in audio_exts_sim:
+                            continue
+                        full_p = os.path.abspath(os.path.join(root_dir, fname))
+                        rel = os.path.relpath(os.path.dirname(full_p), sim_media_root).replace("\\", "/")
+                        rel_folder = "" if rel in (".", "") or rel.startswith("..") else rel[:160]
+                        f_parts = [p for p in rel_folder.split("/") if p]
+                        is_smb_t = bool(f_parts and f_parts[0] == "SMB")
+                        meta_parts = f_parts[1:] if is_smb_t else f_parts
+                        stem = os.path.splitext(fname)[0]
+                        clean_t = re.sub(r"^\s*\d{1,3}\s*[-._)]\s*", "", stem).strip() or stem
+                        demo_tracks.append({
+                            "uri": f"file://{full_p}",
+                            "path": full_p,
+                            "folder": rel_folder,
+                            "is_smb": is_smb_t,
+                            "title": clean_t[:200],
+                            "artist": (meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_t else "Lokalt Bibliotek"))[:160],
+                            "album": (meta_parts[-1] if meta_parts else ("SMB" if is_smb_t else ""))[:160],
+                            "duration_sec": 0,
+                            "codec": ext.lstrip(".").upper()[:20],
+                        })
             if not cleaned_q:
                 return demo_tracks
             low = cleaned_q.lower()
-            return [t for t in demo_tracks if low in t["title"].lower() or low in t["artist"].lower()]
+            return [
+                t for t in demo_tracks
+                if low in t["title"].lower()
+                or low in t["artist"].lower()
+                or low in str(t.get("album") or "").lower()
+                or low in str(t.get("folder") or "").lower()
+            ]
 
         if cleaned_q:
             enc = urllib.parse.quote(cleaned_q, safe="")
-            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=400", timeout=3.0)
+            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=1500", timeout=3.5)
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
         else:
             code, data = self._api(
-                "/api/search?type=tracks&expression=media_kind+is+music&limit=400",
-                timeout=3.0,
+                "/api/search?type=tracks&expression=media_kind+is+music&limit=1500",
+                timeout=3.5,
             )
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
 
@@ -797,18 +842,21 @@ class OwnToneMultiroomController:
                     seen_paths.add(os.path.abspath(host_path))
                 rel_folder = _rel_folder_for(host_path)
                 folder_parts = [p for p in rel_folder.split("/") if p]
+                is_smb_track = bool(folder_parts and folder_parts[0] == "SMB")
+                meta_parts = folder_parts[1:] if is_smb_track else folder_parts
                 raw_artist = str(tr.get("artist") or "").strip()
                 if not raw_artist or raw_artist == "Unknown artist":
-                    raw_artist = folder_parts[0] if len(folder_parts) >= 2 else "Lokalt Bibliotek"
+                    raw_artist = meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_track else "Lokalt Bibliotek")
                 raw_album = str(tr.get("album") or "").strip()
                 if raw_album == "Unknown album":
                     raw_album = ""
-                if not raw_album and folder_parts:
-                    raw_album = folder_parts[-1]
+                if not raw_album and meta_parts:
+                    raw_album = meta_parts[-1]
                 results.append({
                     "uri": uri,
                     "path": host_path,
                     "folder": rel_folder,
+                    "is_smb": is_smb_track,
                     "title": str(tr.get("title") or "Ukjent spor")[:200],
                     "artist": raw_artist[:160],
                     "album": raw_album[:160],
@@ -816,7 +864,7 @@ class OwnToneMultiroomController:
                     "codec": str(tr.get("type") or "FLAC").upper()[:20],
                 })
 
-        # Direkte filsystem-fallback: viser nyopplastede filer og mapper på 0 ms selv før OwnTone har ferdigindeksert
+        # Direkte filsystem-fallback: viser nyopplastede filer og SMB-shares på 0 ms selv før OwnTone har ferdigindeksert
         audio_exts = {
             ".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus",
             ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv", ".dsf", ".dff",
@@ -824,7 +872,11 @@ class OwnToneMultiroomController:
         q_low = cleaned_q.lower()
         if self.media_dir.is_dir():
             for root_dir, dirs, files in os.walk(self.media_dir):
-                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                dirs[:] = sorted(
+                    d for d in dirs
+                    if not d.startswith((".", "@", "#"))
+                    and d.strip().lower() not in {"__macosx", "$recycle.bin", "system volume information", "lost+found"}
+                )
                 for fname in sorted(files):
                     if fname.startswith(".") or fname.endswith(".midio_part") or fname == BRIDGE_FIFO_NAME:
                         continue
@@ -838,20 +890,23 @@ class OwnToneMultiroomController:
                     stem = os.path.splitext(fname)[0]
                     clean_title = re.sub(r"^\s*\d{1,3}\s*[-._)]\s*", "", stem).strip() or stem
                     folder_parts = [p for p in rel_folder.split("/") if p]
-                    inferred_artist = folder_parts[0] if len(folder_parts) >= 2 else "Lokalt Bibliotek"
-                    inferred_album = folder_parts[-1] if folder_parts else ""
+                    is_smb_track = bool(folder_parts and folder_parts[0] == "SMB")
+                    meta_parts = folder_parts[1:] if is_smb_track else folder_parts
+                    inferred_artist = meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_track else "Lokalt Bibliotek")
+                    inferred_album = meta_parts[-1] if meta_parts else ("SMB" if is_smb_track else "")
                     if q_low and q_low not in f"{clean_title} {inferred_artist} {inferred_album} {rel_folder} {fname}".lower():
                         continue
                     results.append({
                         "uri": f"file://{full_p}",
                         "path": full_p,
                         "folder": rel_folder,
+                        "is_smb": is_smb_track,
                         "title": clean_title[:200],
                         "artist": inferred_artist[:160],
                         "album": inferred_album[:160],
                         "duration_sec": 0,
                         "codec": ext.lstrip(".").upper()[:20],
                     })
-                    if len(results) >= 600:
+                    if len(results) >= 2000:
                         return results
         return results

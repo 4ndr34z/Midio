@@ -60,10 +60,21 @@ services:
       MIDIO_LOGOS_DIR: /var/lib/midio/logos
       MIDIO_TLS_DIR: /srv/midio/tls
       MIDIO_AUDIOBOOKS_DIR: /var/lib/midio/audiobooks
+      MIDIO_AUDIOBOOKS_NAS_DIR: /var/lib/midio/audiobooks-nas
     volumes:
       - /run/midio:/run/midio
-      - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media
+      - type: bind
+        source: /var/lib/midio/owntone-media
+        target: /var/lib/midio/owntone-media
+        bind:
+          propagation: rslave
       - /var/lib/midio/audiobooks:/var/lib/midio/audiobooks
+      - type: bind
+        source: /var/lib/midio/audiobooks-nas
+        target: /var/lib/midio/audiobooks-nas
+        read_only: true
+        bind:
+          propagation: rslave
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
       - midio_tls:/srv/midio/tls

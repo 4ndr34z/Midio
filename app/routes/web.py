@@ -451,15 +451,231 @@ def ui_version_probe():
 
 @web_bp.get("/sw.js")
 def pwa_service_worker():
-    """Minimal, sikker PWA Service Worker: avbryter aldri statiske JS/CSS-nedlastinger og varsler klienter ved ny build."""
+    """Selvstendig PWA Service Worker:
+    1. Beholder 100 % automatisk live-oppdatering på hjemmenettet (Network-First 2.2s på navigasjon).
+    2. Mellomlagrer verifisert App Shell etter innlasting så PWA-en starter 100 % offline på farten.
+    3. Strømmer nedlastede lydbøker fra IndexedDB (4 MB-blokker) med ekte HTTP 206 Partial Content (< 8 MB RAM).
+    """
     build_id = str(current_app.config.get("UI_BUILD_ID") or "live")
     sw_body = f"""const BUILD_ID = '{build_id}';
-const CACHE_NAME = 'midio-pwa-' + BUILD_ID;
+const SHELL_CACHE = 'midio-shell-' + BUILD_ID;
+const IDB_NAME = 'midio_offline_ab_v1';
+const IDB_VERSION = 1;
+const DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_RANGE_WINDOW = 8 * 1024 * 1024;
 const ackedClients = new Set();
+let warmingInFlight = false;
+
+function openOfflineDb() {{
+  return new Promise((resolve, reject) => {{
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {{
+      const db = req.result;
+      if (!db.objectStoreNames.contains('books')) {{
+        db.createObjectStore('books', {{ keyPath: 'book_uid' }});
+      }}
+      if (!db.objectStoreNames.contains('audio_chunks')) {{
+        db.createObjectStore('audio_chunks');
+      }}
+      if (!db.objectStoreNames.contains('local_progress')) {{
+        db.createObjectStore('local_progress', {{ keyPath: 'id' }});
+      }}
+      if (!db.objectStoreNames.contains('local_bookmarks')) {{
+        db.createObjectStore('local_bookmarks', {{ keyPath: 'local_id' }});
+      }}
+    }};
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }});
+}}
+
+function idbGet(db, storeName, key) {{
+  return new Promise((resolve, reject) => {{
+    const tx = db.transaction(storeName, 'readonly');
+    const st = tx.objectStore(storeName);
+    const r = st.get(key);
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  }});
+}}
+
+async function warmVerifiedAppShell(urls) {{
+  if (warmingInFlight || !Array.isArray(urls) || !urls.length) return;
+  warmingInFlight = true;
+  try {{
+    const cache = await caches.open(SHELL_CACHE);
+    for (const rawUrl of urls) {{
+      try {{
+        const u = new URL(rawUrl, self.location.origin);
+        if (u.origin !== self.location.origin) continue;
+        const isRootDoc = u.pathname === '/';
+        const cacheKey = isRootDoc ? '/__app_shell__' : (u.pathname + u.search);
+        if (!isRootDoc) {{
+          const existing = await cache.match(cacheKey);
+          if (existing) continue;
+        }}
+        const resp = await fetch(u.href, {{ cache: 'no-store', credentials: 'same-origin' }});
+        if (!resp.ok) continue;
+        const blob = await resp.blob();
+        if (!blob || blob.size < 16) continue;
+        const headers = new Headers();
+        const ct = resp.headers.get('Content-Type');
+        if (ct) headers.set('Content-Type', ct);
+        await cache.put(cacheKey, new Response(blob, {{ status: 200, headers }}));
+      }} catch (_e) {{}}
+    }}
+  }} finally {{
+    warmingInFlight = false;
+  }}
+}}
+
+async function serveOfflineCover(bookUid) {{
+  try {{
+    const db = await openOfflineDb();
+    const rec = await idbGet(db, 'books', bookUid);
+    db.close();
+    if (rec && rec.cover_buf) {{
+      return new Response(rec.cover_buf, {{
+        status: 200,
+        headers: {{
+          'Content-Type': rec.cover_mime || 'image/jpeg',
+          'Cache-Control': 'no-store',
+        }},
+      }});
+    }}
+  }} catch (_e) {{}}
+  const shell = await caches.open(SHELL_CACHE).catch(() => null);
+  const fallback = shell ? await shell.match('/static/icons/icon-512.png?v=7.9') : null;
+  return fallback || new Response('', {{ status: 404 }});
+}}
+
+async function serveOfflineAudiobookRange(req, bookUid, fileIdx) {{
+  let db = null;
+  try {{
+    db = await openOfflineDb();
+    const rec = await idbGet(db, 'books', bookUid);
+    if (!rec || !Array.isArray(rec.files)) {{
+      db.close();
+      return new Response('Offline book not found', {{ status: 404 }});
+    }}
+    const fe = rec.files.find((f) => Number(f.file_index) === fileIdx) || rec.files[fileIdx];
+    if (!fe) {{
+      db.close();
+      return new Response('Offline file not found', {{ status: 404 }});
+    }}
+
+    const totalSize = Math.max(0, Number(fe.actual_size_bytes || fe.size_bytes || 0));
+    const chunkSize = Math.max(65536, Number(fe.chunk_size || DEFAULT_CHUNK_BYTES));
+    const mime = fe.mime_type || 'audio/mp4';
+    if (totalSize <= 0) {{
+      db.close();
+      return new Response('Empty offline file', {{ status: 404 }});
+    }}
+
+    const rangeHdr = req.headers.get('Range') || req.headers.get('range') || '';
+    let start = 0;
+    let end = Math.min(totalSize - 1, MAX_RANGE_WINDOW - 1);
+    let isPartial = false;
+
+    const m = /^bytes=(\\d*)-(\\d*)$/i.exec(rangeHdr.trim());
+    if (m) {{
+      isPartial = true;
+      if (m[1] === '' && m[2] !== '') {{
+        const suffixLen = Math.max(1, parseInt(m[2], 10));
+        start = Math.max(0, totalSize - suffixLen);
+        end = totalSize - 1;
+      }} else {{
+        start = Math.max(0, parseInt(m[1] || '0', 10));
+        if (start >= totalSize) {{
+          db.close();
+          return new Response('', {{
+            status: 416,
+            headers: {{ 'Content-Range': 'bytes */' + totalSize }},
+          }});
+        }}
+        if (m[2] !== '') {{
+          const reqEnd = parseInt(m[2], 10);
+          end = Math.min(totalSize - 1, Math.min(reqEnd, start + MAX_RANGE_WINDOW - 1));
+        }} else {{
+          end = Math.min(totalSize - 1, start + MAX_RANGE_WINDOW - 1);
+        }}
+      }}
+    }} else if (totalSize > MAX_RANGE_WINDOW) {{
+      isPartial = true;
+    }} else {{
+      end = totalSize - 1;
+    }}
+
+    const firstChunk = Math.floor(start / chunkSize);
+    const lastChunk = Math.floor(end / chunkSize);
+    const parts = [];
+
+    for (let cIdx = firstChunk; cIdx <= lastChunk; cIdx += 1) {{
+      const chunkKey = bookUid + '::' + fileIdx + '::' + cIdx;
+      const buf = await idbGet(db, 'audio_chunks', chunkKey);
+      if (!buf) {{
+        db.close();
+        return new Response('Missing offline audio chunk ' + cIdx, {{ status: 416 }});
+      }}
+      const cStartByte = cIdx * chunkSize;
+      const sliceFrom = Math.max(0, start - cStartByte);
+      const sliceTo = Math.min(buf.byteLength, end - cStartByte + 1);
+      if (sliceTo > sliceFrom) {{
+        parts.push(new Uint8Array(buf, sliceFrom, sliceTo - sliceFrom));
+      }}
+    }}
+    db.close();
+
+    const bodyBlob = new Blob(parts, {{ type: mime }});
+    const headers = {{
+      'Content-Type': mime,
+      'Content-Length': String(bodyBlob.size),
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+    }};
+    if (isPartial) {{
+      headers['Content-Range'] = 'bytes ' + start + '-' + (start + bodyBlob.size - 1) + '/' + totalSize;
+      return new Response(bodyBlob, {{ status: 206, headers }});
+    }}
+    return new Response(bodyBlob, {{ status: 200, headers }});
+  }} catch (_err) {{
+    if (db) {{
+      try {{ db.close(); }} catch (_e) {{}}
+    }}
+    return new Response('Offline stream error', {{ status: 500 }});
+  }}
+}}
+
+async function handleNavigationRequest(req) {{
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 2200) : null;
+  try {{
+    const netResp = await fetch(new Request(req, {{ cache: 'no-store' }}), ctrl ? {{ signal: ctrl.signal }} : undefined);
+    if (timer) clearTimeout(timer);
+    if (netResp && netResp.ok) {{
+      const u = new URL(req.url);
+      if (u.pathname === '/') {{
+        const clone = netResp.clone();
+        caches.open(SHELL_CACHE).then((c) => c.put('/__app_shell__', clone)).catch(() => {{}});
+      }}
+    }}
+    return netResp;
+  }} catch (_e) {{
+    if (timer) clearTimeout(timer);
+    const cache = await caches.open(SHELL_CACHE);
+    const offlineDoc = await cache.match('/__app_shell__');
+    if (offlineDoc) return offlineDoc;
+    throw _e;
+  }}
+}}
 
 self.addEventListener('message', (event) => {{
-  if (event && event.data && event.data.type === 'MIDIO_CLIENT_ACK' && event.source && event.source.id) {{
+  const d = event && event.data;
+  if (!d) return;
+  if (d.type === 'MIDIO_CLIENT_ACK' && event.source && event.source.id) {{
     ackedClients.add(event.source.id);
+  }} else if (d.type === 'WARM_APP_SHELL' && Array.isArray(d.urls)) {{
+    event.waitUntil(warmVerifiedAppShell(d.urls));
   }}
 }});
 
@@ -470,7 +686,7 @@ self.addEventListener('install', () => {{
 self.addEventListener('activate', (event) => {{
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
       .then(() => self.clients.matchAll({{ type: 'window', includeUncontrolled: true }}))
       .then((clients) => {{
@@ -479,7 +695,6 @@ self.addEventListener('activate', (event) => {{
             client.postMessage({{ type: 'MIDIO_BUILD_ID', ui_build_id: BUILD_ID }});
           }} catch (_e) {{}}
         }});
-        // Redningsnett for eldre PWA-vinduer som står fast med gammel/avbrutt JS uten meldingslytter
         return new Promise((resolve) => {{
           setTimeout(() => {{
             Promise.all(
@@ -501,17 +716,59 @@ self.addEventListener('fetch', (event) => {{
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Rør aldri /api/, /static/, /logos/ eller /artwork/ i Service Worker-tråden (unngår WebKit avkutting ved SW-oppdatering)
-  if (
-    url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/static/') ||
-    url.pathname.startsWith('/logos/') ||
-    url.pathname.startsWith('/artwork/')
-  ) {{
+
+  // 1. Virtuelle lokale lydbokstrømmer & omslag fra IndexedDB (fungerer 100 % i flymodus)
+  if (url.pathname.startsWith('/offline-media/covers/')) {{
+    const bookUid = decodeURIComponent(url.pathname.slice('/offline-media/covers/'.length));
+    event.respondWith(serveOfflineCover(bookUid));
     return;
   }}
+  if (url.pathname.startsWith('/offline-media/audiobooks/')) {{
+    const rest = url.pathname.slice('/offline-media/audiobooks/'.length).split('/');
+    if (rest.length >= 2) {{
+      const bookUid = decodeURIComponent(rest[0]);
+      const fileIdx = Math.max(0, parseInt(rest[1], 10) || 0);
+      event.respondWith(serveOfflineAudiobookRange(req, bookUid, fileIdx));
+      return;
+    }}
+  }}
+
+  // 2. API-kall går alltid direkte til nettverk
+  if (url.pathname.startsWith('/api/')) return;
+
+  // 3. Hovednavigasjon: Network-First (2.2s) for sanntids serveroppdateringer, øyeblikkelig App Shell-fallback på farten
   if (req.mode === 'navigate') {{
-    event.respondWith(fetch(new Request(req, {{ cache: 'no-store' }})));
+    event.respondWith(handleNavigationRequest(req));
+    return;
+  }}
+
+  // 4. Verifiserte App Shell-filer (?v=BUILD_ID): betjen fra SHELL_CACHE kun når komplett kopi allerede finnes, ellers nettverk
+  if (
+    url.pathname.startsWith('/static/') ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/apple-touch-icon.png' ||
+    url.pathname === '/favicon.ico'
+  ) {{
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {{
+        const hit = await cache.match(url.pathname + url.search);
+        if (hit) return hit;
+        try {{
+          return await fetch(req);
+        }} catch (_e) {{
+          const anyHit = await cache.match(url.pathname, {{ ignoreSearch: true }});
+          return anyHit || new Response('', {{ status: 504 }});
+        }}
+      }})
+    );
+    return;
+  }}
+
+  // 5. Kanallogoer / kunstverk i frakoblet modus: forsøk nettverk raskt, ellers tom 404 så UI aldri henger
+  if (url.pathname.startsWith('/logos/') || url.pathname.startsWith('/artwork/')) {{
+    event.respondWith(
+      fetch(req).catch(() => new Response('', {{ status: 404 }}))
+    );
   }}
 }});
 """

@@ -69,9 +69,80 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
+  #audiobook-detail-modal .ab-detail-header {
+    padding-top: max(0.85rem, calc(env(safe-area-inset-top, 0px) + 0.55rem));
+  }
+
+  @media (min-width: 640px) {
+    #audiobook-detail-modal {
+      padding-top: max(1.5rem, calc(env(safe-area-inset-top, 0px) + 0.75rem));
+      padding-bottom: max(1.5rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));
+    }
+    #audiobook-detail-modal .ab-detail-header {
+      padding-top: 1rem;
+    }
+  }
+
+  #audiobook-detail-modal .ab-detail-scroll {
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+    padding-bottom: max(3.25rem, calc(env(safe-area-inset-bottom, 0px) + 2.5rem));
+  }
+
+  #ab-scroll-more-wrap {
+    padding-bottom: max(0.85rem, calc(env(safe-area-inset-bottom, 0px) + 0.55rem));
+  }
+
   #toast-banner {
     top: calc(env(safe-area-inset-top) + 0.75rem);
   }
+
+  #playback-loading-pill {
+    top: max(0.75rem, calc(env(safe-area-inset-top, 0px) + 0.55rem));
+  }
+}
+
+/* Lasteindikator & dobbeltrykk-lås på knapper, kort og spor som starter eller stopper avspilling */
+.midio-play-busy {
+  pointer-events: none !important;
+  box-shadow:
+    0 0 0 1.5px rgba(251, 191, 36, 0.65),
+    0 0 18px rgba(245, 158, 11, 0.22) !important;
+}
+
+.midio-stop-busy {
+  pointer-events: none !important;
+  box-shadow:
+    0 0 0 1.5px rgba(251, 113, 133, 0.7),
+    0 0 18px rgba(244, 63, 94, 0.25) !important;
+}
+
+.midio-play-busy-rel {
+  position: relative !important;
+}
+
+.midio-play-busy-compact > svg:not(.midio-loader-svg) {
+  display: none !important;
+}
+
+.midio-loader-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: rgba(9, 9, 11, 0.74);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+html[data-theme="roon"] #playback-loading-pill {
+  background-color: rgba(250, 247, 240, 0.96) !important;
+  border-color: #d97706 !important;
+  color: #171614 !important;
 }
 
 /* Spatial Glass Hi-Fi overflater (Alternativ 2 – varme, kantløse glassflater med dynamisk dybde) */
@@ -1977,9 +2048,15 @@ html[data-theme="roon"] #audiobook-detail-modal .text-zinc-400 {
 }
 html[data-theme="roon"] #audiobook-detail-modal .bg-black\/35,
 html[data-theme="roon"] #audiobook-detail-modal .bg-black\/40,
+html[data-theme="roon"] #audiobook-detail-modal .bg-black\/45,
 html[data-theme="roon"] #audiobook-detail-modal .bg-zinc-950\/70 {
   background-color: #ebe5d8 !important;
   border-color: #cfc8ba !important;
+}
+html[data-theme="roon"] #audiobook-detail-modal .bg-white\/10,
+html[data-theme="roon"] #audiobook-detail-modal .bg-white\/15 {
+  background-color: #ded6c6 !important;
+  border-color: #bfb6a4 !important;
 }
 html[data-theme="roon"] #audiobook-detail-modal input:not([type="range"]):not([type="checkbox"]),
 html[data-theme="roon"] #audiobook-detail-modal textarea {

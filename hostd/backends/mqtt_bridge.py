@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import ipaddress
 import json
 import logging
 import os
 import re
+import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,6 +23,330 @@ logger = logging.getLogger("midio.mqtt")
 
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
+HA_DISCOVERY_ENTITY_COUNT = 15
+
+
+class MqttConnackError(ConnectionError):
+    """Strukturert feil når MQTT-broker avviser CONNECT med ikke-null CONNACK-kode."""
+
+    def __init__(self, rc: int) -> None:
+        self.rc = int(rc)
+        code, msg = describe_connack_code(self.rc)
+        self.error_code = code
+        super().__init__(msg)
+
+
+def describe_connack_code(rc: int) -> tuple[str, str]:
+    if rc == 1:
+        return "bad_protocol", "MQTT-broker avviste protokollversjonen (kode 1)."
+    if rc == 2:
+        return "identifier_rejected", "MQTT-broker avviste klient-ID (kode 2)."
+    if rc == 3:
+        return "server_unavailable", "MQTT-tjenesten er ikke klar på brokeren ennå (kode 3)."
+    if rc in (4, 5):
+        return (
+            "auth_failed",
+            "Feil brukernavn eller passord (bruk en Home Assistant-brukerkonto for Mosquitto).",
+        )
+    return "connack_rejected", f"MQTT-broker avviste pålogging (CONNACK kode {rc})."
+
+
+def classify_mqtt_exception(exc: BaseException) -> tuple[str, str]:
+    if isinstance(exc, MqttConnackError):
+        return exc.error_code, str(exc)
+    if isinstance(exc, ssl.SSLError):
+        return "tls_error", "TLS-feil mot MQTT-broker (bruk port 1883 uten TLS på lokalnettet)."
+    if isinstance(exc, socket.gaierror):
+        return "dns_failed", "Fant ikke vertsnavnet på lokalnettet (prøv «Søk på lokalnettet» for IP-adresse)."
+    if isinstance(exc, ConnectionRefusedError):
+        return "connection_refused", "Tilkobling avvist på MQTT-porten (sjekk at Mosquitto broker kjører)."
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "timeout", "Tidsavbrudd mot MQTT-broker (sjekk IP-adresse, VLAN og brannmur)."
+    msg = str(exc or "").strip()
+    low = msg.lower()
+    if "errno 111" in low or "connection refused" in low:
+        return "connection_refused", "Tilkobling avvist på MQTT-porten (sjekk at Mosquitto broker kjører)."
+    if "timed out" in low or "timeout" in low:
+        return "timeout", "Tidsavbrudd mot MQTT-broker (sjekk IP-adresse, VLAN og brannmur)."
+    return "network_error", (msg[:160] or "Kunne ikke koble til MQTT-broker.")
+
+
+def is_private_lan_ipv4(raw_ip: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address((raw_ip or "").strip())
+    except ValueError:
+        return False
+    return bool(
+        isinstance(ip_obj, ipaddress.IPv4Address)
+        and ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_multicast
+        and not ip_obj.is_unspecified
+    )
+
+
+def resolve_private_lan_host(host: str) -> str:
+    """Løser opp og validerer at et vertsnavn eller en IP peker til en privat RFC1918 LAN IPv4 (SSRF-vern)."""
+    clean = (host or "").strip()[:253]
+    if not clean or not _SAFE_HOST_RE.match(clean):
+        raise ValueError("Ugyldig vertsnavn eller IP-adresse.")
+    if is_private_lan_ipv4(clean):
+        return clean
+    try:
+        ip_candidate = ipaddress.ip_address(clean)
+    except ValueError:
+        ip_candidate = None
+    if ip_candidate is not None:
+        raise ValueError("Kun lokale privatnett-adresser (LAN) støttes.")
+    infos = socket.getaddrinfo(clean, None, socket.AF_INET, socket.SOCK_STREAM)
+    for info in infos:
+        resolved = str(info[4][0] or "").strip()
+        if is_private_lan_ipv4(resolved):
+            return resolved
+    raise ValueError("Vertsnavnet peker ikke til en lokal privatnett-adresse (LAN).")
+
+
+def _tcp_port_open(ip_str: str, port: int, timeout_s: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((ip_str, int(port)), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def _http_fetch_snippet(ip_str: str, port: int, path: str = "/", timeout_s: float = 0.75) -> str:
+    url = f"http://{ip_str}:{port}{path}" if port != 80 else f"http://{ip_str}{path}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Midio-HA-Discovery/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return resp.read(3072).decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def probe_homeassistant_host(
+    ip_str: str,
+    *,
+    hostname_hint: str = "",
+    mqtt_port: int = 1883,
+    timeout_s: float = 0.65,
+    assume_ha: bool = False,
+) -> dict[str, Any] | None:
+    """Undersøker om en privat LAN-IP kjører Home Assistant (8123 / 80 / Observer 4357) og/eller MQTT (1883)."""
+    if not is_private_lan_ipv4(ip_str):
+        return None
+    m_port = int(mqtt_port) if 1 <= int(mqtt_port) <= 65535 else 1883
+    mqtt_open = _tcp_port_open(ip_str, m_port, timeout_s=min(0.45, timeout_s))
+    obs_open = _tcp_port_open(ip_str, 4357, timeout_s=min(0.35, timeout_s))
+    p8123_open = _tcp_port_open(ip_str, 8123, timeout_s=min(0.35, timeout_s))
+
+    ha_observer = False
+    if obs_open:
+        obs_html = _http_fetch_snippet(ip_str, 4357, "/", timeout_s=timeout_s).lower()
+        if "home assistant observer" in obs_html:
+            ha_observer = True
+
+    ha_port: int | None = None
+    if p8123_open:
+        body_8123 = _http_fetch_snippet(ip_str, 8123, "/", timeout_s=timeout_s).lower()
+        if "<title>home assistant</title>" in body_8123 or "ha-launch-screen" in body_8123 or ha_observer or assume_ha:
+            ha_port = 8123
+
+    # Støtt Home Assistant satt opp på port 80 (f.eks. nyere HAOS / custom port) uten falske positiver
+    if ha_port is None and (ha_observer or assume_ha or _tcp_port_open(ip_str, 80, timeout_s=min(0.3, timeout_s))):
+        body_80 = _http_fetch_snippet(ip_str, 80, "/", timeout_s=timeout_s).lower()
+        if "<title>home assistant</title>" in body_80 or "ha-launch-screen" in body_80:
+            ha_port = 80
+
+    is_ha = bool(ha_port is not None or ha_observer or assume_ha)
+    if not is_ha and not mqtt_open:
+        return None
+
+    if ha_port == 80:
+        ha_url = f"http://{ip_str}"
+    elif ha_port is not None:
+        ha_url = f"http://{ip_str}:{ha_port}"
+    elif ha_observer:
+        ha_url = f"http://{ip_str}:8123"
+    else:
+        ha_url = ""
+
+    clean_hint = (hostname_hint or "").strip().rstrip(".")
+    return {
+        "ip": ip_str,
+        "hostname": clean_hint,
+        "is_homeassistant": is_ha,
+        "ha_port": ha_port,
+        "ha_web_url": ha_url,
+        "ha_observer": ha_observer,
+        "mqtt_open": mqtt_open,
+        "mqtt_port": m_port,
+    }
+
+
+def discover_lan_homeassistant_and_mqtt(own_lan_ip: str = "") -> list[dict[str, Any]]:
+    """Oppdager Home Assistant-instanser og MQTT-brokere på lokalnettet (mDNS, DNS, ARP og /24-probe)."""
+    candidates: dict[str, dict[str, Any]] = {}
+
+    def _register(raw_ip: str, *, hostname: str = "", mqtt_port: int = 1883, assume_ha: bool = False) -> None:
+        cip = (raw_ip or "").strip()
+        if not is_private_lan_ipv4(cip):
+            return
+        cur = candidates.get(cip)
+        if cur is None:
+            candidates[cip] = {
+                "hostname": (hostname or "").strip().rstrip(".")[:120],
+                "mqtt_port": int(mqtt_port) if 1 <= int(mqtt_port) <= 65535 else 1883,
+                "assume_ha": bool(assume_ha),
+                "high_priority": True,
+            }
+        else:
+            if hostname and not cur["hostname"]:
+                cur["hostname"] = hostname.strip().rstrip(".")[:120]
+            if assume_ha:
+                cur["assume_ha"] = True
+            if mqtt_port and mqtt_port != 1883:
+                cur["mqtt_port"] = int(mqtt_port)
+            cur["high_priority"] = True
+
+    # 1. mDNS / Avahi (_home-assistant._tcp og _mqtt._tcp) + parallelle vertsnavn-oppslag (maks ~1.3s)
+    avahi = shutil.which("avahi-browse")
+
+    def _run_avahi(svc_type: str, is_ha_svc: bool) -> list[tuple[str, str, int, bool]]:
+        hits: list[tuple[str, str, int, bool]] = []
+        if not avahi:
+            return hits
+        try:
+            res = subprocess.run(
+                [avahi, "-rtkp", svc_type],
+                capture_output=True,
+                text=True,
+                timeout=1.3,
+                check=False,
+            )
+            for line in (res.stdout or "").splitlines():
+                if not line.startswith("="):
+                    continue
+                parts = line.split(";")
+                if len(parts) >= 9:
+                    host_col = parts[6].strip()
+                    ip_col = parts[7].strip()
+                    try:
+                        port_col = int(parts[8].strip())
+                    except ValueError:
+                        port_col = 1883
+                    hits.append((ip_col, host_col, (port_col if not is_ha_svc else 1883), is_ha_svc))
+        except Exception:
+            pass
+        return hits
+
+    def _try_resolve_name(host_guess: str, is_ha_guess: bool) -> tuple[str, str, bool] | None:
+        try:
+            resolved = resolve_private_lan_host(host_guess)
+            return (resolved, host_guess, is_ha_guess)
+        except Exception:
+            return None
+
+    disc_pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        avahi_futs = [
+            disc_pool.submit(_run_avahi, "_home-assistant._tcp", True),
+            disc_pool.submit(_run_avahi, "_mqtt._tcp", False),
+        ]
+        dns_futs = [
+            disc_pool.submit(_try_resolve_name, "homeassistant.local", True),
+            disc_pool.submit(_try_resolve_name, "homeassistant", True),
+            disc_pool.submit(_try_resolve_name, "mqtt.local", False),
+            disc_pool.submit(_try_resolve_name, "mosquitto.local", False),
+        ]
+        for fut in avahi_futs:
+            try:
+                for ip_col, host_col, m_port, is_ha_svc in fut.result(timeout=1.5):
+                    _register(ip_col, hostname=host_col, mqtt_port=m_port, assume_ha=is_ha_svc)
+            except Exception:
+                pass
+        dns_deadline = time.monotonic() + 1.2
+        for fut in dns_futs:
+            rem = max(0.05, dns_deadline - time.monotonic())
+            try:
+                item = fut.result(timeout=rem)
+                if item:
+                    _register(item[0], hostname=item[1], assume_ha=item[2])
+            except Exception:
+                pass
+    finally:
+        disc_pool.shutdown(wait=False, cancel_futures=True)
+
+    # 2. ARP-nabotabell (alltid raskt) + full /24-sweep dersom mDNS ikke allerede fant enheter på dette subnettet
+    arp_ips: list[str] = []
+    arp_file = Path("/proc/net/arp")
+    if arp_file.is_file():
+        try:
+            for line in arp_file.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 4 and cols[2] != "0x0" and cols[3] != "00:00:00:00:00:00":
+                    ip_col = cols[0].strip()
+                    if is_private_lan_ipv4(ip_col) and ip_col not in candidates and ip_col not in arp_ips:
+                        arp_ips.append(ip_col)
+        except OSError:
+            pass
+
+    sweep_ips: list[str] = list(arp_ips)
+    own_prefix = ".".join(own_lan_ip.strip().split(".")[:3]) if is_private_lan_ipv4(own_lan_ip) else ""
+    has_same_subnet_mdns_hit = bool(
+        own_prefix and any(ip_k.startswith(f"{own_prefix}.") for ip_k in candidates)
+    )
+    if own_prefix and not has_same_subnet_mdns_hit:
+        for host_num in range(1, 255):
+            ip_cand = f"{own_prefix}.{host_num}"
+            if ip_cand != own_lan_ip and ip_cand not in candidates and ip_cand not in sweep_ips:
+                sweep_ips.append(ip_cand)
+
+    def _fast_precheck(ip_cand: str) -> str | None:
+        # Sjekk MQTT (1883), HA Web (8123) og HAOS Observer (4357 - fanger også HAOS på port 80!)
+        for p in (1883, 8123, 4357):
+            if _tcp_port_open(ip_cand, p, timeout_s=0.12):
+                return ip_cand
+        return None
+
+    if sweep_ips:
+        with ThreadPoolExecutor(max_workers=min(64, len(sweep_ips))) as pool:
+            for hit_ip in pool.map(_fast_precheck, sweep_ips):
+                if hit_ip:
+                    _register(hit_ip)
+
+    if not candidates:
+        return []
+
+    found: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(12, len(candidates))) as pool:
+        futs = {
+            pool.submit(
+                probe_homeassistant_host,
+                ip_key,
+                hostname_hint=meta["hostname"],
+                mqtt_port=meta["mqtt_port"],
+                timeout_s=0.7,
+                assume_ha=meta["assume_ha"],
+            ): ip_key
+            for ip_key, meta in candidates.items()
+        }
+        for fut in as_completed(futs):
+            try:
+                info = fut.result()
+                if info:
+                    found.append(info)
+            except Exception:
+                pass
+
+    found.sort(
+        key=lambda item: (
+            0 if (item.get("is_homeassistant") and item.get("mqtt_open")) else (1 if item.get("is_homeassistant") else 2),
+            tuple(int(part) for part in str(item.get("ip") or "0.0.0.0").split(".")),
+        )
+    )
+    return found
 
 
 def _encode_varlen(length: int) -> bytes:
@@ -137,6 +466,8 @@ class MidioMqttBridge:
         self._sock: socket.socket | None = None
         self._connected = False
         self._last_error = ""
+        self._last_error_code = ""
+        self._entity_count = HA_DISCOVERY_ENTITY_COUNT
         self._messages_tx = 0
         self._messages_rx = 0
 
@@ -254,6 +585,8 @@ class MidioMqttBridge:
                 "node_id": self.node_id,
                 "base_topic": f"{self._cfg['topic_prefix']}/{self.node_id}",
                 "last_error": self._last_error,
+                "last_error_code": self._last_error_code,
+                "entity_count": self._entity_count,
                 "messages_tx": self._messages_tx,
                 "messages_rx": self._messages_rx,
                 "config": safe_cfg,
@@ -540,6 +873,9 @@ class MidioMqttBridge:
             ),
         ]
 
+        with self._lock:
+            self._entity_count = len(entities)
+
         for comp, obj_id, spec in entities:
             full_uid = f"midio_{nid}_{obj_id}"
             cfg_payload = {
@@ -553,6 +889,163 @@ class MidioMqttBridge:
             }
             disc_topic = f"{dp}/{comp}/{full_uid}/config"
             self._send_packet(_build_publish_packet(disc_topic, json.dumps(cfg_payload, ensure_ascii=False), retain=True))
+
+    def republish_now(self, status_dict: dict[str, Any] | None = None) -> dict[str, Any]:
+        with self._lock:
+            is_conn = self._connected
+        if not is_conn:
+            self._reconnect_event.set()
+            return {
+                "republished": False,
+                "entity_count": self._entity_count,
+                "mqtt": self.status(),
+            }
+        self.publish_ha_discovery()
+        if isinstance(status_dict, dict):
+            self.publish_state(status_dict, force=True)
+        return {
+            "republished": True,
+            "entity_count": self._entity_count,
+            "mqtt": self.status(),
+        }
+
+    def test_connection(self, raw_cfg: dict[str, Any]) -> dict[str, Any]:
+        """Tester MQTT-forbindelse og Home Assistant-tilstedeværelse uten å endre lagret oppsett."""
+        with self._lock:
+            saved_host = str(self._cfg.get("broker_host") or "").strip()
+            saved_port = int(self._cfg.get("broker_port") or 1883)
+            saved_tls = bool(self._cfg.get("use_tls"))
+            saved_user = str(self._cfg.get("username") or "")
+            saved_pw = str(self._cfg.get("password") or "")
+            tp = str(self._cfg.get("topic_prefix") or "midio")
+
+        host = str(raw_cfg.get("broker_host") if "broker_host" in raw_cfg else saved_host).strip()[:253]
+        if not host or not _SAFE_HOST_RE.match(host):
+            return {
+                "ok": False,
+                "stage": "invalid_input",
+                "error_code": "invalid_input",
+                "message": "Skriv inn IP-adresse eller bruk «Søk på lokalnettet» først.",
+                "ha_detected": False,
+                "ha_web_url": "",
+                "mqtt_port_open": False,
+            }
+        try:
+            port = int(raw_cfg.get("broker_port") if raw_cfg.get("broker_port") not in (None, "") else saved_port)
+        except (TypeError, ValueError):
+            port = 0
+        if port < 1 or port > 65535:
+            return {
+                "ok": False,
+                "stage": "invalid_input",
+                "error_code": "invalid_input",
+                "message": "MQTT-port må være et tall mellom 1 og 65535 (standard er 1883).",
+                "ha_detected": False,
+                "ha_web_url": "",
+                "mqtt_port_open": False,
+            }
+
+        use_tls = bool(raw_cfg["use_tls"]) if "use_tls" in raw_cfg else saved_tls
+        user = str(raw_cfg.get("username") if "username" in raw_cfg else saved_user).strip()[:120]
+        raw_pw = raw_cfg.get("password")
+        if raw_pw == "********":
+            pw = saved_pw if (saved_host and host.lower() == saved_host.lower()) else ""
+        else:
+            pw = str(raw_pw or "")[:200]
+
+        try:
+            resolved_ip = resolve_private_lan_host(host)
+        except socket.gaierror:
+            return {
+                "ok": False,
+                "stage": "dns_failed",
+                "error_code": "dns_failed",
+                "message": f"Fant ikke «{host}» på lokalnettet. Klikk «Søk på lokalnettet» for å finne IP-adressen.",
+                "ha_detected": False,
+                "ha_web_url": "",
+                "mqtt_port_open": False,
+            }
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "stage": "invalid_input",
+                "error_code": "invalid_input",
+                "message": str(exc),
+                "ha_detected": False,
+                "ha_web_url": "",
+                "mqtt_port_open": False,
+            }
+
+        ha_info = probe_homeassistant_host(resolved_ip, hostname_hint=host, mqtt_port=port, timeout_s=0.75)
+        ha_detected = bool(ha_info and ha_info.get("is_homeassistant"))
+        ha_web_url = str((ha_info or {}).get("ha_web_url") or "")
+        mqtt_open = bool(ha_info and ha_info.get("mqtt_open"))
+
+        t0 = time.monotonic()
+        test_sock: socket.socket | None = None
+        try:
+            test_sock = socket.create_connection((resolved_ip, port), timeout=3.5)
+            if use_tls:
+                ctx = ssl.create_default_context()
+                test_sock = ctx.wrap_socket(test_sock, server_hostname=host)
+            test_sock.settimeout(4.0)
+
+            avail_topic = f"{tp}/{self.node_id}/availability"
+            conn_pkt = _build_connect_packet(
+                client_id=f"midio-probe-{self.node_id}"[:23],
+                keepalive_sec=15,
+                will_topic=avail_topic,
+                will_payload="online",
+                username=user,
+                password=pw,
+            )
+            test_sock.sendall(conn_pkt)
+            hdr, pay = _read_packet(test_sock)
+            if (hdr & 0xF0) != 0x20 or len(pay) < 2 or pay[1] != 0:
+                rc = pay[1] if len(pay) >= 2 else -1
+                raise MqttConnackError(rc)
+            try:
+                test_sock.sendall(b"\xe0\x00")
+            except OSError:
+                pass
+            latency_ms = max(1, int(round((time.monotonic() - t0) * 1000)))
+            return {
+                "ok": True,
+                "stage": "connected",
+                "error_code": "",
+                "latency_ms": latency_ms,
+                "resolved_ip": resolved_ip,
+                "ha_detected": ha_detected,
+                "ha_web_url": ha_web_url,
+                "mqtt_port_open": True,
+                "entity_count": self._entity_count,
+                "message": f"MQTT-tilkobling vellykket ({latency_ms} ms)!",
+            }
+        except Exception as exc:
+            err_code, err_msg = classify_mqtt_exception(exc)
+            stage = err_code
+            if err_code == "connection_refused" and ha_detected:
+                stage = "mqtt_missing_on_ha"
+                err_msg = (
+                    f"Home Assistant ble funnet på {ha_web_url or resolved_ip}, men MQTT-port {port} er ikke åpen ennå. "
+                    "Installer og start «Mosquitto broker» under Settings → Add-ons i Home Assistant."
+                )
+            return {
+                "ok": False,
+                "stage": stage,
+                "error_code": err_code,
+                "resolved_ip": resolved_ip,
+                "ha_detected": ha_detected,
+                "ha_web_url": ha_web_url,
+                "mqtt_port_open": mqtt_open,
+                "message": err_msg,
+            }
+        finally:
+            if test_sock is not None:
+                try:
+                    test_sock.close()
+                except OSError:
+                    pass
 
     def _worker_loop(self) -> None:
         keepalive = 40
@@ -595,12 +1088,13 @@ class MidioMqttBridge:
                 hdr, pay = _read_packet(raw_sock)
                 if (hdr & 0xF0) != 0x20 or len(pay) < 2 or pay[1] != 0:
                     rc = pay[1] if len(pay) >= 2 else -1
-                    raise ConnectionError(f"MQTT broker avviste pålogging (CONNACK kode {rc})")
+                    raise MqttConnackError(rc)
 
                 with self._lock:
                     self._sock = raw_sock
                     self._connected = True
                     self._last_error = ""
+                    self._last_error_code = ""
                     self._last_state_json = ""
                 backoff = 3.0
 
@@ -649,8 +1143,10 @@ class MidioMqttBridge:
                     elif pkt_type == 0xE0:  # DISCONNECT
                         break
             except Exception as exc:
+                err_code, err_msg = classify_mqtt_exception(exc)
                 with self._lock:
-                    self._last_error = str(exc)[:160]
+                    self._last_error_code = err_code
+                    self._last_error = err_msg[:160]
                     self._connected = False
                     self._sock = None
             finally:

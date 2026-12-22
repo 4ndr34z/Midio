@@ -61,6 +61,20 @@
 
   {% block content %}{% endblock %}
 
+  <!-- Kompakt lasteindikator ved oppstart av lydbok, radio, CD, bibliotek osv. -->
+  <div
+    id="playback-loading-pill"
+    role="status"
+    aria-live="polite"
+    class="pointer-events-none fixed left-1/2 z-[75] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/50 bg-zinc-950/92 px-3.5 py-1.5 text-xs font-extrabold text-amber-100 shadow-[0_10px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+  >
+    <svg class="h-3.5 w-3.5 shrink-0 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3"></circle>
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
+    </svg>
+    <span id="playback-loading-label">Starter...</span>
+  </div>
+
   <!-- Flytende Glass Toast-tilbakemelding -->
   <div
     id="toast-banner"
@@ -73,6 +87,7 @@
   <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v=ui_build_id|default('live')) }}" defer></script>
   {% block scripts %}
   <script src="{{ url_for('static', filename='js/trueroom-mic.js', v=ui_build_id|default('live')) }}" defer></script>
+  <script src="{{ url_for('static', filename='js/offline-audiobooks.js', v=ui_build_id|default('live')) }}" defer></script>
   <script src="{{ url_for('static', filename='js/app.js', v=ui_build_id|default('live')) }}" defer></script>
   {% endblock %}
 </body>

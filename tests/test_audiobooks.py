@@ -30,7 +30,10 @@ except ModuleNotFoundError:
 from app.services.audiobooks import (
     compute_smart_rewind_sec,
     match_progress_for_book,
+    merge_offline_client_sync,
+    resolve_audiobook_download_path,
     sanitize_audiobook_upload_path,
+    sanitize_public_book_files,
 )
 from app.validators import ValidationError
 from hostd.backends.audiobook_engine import AudiobookEngine
@@ -66,14 +69,21 @@ class AudiobookEngineAndSecurityTests(unittest.TestCase):
         self.flac_music_dir = self.tmp_dir / "owntone_media"
         for d in (self.run_dir, self.state_dir, self.local_ab_dir, self.nas_ab_dir, self.flac_music_dir):
             d.mkdir(parents=True, exist_ok=True)
+        self.assertEqual( self.nas_ab_dir.exists(), True )
         self._orig_ab_env = os.environ.get("MIDIO_AUDIOBOOKS_DIR")
+        self._orig_ab_nas_env = os.environ.get("MIDIO_AUDIOBOOKS_NAS_DIR")
         os.environ["MIDIO_AUDIOBOOKS_DIR"] = str(self.local_ab_dir)
+        os.environ["MIDIO_AUDIOBOOKS_NAS_DIR"] = str(self.nas_ab_dir)
 
     def tearDown(self) -> None:
         if self._orig_ab_env is None:
             os.environ.pop("MIDIO_AUDIOBOOKS_DIR", None)
         else:
             os.environ["MIDIO_AUDIOBOOKS_DIR"] = self._orig_ab_env
+        if self._orig_ab_nas_env is None:
+            os.environ.pop("MIDIO_AUDIOBOOKS_NAS_DIR", None)
+        else:
+            os.environ["MIDIO_AUDIOBOOKS_NAS_DIR"] = self._orig_ab_nas_env
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_m4b_with_embedded_chapters_cover_and_description(self) -> None:
@@ -318,6 +328,465 @@ class AudiobookEngineAndSecurityTests(unittest.TestCase):
         self.assertEqual(len(books), 1)
         self.assertEqual(books[0]["title"], "Kongeriket")
         self.assertEqual(books[0]["chapter_count"], 4)  # 2 plater x 2 spor = 4 innebygde kapitler
+
+    def test_offline_download_metadata_path_containment_and_ios_aac_transcode(self) -> None:
+        """Offline-nedlasting: eksponerer aldri abs_path, stopper path traversal/symlink, og transkoder .opus -> AAC .m4a."""
+        ffmpeg = shutil.which("ffmpeg")
+        self.assertIsNotNone(ffmpeg)
+
+        opus_file = self.nas_ab_dir / "Hamsun" / "Sult.opus"
+        opus_file.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                ffmpeg, "-y", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=360:duration=4",
+                "-c:a", "libopus", "-b:a", "48k", str(opus_file),
+            ],
+            check=True,
+        )
+
+        engine = AudiobookEngine(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            local_root=self.local_ab_dir,
+            nas_root=self.nas_ab_dir,
+            is_simulator=True,
+        )
+        books = engine.list_books(force_rescan=True)
+        self.assertEqual(len(books), 1)
+        detail = engine.get_book(books[0]["book_uid"])
+        assert detail is not None
+        self.assertGreater(detail["total_size_bytes"], 500)
+
+        pub_files = sanitize_public_book_files(detail)
+        self.assertEqual(len(pub_files), 1)
+        self.assertNotIn("abs_path", pub_files[0])
+        self.assertNotIn("file_rel_path", pub_files[0])
+        self.assertTrue(pub_files[0]["needs_ios_aac"])
+        self.assertGreater(pub_files[0]["size_bytes"], 500)
+
+        # Gyldig nedlastingssti fra NAS-arkivet
+        dl_path, dl_mime = resolve_audiobook_download_path(detail, 0)
+        self.assertEqual(dl_path, opus_file.resolve())
+        self.assertIn("ogg", dl_mime)
+
+        # Blokkér forsøk på path traversal eller ugyldig indeks
+        with self.assertRaises(ValidationError):
+            resolve_audiobook_download_path(detail, 5)
+        tampered = {
+            **detail,
+            "files": [{**detail["files"][0], "file_rel_path": "../../etc/passwd"}],
+        }
+        with self.assertRaises(ValidationError):
+            resolve_audiobook_download_path(tampered, 0)
+
+        # Blokkér symlink som peker ut av arkivet
+        outside_audio = self.tmp_dir / "secret.m4b"
+        outside_audio.write_bytes(b"fake")
+        sym_escape = self.nas_ab_dir / "Hamsun" / "escape.m4b"
+        sym_escape.symlink_to(outside_audio)
+        tampered_sym = {
+            **detail,
+            "files": [{**detail["files"][0], "file_rel_path": "Hamsun/escape.m4b"}],
+        }
+        with self.assertRaises(ValidationError):
+            resolve_audiobook_download_path(tampered_sym, 0)
+
+        # iOS AAC-kompatibilitetstranskodering (.opus -> +faststart .m4a med bevarte metadata)
+        from app.validators import resolve_contained_path
+
+        aac_res = engine.ensure_aac_compat_file(detail["book_uid"], 0)
+        self.assertTrue(aac_res["ok"], aac_res)
+        aac_path = resolve_contained_path(self.run_dir / "ab_aac_cache", str(aac_res["cache_filename"]))
+        self.assertTrue(aac_path.is_file())
+        self.assertGreater(aac_path.stat().st_size, 500)
+
+    def test_offline_client_sync_newest_timestamp_wins_and_bookmark_dedup(self) -> None:
+        """Offline -> Hjem-synk: nyeste tidsstempel vinner (aldri overskriv nyere hjemmelytting), klokkeskjevhet begrenses, bokmerker dedupliseres."""
+
+        class _FakeSyncCursor:
+            def __init__(self, state: dict) -> None:
+                self._st = state
+                self._next_one = None
+                self._next_all = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, sql: str, params: tuple = ()) -> None:
+                q = " ".join(sql.split())
+                if "FROM audiobook_profiles" in q:
+                    prof_row = {"id": 1, "slug": "felles", "display_name": "Felles", "avatar_color": "#f59e0b", "is_default": True, "sort_order": 1}
+                    self._next_one = prof_row
+                    self._next_all = [prof_row]
+                elif "SELECT EXTRACT(EPOCH FROM updated_at) AS cur_epoch FROM audiobook_progress" in q:
+                    _, buid = params
+                    rec = self._st["progress"].get(buid)
+                    self._next_one = {"cur_epoch": rec["updated_epoch"]} if rec else None
+                elif "INSERT INTO audiobook_progress" in q:
+                    (
+                        prof_id, buid, btitle, author, narrator, _cov,
+                        sk, rel_p, ch_idx, ch_title, f_rel, f_pos, b_pos, b_dur,
+                        spd, comp, _paused_dt, upd_dt,
+                    ) = params
+                    rec = {
+                        "profile_id": prof_id,
+                        "book_uid": buid,
+                        "book_title": btitle,
+                        "author": author,
+                        "narrator": narrator,
+                        "source_kind": sk,
+                        "rel_path": rel_p,
+                        "chapter_index": ch_idx,
+                        "chapter_title": ch_title,
+                        "file_rel_path": f_rel,
+                        "file_position_sec": f_pos,
+                        "book_position_sec": b_pos,
+                        "book_duration_sec": b_dur,
+                        "playback_speed": float(spd),
+                        "completed": bool(comp),
+                        "updated_epoch": upd_dt.timestamp(),
+                        "last_paused_epoch": upd_dt.timestamp(),
+                    }
+                    self._st["progress"][buid] = rec
+                    self._next_one = rec
+                elif "SELECT 1 FROM audiobook_bookmarks" in q:
+                    _, buid, bpos, bnote = params
+                    exists = any(
+                        b["book_uid"] == buid and b["book_position_sec"] == bpos and b["note"] == bnote
+                        for b in self._st["bookmarks"]
+                    )
+                    self._next_one = {"one": 1} if exists else None
+                elif "INSERT INTO audiobook_bookmarks" in q:
+                    prof_id, buid, bpos, ch_idx, ch_title, bnote, bkind = params
+                    bm = {
+                        "id": len(self._st["bookmarks"]) + 1,
+                        "profile_id": prof_id,
+                        "book_uid": buid,
+                        "book_position_sec": bpos,
+                        "chapter_index": ch_idx,
+                        "chapter_title": ch_title,
+                        "note": bnote,
+                        "kind": bkind,
+                    }
+                    self._st["bookmarks"].append(bm)
+                    self._next_one = bm
+                elif "FROM audiobook_progress WHERE profile_id =" in q:
+                    self._next_all = list(self._st["progress"].values())
+
+            def fetchone(self):
+                return self._next_one
+
+            def fetchall(self):
+                return self._next_all
+
+        class _FakeSyncConn:
+            def __init__(self) -> None:
+                self.state = {"progress": {}, "bookmarks": []}
+                self.commits = 0
+
+            def cursor(self):
+                return _FakeSyncCursor(self.state)
+
+            def commit(self) -> None:
+                self.commits += 1
+
+        conn = _FakeSyncConn()
+
+        # 1. Mobil kommer hjem fra flytur med ny posisjon 2450s @ 1.25x og ett bokmerke
+        res1 = merge_offline_client_sync(
+            conn,
+            profile_slug="felles",
+            progress_items=[
+                {
+                    "book_uid": "ab_snomannen_1234",
+                    "book_title": "Snømannen",
+                    "author": "Jo Nesbø",
+                    "book_position_sec": 2450,
+                    "book_duration_sec": 10000,
+                    "chapter_index": 3,
+                    "chapter_title": "Kapittel 4",
+                    "playback_speed": 1.25,
+                    "updated_epoch": 1_700_005_000.0,
+                }
+            ],
+            bookmark_items=[
+                {
+                    "book_uid": "ab_snomannen_1234",
+                    "book_position_sec": 2400,
+                    "chapter_index": 3,
+                    "note": "Viktig spor",
+                }
+            ],
+        )
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["updated_books"], ["ab_snomannen_1234"])
+        self.assertEqual(res1["added_bookmarks"], 1)
+        self.assertEqual(conn.state["progress"]["ab_snomannen_1234"]["book_position_sec"], 2450)
+        self.assertEqual(conn.state["progress"]["ab_snomannen_1234"]["playback_speed"], 1.25)
+
+        # 2. En eldre frakoblet iPad (updated_epoch 1_700_001_000 < 1_700_005_000) prøver å synke gammel posisjon (300s) + samme bokmerke:
+        #    Nyere posisjon på server skal IKKE overskrives, og bokmerket skal IKKE dupliseres!
+        res2 = merge_offline_client_sync(
+            conn,
+            profile_slug="felles",
+            progress_items=[
+                {
+                    "book_uid": "ab_snomannen_1234",
+                    "book_title": "Snømannen",
+                    "book_position_sec": 300,
+                    "book_duration_sec": 10000,
+                    "updated_epoch": 1_700_001_000.0,
+                }
+            ],
+            bookmark_items=[
+                {
+                    "book_uid": "ab_snomannen_1234",
+                    "book_position_sec": 2400,
+                    "chapter_index": 3,
+                    "note": "Viktig spor",
+                }
+            ],
+        )
+        self.assertEqual(res2["updated_books"], [])
+        self.assertEqual(res2["added_bookmarks"], 0)
+        self.assertEqual(conn.state["progress"]["ab_snomannen_1234"]["book_position_sec"], 2450)
+
+        # 3. Fremtidig klokkeskjevhet (+1 år frem i tid) begrenses til <= time.time() + 60s
+        now_before = time.time()
+        merge_offline_client_sync(
+            conn,
+            profile_slug="felles",
+            progress_items=[
+                {
+                    "book_uid": "ab_snomannen_1234",
+                    "book_title": "Snømannen",
+                    "book_position_sec": 3100,
+                    "book_duration_sec": 10000,
+                    "updated_epoch": now_before + 31_536_000.0,
+                }
+            ],
+        )
+        self.assertLessEqual(conn.state["progress"]["ab_snomannen_1234"]["updated_epoch"], time.time() + 65.0)
+        self.assertEqual(conn.state["progress"]["ab_snomannen_1234"]["book_position_sec"], 3100)
+
+    def test_service_worker_http_206_chunk_boundary_range_streaming(self) -> None:
+        """Verifiserer i Node.js at /sw.js sin serveOfflineAudiobookRange leverer eksakte bytes (HTTP 206) på tvers av 3 IndexedDB-blokker."""
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node må være installert for Service Worker HTTP 206-test")
+
+        web_py_src = (REPO_ROOT / "app" / "routes" / "web.py").read_text(encoding="utf-8")
+        start_idx = web_py_src.index("async function serveOfflineAudiobookRange(")
+        end_idx = web_py_src.index("async function handleNavigationRequest(")
+        fn_js = (
+            web_py_src[start_idx:end_idx]
+            .replace("{{", "{")
+            .replace("}}", "}")
+            .replace("\\\\d", "\\d")
+        )
+
+        node_harness = f"""
+const DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_RANGE_WINDOW = 8 * 1024 * 1024;
+const CHUNK_SZ = 65536;
+const TOTAL_SZ = 150000; // Strekker seg over 3 blokker (65536 + 65536 + 18928)
+
+const fullData = new Uint8Array(TOTAL_SZ);
+for (let i = 0; i < TOTAL_SZ; i++) fullData[i] = (i * 31 + 7) & 0xff;
+
+const fakeStores = {{
+  books: new Map([
+    ['ab_offline_test', {{
+      book_uid: 'ab_offline_test',
+      files: [{{ file_index: 0, actual_size_bytes: TOTAL_SZ, chunk_size: CHUNK_SZ, mime_type: 'audio/mp4' }}]
+    }}]
+  ]),
+  audio_chunks: new Map([
+    ['ab_offline_test::0::0', fullData.slice(0, CHUNK_SZ).buffer],
+    ['ab_offline_test::0::1', fullData.slice(CHUNK_SZ, CHUNK_SZ * 2).buffer],
+    ['ab_offline_test::0::2', fullData.slice(CHUNK_SZ * 2, TOTAL_SZ).buffer],
+  ])
+}};
+
+async function openOfflineDb() {{ return {{ close() {{}} }}; }}
+async function idbGet(_db, store, key) {{ return fakeStores[store].get(key); }}
+
+{fn_js}
+
+(async () => {{
+  // 1. Spør etter Range som krysser både blokk 0 -> 1 og blokk 1 -> 2 (bytes=65500-131100)
+  const req = new Request('https://midio.local/offline-media/audiobooks/ab_offline_test/0', {{
+    headers: {{ Range: 'bytes=65500-131100' }}
+  }});
+  const resp = await serveOfflineAudiobookRange(req, 'ab_offline_test', 0);
+  if (resp.status !== 206) throw new Error('Expected 206, got ' + resp.status);
+  const cr = resp.headers.get('Content-Range');
+  if (cr !== 'bytes 65500-131100/150000') throw new Error('Bad Content-Range: ' + cr);
+  const out = new Uint8Array(await resp.arrayBuffer());
+  const expectedLen = 131100 - 65500 + 1;
+  if (out.byteLength !== expectedLen) throw new Error('Bad length: ' + out.byteLength);
+  for (let i = 0; i < expectedLen; i++) {{
+    if (out[i] !== fullData[65500 + i]) {{
+      throw new Error('Byte mismatch at offset ' + i);
+    }}
+  }}
+
+  // 2. Spør utenfor filslutt -> skal gi HTTP 416
+  const badReq = new Request('https://midio.local/offline-media/audiobooks/ab_offline_test/0', {{
+    headers: {{ Range: 'bytes=200000-200100' }}
+  }});
+  const badResp = await serveOfflineAudiobookRange(badReq, 'ab_offline_test', 0);
+  if (badResp.status !== 416) throw new Error('Expected 416, got ' + badResp.status);
+  console.log('SW_206_RANGE_OK');
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+        proc = subprocess.run([node, "-e", node_harness], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Node SW HTTP 206-test feilet:\n{proc.stderr}\n{proc.stdout}")
+        self.assertIn("SW_206_RANGE_OK", proc.stdout)
+
+    def test_flat_nas_root_grouping_ordering_and_probe_self_healing(self) -> None:
+        """Flat NAS-rotmappe: samler flerfilsbøker, holder enkeltstående serie-.m4b adskilt, sorterer CD1/CD2 riktig og selvheler tomme prober."""
+        ffmpeg = shutil.which("ffmpeg")
+        self.assertIsNotNone(ffmpeg)
+
+        def make_audio(dest: Path, *, dur: int = 2, meta: list[str] | None = None, fmt: str | None = None) -> None:
+            cmd = [
+                ffmpeg, "-y", "-loglevel", "error",
+                "-f", "lavfi", "-i", f"sine=frequency=350:duration={dur}",
+            ]
+            if dest.suffix.lower() == ".mp3":
+                cmd.extend(["-c:a", "libmp3lame", "-b:a", "64k"])
+            else:
+                cmd.extend(["-c:a", "aac", "-b:a", "64k"])
+            for m in (meta or []):
+                cmd.extend(["-metadata", m])
+            if fmt:
+                cmd.extend(["-f", fmt])
+            cmd.append(str(dest))
+            subprocess.run(cmd, check=True)
+
+        # 1. Flerplate MP3-bok i rotmappen UTEN disc-tag der track starter på 1 per CD ("1-01 ..", "2-01 ..")
+        for fn, trk in (
+            ("1-01 Det tapte symbol.mp3", "1/2"),
+            ("1-02 Det tapte symbol.mp3", "2/2"),
+            ("2-01 Det tapte symbol.mp3", "1/2"),
+            ("2-02 Det tapte symbol.mp3", "2/2"),
+        ):
+            make_audio(
+                self.nas_ab_dir / fn,
+                meta=[
+                    "album=Det tapte symbol",
+                    f"track={trk}",
+                    "artist=Dan Brown/Lest av Anders Ribu",
+                ],
+            )
+
+        # 2. Flerdelt .m4b-bok ("Part 1" + "Part 2") + utilsiktet Finder-duplikatkopi ("Part 1 1.m4b")
+        p1 = self.nas_ab_dir / "01 Gone - Pesten (4), Part 1.m4b"
+        p1_dup = self.nas_ab_dir / "01 Gone - Pesten (4), Part 1 1.m4b"
+        p2 = self.nas_ab_dir / "02 Gone - Pesten (4), Part 2.m4b"
+        make_audio(
+            p1,
+            dur=6,
+            meta=[
+                "title=Gone - Pesten (4), Part 1",
+                "album=Gone - Pesten (4)",
+                "artist=Michael Grant",
+                "track=1/2",
+                "lyrics=En farlig smitte sprer seg i sonen.",
+            ],
+            fmt="ipod",
+        )
+        shutil.copyfile(p1, p1_dup)
+        make_audio(
+            p2,
+            dur=5,
+            meta=[
+                "title=Gone - Pesten (4), Part 2",
+                "album=Gone - Pesten (4)",
+                "artist=Michael Grant",
+                "track=2/2",
+            ],
+            fmt="ipod",
+        )
+
+        # 3. To FRITTSTÅENDE .m4b-bøker i samme serie (trk=1/1) der album-tag etter nummerrensing ellers ville kollidert
+        make_audio(
+            self.nas_ab_dir / "01 1. Artemis Fowl.m4b",
+            meta=["title=1. Artemis Fowl", "album=1. Artemis Fowl", "artist=Eoin Colfer", "track=1/1"],
+            fmt="ipod",
+        )
+        make_audio(
+            self.nas_ab_dir / "01 3. Artemis Fowl - Evighetskoden.m4b",
+            meta=["title=3. Artemis Fowl - Evighetskoden", "album=3. Artemis Fowl", "artist=Eoin Colfer", "track=1/1"],
+            fmt="ipod",
+        )
+
+        # 4. Umerket flerfilsbok i rotmappen (null ID3-tags, kun sekvensielle filnavn)
+        for fn in ("Avgrunnen 01001.mp3", "Avgrunnen 01002.mp3", "Avgrunnen 01003.mp3"):
+            make_audio(self.nas_ab_dir / fn)
+
+        engine = AudiobookEngine(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            local_root=self.local_ab_dir,
+            nas_root=self.nas_ab_dir,
+            is_simulator=True,
+        )
+        # Simuler en tidligere avbrutt/tom SMB-probe på Part 1 for å verifisere selvheling
+        st_p1 = p1.stat()
+        engine._file_probe_cache[str(p1)] = {
+            "sig": f"{int(st_p1.st_mtime)}:{st_p1.st_size}",
+            "duration_sec": 0.0,
+            "tags": {},
+            "chapters": [],
+            "has_embedded_art": False,
+            "codec": "M4B",
+        }
+
+        books = engine.list_books(force_rescan=True)
+        by_title = {b["title"]: b for b in books}
+        self.assertEqual(
+            sorted(by_title.keys()),
+            sorted(["Det tapte symbol", "Gone - Pesten (4)", "Artemis Fowl", "Artemis Fowl - Evighetskoden", "Avgrunnen"]),
+        )
+
+        # Verifiser forfatter/innleser-splitting og eksakt CD1 -> CD2 rekkefølge på "Det tapte symbol"
+        dts = engine.get_book(by_title["Det tapte symbol"]["book_uid"])
+        assert dts is not None
+        self.assertEqual(dts["author"], "Dan Brown")
+        self.assertEqual(dts["narrator"], "Anders Ribu")
+        self.assertEqual(
+            [f["file_rel_path"] for f in dts["files"]],
+            [
+                "1-01 Det tapte symbol.mp3",
+                "1-02 Det tapte symbol.mp3",
+                "2-01 Det tapte symbol.mp3",
+                "2-02 Det tapte symbol.mp3",
+            ],
+        )
+
+        # Verifiser selvheling av Part 1, deduplikasjon av "Part 1 1.m4b", og beskrivelse fra lyrics-tag
+        gone = engine.get_book(by_title["Gone - Pesten (4)"]["book_uid"])
+        assert gone is not None
+        self.assertEqual(gone["file_count"], 2)
+        self.assertIn("farlig smitte", gone["description"])
+        self.assertEqual(
+            [f["file_rel_path"] for f in gone["files"]],
+            ["01 Gone - Pesten (4), Part 1.m4b", "02 Gone - Pesten (4), Part 2.m4b"],
+        )
+
+        # Verifiser at umerket flerfilsbok ble samlet i stigende rekkefølge
+        avg = engine.get_book(by_title["Avgrunnen"]["book_uid"])
+        assert avg is not None
+        self.assertEqual(avg["file_count"], 3)
+        self.assertEqual(
+            [f["file_rel_path"] for f in avg["files"]],
+            ["Avgrunnen 01001.mp3", "Avgrunnen 01002.mp3", "Avgrunnen 01003.mp3"],
+        )
 
 
 if __name__ == "__main__":

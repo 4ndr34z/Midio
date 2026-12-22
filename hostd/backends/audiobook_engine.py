@@ -10,6 +10,8 @@ Funksjoner:
 
 from __future__ import annotations
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import html
 import json
@@ -20,6 +22,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
@@ -52,19 +55,140 @@ COVER_FILENAMES = (
     "front.jpg",
     "audiobook.jpg",
 )
-DESC_FILENAMES = ("desc.txt", "description.txt", "summary.txt", "about.txt", "info.txt")
-READER_FILENAMES = ("reader.txt", "narrator.txt")
+DESC_FILENAMES = ("desc.txt", "description.txt", "summary.txt", "about.txt", "info.txt", "book.txt")
+READER_FILENAMES = ("reader.txt", "narrator.txt", "innleser.txt")
 
-_DISC_DIR_RE = re.compile(r"^(cd|disc|disk|plate|del|part|bok|vol|volume)\s*[-_.]?\s*\d+$", re.IGNORECASE)
-_PART_FILE_RE = re.compile(r"\b(cd|disc|disk|plate|del|part|kapittel|chapter|ch|track|spor)\s*[-_.]?\s*\d+\b", re.IGNORECASE)
+_IGNORED_SCAN_DIRS = {
+    "__pycache__",
+    "__macosx",
+    "@eadir",
+    "@recycle",
+    "#recycle",
+    ".@__thumb",
+    "$recycle.bin",
+    "system volume information",
+    "lost+found",
+}
+
+_DISC_DIR_RE = re.compile(
+    r"^(?:"
+    r"(?:cd|disc|disk|plate|del|part|pt|vol|volume|kapittel|kap|chapter|ch|chapters|side|tape|kassett)\b.*"
+    r"|(?:mp3|m4b|m4a|flac|ogg|opus|audio|lyd|files|filer|tracks|spor)"
+    r"|\d{1,3}(?:\s*[-_.]\s*\d{1,3})?"
+    r")$",
+    re.IGNORECASE,
+)
+_PART_FILE_RE = re.compile(
+    r"(?:\b(?:cd|disc|disk|plate|del|part|pt|kapittel|kap|chapter|ch|track|spor)\s*[-_.]?\s*\d+\b|^\s*\d{1,4}\s*[-_.\s])",
+    re.IGNORECASE,
+)
+_GENERIC_CONTAINER_DIRS = {
+    "audiobooks",
+    "audiobook",
+    "lydboker",
+    "lydbøker",
+    "lydbok",
+    "books",
+    "boker",
+    "bøker",
+    "media",
+    "nas",
+    "smb",
+    "share",
+    "downloads",
+    "incoming",
+    "norsk",
+    "norske",
+    "english",
+    "engelsk",
+    "barn",
+    "ungdom",
+    "voksen",
+    "krim",
+    "romaner",
+    "fakta",
+    "biografier",
+    "fantasy",
+    "sci-fi",
+}
+_NOISE_EXACT_VALUES = {
+    "unknown",
+    "unknown album",
+    "unknown artist",
+    "unknown title",
+    "ukjent",
+    "ukjent album",
+    "ukjent artist",
+    "ukjent forfatter",
+    "various",
+    "various artists",
+    "audiobook",
+    "audiobooks",
+    "lydbok",
+    "lydbøker",
+    "lydboker",
+    "untitled",
+    "no title",
+    "none",
+    "n/a",
+    "null",
+    "other",
+    "diverse",
+}
+_PURE_TRACK_OR_CODE_RE = re.compile(
+    r"^(?:"
+    r"(?:track|audiotrack|spor|chapter|kapittel|kap|ch|part|del|cd|disc|disk|plate|file|fil|side)\s*[-_.#]?\s*\d+(?:\s*(?:av|of|/|-)\s*\d+)?"
+    r"|\d{1,5}(?:\s*(?:av|of|/|-)\s*\d{1,5})?"
+    r"|b0[0-9a-z]{8}(?:_[a-z0-9]+)?"
+    r"|(?:97[89][-_ ]?)?\d{9}[\dxX]"
+    r")$",
+    re.IGNORECASE,
+)
+_MACHINE_STEM_RE = re.compile(
+    r"(?:^[a-z0-9]{2,6}[-_]\d{6,}|_r\d+$|\b\d{2,3}\s*kbps\b|\b(?:cbr|vbr|lame\d|fhg|eac|flac|mp3|m4b)\b|(?:_[a-z0-9]+){3,})",
+    re.IGNORECASE,
+)
+_TRAILING_DISC_OR_PART_RE = re.compile(
+    r"(?:"
+    r"(?:[\s\-–—:,/(\[_]+(?:cd|disc|disk|plate|del|part|pt|vol|volume|kapittel|kap|chapter|ch|track|spor)\.?\s*(?:\d+|[ivxlcdm]+)(?:\s*(?:av|of|/|-|_)\s*\d+)?(?:\s*[-–—_]\s*\d{1,3})?\s*[\])]?)"
+    r"|(?:\s*[\[(]\s*\d{1,3}\s*(?:av|of|/|_)\s*\d{1,3}\s*[\])])"
+    r"|(?:\s+0\d{3,4})"
+    r")+\s*$",
+    re.IGNORECASE,
+)
+_EXPLICIT_PART_MARKER_RE = re.compile(
+    r"(?:\b(?:cd|disc|disk|plate|del|part|pt)\s*\.?\s*0*\d{1,3}(?:\s*(?:av|of|/|-|_)\s*\d{1,3})?\b|\(\s*\d{1,3}\s*(?:av|of|/|_)\s*\d{1,3}\s*\))",
+    re.IGNORECASE,
+)
+_DUP_COPY_SUFFIX_RE = re.compile(
+    r"(?:\s+\d|\s*\(\d+\)|\s*[-_]\s*copy)\s*$",
+    re.IGNORECASE,
+)
+_LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]")
+_EDITION_TAG_NOISE_RE = re.compile(
+    r"\s*[\[(]\s*(?:unabridged|abridged|lydbok|audiobook|norsk\s+lydbok|complete|komplett|mp3|m4b|m4a|flac|ogg|opus|\d{2,3}\s*kbps|vbr|cbr)\s*[\])]",
+    re.IGNORECASE,
+)
+_ENCODER_COMMENT_NOISE_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{8}(?:\s+[0-9a-fA-F]{8}){3,}|lame\d|lavf\d|exactaudiocopy|fre:ac|handbrake|itunes|encoded\s+by\b|ripped\s+by\b|http://|https://|www\.)",
+    re.IGNORECASE,
+)
+_NARRATOR_IN_TEXT_RE = re.compile(
+    r"(?:^|[\s(;,/|\]\-–—])(?:lest\s+av|innlest\s+av|opplest\s+av|innleser|oppleser|read\s+by|narrated\s+by|narrator|voiced\s+by)\s*[:\-]?\s*([A-ZÆØÅÄÖÜ][\wÆØÅæøåÄÖÜäöüß.'’\-]+(?:\s+[A-ZÆØÅÄÖÜa-zæøåäöü][\wÆØÅæøåÄÖÜäöüß.'’\-]+){0,4})",
+    re.IGNORECASE,
+)
 _NAT_SPLIT_RE = re.compile(r"(\d+)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _UNSAFE_FS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _COVER_ID_RE = re.compile(r"^ab_[a-f0-9]{20}$")
 
 
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "")
+
+
 def _natural_key(text: str) -> list[Any]:
-    return [int(tok) if tok.isdigit() else tok.lower() for tok in _NAT_SPLIT_RE.split(text or "")]
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in _NAT_SPLIT_RE.split(_nfc(text))]
 
 
 def _clean_description(raw: str) -> str:
@@ -150,6 +274,400 @@ def _parse_opf_sidecar(opf_path: Path) -> dict[str, str]:
     return out
 
 
+def _parse_cue_header_meta(cue_path: Path) -> dict[str, str]:
+    """Leser bokens toppnivå TITLE og PERFORMER fra .cue-header (før første FILE/TRACK)."""
+    try:
+        raw = cue_path.read_text(encoding="utf-8", errors="replace")[:65536]
+    except OSError:
+        return {}
+    meta: dict[str, str] = {}
+    for line in raw.splitlines():
+        s = line.strip()
+        if re.match(r"^(?:FILE|TRACK)\b", s, re.IGNORECASE):
+            break
+        m_ti = re.match(r'^TITLE\s+"?([^"]+)"?$', s, re.IGNORECASE)
+        if m_ti and m_ti.group(1).strip():
+            meta["title"] = m_ti.group(1).strip()[:240]
+            continue
+        m_pe = re.match(r'^PERFORMER\s+"?([^"]+)"?$', s, re.IGNORECASE)
+        if m_pe and m_pe.group(1).strip():
+            meta["author"] = m_pe.group(1).strip()[:180]
+    return meta
+
+
+def _parse_nfo_sidecar(nfo_path: Path) -> dict[str, str]:
+    """Ekstraherer strukturert bokmetadata (Tittel, Forfatter, Innleser, Serie, Beskrivelse) fra .nfo / info.txt."""
+    try:
+        raw = nfo_path.read_text(encoding="utf-8", errors="replace")[:131072]
+    except OSError:
+        return {}
+
+    out: dict[str, str] = {}
+    desc_lines: list[str] = []
+    in_desc_section = False
+
+    key_map = {
+        "title": "title",
+        "book title": "title",
+        "book": "title",
+        "tittel": "title",
+        "boktittel": "title",
+        "author": "author",
+        "authors": "author",
+        "written by": "author",
+        "writer": "author",
+        "forfatter": "author",
+        "narrator": "narrator",
+        "narrated by": "narrator",
+        "read by": "narrator",
+        "reader": "narrator",
+        "innleser": "narrator",
+        "oppleser": "narrator",
+        "lest av": "narrator",
+        "series": "series",
+        "serie": "series",
+    }
+
+    for raw_ln in raw.splitlines():
+        ln = raw_ln.strip()
+        # Hopp over dekorative ASCII-rammer i .nfo-filer
+        if not ln or len(set(ln)) <= 2 and all(not ch.isalnum() for ch in ln):
+            if in_desc_section and desc_lines and desc_lines[-1] != "":
+                desc_lines.append("")
+            continue
+
+        m_kv = re.match(r"^([A-Za-zÆØÅæøå ]{3,22})\s*[:.\-]+\s*(.+)$", ln)
+        if m_kv:
+            k_low = re.sub(r"\s+", " ", m_kv.group(1).strip().lower())
+            val = m_kv.group(2).strip(" .:-")
+            if k_low in ("description", "summary", "synopsis", "plot", "beskrivelse", "omtale", "handling"):
+                in_desc_section = True
+                if val:
+                    desc_lines.append(val)
+                continue
+            mapped = key_map.get(k_low)
+            if mapped and val:
+                in_desc_section = False
+                out.setdefault(mapped, val[:240])
+                continue
+
+        if in_desc_section:
+            desc_lines.append(ln)
+
+    if desc_lines:
+        cleaned_d = _clean_description("\n".join(desc_lines))
+        if len(cleaned_d) >= 25:
+            out["description"] = cleaned_d
+    return out
+
+
+def _is_noise_or_raw_filename(value: str, raw_stems: set[str] | None = None) -> bool:
+    """Avgjør om en streng ser ut som et rått filnavn, spornummer, maskinkode eller tom plassholder."""
+    s = (value or "").strip()
+    if not s:
+        return True
+    low = re.sub(r"\s+", " ", s.lower()).strip(" ._-")
+    if not low or low in _NOISE_EXACT_VALUES:
+        return True
+    if Path(low).suffix in AUDIOBOOK_EXTS:
+        return True
+    if _PURE_TRACK_OR_CODE_RE.match(low):
+        return True
+    if _MACHINE_STEM_RE.search(s):
+        return True
+    # Avvis strenger som har mange underscores og null mellomrom (typiske rå filnavn)
+    if "_" in s and " " not in s and len(s) >= 6:
+        return True
+    if raw_stems and low in raw_stems:
+        # Hvis verdien er 100 % identisk med filstammen OG inneholder ledende spornummer eller tekniske tegn
+        if re.match(r"^\d{1,4}\s*[-_.]", s) or "_" in s:
+            return True
+    return False
+
+
+_LOWERCASE_NAME_PARTICLES = {"van", "von", "der", "den", "ten", "ter", "del", "della", "de", "af", "av", "og", "och", "and", "da", "di", "du", "la", "le"}
+
+
+def _clean_person_name(raw: str) -> str:
+    s = re.sub(r"\s+", " ", _nfc(raw).strip()).strip(" -–—,:;|/")
+    if not s:
+        return ""
+    # Fjern rolle-etiketter i parentes som "(forfatter)", "(author)", "(narrator)"
+    s = re.sub(r"\s*[\[(]\s*(?:author|forfatter|narrator|innleser|reader|oppleser)\s*[\])]", "", s, flags=re.IGNORECASE).strip()
+    if _is_noise_or_raw_filename(s):
+        return ""
+    # Konverter "Etternavn, Fornavn" (kun ett komma, ingen &/og/and) til "Fornavn Etternavn"
+    if s.count(",") == 1 and not re.search(r"\b(?:and|og|&)\b", s, re.IGNORECASE):
+        last, first = [p.strip() for p in s.split(",", 1)]
+        if first and last and len(first.split()) <= 3 and len(last.split()) <= 2:
+            s = f"{first} {last}"
+    # Rett opp tilfeldig småbokstav i etternavn ("Robert jordan" -> "Robert Jordan") uten å røre partikler
+    words = s.split(" ")
+    if len(words) >= 2:
+        fixed_words: list[str] = []
+        for idx, w in enumerate(words):
+            if w.islower() and len(w) >= 3 and (idx == 0 or w not in _LOWERCASE_NAME_PARTICLES) and w[:1].isalpha():
+                fixed_words.append(w[:1].upper() + w[1:])
+            else:
+                fixed_words.append(w)
+        s = " ".join(fixed_words)
+    return s[:180]
+
+
+def _clean_book_title_candidate(raw: str, author_hint: str = "", raw_stems: set[str] | None = None) -> str:
+    """Renser en boktittel-kandidat fra metadata for CD/Del/Track-suffikser, formatstøy og forfatterprefiks."""
+    s = _nfc(raw).strip()
+    if not s:
+        return ""
+    # Fjern evt. lydfilendelse dersom et rippeverktøy skrev filnavn med endelse i taggen
+    if Path(s).suffix.lower() in AUDIOBOOK_EXTS:
+        s = Path(s).stem
+    if _MACHINE_STEM_RE.search(s) or ("_" in s and " " not in s and re.search(r"\d", s)):
+        return ""
+
+    s = s.replace("_", " ")
+    for _ in range(4):
+        next_s = _EDITION_TAG_NOISE_RE.sub("", s)
+        next_s = _TRAILING_DISC_OR_PART_RE.sub("", next_s).strip(" -–—,:;|")
+        if next_s == s or not next_s:
+            break
+        s = next_s
+
+    s = re.sub(r"\s+", " ", s).strip(" -–—,:;|")
+    if author_hint:
+        a_clean = _nfc(author_hint).strip()
+        if a_clean:
+            pref_pat = re.compile(r"^" + re.escape(a_clean) + r"\s*[-–—:]+\s*(.+)$", re.IGNORECASE)
+            m_p = pref_pat.match(s)
+            if m_p and m_p.group(1).strip():
+                s = m_p.group(1).strip()
+
+    # Fjern ledende spor-/plateindekser ("01 ", "1-01 ", "01 4-1 ", "1. "), men bevar ekte årstall/talltitler ("1984", "2001: ...", "11.22.63")
+    for _ in range(2):
+        m_lead = re.match(
+            r"^(?:"
+            r"(?!19\d\d\b|20\d\d\b)0*\d{1,2}\s*[-_]\s*0*\d{1,3}(?:[\s\-–—._)]+)"
+            r"|0+\d{1,3}\s+"
+            r"|(?!19\d\d\b|20\d\d\b)0*\d{1,3}\s*[-–—_)]+\s*"
+            r"|(?!19\d\d\b|20\d\d\b)0*\d{1,3}\.\s+"
+            r")(.+)$",
+            s,
+        )
+        if not m_lead:
+            break
+        cand_after = m_lead.group(1).strip()
+        if len(cand_after) < 2 or _PURE_TRACK_OR_CODE_RE.match(cand_after):
+            break
+        s = cand_after
+
+    for _ in range(2):
+        next_s = _TRAILING_DISC_OR_PART_RE.sub("", _EDITION_TAG_NOISE_RE.sub("", s)).strip(" -–—,:;|")
+        if next_s == s or not next_s:
+            break
+        s = next_s
+
+    if _is_noise_or_raw_filename(s, raw_stems=raw_stems):
+        return ""
+    return s[:240]
+
+
+def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str, str]:
+    """Utleder (title, author, series) intelligent fra mappehierarki (ALDRI fra lydfilnavn) når tags mangler."""
+    if book_dir == root or not book_dir.is_relative_to(root):
+        return "", "", ""
+
+    rel_parts = [p for p in book_dir.relative_to(root).parts if p]
+    # Skrell bort tekniske undermapper nederst (CD1, MP3, Audio osv.) og generiske kategorimapper øverst (Lydbøker, Norsk, Krim)
+    while rel_parts and _DISC_DIR_RE.match(rel_parts[-1]):
+        rel_parts.pop()
+    while len(rel_parts) > 1 and rel_parts[0].strip().lower() in _GENERIC_CONTAINER_DIRS:
+        rel_parts.pop(0)
+
+    if not rel_parts:
+        return "", "", ""
+
+    def _clean_dir_label(seg: str) -> str:
+        txt = seg.replace("_", " ").strip()
+        txt = _EDITION_TAG_NOISE_RE.sub("", txt)
+        txt = re.sub(r"\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]\s*", " ", txt)
+        txt = _TRAILING_DISC_OR_PART_RE.sub("", txt)
+        txt = re.sub(r"^0*\d{1,3}\s*[-–—._)]+\s*", "", txt)
+        return re.sub(r"\s+", " ", txt).strip(" -–—,.")
+
+    leaf_raw = _clean_dir_label(rel_parts[-1])
+    author_cand = ""
+    series_cand = ""
+    title_cand = leaf_raw
+
+    if len(rel_parts) >= 3:
+        author_cand = _clean_person_name(_clean_dir_label(rel_parts[0]))
+        series_cand = _clean_dir_label(rel_parts[1])[:140]
+    elif len(rel_parts) == 2:
+        p0 = _clean_dir_label(rel_parts[0])
+        if p0.lower() not in _GENERIC_CONTAINER_DIRS:
+            author_cand = _clean_person_name(p0)
+
+    # Sjekk om selve bokmappen er navngitt "Forfatter - Boktittel"
+    if " - " in title_cand or " – " in title_cand:
+        parts_split = re.split(r"\s+[-–—]\s+", title_cand, maxsplit=1)
+        if len(parts_split) == 2:
+            left_p, right_p = parts_split[0].strip(), parts_split[1].strip()
+            if author_cand and left_p.lower() == author_cand.lower() and right_p:
+                title_cand = right_p
+            elif not author_cand and left_p and right_p and len(left_p.split()) in (2, 3, 4) and not re.search(r"\d", left_p):
+                author_cand = _clean_person_name(left_p)
+                title_cand = right_p
+
+    if _is_noise_or_raw_filename(title_cand):
+        title_cand = ""
+    return title_cand[:240], author_cand[:180], series_cand[:140]
+
+
+def _parse_index_number(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    m = re.match(r"^\s*(\d{1,5})(?:\s*/\s*\d{1,5})?\s*$", str(raw))
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _parse_total_count(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    m = re.match(r"^\s*\d{1,5}\s*/\s*(\d{1,5})\s*$", str(raw))
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _extract_filename_multipart_book_stem(path: Path) -> str:
+    """Utleder kanonisk boktittel fra filnavn KUN når filnavnet tydelig bærer flerdel-/CD-/kapittelnummerering."""
+    stem = _nfc(path.stem).strip()
+    if not stem:
+        return ""
+    has_marker = bool(
+        _EXPLICIT_PART_MARKER_RE.search(stem)
+        or re.match(r"^0*\d{1,2}\s*-\s*0*\d{1,3}\s+\S", stem)
+        or re.search(r"\s+0\d{3,4}$", stem)
+        or re.search(r"_(?:kap|kapittel|ch|chapter|del|part)\s*\d+$", stem, re.IGNORECASE)
+    )
+    if not has_marker:
+        return ""
+    norm = re.sub(r"_(?:kap|kapittel|ch|chapter|del|part)\s*\d+$", "", stem, flags=re.IGNORECASE)
+    norm = norm.replace("_", " ")
+    # Fjern ev. "Forfatter - Boktittel" prefiks kun hvis resten fortsatt er en gyldig boktittel
+    cand = _clean_book_title_candidate(norm)
+    if not cand:
+        return ""
+    if " - " in cand:
+        sp = [p.strip() for p in re.split(r"\s+[-–—]\s+", cand, maxsplit=1)]
+        if len(sp) == 2 and len(sp[0].split()) in (2, 3, 4) and not re.search(r"\d", sp[0]) and len(sp[1]) >= 3:
+            cand = sp[1]
+    if _is_noise_or_raw_filename(cand):
+        return ""
+    return cand
+
+
+def _pick_consensus_value(candidates: list[str]) -> str:
+    """Velger den vanligste / mest konsistente ikke-tomme metadata-verdien på tvers av filene i boken."""
+    cleaned = [c.strip() for c in candidates if c and c.strip()]
+    if not cleaned:
+        return ""
+    norm_to_display: dict[str, str] = {}
+    counts: Counter[str] = Counter()
+    for c in cleaned:
+        key = re.sub(r"\s+", " ", c.lower())
+        counts[key] += 1
+        # Foretrekk variant med rikest tegnsetting / store bokstaver fremfor ren lowercase
+        prev = norm_to_display.get(key)
+        if prev is None or (prev.islower() and not c.islower()):
+            norm_to_display[key] = c
+    best_key, _ = counts.most_common(1)[0]
+    return norm_to_display[best_key]
+
+
+def _extract_common_title_prefix(raw_titles: list[str], author_hint: str = "") -> str:
+    """Finner felles boktittel i flerfilsbøker der album-tag mangler, men title-tags heter 'Boktittel - Del 1' osv."""
+    usable: list[str] = []
+    for rt in raw_titles:
+        c = _clean_book_title_candidate(rt, author_hint=author_hint)
+        if c:
+            usable.append(c)
+    if len(usable) >= 2:
+        # 1. Hvis rensing av Del/Kapittel-suffiks allerede ga en tydelig majoritetstittel
+        counts = Counter(u.lower() for u in usable)
+        top_low, top_cnt = counts.most_common(1)[0]
+        if top_cnt >= max(2, int(len(usable) * 0.55)):
+            for u in usable:
+                if u.lower() == top_low:
+                    return u
+        # 2. Sjekk felles prefiks før skilletegn (' - ', ' – ', ': ', ' (')
+        prefixes: list[str] = []
+        for u in usable:
+            parts = re.split(r"\s*(?:[-–—:]|\()\s*", u, maxsplit=1)
+            if len(parts) == 2 and len(parts[0].strip()) >= 3:
+                p0 = parts[0].strip()
+                if not _is_noise_or_raw_filename(p0) and p0.lower() != (author_hint or "").strip().lower():
+                    prefixes.append(p0)
+        if len(prefixes) >= max(2, int(len(usable) * 0.55)):
+            return _pick_consensus_value(prefixes)
+    return ""
+
+
+def _clean_chapter_display_title(
+    raw_ch_title: str,
+    *,
+    chapter_num: int,
+    book_title: str,
+    author: str,
+    is_single_file_without_subchapters: bool = False,
+) -> str:
+    """ produserer et rent, lesevennlig kapittelnavn fra metadata – bruker ALDRI rått filnavn."""
+    fallback = "Hele lydboken" if is_single_file_without_subchapters else f"Kapittel {chapter_num}"
+    s = (raw_ch_title or "").strip()
+    if not s:
+        return fallback
+
+    if Path(s).suffix.lower() in AUDIOBOOK_EXTS:
+        s = Path(s).stem
+    if _MACHINE_STEM_RE.search(s) or ("_" in s and " " not in s):
+        return fallback
+
+    s = re.sub(r"\s+", " ", s).strip()
+
+    # Fjern gjentatt forfatter- og boktittelprefiks i kapittel-tag (f.eks. "Jo Nesbø - Snømannen - Kapittel 3: Spor")
+    for prefix in (author, book_title, f"{author} - {book_title}" if author and book_title else ""):
+        p_clean = (prefix or "").strip()
+        if not p_clean:
+            continue
+        pat = re.compile(r"^" + re.escape(p_clean) + r"\s*[-–—:,|]+\s*(.+)$", re.IGNORECASE)
+        m = pat.match(s)
+        if m and m.group(1).strip():
+            s = m.group(1).strip()
+
+    s = _EDITION_TAG_NOISE_RE.sub("", _nfc(s)).strip(" -–—,:;|")
+    stripped_part = _TRAILING_DISC_OR_PART_RE.sub("", s).strip(" -–—,:;|")
+    b_low = _nfc(book_title).strip().lower()
+    a_low = _nfc(author).strip().lower()
+    if not s or s.lower() in {b_low, a_low} or (stripped_part and stripped_part.lower() == b_low):
+        return fallback
+
+    # Hvis det som står igjen bare er et nakent tall ("01", "3", "03/24") eller "Track 03" / "AudioTrack 03" -> "Kapittel X"
+    if re.match(r"^(?:(?:track|audiotrack|spor|file|fil)\s*[-_.#]?\s*)?\d{1,5}(?:\s*(?:av|of|/|-)\s*\d{1,5})?$", s, re.IGNORECASE):
+        return fallback
+
+    # Normaliser "Chapter 04" / "Kapittel 04" til pent format, men bevar undertitler som "Kapittel 4 – Politihuset"
+    m_ch_only = re.match(r"^(?:chapter|kapittel|kap|ch)\.?\s*0*(\d{1,4})$", s, re.IGNORECASE)
+    if m_ch_only:
+        return f"Kapittel {int(m_ch_only.group(1))}"
+
+    if _is_noise_or_raw_filename(s):
+        return fallback
+
+    return s[:220]
+
+
 def _parse_cue_chapters(cue_path: Path, total_dur_sec: float) -> list[dict[str, Any]]:
     """Parser .cue-fil ved siden av enkeltfils MP3/FLAC/M4A-lydbok."""
     try:
@@ -232,9 +750,20 @@ class AudiobookEngine:
                 pass
 
         self._lock = threading.Lock()
+        self._scan_run_lock = threading.Lock()
+        self._pending_rescan = False
         self._books_by_uid: dict[str, dict[str, Any]] = {}
         self._file_probe_cache: dict[str, dict[str, Any]] = {}
         self._last_scan_ts = 0.0
+        self._scan_status: dict[str, Any] = {
+            "scanning": False,
+            "phase": "idle",
+            "processed": 0,
+            "total": 0,
+            "books_count": 0,
+            "last_scan_ts": 0,
+            "last_reason": "",
+        }
         self._load_probe_cache()
 
         # Flerdisks Lydbok-CD -> .m4b staging-tilstand
@@ -263,16 +792,40 @@ class AudiobookEngine:
             return
         try:
             raw = json.loads(self.index_cache_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and isinstance(raw.get("probes"), dict):
-                self._file_probe_cache = raw["probes"]
+            if isinstance(raw, dict):
+                if isinstance(raw.get("probes"), dict):
+                    self._file_probe_cache = raw["probes"]
+                if isinstance(raw.get("books"), list):
+                    loaded_books: dict[str, dict[str, Any]] = {}
+                    for b in raw["books"]:
+                        if isinstance(b, dict) and b.get("book_uid"):
+                            loaded_books[str(b["book_uid"])] = b
+                    if loaded_books:
+                        self._books_by_uid = loaded_books
+                        saved_ts = float(raw.get("last_scan_ts") or raw.get("saved_at") or 0.0)
+                        self._last_scan_ts = saved_ts
+                        self._scan_status["books_count"] = len(loaded_books)
+                        self._scan_status["last_scan_ts"] = int(saved_ts)
                 self._sync_cached_covers_to_run()
         except (OSError, ValueError):
             self._file_probe_cache = {}
 
-    def _save_probe_cache(self) -> None:
+    def _save_probe_cache(self, books_snapshot: list[dict[str, Any]] | None = None) -> None:
         try:
             tmp = self.index_cache_path.with_suffix(".tmp")
-            payload = {"saved_at": time.time(), "probes": self._file_probe_cache}
+            with self._lock:
+                books_to_save = (
+                    books_snapshot
+                    if books_snapshot is not None
+                    else list(self._books_by_uid.values())
+                )
+                last_ts = self._last_scan_ts
+            payload = {
+                "saved_at": time.time(),
+                "last_scan_ts": last_ts,
+                "probes": self._file_probe_cache,
+                "books": books_to_save,
+            }
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.index_cache_path)
         except OSError:
@@ -300,19 +853,20 @@ class AudiobookEngine:
     def get_nas_mount_status(self) -> dict[str, Any]:
         if self.is_simulator:
             has_files = self.nas_root.is_dir() and any(self.nas_root.iterdir())
+            mounted = bool(getattr(self, "_sim_nas_mounted", False) or has_files)
             return {
                 "ok": True,
-                "mounted": has_files,
+                "mounted": mounted,
                 "target": str(self.nas_root),
-                "source": "simulator://nas/audiobooks" if has_files else "",
-                "fstype": "sim",
+                "source": getattr(self, "_sim_nas_source", "simulator://nas/audiobooks") if mounted else "",
+                "fstype": "sim" if mounted else "",
             }
         hook = self._hook_path()
         if not hook.is_file():
             return {"ok": False, "mounted": False, "target": str(self.nas_root), "error": "NAS-hook mangler."}
         try:
             res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "status"],
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "status", "--target", "audiobooks"],
                 capture_output=True,
                 text=True,
                 timeout=6.0,
@@ -328,15 +882,30 @@ class AudiobookEngine:
     def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.is_simulator:
             self.nas_root.mkdir(parents=True, exist_ok=True)
-            return {"ok": True, "mounted": True, "target": str(self.nas_root), "source": f"//{cfg.get('host','')}/{cfg.get('share','')}", "fstype": "sim"}
+            sub = str(cfg.get("subdir") or "").strip("/")
+            share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
+            self._sim_nas_mounted = True
+            self._sim_nas_source = f"//{cfg.get('host', '')}/{share_disp}"
+            return {
+                "ok": True,
+                "mounted": True,
+                "target": str(self.nas_root),
+                "source": self._sim_nas_source,
+                "fstype": "sim",
+                "auth_mode": str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials")),
+            }
         hook = self._hook_path()
         payload = {
+            "target": "audiobooks",
             "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
+            "auth_mode": str(cfg.get("auth_mode") or "").strip().lower(),
             "host": str(cfg.get("host") or "").strip(),
             "share": str(cfg.get("share") or "").strip(),
+            "subdir": str(cfg.get("subdir") or "").strip(),
             "username": str(cfg.get("username") or "").strip(),
             "password": str(cfg.get("password") or ""),
             "domain": str(cfg.get("domain") or "").strip(),
+            "smb_version": str(cfg.get("smb_version") or "auto").strip().lower(),
             "uid": os.getuid(),
             "gid": os.getgid(),
         }
@@ -346,13 +915,14 @@ class AudiobookEngine:
                 input=json.dumps(payload, ensure_ascii=False),
                 capture_output=True,
                 text=True,
-                timeout=18.0,
+                timeout=22.0,
                 check=False,
             )
             data = json.loads((res.stdout or "{}").strip() or "{}")
             if isinstance(data, dict):
                 if data.get("ok"):
-                    self.scan_library(force=True)
+                    self.start_background_scan(force=True, reason="nas_mount")
+                    data["scanning"] = True
                 return data
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return {"ok": False, "error": f"Kunne ikke montere NAS-mappe: {exc}"}
@@ -360,18 +930,25 @@ class AudiobookEngine:
 
     def unmount_nas_share(self) -> dict[str, Any]:
         if self.is_simulator:
+            self._sim_nas_mounted = False
+            self._sim_nas_source = ""
             return {"ok": True, "mounted": False, "target": str(self.nas_root)}
         hook = self._hook_path()
         try:
             res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount"],
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "audiobooks"],
                 capture_output=True,
                 text=True,
                 timeout=10.0,
                 check=False,
             )
             data = json.loads((res.stdout or "{}").strip() or "{}")
-            self.scan_library(force=True)
+            with self._lock:
+                self._books_by_uid = {
+                    uid: b for uid, b in self._books_by_uid.items() if b.get("source_kind") != "nas"
+                }
+                self._scan_status["books_count"] = len(self._books_by_uid)
+            self.start_background_scan(force=True, reason="nas_unmount")
             if isinstance(data, dict):
                 return data
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -381,16 +958,25 @@ class AudiobookEngine:
     # -------------------------------------------------------------------------
     # Metadata, Kapittel- og Omslagsskanning
     # -------------------------------------------------------------------------
+    @staticmethod
+    def _is_usable_cached_probe(cached: Any, expected_sig: str) -> bool:
+        if not isinstance(cached, dict) or cached.get("sig") != expected_sig:
+            return False
+        return float(cached.get("duration_sec") or 0.0) > 0.0 or bool(cached.get("tags"))
+
     def _probe_audio_file(self, path: Path) -> dict[str, Any]:
         try:
             st = path.stat()
         except OSError:
             return {"duration_sec": 0.0, "tags": {}, "chapters": [], "has_embedded_art": False, "codec": ""}
 
+        if st.st_size <= 0:
+            return {"duration_sec": 0.0, "tags": {}, "chapters": [], "has_embedded_art": False, "codec": ""}
+
         cache_key = str(path)
         sig = f"{int(st.st_mtime)}:{st.st_size}"
         cached = self._file_probe_cache.get(cache_key)
-        if isinstance(cached, dict) and cached.get("sig") == sig:
+        if self._is_usable_cached_probe(cached, sig):
             return cached
 
         ffprobe_bin = shutil.which("ffprobe")
@@ -399,76 +985,88 @@ class AudiobookEngine:
         chapters: list[dict[str, Any]] = []
         has_pic = False
         codec_name = path.suffix.lstrip(".").upper()
+        probe_succeeded = not bool(ffprobe_bin)
 
         if ffprobe_bin:
-            try:
-                res = subprocess.run(
-                    [
-                        ffprobe_bin,
-                        "-v",
-                        "quiet",
-                        "-print_format",
-                        "json",
-                        "-show_format",
-                        "-show_chapters",
-                        "-show_streams",
-                        str(path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=9.0,
-                    check=False,
-                )
-                if res.returncode == 0 and res.stdout:
-                    pdata = json.loads(res.stdout)
-                    fmt = pdata.get("format") or {}
-                    duration = max(0.0, float(fmt.get("duration") or 0.0))
-                    raw_tags = fmt.get("tags") or {}
-                    if isinstance(raw_tags, dict):
-                        for k, v in raw_tags.items():
-                            if v is not None:
-                                tags[str(k).strip().lower()] = str(v).strip()
+            # Rask header-først probing (256 KB) slik at store .m4b/.mp3 over SMB/Wi-Fi aldri leser 5 MB unødvendig eller timer ut.
+            # Faller tilbake til dyp 5 MB-analyse kun dersom varighet fortsatt er 0.
+            for probesize, analyzedur, tout in (("256k", "500k", 25.0), ("5M", "5M", 35.0)):
+                try:
+                    res = subprocess.run(
+                        [
+                            ffprobe_bin,
+                            "-v",
+                            "quiet",
+                            "-probesize",
+                            probesize,
+                            "-analyzeduration",
+                            analyzedur,
+                            "-print_format",
+                            "json",
+                            "-show_format",
+                            "-show_chapters",
+                            "-show_streams",
+                            str(path),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=tout,
+                        check=False,
+                    )
+                    if res.returncode == 0 and res.stdout:
+                        pdata = json.loads(res.stdout)
+                        probe_succeeded = True
+                        fmt = pdata.get("format") or {}
+                        duration = max(0.0, float(fmt.get("duration") or 0.0))
+                        raw_tags = fmt.get("tags") or {}
+                        if isinstance(raw_tags, dict):
+                            for k, v in raw_tags.items():
+                                if v is not None:
+                                    tags[str(k).strip().lower()] = _nfc(str(v).strip())
 
-                    for stream in pdata.get("streams") or []:
-                        if not isinstance(stream, dict):
-                            continue
-                        stype = str(stream.get("codec_type") or "")
-                        if stype == "audio" and not codec_name:
-                            codec_name = str(stream.get("codec_name") or "").upper()
-                        elif stype == "audio" and stream.get("codec_name"):
-                            codec_name = str(stream.get("codec_name")).upper()
-                        if stype == "video":
-                            disp = stream.get("disposition") or {}
-                            if disp.get("attached_pic") or str(stream.get("codec_name") or "") in {"mjpeg", "png", "webp"}:
-                                has_pic = True
-                        st_tags = stream.get("tags") or {}
-                        if isinstance(st_tags, dict):
-                            for k, v in st_tags.items():
-                                kl = str(k).strip().lower()
-                                if v is not None and kl not in tags:
-                                    tags[kl] = str(v).strip()
+                        for stream in pdata.get("streams") or []:
+                            if not isinstance(stream, dict):
+                                continue
+                            stype = str(stream.get("codec_type") or "")
+                            if stype == "audio" and not codec_name:
+                                codec_name = str(stream.get("codec_name") or "").upper()
+                            elif stype == "audio" and stream.get("codec_name"):
+                                codec_name = str(stream.get("codec_name")).upper()
+                            if stype == "video":
+                                disp = stream.get("disposition") or {}
+                                if disp.get("attached_pic") or str(stream.get("codec_name") or "") in {"mjpeg", "png", "webp"}:
+                                    has_pic = True
+                            st_tags = stream.get("tags") or {}
+                            if isinstance(st_tags, dict):
+                                for k, v in st_tags.items():
+                                    kl = str(k).strip().lower()
+                                    if v is not None and kl not in tags:
+                                        tags[kl] = _nfc(str(v).strip())
 
-                    raw_chaps = pdata.get("chapters") or []
-                    for idx, ch in enumerate(raw_chaps):
-                        if not isinstance(ch, dict):
-                            continue
-                        c_start = max(0.0, float(ch.get("start_time") or 0.0))
-                        c_end = max(c_start, float(ch.get("end_time") or duration or c_start))
-                        c_tags = ch.get("tags") or {}
-                        c_title = ""
-                        if isinstance(c_tags, dict):
-                            c_title = str(c_tags.get("title") or c_tags.get("TITLE") or "").strip()
-                        chapters.append(
-                            {
-                                "index": idx,
-                                "title": (c_title or f"Kapittel {idx + 1}")[:220],
-                                "start_sec": int(round(c_start)),
-                                "end_sec": int(round(c_end)),
-                                "duration_sec": max(1, int(round(c_end - c_start))),
-                            }
-                        )
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
+                        raw_chaps = pdata.get("chapters") or []
+                        chapters = []
+                        for idx, ch in enumerate(raw_chaps):
+                            if not isinstance(ch, dict):
+                                continue
+                            c_start = max(0.0, float(ch.get("start_time") or 0.0))
+                            c_end = max(c_start, float(ch.get("end_time") or duration or c_start))
+                            c_tags = ch.get("tags") or {}
+                            c_title = ""
+                            if isinstance(c_tags, dict):
+                                c_title = _nfc(str(c_tags.get("title") or c_tags.get("TITLE") or "").strip())
+                            chapters.append(
+                                {
+                                    "index": idx,
+                                    "title": (c_title or f"Kapittel {idx + 1}")[:220],
+                                    "start_sec": int(round(c_start)),
+                                    "end_sec": int(round(c_end)),
+                                    "duration_sec": max(1, int(round(c_end - c_start))),
+                                }
+                            )
+                        if duration > 0.0:
+                            break
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    continue
 
         # Sjekk Vorbis CHAPTERxxx-tags (brukes ofte i .ogg / .opus lydbøker) dersom ffprobe chapters var tom
         if not chapters and tags:
@@ -481,7 +1079,7 @@ class AudiobookEngine:
                     try:
                         if len(t_parts) == 3:
                             sec = int(t_parts[0]) * 3600 + int(t_parts[1]) * 60 + float(t_parts[2])
-                            nm = tags.get(f"chapter{num_s}name") or f"Kapittel {int(num_s)}"
+                            nm = _nfc(tags.get(f"chapter{num_s}name") or f"Kapittel {int(num_s)}")
                             vorbis_ch.append((nm, sec))
                     except ValueError:
                         continue
@@ -513,10 +1111,20 @@ class AudiobookEngine:
             "has_embedded_art": has_pic,
             "codec": codec_name[:16] or path.suffix.lstrip(".").upper(),
         }
-        self._file_probe_cache[cache_key] = probed
+        # Mellomlagre ALDRI feilede/avbrutte prober (0 sek og tomme tags), slik at nettverkshikke på SMB aldri låser enkeltfiler!
+        if probe_succeeded and (duration > 0.0 or bool(tags) or not ffprobe_bin):
+            self._file_probe_cache[cache_key] = probed
         return probed
 
-    def _ensure_book_cover(self, book_uid: str, book_dir: Path, first_audio: Path, has_embedded: bool) -> str:
+    def _ensure_book_cover(
+        self,
+        book_uid: str,
+        book_dir: Path,
+        embedded_audio_candidates: list[Path],
+        extra_search_dirs: list[Path] | None = None,
+        book_dir_is_container: bool = False,
+        primary_stem: str = "",
+    ) -> str:
         uid_hash = hashlib.sha1(book_uid.encode("utf-8")).hexdigest()[:20]
         cover_id = f"ab_{uid_hash}"
         store_jpg = self.covers_store_dir / f"{cover_id}.jpg"
@@ -540,66 +1148,127 @@ class AudiobookEngine:
                     pass
             return cover_id
 
-        # 2. Sidecar cover.jpg / folder.jpg i bokmappen
+        # 2. Sidecar cover.jpg / folder.jpg (eller matching <stem>.jpg i samlemapper)
         ffmpeg_bin = shutil.which("ffmpeg")
-        if book_dir.is_dir():
-            for cname in COVER_FILENAMES:
-                cand = book_dir / cname
-                if cand.is_file() and 256 < cand.stat().st_size <= 10 * 1024 * 1024:
+        img_candidates: list[Path] = []
+        if book_dir_is_container:
+            if primary_stem and book_dir.is_dir():
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    cand = book_dir / f"{primary_stem}{ext}"
+                    if cand.is_file():
+                        img_candidates.append(cand)
+        else:
+            search_dirs: list[Path] = []
+            for d in [book_dir, *(extra_search_dirs or [])]:
+                if d.is_dir() and d not in search_dirs:
+                    search_dirs.append(d)
+            for d in search_dirs:
+                for cname in COVER_FILENAMES:
+                    cand = d / cname
+                    if cand.is_file():
+                        img_candidates.append(cand)
+                if not img_candidates and d == book_dir:
                     try:
-                        if cand.suffix.lower() in {".jpg", ".jpeg"} or not ffmpeg_bin:
-                            shutil.copyfile(cand, store_jpg)
-                        else:
-                            subprocess.run(
-                                [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(cand), "-vf", "scale='min(640,iw)':-2", str(store_jpg)],
-                                timeout=4.0,
-                                check=False,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                        if store_jpg.is_file() and store_jpg.stat().st_size > 256:
-                            shutil.copyfile(store_jpg, run_jpg)
-                            return cover_id
-                    except (OSError, subprocess.SubprocessError):
-                        break
+                        any_imgs = sorted(
+                            p
+                            for p in d.iterdir()
+                            if p.is_file()
+                            and not p.name.startswith(".")
+                            and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                        )
+                        img_candidates.extend(any_imgs[:2])
+                    except OSError:
+                        pass
 
-        # 3. Innebygd omslag i .m4b / .mp3 / .flac
-        if has_embedded and ffmpeg_bin and first_audio.is_file():
+        for cand in img_candidates:
             try:
-                subprocess.run(
-                    [
-                        ffmpeg_bin,
-                        "-y",
-                        "-loglevel",
-                        "error",
-                        "-i",
-                        str(first_audio),
-                        "-an",
-                        "-vf",
-                        "scale='min(640,iw)':-2",
-                        "-vframes",
-                        "1",
-                        str(store_jpg),
-                    ],
-                    timeout=5.0,
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if store_jpg.is_file() and store_jpg.stat().st_size > 256:
-                    shutil.copyfile(store_jpg, run_jpg)
-                    return cover_id
-            except (OSError, subprocess.SubprocessError):
-                pass
+                sz = cand.stat().st_size
+            except OSError:
+                continue
+            if 256 < sz <= 12 * 1024 * 1024:
+                try:
+                    if cand.suffix.lower() in {".jpg", ".jpeg"} or not ffmpeg_bin:
+                        shutil.copyfile(cand, store_jpg)
+                    else:
+                        subprocess.run(
+                            [ffmpeg_bin, "-nostdin", "-y", "-loglevel", "error", "-i", str(cand), "-vf", "scale='min(640,iw)':-2", str(store_jpg)],
+                            timeout=4.0,
+                            check=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    if store_jpg.is_file() and store_jpg.stat().st_size > 256:
+                        shutil.copyfile(store_jpg, run_jpg)
+                        return cover_id
+                except (OSError, subprocess.SubprocessError):
+                    continue
+
+        # 3. Innebygd omslag i .m4b / .mp3 / .flac / .opus (rask ekstraksjon uten å dekode lydstrømmen)
+        if ffmpeg_bin:
+            for audio_cand in embedded_audio_candidates[:2]:
+                if not audio_cand.is_file():
+                    continue
+                try:
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-nostdin",
+                            "-threads",
+                            "1",
+                            "-y",
+                            "-loglevel",
+                            "error",
+                            "-probesize",
+                            "4M",
+                            "-analyzeduration",
+                            "2M",
+                            "-i",
+                            str(audio_cand),
+                            "-an",
+                            "-sn",
+                            "-dn",
+                            "-map",
+                            "0:v:0",
+                            "-vf",
+                            "scale='min(640,iw)':-2",
+                            "-frames:v",
+                            "1",
+                            str(store_jpg),
+                        ],
+                        timeout=6.0,
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if store_jpg.is_file() and store_jpg.stat().st_size > 256:
+                        shutil.copyfile(store_jpg, run_jpg)
+                        return cover_id
+                except (OSError, subprocess.SubprocessError):
+                    continue
         return ""
+
+    @staticmethod
+    def _has_book_defining_sidecar(folder: Path) -> bool:
+        if not folder.is_dir():
+            return False
+        for fn in ("midio_book.json", "metadata.json", "book.json", "abs_metadata.json"):
+            if (folder / fn).is_file():
+                return True
+        try:
+            for p in folder.iterdir():
+                if p.is_file() and p.suffix.lower() in {".opf", ".cue", ".nfo"}:
+                    return True
+        except OSError:
+            pass
+        return False
 
     def _read_folder_sidecars(self, folder: Path) -> dict[str, Any]:
         meta: dict[str, Any] = {}
         if not folder.is_dir():
             return meta
 
-        # 1. Audiobookshelf / Midio metadata.json
-        for jname in ("midio_book.json", "metadata.json"):
+        # 1. Audiobookshelf / Plex / Midio metadata.json
+        for jname in ("midio_book.json", "metadata.json", "book.json", "abs_metadata.json"):
             jp = folder / jname
             if jp.is_file() and jp.stat().st_size <= 262_144:
                 try:
@@ -623,6 +1292,18 @@ class AudiobookEngine:
                             meta.setdefault("narrator", ", ".join(str(x).strip() for x in narrators if x)[:180])
                         elif isinstance(narrators, str) and narrators.strip():
                             meta.setdefault("narrator", narrators.strip()[:180])
+                        series_val = jdata.get("seriesName") or jdata.get("series")
+                        if isinstance(series_val, list) and series_val:
+                            s0 = series_val[0]
+                            if isinstance(s0, dict):
+                                if s0.get("name"):
+                                    meta.setdefault("series", str(s0["name"]).strip()[:140])
+                                if s0.get("sequence"):
+                                    meta.setdefault("series_part", str(s0["sequence"]).strip()[:24])
+                            elif isinstance(s0, str) and s0.strip():
+                                meta.setdefault("series", s0.strip()[:140])
+                        elif isinstance(series_val, str) and series_val.strip():
+                            meta.setdefault("series", series_val.strip()[:140])
                         if jdata.get("description"):
                             meta.setdefault("description", _clean_description(str(jdata["description"])))
                 except (OSError, ValueError):
@@ -635,11 +1316,29 @@ class AudiobookEngine:
                 if v:
                     meta.setdefault(k, v)
 
-        # 3. desc.txt / reader.txt
-        if "description" not in meta:
-            for dname in DESC_FILENAMES:
-                dp = folder / dname
-                if dp.is_file() and dp.stat().st_size <= 131_072:
+        # 3. .cue toppnivå TITLE / PERFORMER
+        for cue in sorted(folder.glob("*.cue"))[:2]:
+            cue_meta = _parse_cue_header_meta(cue)
+            for k, v in cue_meta.items():
+                if v:
+                    meta.setdefault(k, v)
+
+        # 4. .nfo strukturert bokinfo (Title / Author / Narrator / Description)
+        for nfo in sorted(folder.glob("*.nfo"))[:2]:
+            nfo_meta = _parse_nfo_sidecar(nfo)
+            for k, v in nfo_meta.items():
+                if v:
+                    meta.setdefault(k, v)
+
+        # 5. desc.txt / info.txt / reader.txt
+        for dname in DESC_FILENAMES:
+            dp = folder / dname
+            if dp.is_file() and dp.stat().st_size <= 131_072:
+                nfo_like = _parse_nfo_sidecar(dp)
+                for k, v in nfo_like.items():
+                    if v:
+                        meta.setdefault(k, v)
+                if "description" not in meta:
                     try:
                         txt = _clean_description(dp.read_text(encoding="utf-8", errors="replace"))
                         if txt:
@@ -728,23 +1427,91 @@ class AudiobookEngine:
         self.scan_library(force=True)
         return self.get_book(book_uid)
 
+    @staticmethod
+    def _extract_file_canonical_book_identity(probe: dict[str, Any]) -> tuple[str, str]:
+        """Returnerer (kanonisk_boktittel, kanonisk_forfatter) kun fra innebygd metadata (aldri filnavn)."""
+        tags = probe.get("tags") or {}
+        raw_author = (
+            tags.get("author")
+            or tags.get("authors")
+            or tags.get("writer")
+            or tags.get("album_artist")
+            or tags.get("albumartist")
+            or tags.get("album artist")
+            or tags.get("tpe2")
+            or tags.get("aart")
+            or tags.get("artist")
+            or tags.get("tpe1")
+            or ""
+        )
+        author = _clean_person_name(str(raw_author))
+        for t_key in ("book_title", "booktitle", "book", "album", "talb", "work", "contentgroup", "tit1", "sort_album", "album-sort"):
+            raw_b = str(tags.get(t_key) or "").strip()
+            if raw_b:
+                cleaned_b = _clean_book_title_candidate(raw_b, author_hint=author)
+                if cleaned_b:
+                    return cleaned_b, author
+        return "", author
+
     def _collect_book_units_in_root(self, root: Path, source_kind: str) -> list[dict[str, Any]]:
         if not root.is_dir():
             return []
 
+        try:
+            resolved_root = root.resolve()
+        except OSError:
+            resolved_root = root
+
         dir_audio_map: dict[Path, list[Path]] = {}
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            # Hopp over skjulte mapper og midlertidige staging-mapper
-            dirnames[:] = sorted(
-                [d for d in dirnames if not d.startswith(".") and d != "__pycache__"],
-                key=_natural_key,
-            )
+        visited_real_paths: set[str] = set()
+
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
             cur_dir = Path(dirpath)
-            audio_files = [
-                cur_dir / fn
-                for fn in filenames
-                if not fn.startswith(".") and Path(fn).suffix.lower() in AUDIOBOOK_EXTS
-            ]
+            try:
+                real_cur = cur_dir.resolve()
+                if not real_cur.is_relative_to(resolved_root):
+                    dirnames[:] = []
+                    continue
+                real_key = str(real_cur)
+                if real_key in visited_real_paths:
+                    dirnames[:] = []
+                    continue
+                visited_real_paths.add(real_key)
+            except OSError:
+                dirnames[:] = []
+                continue
+
+            # Filtrer bort skjulte mapper og NAS-/OS-systemmapper (@Recently-Snapshot, @eaDir, #recycle, __MACOSX, $RECYCLE.BIN osv.)
+            valid_subdirs: list[str] = []
+            for d in dirnames:
+                d_strip = d.strip()
+                if not d_strip or d_strip.startswith((".", "@", "#")) or d_strip.lower() in _IGNORED_SCAN_DIRS:
+                    continue
+                cand_sub = cur_dir / d
+                try:
+                    if cand_sub.is_symlink() and not cand_sub.resolve().is_relative_to(resolved_root):
+                        continue
+                except OSError:
+                    continue
+                valid_subdirs.append(d)
+            dirnames[:] = sorted(valid_subdirs, key=_natural_key)
+
+            audio_files: list[Path] = []
+            for fn in filenames:
+                if fn.startswith(".") or fn.startswith("._"):
+                    continue
+                if Path(fn).suffix.lower() not in AUDIOBOOK_EXTS:
+                    continue
+                fp = cur_dir / fn
+                try:
+                    if fp.is_symlink() and not fp.resolve().is_relative_to(resolved_root):
+                        continue
+                    if fp.stat().st_size <= 0:
+                        continue
+                except OSError:
+                    continue
+                audio_files.append(fp)
+
             if audio_files:
                 audio_files.sort(key=lambda p: _natural_key(p.name))
                 dir_audio_map[cur_dir] = audio_files
@@ -752,36 +1519,109 @@ class AudiobookEngine:
         if not dir_audio_map:
             return []
 
-        # Slå sammen undermapper som heter CD1, CD2, Disc 1, Del 1 osv. opp til sin foreldrebokmappe
+        # Parallell metadata-probing av nye/endrede filer (samt selvheling av tidligere tomme/avbrutte prober)
+        all_audio_files = [fp for flist in dir_audio_map.values() for fp in flist]
+        uncached_files: list[Path] = []
+        for fp in all_audio_files:
+            try:
+                st = fp.stat()
+                if st.st_size <= 0:
+                    continue
+                sig = f"{int(st.st_mtime)}:{st.st_size}"
+                c = self._file_probe_cache.get(str(fp))
+                if not self._is_usable_cached_probe(c, sig):
+                    uncached_files.append(fp)
+            except OSError:
+                pass
+        if len(uncached_files) > 0:
+            with self._lock:
+                self._scan_status["phase"] = "probing"
+                self._scan_status["total"] = int(self._scan_status.get("total") or 0) + len(uncached_files)
+            workers = 3 if source_kind == "nas" else 4
+            if len(uncached_files) > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(self._probe_audio_file, uf) for uf in uncached_files]
+                    for _fut in as_completed(futures):
+                        with self._lock:
+                            self._scan_status["processed"] = int(self._scan_status.get("processed") or 0) + 1
+            else:
+                self._probe_audio_file(uncached_files[0])
+                with self._lock:
+                    self._scan_status["processed"] = int(self._scan_status.get("processed") or 0) + 1
+
+        # 1. Rekursiv sammenslåing av tekniske undermapper (CD1, Disc 1 of 6, Del 1, Kapittel 1-10, 01, MP3, Audio...)
+        #    eller når en overordnet bokmappe (!= root) har en bokdefinerende sidecar (.opf / metadata.json / .cue / .nfo)
         grouped_dirs: dict[Path, list[Path]] = {}
         for folder, files in sorted(dir_audio_map.items(), key=lambda kv: _natural_key(str(kv[0]))):
-            if folder != root and _DISC_DIR_RE.match(folder.name) and folder.parent != root:
-                grouped_dirs.setdefault(folder.parent, []).extend(files)
-            elif folder != root and _DISC_DIR_RE.match(folder.name) and folder.parent == root:
-                grouped_dirs.setdefault(folder, []).extend(files)
-            else:
-                grouped_dirs.setdefault(folder, []).extend(files)
+            target_dir = folder
+            while target_dir != root and target_dir.parent != root and _DISC_DIR_RE.match(target_dir.name):
+                target_dir = target_dir.parent
+            # Sjekk om en forfedremappe (!= root) har bok-sidecar (.opf / metadata.json) som samler alle undermapper til én bok
+            anc = target_dir.parent
+            while anc != root and anc.is_relative_to(root):
+                if self._has_book_defining_sidecar(anc):
+                    target_dir = anc
+                    break
+                anc = anc.parent
+            grouped_dirs.setdefault(target_dir, []).extend(files)
 
+        # 2. Metadata-basert sammenslåing av søsken-undermapper som deler samme kanoniske boktittel i samme overmappe
+        #    (f.eks. Bok/Del 1 - Høst/ og Bok/Del 2 - Vinter/ der begge har album="Snømannen")
+        by_parent: dict[Path, list[Path]] = {}
+        for bdir in list(grouped_dirs.keys()):
+            if bdir != root and bdir.parent != root:
+                by_parent.setdefault(bdir.parent, []).append(bdir)
+        for parent_dir, child_dirs in by_parent.items():
+            if len(child_dirs) < 2:
+                continue
+            # Sjekk kanonisk album/boktittel for hver undermappe
+            child_titles: dict[Path, str] = {}
+            for cd in child_dirs:
+                t_cands = [
+                    self._extract_file_canonical_book_identity(self._probe_audio_file(f))[0]
+                    for f in grouped_dirs.get(cd, [])
+                ]
+                cons = _pick_consensus_value(t_cands)
+                if cons:
+                    child_titles[cd] = cons
+            if len(child_titles) == len(child_dirs) and len({v.lower() for v in child_titles.values()}) == 1:
+                # Hvis foreldremappen ikke er en forfattermappe med ulike bøker, men alle undermappene er SAMME bok -> slå sammen!
+                merged_files: list[Path] = []
+                for cd in sorted(child_dirs, key=lambda p: _natural_key(str(p))):
+                    merged_files.extend(grouped_dirs.pop(cd, []))
+                grouped_dirs.setdefault(parent_dir, []).extend(merged_files)
+
+        # Finn mapper som selv inneholder andre bok-undermapper (forfatter-/seriemapper)
+        parent_container_dirs: set[Path] = set()
+        for bdir in grouped_dirs:
+            cur_anc = bdir.parent
+            while cur_anc != root and cur_anc.is_relative_to(root):
+                parent_container_dirs.add(cur_anc)
+                cur_anc = cur_anc.parent
+
+        # 3. Intelligent metadata-basert gruppering og splitting av filer innenfor hver mappe (inkl. root!)
         books: list[dict[str, Any]] = []
-        for book_dir, files in grouped_dirs.items():
-            files.sort(key=lambda p: _natural_key(str(p.relative_to(book_dir))))
-            # Filer rett i rotmappen (eller flere separate .m4b-romaner i samme forfatter-/seriemappe) behandles som egne bøker
-            m4b_only = all(f.suffix.lower() == ".m4b" for f in files)
-            looks_multipart = any(_PART_FILE_RE.search(f.stem) for f in files)
-            split_each_file = (book_dir == root) or (len(files) > 1 and m4b_only and not looks_multipart)
+        for book_dir, raw_files in sorted(grouped_dirs.items(), key=lambda kv: _natural_key(str(kv[0]))):
+            files = sorted(raw_files, key=lambda p: _natural_key(str(p.relative_to(book_dir))))
+            is_container_dir = (book_dir == root) or (book_dir in parent_container_dirs)
+            if len(files) == 1:
+                sf = files[0]
+                rk = str(sf.relative_to(root)) if is_container_dir else str(book_dir.relative_to(root))
+                built = self._build_book_record(
+                    root=root,
+                    source_kind=source_kind,
+                    book_dir=book_dir,
+                    files=[sf],
+                    rel_key=rk,
+                    book_dir_is_container=is_container_dir,
+                )
+                if built:
+                    books.append(built)
+                continue
 
-            if split_each_file:
-                for single_file in files:
-                    built = self._build_book_record(
-                        root=root,
-                        source_kind=source_kind,
-                        book_dir=single_file.parent,
-                        files=[single_file],
-                        rel_key=str(single_file.relative_to(root)),
-                    )
-                    if built:
-                        books.append(built)
-            else:
+            # Mappe med >1 lydfil: bruk innebygd metadata til å skille flere ulike bøker vs. kapittelfiler i samme bok!
+            folder_has_sidecar = (book_dir != root) and self._has_book_defining_sidecar(book_dir)
+            if folder_has_sidecar:
                 built = self._build_book_record(
                     root=root,
                     source_kind=source_kind,
@@ -791,7 +1631,252 @@ class AudiobookEngine:
                 )
                 if built:
                     books.append(built)
+                continue
+
+            # Separer frittstående enkeltboks-.m4b-filer (f.eks. trk=1/1 uten Part/Del/CD-markør) i samlemapper,
+            # slik at ulike bøker i samme serie (f.eks. "1. Artemis Fowl" og "3. Artemis Fowl - Evighetskoden") aldri slås sammen,
+            # mens flerdelte .m4b-bøker ("Part 1" + "Part 2" / trk=1/2 + 2/2) holdes samlet!
+            standalone_m4bs: list[Path] = []
+            candidate_files: list[Path] = []
+            for f in files:
+                pr = self._probe_audio_file(f)
+                if f.suffix.lower() == ".m4b" and not self._is_multipart_m4b(f, pr):
+                    standalone_m4bs.append(f)
+                else:
+                    candidate_files.append(f)
+
+            for sf in standalone_m4bs:
+                built = self._build_book_record(
+                    root=root,
+                    source_kind=source_kind,
+                    book_dir=sf.parent,
+                    files=[sf],
+                    rel_key=str(sf.relative_to(root)),
+                    book_dir_is_container=True,
+                )
+                if built:
+                    books.append(built)
+
+            if not candidate_files:
+                continue
+            if len(candidate_files) == 1:
+                sf = candidate_files[0]
+                rk = str(sf.relative_to(root)) if (is_container_dir or standalone_m4bs) else str(book_dir.relative_to(root))
+                built = self._build_book_record(
+                    root=root,
+                    source_kind=source_kind,
+                    book_dir=sf.parent if (is_container_dir or standalone_m4bs) else book_dir,
+                    files=[sf],
+                    rel_key=rk,
+                    book_dir_is_container=bool(is_container_dir or standalone_m4bs),
+                )
+                if built:
+                    books.append(built)
+                continue
+
+            files = candidate_files
+            per_file_book_title: list[str] = []
+            per_file_single_title: list[str] = []
+            per_file_has_part_title: list[bool] = []
+            per_file_fn_book: list[str] = []
+            for f in files:
+                pr = self._probe_audio_file(f)
+                b_title, b_auth = self._extract_file_canonical_book_identity(pr)
+                per_file_book_title.append(b_title)
+                t_raw = str((pr.get("tags") or {}).get("title") or "").strip()
+                per_file_single_title.append(_clean_book_title_candidate(t_raw, author_hint=b_auth))
+                per_file_has_part_title.append(bool(_EXPLICIT_PART_MARKER_RE.search(t_raw)))
+                per_file_fn_book.append(_extract_filename_multipart_book_stem(f))
+
+            distinct_album_keys = {bt.lower() for bt in per_file_book_title if bt}
+            m4b_only = all(f.suffix.lower() == ".m4b" for f in files)
+            looks_multipart = any(
+                _PART_FILE_RE.search(f.stem)
+                or _EXPLICIT_PART_MARKER_RE.search(f.stem)
+                or _TRAILING_DISC_OR_PART_RE.search(str((self._probe_audio_file(f).get("tags") or {}).get("album") or ""))
+                or _TRAILING_DISC_OR_PART_RE.search(str((self._probe_audio_file(f).get("tags") or {}).get("title") or ""))
+                for f in files
+            )
+
+            if len(distinct_album_keys) > 1 or (len(distinct_album_keys) == 1 and is_container_dir and any(not bt for bt in per_file_book_title)):
+                # Mappen inneholder flere lydbøker (eller en samlemappe med både merkede og umerkede filer)
+                clusters: dict[str, list[Path]] = {}
+                untagged_entries: list[tuple[Path, str, bool, str]] = []
+                for f, bt, st_title, has_pt, fn_b in zip(
+                    files, per_file_book_title, per_file_single_title, per_file_has_part_title, per_file_fn_book
+                ):
+                    if bt:
+                        clusters.setdefault(bt.lower(), []).append(f)
+                    elif has_pt and st_title:
+                        clusters.setdefault(st_title.lower(), []).append(f)
+                    else:
+                        untagged_entries.append((f, st_title, has_pt, fn_b))
+
+                # Knytt umerkede flerfilsbøker enten til eksisterende kluster (hvis en enkeltfil manglet ID3-tag)
+                # eller slå sammen 2+ umerkede filer med samme flerfils-bokstamme i filnavn / title-tag!
+                pending_fn_groups: dict[str, list[Path]] = {}
+                leftover_untagged: list[Path] = []
+                for uf, st_title, _has_pt, fn_b in untagged_entries:
+                    cand_key = (fn_b or "").strip().lower()
+                    if cand_key and cand_key in clusters:
+                        clusters[cand_key].append(uf)
+                    elif cand_key:
+                        pending_fn_groups.setdefault(cand_key, []).append(uf)
+                    elif st_title and st_title.lower() in clusters:
+                        clusters[st_title.lower()].append(uf)
+                    else:
+                        leftover_untagged.append(uf)
+
+                for fn_key, fn_files in pending_fn_groups.items():
+                    if len(fn_files) >= 2:
+                        clusters.setdefault(fn_key, []).extend(fn_files)
+                    else:
+                        leftover_untagged.extend(fn_files)
+
+                base_rel = "" if book_dir == root else str(book_dir.relative_to(root))
+                for c_key, c_files in clusters.items():
+                    if len(c_files) == 1:
+                        rk = str(c_files[0].relative_to(root))
+                    else:
+                        rk = f"{base_rel}::book::{c_key}" if base_rel else f"root::book::{c_key}"
+                    built = self._build_book_record(
+                        root=root,
+                        source_kind=source_kind,
+                        book_dir=book_dir,
+                        files=c_files,
+                        rel_key=rk,
+                        book_dir_is_container=True,
+                    )
+                    if built:
+                        books.append(built)
+                for uf in leftover_untagged:
+                    built = self._build_book_record(
+                        root=root,
+                        source_kind=source_kind,
+                        book_dir=uf.parent,
+                        files=[uf],
+                        rel_key=str(uf.relative_to(root)),
+                        book_dir_is_container=True,
+                    )
+                    if built:
+                        books.append(built)
+            elif len(distinct_album_keys) == 1:
+                only_key = next(iter(distinct_album_keys))
+                rk = f"root::book::{only_key}" if book_dir == root else str(book_dir.relative_to(root))
+                built = self._build_book_record(
+                    root=root,
+                    source_kind=source_kind,
+                    book_dir=book_dir,
+                    files=files,
+                    rel_key=rk,
+                    book_dir_is_container=is_container_dir,
+                )
+                if built:
+                    books.append(built)
+            else:
+                # Ingen album-tag på noen av filene:
+                # I samlemappe (root / forfattermappe) forsøk først gruppering på flerfils-filnavnstamme per bok,
+                # deretter felles title-prefiks eller dedikert undermappe.
+                if is_container_dir:
+                    fn_clusters: dict[str, list[Path]] = {}
+                    no_fn_files: list[Path] = []
+                    for f, st_title, has_pt, fn_b in zip(files, per_file_single_title, per_file_has_part_title, per_file_fn_book):
+                        gk = (fn_b or (st_title if has_pt else "")).strip().lower()
+                        if gk:
+                            fn_clusters.setdefault(gk, []).append(f)
+                        else:
+                            no_fn_files.append(f)
+                    multi_fn = {k: v for k, v in fn_clusters.items() if len(v) >= 2}
+                    if multi_fn:
+                        base_rel = "" if book_dir == root else str(book_dir.relative_to(root))
+                        for c_key, c_files in multi_fn.items():
+                            rk = f"{base_rel}::book::{c_key}" if base_rel else f"root::book::{c_key}"
+                            built = self._build_book_record(
+                                root=root,
+                                source_kind=source_kind,
+                                book_dir=book_dir,
+                                files=c_files,
+                                rel_key=rk,
+                                book_dir_is_container=True,
+                            )
+                            if built:
+                                books.append(built)
+                        for k, v in fn_clusters.items():
+                            if len(v) == 1:
+                                no_fn_files.extend(v)
+                        for sf in no_fn_files:
+                            built = self._build_book_record(
+                                root=root,
+                                source_kind=source_kind,
+                                book_dir=sf.parent,
+                                files=[sf],
+                                rel_key=str(sf.relative_to(root)),
+                                book_dir_is_container=True,
+                            )
+                            if built:
+                                books.append(built)
+                        continue
+
+                common_from_titles = _extract_common_title_prefix(
+                    [str((self._probe_audio_file(f).get("tags") or {}).get("title") or "") for f in files]
+                )
+                distinct_single_titles = {t.lower() for t in per_file_single_title if t}
+                has_embedded_multichap = any(len(self._probe_audio_file(f).get("chapters") or []) > 1 for f in files)
+
+                if common_from_titles or (book_dir != root and not m4b_only and not has_embedded_multichap):
+                    rk = (
+                        f"root::book::{common_from_titles.lower()}"
+                        if book_dir == root
+                        else str(book_dir.relative_to(root))
+                    )
+                    built = self._build_book_record(
+                        root=root,
+                        source_kind=source_kind,
+                        book_dir=book_dir,
+                        files=files,
+                        rel_key=rk,
+                    )
+                    if built:
+                        books.append(built)
+                elif book_dir == root and looks_multipart and not m4b_only and len(distinct_single_titles) <= 1:
+                    built = self._build_book_record(
+                        root=root,
+                        source_kind=source_kind,
+                        book_dir=book_dir,
+                        files=files,
+                        rel_key="root::multipart_audiobook",
+                    )
+                    if built:
+                        books.append(built)
+                else:
+                    for sf in files:
+                        built = self._build_book_record(
+                            root=root,
+                            source_kind=source_kind,
+                            book_dir=sf.parent,
+                            files=[sf],
+                            rel_key=str(sf.relative_to(root)),
+                            book_dir_is_container=True,
+                        )
+                        if built:
+                            books.append(built)
+
         return books
+
+    @staticmethod
+    def _is_multipart_m4b(path: Path, probe: dict[str, Any]) -> bool:
+        """Avgjør om en .m4b-fil er én del av en flerfilsbok (f.eks. Part 1 / Part 2 eller trk=1/2) fremfor en frittstående enkeltbok."""
+        tags = probe.get("tags") or {}
+        tot_trk = _parse_total_count(tags.get("track") or tags.get("trck") or tags.get("tracknumber"))
+        if tot_trk is not None and tot_trk >= 2:
+            return True
+        tot_dsc = _parse_total_count(tags.get("disc") or tags.get("tpos") or tags.get("discnumber"))
+        if tot_dsc is not None and tot_dsc >= 2:
+            return True
+        for text_cand in (path.stem, str(tags.get("title") or ""), str(tags.get("album") or "")):
+            if text_cand and _EXPLICIT_PART_MARKER_RE.search(text_cand):
+                return True
+        return False
 
     def _build_book_record(
         self,
@@ -801,87 +1886,318 @@ class AudiobookEngine:
         book_dir: Path,
         files: list[Path],
         rel_key: str,
+        book_dir_is_container: bool = False,
     ) -> dict[str, Any] | None:
         if not files:
             return None
 
         book_uid = _compute_book_uid(source_kind, rel_key)
-        probes = [self._probe_audio_file(f) for f in files]
-        first_tags = probes[0].get("tags") or {}
-        sidecar = self._read_folder_sidecars(book_dir) if book_dir != root else {}
-        override = self._load_override_meta(book_uid)
+        raw_probes = [self._probe_audio_file(f) for f in files]
 
-        # Utled boktittel (prioriter override -> sidecar -> album/title tag -> mappenavn/filnavn)
-        fallback_title = files[0].stem if len(files) == 1 else book_dir.name
-        if len(files) == 1:
-            raw_title = (
-                override.get("title")
-                or sidecar.get("title")
-                or first_tags.get("album")
-                or first_tags.get("title")
-                or fallback_title
-            )
+        # Filtrer ut identiske duplikatkopier i samme bok (f.eks. Finder/iTunes "Part 1 1.m4b" ved siden av "Part 1.m4b")
+        # slik at samme del ikke spilles to ganger på rad.
+        if len(files) > 1:
+            by_exact_stem: dict[tuple[Path, str, str], tuple[int, int]] = {}
+            file_stats: list[tuple[int, int, str]] = []
+            for f_p, pr in zip(files, raw_probes):
+                try:
+                    f_sz = int(f_p.stat().st_size)
+                except OSError:
+                    f_sz = 0
+                dur_i = int(round(float(pr.get("duration_sec") or 0.0)))
+                s_low = _nfc(f_p.stem).strip().lower()
+                by_exact_stem[(f_p.parent, s_low, f_p.suffix.lower())] = (f_sz, dur_i)
+                file_stats.append((f_sz, dur_i, s_low))
+
+            filtered_files: list[Path] = []
+            filtered_probes: list[dict[str, Any]] = []
+            for f_p, pr, (f_sz, dur_i, s_low) in zip(files, raw_probes, file_stats):
+                m_dup = _DUP_COPY_SUFFIX_RE.search(s_low)
+                if m_dup and f_sz > 512 and dur_i > 0:
+                    orig_stem = s_low[: m_dup.start()].strip()
+                    orig_info = by_exact_stem.get((f_p.parent, orig_stem, f_p.suffix.lower()))
+                    if orig_info is not None and orig_info[0] == f_sz and abs(orig_info[1] - dur_i) <= 1:
+                        continue
+                filtered_files.append(f_p)
+                filtered_probes.append(pr)
+            files = filtered_files
+            raw_probes = filtered_probes
+
+        # Sorter flerfilsbøker primært etter (disc, track)-metadata + plate-/sporindeks fra filnavn når tag mangler,
+        # slik at flerplatebøker ("1-01 .. 2-01" / "CD 01 .. CD 02") aldri flettes på tvers av plater!
+        if len(files) > 1:
+            indexed_pairs: list[tuple[int, int, list[Any], Path, dict[str, Any]]] = []
+            valid_track_count = 0
+            seen_disc_track: set[tuple[int, int]] = set()
+            for f_p, pr in zip(files, raw_probes):
+                t_map = pr.get("tags") or {}
+                tr_n = _parse_index_number(t_map.get("track") or t_map.get("trck") or t_map.get("tracknumber") or t_map.get("part"))
+                dc_n = _parse_index_number(t_map.get("disc") or t_map.get("tpos") or t_map.get("discnumber"))
+                stem_nfc = _nfc(f_p.stem).strip()
+
+                # Hvis filen mangler disc-tag: sjekk undermappe (CD2/), "CD 02" i filnavn, eller ledende "2-01 " i filnavn
+                if dc_n is None and f_p.parent != book_dir:
+                    m_sub_d = re.search(r"(\d{1,3})", f_p.parent.name)
+                    if m_sub_d and _DISC_DIR_RE.match(f_p.parent.name):
+                        dc_n = int(m_sub_d.group(1))
+                if dc_n is None:
+                    m_fn_cd = re.search(r"\b(?:cd|disc|disk|plate)\s*\.?\s*0*(\d{1,3})\b", stem_nfc, re.IGNORECASE)
+                    if m_fn_cd:
+                        dc_n = int(m_fn_cd.group(1))
+                    else:
+                        m_fn_dt = re.match(r"^0*(\d{1,2})\s*-\s*0*(\d{2,3})(?:\s|[_.-])", stem_nfc)
+                        if m_fn_dt:
+                            dc_n = int(m_fn_dt.group(1))
+                            if tr_n is None:
+                                tr_n = int(m_fn_dt.group(2))
+
+                if tr_n is None:
+                    m_pt = re.search(
+                        r"\b(?:part|del|pt|spor|track|audiotrack|kapittel|kap|chapter)\s*\.?\s*0*(\d{1,4})\b",
+                        stem_nfc,
+                        re.IGNORECASE,
+                    )
+                    if m_pt:
+                        tr_n = int(m_pt.group(1))
+                    else:
+                        m_seq = re.search(r"\s0*(\d{3,5})$", stem_nfc)
+                        if m_seq:
+                            tr_n = int(m_seq.group(1))
+
+                eff_disc = dc_n if dc_n is not None else 1
+                if tr_n is not None and tr_n > 0:
+                    valid_track_count += 1
+                    seen_disc_track.add((eff_disc, tr_n))
+                rel_for_nat = str(f_p.relative_to(book_dir)) if f_p.is_relative_to(book_dir) else f_p.name
+                indexed_pairs.append((eff_disc, tr_n if (tr_n is not None and tr_n > 0) else 999_999, _natural_key(rel_for_nat), f_p, pr))
+
+            if valid_track_count >= max(2, int(len(files) * 0.7)) and len(seen_disc_track) >= max(2, int(valid_track_count * 0.8)):
+                indexed_pairs.sort(key=lambda item: (item[0], item[1], item[2]))
+                files = [item[3] for item in indexed_pairs]
+                probes = [item[4] for item in indexed_pairs]
+            else:
+                probes = raw_probes
         else:
-            raw_title = (
-                override.get("title")
-                or sidecar.get("title")
-                or first_tags.get("album")
-                or fallback_title
-            )
-        title = str(raw_title).strip()[:240] or fallback_title[:240]
+            probes = raw_probes
 
-        # Utled forfatter (fallback til overordnet mappenavn dersom strukturen er Forfatter/Boktittel)
-        parent_author = ""
-        if book_dir != root and book_dir.parent != root:
-            parent_author = book_dir.parent.name
+        raw_stems_low = {f.stem.strip().lower() for f in files}
+
+        # Les sidecar-metadata fra bokmappen (og eventuelt nærmeste undermappe som CD1/ eller overordnet bokmappe)
+        sidecar: dict[str, Any] = {}
+        if book_dir != root:
+            sidecar.update(self._read_folder_sidecars(book_dir))
+        elif len(files) > 1:
+            sidecar.update(self._read_folder_sidecars(root))
+        sub_parents = []
+        for f in files:
+            if f.parent != book_dir and f.parent not in sub_parents:
+                sub_parents.append(f.parent)
+        for sp in sub_parents[:2]:
+            for k, v in self._read_folder_sidecars(sp).items():
+                if v:
+                    sidecar.setdefault(k, v)
+
+        override = self._load_override_meta(book_uid)
+        dir_title, dir_author, dir_series = _humanize_directory_structure(book_dir, root)
+        if book_dir_is_container and book_dir != root:
+            # Mappen er en forfatter-/seriemappe som også har undermapper med andre bøker:
+            # bruk mappenavnet som forfatter-hint, ikke som boktittel!
+            if not dir_author and dir_title:
+                dir_author = _clean_person_name(dir_title)
+            dir_title = ""
+
+        # --- 1. Utled FORFATTER via konsensus på tvers av alle lydfilenes tags + sidecars + mappestruktur ---
+        author_votes_primary: list[str] = []
+        author_votes_secondary: list[str] = []
+        narrator_from_text_cands: list[str] = []
+
+        for pr in probes:
+            tg = pr.get("tags") or {}
+            for ak in ("author", "authors", "writer", "album_artist", "albumartist", "album artist", "tpe2", "aart", "sort_album_artist"):
+                val = str(tg.get(ak) or "").strip()
+                if val:
+                    m_nar = _NARRATOR_IN_TEXT_RE.search(val)
+                    if m_nar:
+                        narrator_from_text_cands.append(_clean_person_name(m_nar.group(1)))
+                        val = val[: m_nar.start()].strip(" -–—,:;(/")
+                    c_a = _clean_person_name(val)
+                    if c_a:
+                        author_votes_primary.append(c_a)
+                        break
+            for ak2 in ("artist", "tpe1", "original artist", "tope", "sort_artist"):
+                val2 = str(tg.get(ak2) or "").strip()
+                if val2:
+                    m_nar2 = _NARRATOR_IN_TEXT_RE.search(val2)
+                    if m_nar2:
+                        narrator_from_text_cands.append(_clean_person_name(m_nar2.group(1)))
+                        val2 = val2[: m_nar2.start()].strip(" -–—,:;(/")
+                    c_a2 = _clean_person_name(val2)
+                    if c_a2:
+                        author_votes_secondary.append(c_a2)
+                        break
+
         author = str(
             override.get("author")
-            or sidecar.get("author")
-            or first_tags.get("album_artist")
-            or first_tags.get("artist")
-            or first_tags.get("author")
-            or parent_author
+            or _clean_person_name(str(sidecar.get("author") or ""))
+            or _pick_consensus_value(author_votes_primary)
+            or _pick_consensus_value(author_votes_secondary)
+            or dir_author
             or ""
         ).strip()[:180]
+
+        # --- 2. Utled BOKTITTEL via konsensus i metadata + sidecars (ALDRI stol på rått filnavn!) ---
+        book_tag_votes: list[str] = []
+        raw_track_titles: list[str] = []
+        for pr in probes:
+            tg = pr.get("tags") or {}
+            if tg.get("title"):
+                raw_track_titles.append(str(tg["title"]).strip())
+            for bk in ("book_title", "booktitle", "book", "album", "talb", "work", "contentgroup", "tit1", "sort_album", "album-sort"):
+                val_b = str(tg.get(bk) or "").strip()
+                if val_b:
+                    cleaned_b = _clean_book_title_candidate(val_b, author_hint=author, raw_stems=raw_stems_low)
+                    if cleaned_b:
+                        book_tag_votes.append(cleaned_b)
+                        break
+
+        title = ""
+        if override.get("title"):
+            title = str(override["title"]).strip()[:240]
+        if not title and sidecar.get("title"):
+            title = _clean_book_title_candidate(str(sidecar["title"]), author_hint=author) or str(sidecar["title"]).strip()[:240]
+        if not title:
+            title = _pick_consensus_value(book_tag_votes)
+            # For frittstående enkeltfils-.m4b der album-tag kun var serieprefikset ("3. Artemis Fowl"),
+            # men title-tag har full undertittel ("3. Artemis Fowl - Evighetskoden"), bruk den mer spesifikke tittelen!
+            if len(files) == 1 and raw_track_titles:
+                cand_full = _clean_book_title_candidate(raw_track_titles[0], author_hint=author, raw_stems=raw_stems_low)
+                if cand_full and (not title or (len(cand_full) > len(title) and cand_full.lower().startswith(title.lower()))):
+                    title = cand_full
+        if not title:
+            if len(files) == 1 and raw_track_titles:
+                title = _clean_book_title_candidate(raw_track_titles[0], author_hint=author, raw_stems=raw_stems_low)
+            elif len(files) > 1 and raw_track_titles:
+                title = _extract_common_title_prefix(raw_track_titles, author_hint=author)
+        if not title and dir_title:
+            title = dir_title
+        if not title and len(files) > 1:
+            fn_votes = [s for s in (_extract_filename_multipart_book_stem(f) for f in files) if s]
+            if fn_votes:
+                title = _pick_consensus_value(fn_votes)
+        if not title and len(files) == 1:
+            # Siste mulighet for enkeltfil uten både tags, sidecars og bokmappe: kun aksepter humanisert tittel hvis den IKKE er støy/kode
+            cand_single = _clean_book_title_candidate(files[0].stem, author_hint=author)
+            title = cand_single
+        if title and (" - " in title or " – " in title) and not author:
+            sp_parts = [p.strip() for p in re.split(r"\s+[-–—]\s+", title, maxsplit=1)]
+            if len(sp_parts) == 2 and len(sp_parts[0].split()) in (2, 3, 4) and not re.search(r"\d", sp_parts[0]) and len(sp_parts[1]) >= 2:
+                cand_auth = _clean_person_name(sp_parts[0])
+                if cand_auth:
+                    author = cand_auth
+                    title = sp_parts[1]
+        if not title:
+            title = "Ukjent lydbok"
+
+        # --- 3. Utled INNLESER (eksplisitt tag -> composer/performer -> tekstuttrekk fra kommentar/beskrivelse) ---
+        explicit_narrator_votes: list[str] = []
+        composer_narrator_votes: list[str] = []
+        for pr in probes:
+            tg = pr.get("tags") or {}
+            for nk in ("narrator", "narrators", "read_by", "readby", "reader", "voiced_by", "nrt"):
+                nv = _clean_person_name(str(tg.get(nk) or ""))
+                if nv:
+                    explicit_narrator_votes.append(nv)
+                    break
+            for ck in ("composer", "tcom", "performer", "conductor", "tpe3"):
+                cv = _clean_person_name(str(tg.get(ck) or ""))
+                if cv and cv.lower() != author.lower():
+                    composer_narrator_votes.append(cv)
+                    break
+            for dk in ("comment", "description", "longdescription", "synopsis", "subtitle", "lyrics"):
+                dtxt = str(tg.get(dk) or "")
+                if dtxt:
+                    m_nt = _NARRATOR_IN_TEXT_RE.search(dtxt)
+                    if m_nt:
+                        cn = _clean_person_name(m_nt.group(1))
+                        if cn:
+                            narrator_from_text_cands.append(cn)
 
         narrator = str(
             override.get("narrator")
-            or sidecar.get("narrator")
-            or first_tags.get("composer")
-            or first_tags.get("narrator")
-            or first_tags.get("performer")
-            or first_tags.get("read_by")
+            or _clean_person_name(str(sidecar.get("narrator") or ""))
+            or _pick_consensus_value(explicit_narrator_votes)
+            or _pick_consensus_value(composer_narrator_votes)
+            or _pick_consensus_value([n for n in narrator_from_text_cands if n])
             or ""
         ).strip()[:180]
-        if narrator and narrator.lower() == author.lower():
-            # Mange eldre MP3-filer kopierer forfatter inn i composer; behold kun hvis eksplisitt satt eller ulik
-            if not (override.get("narrator") or sidecar.get("narrator") or first_tags.get("narrator")):
-                narrator = ""
+
+        # --- 4. Utled BESKRIVELSE (inkl. Audiobook Builder 'lyrics'-tag, filtrert for LAME / Lavf / LRC-tidskoder) ---
+        desc_candidates: list[str] = []
+        for pr in probes[:5]:
+            tg = pr.get("tags") or {}
+            for dk in ("description", "longdescription", "ldes", "synopsis", "summary", "desc", "lyrics", "comment"):
+                raw_d = str(tg.get(dk) or "").strip()
+                if not raw_d or _ENCODER_COMMENT_NOISE_RE.match(raw_d) or _LRC_TIMESTAMP_RE.search(raw_d):
+                    continue
+                cleaned_d = _clean_description(raw_d)
+                if cleaned_d and len(cleaned_d) >= 12 and not _ENCODER_COMMENT_NOISE_RE.match(cleaned_d):
+                    if cleaned_d.lower() not in {title.lower(), author.lower()}:
+                        desc_candidates.append(cleaned_d)
+                        break
 
         raw_desc = (
             override.get("description")
             or sidecar.get("description")
-            or first_tags.get("description")
-            or first_tags.get("synopsis")
-            or first_tags.get("comment")
-            or first_tags.get("longdescription")
-            or ""
+            or (max(desc_candidates, key=len) if desc_candidates else "")
         )
         description = _clean_description(str(raw_desc))
 
-        series = str(sidecar.get("series") or first_tags.get("series") or first_tags.get("movement") or "").strip()[:140]
-        series_part = str(sidecar.get("series_part") or first_tags.get("series-part") or first_tags.get("movement_index") or "").strip()[:24]
+        # --- 5. Utled SERIE & BOKNUMMER ---
+        series_votes: list[str] = []
+        series_part_votes: list[str] = []
+        for pr in probes[:5]:
+            tg = pr.get("tags") or {}
+            sv = str(tg.get("series") or tg.get("movement") or tg.get("movement name") or tg.get("mvnm") or tg.get("show") or "").strip()
+            if sv and not _is_noise_or_raw_filename(sv) and sv.lower() != title.lower():
+                series_votes.append(sv[:140])
+            spv = str(tg.get("series-part") or tg.get("series_index") or tg.get("movement_index") or tg.get("mvin") or "").strip()
+            if spv:
+                series_part_votes.append(spv[:24])
 
-        # Bygg samlet kapittel-tidslinje på tvers av enkeltfil eller flere kapittelfiler
+        series = str(sidecar.get("series") or _pick_consensus_value(series_votes) or dir_series or "").strip()[:140]
+        if series.lower() in {title.lower(), author.lower()}:
+            series = ""
+        series_part = str(sidecar.get("series_part") or _pick_consensus_value(series_part_votes) or "").strip()[:24]
+
+        # --- 6. Bygg samlet kapittel-tidslinje (100 % fri for rå filnavn!) ---
         chapters: list[dict[str, Any]] = []
         file_entries: list[dict[str, Any]] = []
         cum_sec = 0.0
 
+        total_size_bytes = 0
+        _mime_by_ext = {
+            ".m4b": "audio/mp4",
+            ".m4a": "audio/mp4",
+            ".mp4": "audio/mp4",
+            ".mp3": "audio/mpeg",
+            ".aac": "audio/aac",
+            ".flac": "audio/flac",
+            ".wav": "audio/wav",
+            ".ogg": "audio/ogg",
+            ".oga": "audio/ogg",
+            ".opus": "audio/ogg",
+        }
         for f_idx, (f_path, pr) in enumerate(zip(files, probes)):
             f_dur = max(1.0, float(pr.get("duration_sec") or 0.0))
             f_rel = str(f_path.relative_to(root)).replace("\\", "/")
             f_start = int(round(cum_sec))
             f_end = int(round(cum_sec + f_dur))
+            try:
+                f_size = max(0, int(f_path.stat().st_size))
+            except OSError:
+                f_size = 0
+            total_size_bytes += f_size
+            f_ext = f_path.suffix.lower()
             file_entries.append(
                 {
                     "file_index": f_idx,
@@ -890,6 +2206,9 @@ class AudiobookEngine:
                     "start_sec": f_start,
                     "end_sec": f_end,
                     "duration_sec": max(1, int(round(f_dur))),
+                    "size_bytes": f_size,
+                    "ext": f_ext,
+                    "mime_type": _mime_by_ext.get(f_ext, "audio/mp4"),
                 }
             )
 
@@ -898,10 +2217,17 @@ class AudiobookEngine:
                 for ch in emb_chaps:
                     c_st = max(0, int(ch.get("start_sec") or 0))
                     c_en = max(c_st + 1, int(ch.get("end_sec") or f_end))
+                    ch_num = len(chapters) + 1
+                    ch_disp = _clean_chapter_display_title(
+                        str(ch.get("title") or ""),
+                        chapter_num=ch_num,
+                        book_title=title,
+                        author=author,
+                    )
                     chapters.append(
                         {
                             "index": len(chapters),
-                            "title": str(ch.get("title") or f"Kapittel {len(chapters) + 1}")[:220],
+                            "title": ch_disp,
                             "start_sec": c_st,
                             "end_sec": c_en,
                             "duration_sec": max(1, c_en - c_st),
@@ -914,10 +2240,17 @@ class AudiobookEngine:
                 for ch in emb_chaps:
                     loc_st = max(0, int(ch.get("start_sec") or 0))
                     loc_en = max(loc_st + 1, int(ch.get("end_sec") or int(round(f_dur))))
+                    ch_num = len(chapters) + 1
+                    ch_disp = _clean_chapter_display_title(
+                        str(ch.get("title") or ""),
+                        chapter_num=ch_num,
+                        book_title=title,
+                        author=author,
+                    )
                     chapters.append(
                         {
                             "index": len(chapters),
-                            "title": str(ch.get("title") or f"Kapittel {len(chapters) + 1}")[:220],
+                            "title": ch_disp,
                             "start_sec": f_start + loc_st,
                             "end_sec": f_start + loc_en,
                             "duration_sec": max(1, loc_en - loc_st),
@@ -928,13 +2261,19 @@ class AudiobookEngine:
                     )
             else:
                 f_tags = pr.get("tags") or {}
-                ch_label = str(f_tags.get("title") or "").strip()
-                if not ch_label or (len(files) == 1 and ch_label.lower() == title.lower()):
-                    ch_label = "Hele lydboken" if len(files) == 1 else f_path.stem
+                raw_ch_tag = str(f_tags.get("title") or "").strip()
+                ch_num = len(chapters) + 1
+                ch_label = _clean_chapter_display_title(
+                    raw_ch_tag,
+                    chapter_num=ch_num,
+                    book_title=title,
+                    author=author,
+                    is_single_file_without_subchapters=(len(files) == 1),
+                )
                 chapters.append(
                     {
                         "index": len(chapters),
-                        "title": ch_label[:220],
+                        "title": ch_label,
                         "start_sec": f_start,
                         "end_sec": f_end,
                         "duration_sec": max(1, f_end - f_start),
@@ -946,12 +2285,19 @@ class AudiobookEngine:
             cum_sec += f_dur
 
         total_duration_sec = max(1, int(round(cum_sec)))
-        has_any_embedded_art = any(bool(p.get("has_embedded_art")) for p in probes)
-        cover_id = self._ensure_book_cover(book_uid, book_dir, files[0], has_any_embedded_art)
+        embedded_art_files = [f for f, p in zip(files, probes) if p.get("has_embedded_art")]
+        cover_id = self._ensure_book_cover(
+            book_uid,
+            book_dir,
+            embedded_art_files,
+            extra_search_dirs=sub_parents[:3],
+            book_dir_is_container=book_dir_is_container,
+            primary_stem=files[0].stem if len(files) == 1 else "",
+        )
         cover_url = f"/artwork/audiobook/{cover_id}" if cover_id else ""
 
         latest_mtime = max((f.stat().st_mtime for f in files if f.exists()), default=0.0)
-        return {
+        built_record = {
             "book_uid": book_uid,
             "content_sig": _compute_content_sig(title, author),
             "source_kind": source_kind,
@@ -966,39 +2312,150 @@ class AudiobookEngine:
             "file_count": len(files),
             "chapter_count": len(chapters),
             "duration_sec": total_duration_sec,
+            "total_size_bytes": total_size_bytes,
             "cover_id": cover_id,
             "cover_url": cover_url,
             "added_ts": int(latest_mtime),
             "chapters": chapters,
             "files": file_entries,
         }
+        # Publiser nye bøker inkrementelt kun under aller første innlesing på tomt arkiv,
+        # slik at reskanninger bytter indeks atomisk uten å blande gamle enkeltfil-UIDer med nye samlede bøker.
+        with self._lock:
+            if self._last_scan_ts == 0.0 and book_uid not in self._books_by_uid:
+                self._books_by_uid[book_uid] = built_record
+                self._scan_status["books_count"] = len(self._books_by_uid)
+        return built_record
 
-    def scan_library(self, force: bool = False) -> list[dict[str, Any]]:
+    def get_scan_status(self) -> dict[str, Any]:
+        with self._lock:
+            st = dict(self._scan_status)
+            st["books_count"] = len(self._books_by_uid)
+            return st
+
+    def start_background_scan(self, force: bool = True, reason: str = "manual") -> dict[str, Any]:
+        if self.is_simulator:
+            self.scan_library(force=force, reason=reason)
+            return self.get_scan_status()
+
+        with self._lock:
+            if self._scan_status.get("scanning"):
+                if force:
+                    self._pending_rescan = True
+                return dict(self._scan_status)
+            self._scan_status["scanning"] = True
+            self._scan_status["phase"] = "discovering"
+            self._scan_status["processed"] = 0
+            self._scan_status["total"] = 0
+            self._scan_status["last_reason"] = reason
+
+        def _worker() -> None:
+            cur_force = force
+            cur_reason = reason
+            while True:
+                try:
+                    self.scan_library(force=cur_force, reason=cur_reason)
+                except Exception as exc:
+                    logger.warning("Bakgrunnsskanning av lydbøker feilet: %s", exc)
+                    with self._lock:
+                        self._scan_status["scanning"] = False
+                        self._scan_status["phase"] = "idle"
+                    break
+                with self._lock:
+                    if self._pending_rescan:
+                        self._pending_rescan = False
+                        cur_force = True
+                        cur_reason = "followup"
+                        self._scan_status["scanning"] = True
+                        self._scan_status["phase"] = "discovering"
+                        self._scan_status["processed"] = 0
+                        self._scan_status["total"] = 0
+                        continue
+                    self._scan_status["scanning"] = False
+                    self._scan_status["phase"] = "idle"
+                    break
+
+        threading.Thread(target=_worker, name="midio-ab-scan", daemon=True).start()
+        return self.get_scan_status()
+
+    def scan_library(self, force: bool = False, reason: str = "auto") -> list[dict[str, Any]]:
         now = time.time()
         with self._lock:
             if not force and self._books_by_uid and (now - self._last_scan_ts) < 8.0:
                 return [self._summary_view(b) for b in self._books_by_uid.values()]
 
-        books_list: list[dict[str, Any]] = []
-        books_list.extend(self._collect_book_units_in_root(self.local_root, "local"))
-        if self.nas_root.is_dir():
-            books_list.extend(self._collect_book_units_in_root(self.nas_root, "nas"))
+        with self._scan_run_lock:
+            now2 = time.time()
+            with self._lock:
+                if not force and self._books_by_uid and (now2 - self._last_scan_ts) < 8.0:
+                    return [self._summary_view(b) for b in self._books_by_uid.values()]
+                self._scan_status["scanning"] = True
+                self._scan_status["phase"] = "discovering"
+                self._scan_status["processed"] = 0
+                self._scan_status["total"] = 0
+                self._scan_status["last_reason"] = reason
 
-        books_list.sort(key=lambda b: (_natural_key(b["author"]), _natural_key(b["series"] or ""), _natural_key(b["title"])))
-        by_uid = {b["book_uid"]: b for b in books_list}
-        self._save_probe_cache()
+            try:
+                books_list: list[dict[str, Any]] = []
+                books_list.extend(self._collect_book_units_in_root(self.local_root, "local"))
+                if self.nas_root.is_dir():
+                    with self._lock:
+                        self._scan_status["phase"] = "indexing_nas"
+                    books_list.extend(self._collect_book_units_in_root(self.nas_root, "nas"))
 
-        with self._lock:
-            self._books_by_uid = by_uid
-            self._last_scan_ts = time.time()
-            return [self._summary_view(b) for b in books_list]
+                books_list.sort(
+                    key=lambda b: (
+                        _natural_key(b["author"]),
+                        _natural_key(b["series"] or ""),
+                        _natural_key(b["title"]),
+                    )
+                )
+                by_uid = {b["book_uid"]: b for b in books_list}
+                done_ts = time.time()
+                with self._lock:
+                    self._books_by_uid = by_uid
+                    self._last_scan_ts = done_ts
+                    self._scan_status["books_count"] = len(by_uid)
+                    self._scan_status["last_scan_ts"] = int(done_ts)
+                self._save_probe_cache(books_snapshot=books_list)
+                return [self._summary_view(b) for b in books_list]
+            finally:
+                with self._lock:
+                    if not self._pending_rescan:
+                        self._scan_status["scanning"] = False
+                        self._scan_status["phase"] = "idle"
 
     @staticmethod
     def _summary_view(book: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in book.items() if k not in {"chapters", "files"}}
 
     def list_books(self, query: str = "", force_rescan: bool = False) -> list[dict[str, Any]]:
-        items = self.scan_library(force=force_rescan)
+        if self.is_simulator:
+            items = self.scan_library(force=force_rescan)
+        else:
+            now = time.time()
+            with self._lock:
+                has_cached = bool(self._books_by_uid)
+                last_ts = self._last_scan_ts
+                currently_scanning = bool(self._scan_status.get("scanning"))
+            if force_rescan:
+                self.start_background_scan(force=True, reason="manual")
+            elif not currently_scanning and (last_ts == 0.0 or not has_cached and (now - last_ts) > 15.0):
+                self.start_background_scan(force=True, reason="initial")
+            elif not currently_scanning and (now - last_ts) > 300.0:
+                self.start_background_scan(force=False, reason="auto_check")
+
+            with self._lock:
+                sorted_books = sorted(
+                    self._books_by_uid.values(),
+                    key=lambda b: (
+                        _natural_key(b.get("author") or ""),
+                        _natural_key(b.get("series") or ""),
+                        _natural_key(b.get("title") or ""),
+                    ),
+                )
+                items = [self._summary_view(b) for b in sorted_books]
+
         q = (query or "").strip().lower()
         if not q:
             return items
@@ -1016,15 +2473,80 @@ class AudiobookEngine:
         with self._lock:
             b = self._books_by_uid.get(book_uid)
         if b is None:
-            self.scan_library(force=True)
-            with self._lock:
-                b = self._books_by_uid.get(book_uid)
+            if self.is_simulator:
+                self.scan_library(force=True)
+                with self._lock:
+                    b = self._books_by_uid.get(book_uid)
+            else:
+                self.start_background_scan(force=True, reason="lookup")
         if b is None:
             return None
         # Returner offentlig kopi uten interne abs_path i files
         copy_b = dict(b)
         copy_b["chapters"] = [dict(c) for c in b.get("chapters", [])]
         return copy_b
+
+    def ensure_aac_compat_file(self, book_uid: str, file_index: int) -> dict[str, Any]:
+        """Konverterer .opus/.ogg lydbokfil til kapittelbevarende AAC .m4a i /run/midio/ab_aac_cache for eldre iOS-enheter."""
+        b = self.get_book(book_uid)
+        if not b:
+            return {"ok": False, "error": "Fant ikke lydboken."}
+        files = b.get("files") or []
+        if file_index < 0 or file_index >= len(files):
+            return {"ok": False, "error": "Ugyldig filindeks."}
+        fe = files[file_index]
+        src_path = Path(str(fe.get("abs_path") or ""))
+        if not src_path.is_file():
+            return {"ok": False, "error": "Lydfilen er ikke tilgjengelig."}
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            return {"ok": False, "error": "ffmpeg mangler for AAC-konvertering."}
+
+        cache_dir = self.run_dir / "ab_aac_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha1(f"{book_uid}:{file_index}:{src_path.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:24]
+        out_m4a = cache_dir / f"ab_{key}.m4a"
+        if not out_m4a.is_file() or out_m4a.stat().st_size < 256:
+            # Hold maks 6 konverterte filer i /run tmpfs om gangen
+            existing = sorted(cache_dir.glob("ab_*.m4a"), key=lambda p: p.stat().st_mtime)
+            for old_p in existing[:-5]:
+                old_p.unlink(missing_ok=True)
+            tmp_m4a = cache_dir / f".ab_{key}.tmp.m4a"
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(src_path),
+                    "-vn",
+                    "-map_metadata",
+                    "0",
+                    "-map_chapters",
+                    "0",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-movflags",
+                    "+faststart",
+                    str(tmp_m4a),
+                ],
+                timeout=240.0,
+                check=False,
+            )
+            if proc.returncode != 0 or not tmp_m4a.is_file():
+                tmp_m4a.unlink(missing_ok=True)
+                return {"ok": False, "error": "Kunne ikke konvertere lydbokfil til iOS AAC."}
+            tmp_m4a.replace(out_m4a)
+
+        return {
+            "ok": True,
+            "cache_filename": out_m4a.name,
+            "size_bytes": int(out_m4a.stat().st_size),
+            "mime_type": "audio/mp4",
+        }
 
     def resolve_playback_target(self, book_uid: str, book_position_sec: int = 0) -> dict[str, Any] | None:
         """Oversetter ønsket bok-posisjon (sekunder i hele boka) til riktig kapittelfil, lokal offset og aktivt kapittel."""

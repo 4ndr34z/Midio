@@ -24,12 +24,17 @@ import logging
 import math
 import os
 import random
+import re
 import shutil
 import socket
+import ssl
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +49,52 @@ SOUNDSCAPE_MODES: dict[str, str] = {
     "night_forest": "Nordisk nattskog",
     "vinyl_warmth": "Analog rilleglød",
 }
+
+SOUNDSCAPE_PALETTES: dict[str, tuple[str, str, str]] = {
+    "fireplace": ("#ea580c", "#f59e0b", "#dc2626"),
+    "coastal_rain": ("#0284c7", "#38bdf8", "#0d9488"),
+    "night_forest": ("#059669", "#10b981", "#d97706"),
+    "vinyl_warmth": ("#d97706", "#f59e0b", "#b45309"),
+}
+
+_HUE_APP_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+_HUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_SIGNIFY_MAC_PREFIXES = ("00:17:88:", "ec:b5:fa:", "c4:29:96:")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Blokkerer alle HTTP-redirects på lokalnettet (Zero Trust SSRF-vern)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, 403, "Redirects er blokkert av sikkerhetshensyn.", headers, fp)
+
+
+def _rgb_to_hue_xy(r: int, g: int, b: int) -> tuple[float, float]:
+    """Konverterer sRGB (0-255) til Philips Hue CIE 1931 (x, y) Wide RGB D65 fargerom."""
+    rf = max(0.0, min(1.0, r / 255.0))
+    gf = max(0.0, min(1.0, g / 255.0))
+    bf = max(0.0, min(1.0, b / 255.0))
+
+    r_lin = ((rf + 0.055) / 1.055) ** 2.4 if rf > 0.04045 else (rf / 12.92)
+    g_lin = ((gf + 0.055) / 1.055) ** 2.4 if gf > 0.04045 else (gf / 12.92)
+    b_lin = ((bf + 0.055) / 1.055) ** 2.4 if bf > 0.04045 else (bf / 12.92)
+
+    x_val = r_lin * 0.664511 + g_lin * 0.154324 + b_lin * 0.162028
+    y_val = r_lin * 0.283881 + g_lin * 0.668433 + b_lin * 0.047685
+    z_val = r_lin * 0.000088 + g_lin * 0.072310 + b_lin * 0.986039
+    tot = x_val + y_val + z_val
+    if tot <= 1e-6:
+        return (0.4573, 0.4100)
+    cx = round(max(0.0001, min(0.9999, x_val / tot)), 4)
+    cy = round(max(0.0001, min(0.9999, y_val / tot)), 4)
+    return (cx, cy)
+
+
+def _rgb_to_hue_ct(r: int, g: int, b: int) -> int:
+    """Estimerer behagelig fargetemperatur i mireds (153=kjølig .. 500=varm) for hvit-nyanse Hue-pærer."""
+    warmth = (int(r) - int(b)) / 255.0
+    ct = int(round(320 + warmth * 145))
+    return max(153, min(500, ct))
 
 
 def _rgb_to_hex(r: int, g: int, b: int) -> str:
@@ -160,14 +211,210 @@ def extract_cover_palette(image_path: str | Path | None) -> tuple[str, str, str]
     return (_rgb_to_hex(*chosen[0]), _rgb_to_hex(*chosen[1]), _rgb_to_hex(*chosen[2]))
 
 
-def _validate_private_lan_ip(raw_ip: str) -> str:
+def _validate_private_lan_ip(raw_ip: str, label: str = "Adresse") -> str:
     val = (raw_ip or "").strip()
     if not val:
         return ""
-    ip_obj = ipaddress.ip_address(val)
-    if not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast:
-        raise ValueError("WLED-adresse må være en lokal privat LAN IP-adresse (f.eks. 192.168.x.x).")
+    try:
+        ip_obj = ipaddress.ip_address(val)
+    except ValueError as exc:
+        raise ValueError(f"{label} må være en gyldig lokal IPv4-adresse (f.eks. 192.168.1.50).") from exc
+    if ip_obj.version != 4 or not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast:
+        raise ValueError(f"{label} må være en lokal privat LAN IP-adresse (f.eks. 192.168.x.x).")
     return str(ip_obj)
+
+
+def _hue_bridge_request(
+    bridge_ip: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 2.5,
+) -> Any:
+    """Utfører et herdet, lokalt API-kall mot Philips Hue Bridge på LAN (HTTPS med HTTP-fallback for eldre broer)."""
+    clean_ip = _validate_private_lan_ip(bridge_ip, label="Hue Bridge-adresse")
+    if not clean_ip:
+        raise ValueError("Mangler IP-adresse til Philips Hue Bridge.")
+    if not path.startswith("/api") or ".." in path or any(ch.isspace() for ch in path):
+        raise ValueError("Ugyldig Hue API-sti.")
+
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if body_bytes is not None:
+        headers["Content-Type"] = "application/json"
+
+    # Philips Hue Bridge bruker lokalt selvsignert Signify-sertifikat på LAN IP; redirect er strengt blokkert.
+    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls_ctx.check_hostname = False
+    tls_ctx.verify_mode = ssl.CERT_NONE
+    https_opener = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.HTTPSHandler(context=tls_ctx))
+    http_opener = urllib.request.build_opener(_NoRedirectHandler())
+
+    last_err: Exception | None = None
+    for scheme, opener in (("https", https_opener), ("http", http_opener)):
+        url = f"{scheme}://{clean_ip}{path}"
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(262144).decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            # Hvis HTTPS svarer med HTTP-feilkode fra broen, ikke fall tilbake til ukryptert HTTP
+            try:
+                err_body = exc.read(65536).decode("utf-8", errors="replace")
+                if err_body.strip():
+                    return json.loads(err_body)
+            except Exception:
+                pass
+            last_err = exc
+            if scheme == "https" and exc.code in (400, 401, 403, 404):
+                break
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    raise ConnectionError(f"Fikk ikke kontakt med Philips Hue Bridge på {clean_ip}.") from last_err
+
+
+def _probe_hue_bridge_ip(ip_str: str, timeout: float = 0.85) -> dict[str, str] | None:
+    """Verifiserer om en lokal IP faktisk er en Philips Hue Bridge via offentlig /api/config."""
+    try:
+        clean_ip = _validate_private_lan_ip(ip_str)
+    except ValueError:
+        return None
+    if not clean_ip:
+        return None
+    try:
+        data = _hue_bridge_request(clean_ip, "GET", "/api/config", timeout=timeout)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    bridge_id = str(data.get("bridgeid") or "").strip()
+    model_id = str(data.get("modelid") or "").strip()
+    name = str(data.get("name") or "").strip()
+    is_hue = bool(
+        bridge_id
+        and (
+            model_id.upper().startswith("BSB")
+            or "hue" in name.lower()
+            or "apiversion" in data
+        )
+    )
+    if not is_hue:
+        return None
+    return {
+        "ip": clean_ip,
+        "name": name or "Philips Hue",
+        "bridge_id": bridge_id,
+        "model": model_id or "Hue Bridge",
+    }
+
+
+def discover_local_hue_bridges() -> list[dict[str, str]]:
+    """Finner Philips Hue Bridge på lokalnettet 100 % offline via mDNS (_hue._tcp), SSDP og ARP-nabotabell."""
+    priority_ips: list[str] = []
+    arp_fallback_ips: list[str] = []
+
+    def _add_candidate(raw_ip: str, high_priority: bool = True) -> None:
+        try:
+            cip = _validate_private_lan_ip(raw_ip)
+        except ValueError:
+            return
+        if not cip:
+            return
+        if high_priority:
+            if cip not in priority_ips:
+                priority_ips.append(cip)
+        elif cip not in priority_ips and cip not in arp_fallback_ips:
+            arp_fallback_ips.append(cip)
+
+    # 1. mDNS / Avahi (_hue._tcp)
+    avahi = shutil.which("avahi-browse")
+    if avahi:
+        try:
+            res = subprocess.run(
+                [avahi, "-rtkp", "_hue._tcp"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            for line in (res.stdout or "").splitlines():
+                if not line.startswith("="):
+                    continue
+                parts = line.split(";")
+                if len(parts) >= 8:
+                    _add_candidate(parts[7], high_priority=True)
+        except Exception:
+            pass
+
+    # 2. Lokal SSDP Multicast (239.255.255.250:1900)
+    ssdp_sock: socket.socket | None = None
+    try:
+        ssdp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        ssdp_sock.settimeout(0.35)
+        msg = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "HOST: 239.255.255.250:1900\r\n"
+            'MAN: "ssdp:discover"\r\n'
+            "MX: 1\r\n"
+            "ST: upnp:rootdevice\r\n\r\n"
+        ).encode("ascii")
+        ssdp_sock.sendto(msg, ("239.255.255.250", 1900))
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                pkt, addr = ssdp_sock.recvfrom(4096)
+            except socket.timeout:
+                break
+            txt = pkt.decode("utf-8", errors="ignore").lower()
+            if "hue-bridgeid" in txt or "ipbridge" in txt or "philips hue" in txt:
+                _add_candidate(addr[0], high_priority=True)
+    except Exception:
+        pass
+    finally:
+        if ssdp_sock is not None:
+            try:
+                ssdp_sock.close()
+            except OSError:
+                pass
+
+    # 3. ARP-nabotabell (prioriter Signify / Philips Lighting MAC-prefikser først)
+    arp_file = Path("/proc/net/arp")
+    if arp_file.is_file():
+        try:
+            for line in arp_file.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 4:
+                    ip_col, flags_col, mac_col = cols[0], cols[2], cols[3].lower()
+                    if flags_col == "0x0" or mac_col == "00:00:00:00:00:00":
+                        continue
+                    if mac_col.startswith(_SIGNIFY_MAC_PREFIXES):
+                        _add_candidate(ip_col, high_priority=True)
+                    else:
+                        _add_candidate(ip_col, high_priority=False)
+        except OSError:
+            pass
+
+    found: dict[str, dict[str, str]] = {}
+
+    def _probe_batch(ips: list[str], timeout_s: float) -> None:
+        if not ips:
+            return
+        with ThreadPoolExecutor(max_workers=min(8, len(ips))) as pool:
+            futs = {pool.submit(_probe_hue_bridge_ip, ip, timeout_s): ip for ip in ips}
+            for fut in as_completed(futs):
+                info = fut.result()
+                if info:
+                    key = info.get("bridge_id") or info["ip"]
+                    found[key] = info
+
+    _probe_batch(priority_ips[:16], 1.1)
+    if not found and arp_fallback_ips:
+        _probe_batch(arp_fallback_ips[:24], 0.65)
+
+    return sorted(found.values(), key=lambda x: x.get("ip", ""))
 
 
 def build_wled_drgb_packet(
@@ -431,14 +678,17 @@ class AtmosphereEngine:
         state_dir: Path,
         is_simulator: bool = False,
         get_bass_energy_cb: Callable[[], float] | None = None,
+        is_playing_cb: Callable[[], bool] | None = None,
     ) -> None:
         self.state_dir = state_dir
         self.config_path = self.state_dir / "atmosphere_config.json"
         self.is_simulator = is_simulator
         self._get_bass_energy_cb = get_bass_energy_cb
+        self._is_playing_cb = is_playing_cb
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
+        self._hue_wake_event = threading.Event()
         self._cfg: dict[str, Any] = {
             "ui_glow_enabled": True,
             "wled_enabled": False,
@@ -447,7 +697,18 @@ class AtmosphereEngine:
             "wled_led_count": 60,
             "wled_bass_reactive": True,
             "mqtt_light_topic": "",
+            "hue_enabled": False,
+            "hue_bridge_ip": "",
+            "hue_app_key": "",
+            "hue_bridge_name": "",
+            "hue_group_id": "0",
+            "hue_group_name": "",
+            "hue_brightness_pct": 65,
         }
+        self._hue_groups: list[dict[str, Any]] = []
+        self._hue_light_caps: dict[str, str] = {}  # light_id -> "xy" | "ct" | "bri"
+        self._hue_discovered: list[dict[str, str]] = []
+        self._hue_last_error = ""
         self._palette: tuple[str, str, str] = DEFAULT_PALETTE
         self._last_art_key = ""
         self._bass_energy = 0.0
@@ -456,6 +717,16 @@ class AtmosphereEngine:
         self._load()
         self._wled_thread = threading.Thread(target=self._wled_loop, name="midio-wled-udp", daemon=True)
         self._wled_thread.start()
+        self._hue_thread = threading.Thread(target=self._hue_loop, name="midio-hue-sync", daemon=True)
+        self._hue_thread.start()
+        if self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key") and not self.is_simulator:
+            threading.Thread(target=self._quiet_boot_refresh_hue, name="midio-hue-init", daemon=True).start()
+
+    def _quiet_boot_refresh_hue(self) -> None:
+        try:
+            self.refresh_hue_groups()
+        except Exception:
+            pass
 
     def _load(self) -> None:
         if not self.config_path.is_file():
@@ -467,13 +738,23 @@ class AtmosphereEngine:
         except (OSError, ValueError):
             pass
 
+    def _save_cfg_locked(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.config_path)
+        except OSError:
+            pass
+
     def _apply_cfg_locked(self, raw: dict[str, Any]) -> None:
         if "ui_glow_enabled" in raw:
             self._cfg["ui_glow_enabled"] = bool(raw["ui_glow_enabled"])
         if "wled_enabled" in raw:
             self._cfg["wled_enabled"] = bool(raw["wled_enabled"])
         if "wled_host" in raw:
-            self._cfg["wled_host"] = _validate_private_lan_ip(str(raw.get("wled_host") or ""))
+            self._cfg["wled_host"] = _validate_private_lan_ip(str(raw.get("wled_host") or ""), label="WLED-adresse")
         if "wled_port" in raw and raw["wled_port"] is not None:
             p = int(raw["wled_port"])
             if 1024 <= p <= 65535:
@@ -485,18 +766,39 @@ class AtmosphereEngine:
         if "mqtt_light_topic" in raw:
             t = str(raw.get("mqtt_light_topic") or "").strip()[:120]
             self._cfg["mqtt_light_topic"] = t
+        if "hue_enabled" in raw:
+            self._cfg["hue_enabled"] = bool(raw["hue_enabled"])
+        if "hue_bridge_ip" in raw:
+            new_ip = _validate_private_lan_ip(str(raw.get("hue_bridge_ip") or ""), label="Hue Bridge-adresse")
+            if new_ip != self._cfg.get("hue_bridge_ip") and "hue_app_key" not in raw:
+                # Ny Hue Bridge IP uten ny nøkkel -> krev ny paring mot den nye broen
+                if self._cfg.get("hue_bridge_ip"):
+                    self._cfg["hue_app_key"] = ""
+                    self._hue_groups = []
+            self._cfg["hue_bridge_ip"] = new_ip
+        if "hue_app_key" in raw:
+            k = str(raw.get("hue_app_key") or "").strip()
+            self._cfg["hue_app_key"] = k if _HUE_APP_KEY_RE.match(k) else ""
+        if "hue_bridge_name" in raw:
+            self._cfg["hue_bridge_name"] = str(raw.get("hue_bridge_name") or "").strip()[:64]
+        if "hue_group_id" in raw:
+            gid = str(raw.get("hue_group_id") or "0").strip()
+            if _HUE_ID_RE.match(gid):
+                self._cfg["hue_group_id"] = gid
+                for g in self._hue_groups:
+                    if g.get("id") == gid:
+                        self._cfg["hue_group_name"] = str(g.get("name") or "")
+                        break
+        if "hue_group_name" in raw and raw["hue_group_name"] is not None:
+            self._cfg["hue_group_name"] = str(raw.get("hue_group_name") or "").strip()[:64]
+        if "hue_brightness_pct" in raw and raw["hue_brightness_pct"] is not None:
+            self._cfg["hue_brightness_pct"] = max(10, min(100, int(raw["hue_brightness_pct"])))
 
     def configure(self, raw: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self._apply_cfg_locked(raw)
-            try:
-                self.state_dir.mkdir(parents=True, exist_ok=True)
-                tmp = self.config_path.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps(self._cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-                os.chmod(tmp, 0o600)
-                tmp.replace(self.config_path)
-            except OSError:
-                pass
+            self._save_cfg_locked()
+        self._hue_wake_event.set()
         return self.status()
 
     def update_artwork(self, artwork_path: str | None, fallback_accent: str = "") -> tuple[str, str, str]:
@@ -522,14 +824,28 @@ class AtmosphereEngine:
         with self._lock:
             self._last_art_key = art_key
             self._palette = pal
+        self._hue_wake_event.set()
         return pal
+
+    def _effective_active_palette_locked(self) -> tuple[tuple[str, str, str], bool, str]:
+        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på musikk eller Nordisk Lydlandskap."""
+        playing = bool(self._is_playing_cb()) if self._is_playing_cb else False
+        ss_mode = str(self.soundscape.status().get("mode") or "off")
+        if playing:
+            return (self._palette, True, "media")
+        if ss_mode in SOUNDSCAPE_PALETTES:
+            return (SOUNDSCAPE_PALETTES[ss_mode], True, ss_mode)
+        return (self._palette, False, "idle")
 
     def status(self) -> dict[str, Any]:
         bass = float(self._get_bass_energy_cb()) if self._get_bass_energy_cb else 0.0
         with self._lock:
             self._bass_energy = round(max(0.0, min(1.0, bass)), 3)
-            p0, p1, p2 = self._palette
+            eff_pal, _active, _src_mode = self._effective_active_palette_locked()
+            p0, p1, p2 = eff_pal
             r, g, b = _hex_to_rgb(p0)
+            pub_cfg = {k: v for k, v in self._cfg.items() if k != "hue_app_key"}
+            pub_cfg["hue_paired"] = bool(self._cfg.get("hue_app_key") and self._cfg.get("hue_bridge_ip"))
             return {
                 "palette": [p0, p1, p2],
                 "primary_hex": p0,
@@ -537,9 +853,332 @@ class AtmosphereEngine:
                 "accent_hex": p2,
                 "primary_rgb": [r, g, b],
                 "bass_energy": self._bass_energy,
-                "config": dict(self._cfg),
+                "config": pub_cfg,
+                "hue": {
+                    "paired": bool(pub_cfg["hue_paired"]),
+                    "enabled": bool(self._cfg.get("hue_enabled")),
+                    "bridge_ip": str(self._cfg.get("hue_bridge_ip") or ""),
+                    "bridge_name": str(self._cfg.get("hue_bridge_name") or ""),
+                    "group_id": str(self._cfg.get("hue_group_id") or "0"),
+                    "group_name": str(self._cfg.get("hue_group_name") or ""),
+                    "brightness_pct": int(self._cfg.get("hue_brightness_pct") or 65),
+                    "groups": list(self._hue_groups),
+                    "discovered": list(self._hue_discovered),
+                    "last_error": self._hue_last_error,
+                },
                 "soundscape": self.soundscape.status(),
             }
+
+    def discover_hue(self) -> dict[str, Any]:
+        if self.is_simulator:
+            sim_list = [{"ip": "192.168.1.50", "name": "Philips Hue (Simulator)", "bridge_id": "SIMHUE001", "model": "BSB002"}]
+            with self._lock:
+                self._hue_discovered = sim_list
+                if not self._cfg.get("hue_bridge_ip"):
+                    self._cfg["hue_bridge_ip"] = "192.168.1.50"
+            return {"ok": True, "bridges": sim_list, "atmosphere": self.status()}
+
+        bridges = discover_local_hue_bridges()
+        with self._lock:
+            self._hue_discovered = bridges
+            if bridges and not self._cfg.get("hue_bridge_ip"):
+                self._cfg["hue_bridge_ip"] = bridges[0]["ip"]
+                self._cfg["hue_bridge_name"] = bridges[0].get("name") or "Philips Hue"
+                self._save_cfg_locked()
+        return {"ok": True, "bridges": bridges, "atmosphere": self.status()}
+
+    def _fetch_hue_groups_and_caps(self, bridge_ip: str, app_key: str) -> list[dict[str, Any]]:
+        if not _HUE_APP_KEY_RE.match(app_key):
+            raise ValueError("Ugyldig Hue-applikasjonsnøkkel.")
+        lights_raw = _hue_bridge_request(bridge_ip, "GET", f"/api/{app_key}/lights", timeout=2.5)
+        caps: dict[str, str] = {}
+        if isinstance(lights_raw, dict):
+            for lid, lobj in lights_raw.items():
+                if not _HUE_ID_RE.match(str(lid)) or not isinstance(lobj, dict):
+                    continue
+                st = lobj.get("state") or {}
+                if isinstance(st, dict):
+                    if "xy" in st:
+                        caps[str(lid)] = "xy"
+                    elif "ct" in st:
+                        caps[str(lid)] = "ct"
+                    else:
+                        caps[str(lid)] = "bri"
+
+        groups_raw = _hue_bridge_request(bridge_ip, "GET", f"/api/{app_key}/groups", timeout=2.5)
+        if isinstance(groups_raw, list) and groups_raw and isinstance(groups_raw[0], dict) and "error" in groups_raw[0]:
+            desc = str((groups_raw[0].get("error") or {}).get("description") or "Ugyldig nøkkel")
+            raise PermissionError(f"Hue Bridge avviste tilgangen ({desc}). Par på nytt.")
+
+        rooms: list[dict[str, Any]] = []
+        if isinstance(groups_raw, dict):
+            for gid, gobj in groups_raw.items():
+                gid_str = str(gid).strip()
+                if not _HUE_ID_RE.match(gid_str) or not isinstance(gobj, dict):
+                    continue
+                gtype = str(gobj.get("type") or "")
+                if gtype not in ("Room", "Zone", "LightGroup"):
+                    continue
+                raw_lights = gobj.get("lights") if isinstance(gobj.get("lights"), list) else []
+                clean_lights = [str(x) for x in raw_lights if _HUE_ID_RE.match(str(x))]
+                if not clean_lights:
+                    continue
+                rooms.append(
+                    {
+                        "id": gid_str,
+                        "name": str(gobj.get("name") or f"Rom {gid_str}")[:64],
+                        "type": gtype,
+                        "lights_count": len(clean_lights),
+                        "lights": clean_lights,
+                    }
+                )
+
+        rooms.sort(key=lambda r: (0 if r["type"] == "Room" else 1, r["name"].lower()))
+        all_ids = sorted(caps.keys(), key=lambda x: int(x) if x.isdigit() else 999)
+        rooms.append(
+            {
+                "id": "0",
+                "name": "Alle Hue-lys",
+                "type": "All",
+                "lights_count": len(all_ids),
+                "lights": all_ids,
+            }
+        )
+
+        with self._lock:
+            self._hue_light_caps = caps
+            self._hue_groups = rooms
+            self._hue_last_error = ""
+            cur_gid = str(self._cfg.get("hue_group_id") or "0")
+            valid_ids = {r["id"] for r in rooms}
+            if cur_gid not in valid_ids or (cur_gid == "0" and len(rooms) > 1 and not self._cfg.get("hue_group_name")):
+                pick = rooms[0]
+                self._cfg["hue_group_id"] = pick["id"]
+                self._cfg["hue_group_name"] = pick["name"]
+            else:
+                for r in rooms:
+                    if r["id"] == cur_gid:
+                        self._cfg["hue_group_name"] = r["name"]
+                        break
+            self._save_cfg_locked()
+        return rooms
+
+    def pair_hue_bridge(self, raw_ip: str = "") -> dict[str, Any]:
+        with self._lock:
+            target_ip = _validate_private_lan_ip(raw_ip or str(self._cfg.get("hue_bridge_ip") or ""), label="Hue Bridge-adresse")
+        if not target_ip:
+            found = discover_local_hue_bridges() if not self.is_simulator else []
+            if found:
+                target_ip = found[0]["ip"]
+            else:
+                raise ValueError("Skriv inn IP-adressen til Philips Hue Bridge (eller trykk «Søk» først).")
+
+        if self.is_simulator:
+            with self._lock:
+                self._cfg["hue_bridge_ip"] = target_ip
+                self._cfg["hue_app_key"] = "sim_hue_token_midio_12345"
+                self._cfg["hue_bridge_name"] = "Philips Hue (Simulator)"
+                self._cfg["hue_enabled"] = True
+                self._hue_groups = [{"id": "1", "name": "Stue", "type": "Room", "lights_count": 3, "lights": ["1", "2", "3"]}]
+                self._cfg["hue_group_id"] = "1"
+                self._cfg["hue_group_name"] = "Stue"
+                self._save_cfg_locked()
+            return {"ok": True, "paired": True, "atmosphere": self.status()}
+
+        resp = _hue_bridge_request(target_ip, "POST", "/api", payload={"devicetype": "midio#hifi"}, timeout=3.5)
+        if isinstance(resp, list) and resp and isinstance(resp[0], dict):
+            first = resp[0]
+            if "error" in first:
+                err_obj = first.get("error") or {}
+                if int(err_obj.get("type") or 0) == 101:
+                    return {
+                        "ok": True,
+                        "paired": False,
+                        "needs_button_press": True,
+                        "message": "Trykk én gang på den runde knappen oppå Philips Hue-boksen, og trykk deretter «Koble til» innen 30 sekunder.",
+                        "atmosphere": self.status(),
+                    }
+                return {
+                    "ok": False,
+                    "error": f"Hue Bridge svarte: {err_obj.get('description') or 'Ukjent feil'}",
+                    "atmosphere": self.status(),
+                }
+            succ = first.get("success") or {}
+            app_key = str(succ.get("username") or "").strip()
+            if _HUE_APP_KEY_RE.match(app_key):
+                probe = _probe_hue_bridge_ip(target_ip, timeout=1.2)
+                with self._lock:
+                    self._cfg["hue_bridge_ip"] = target_ip
+                    self._cfg["hue_app_key"] = app_key
+                    self._cfg["hue_bridge_name"] = (probe or {}).get("name") or "Philips Hue"
+                    self._cfg["hue_enabled"] = True
+                    self._hue_last_error = ""
+                    self._save_cfg_locked()
+                try:
+                    self._fetch_hue_groups_and_caps(target_ip, app_key)
+                except Exception as exc:
+                    logger.warning("Kunne ikke hente Hue-rom rett etter paring: %s", exc)
+                self._hue_wake_event.set()
+                return {"ok": True, "paired": True, "atmosphere": self.status()}
+
+        return {"ok": False, "error": "Uventet svar fra Philips Hue Bridge.", "atmosphere": self.status()}
+
+    def refresh_hue_groups(self) -> dict[str, Any]:
+        with self._lock:
+            ip = str(self._cfg.get("hue_bridge_ip") or "")
+            key = str(self._cfg.get("hue_app_key") or "")
+        if not ip or not key:
+            raise ValueError("Philips Hue Bridge er ikke paret ennå.")
+        if self.is_simulator:
+            return {"ok": True, "groups": self._hue_groups, "atmosphere": self.status()}
+        groups = self._fetch_hue_groups_and_caps(ip, key)
+        return {"ok": True, "groups": groups, "atmosphere": self.status()}
+
+    def unpair_hue_bridge(self) -> dict[str, Any]:
+        with self._lock:
+            self._cfg["hue_enabled"] = False
+            self._cfg["hue_app_key"] = ""
+            self._cfg["hue_group_name"] = ""
+            self._hue_groups = []
+            self._hue_light_caps = {}
+            self._hue_last_error = ""
+            self._save_cfg_locked()
+        return {"ok": True, "atmosphere": self.status()}
+
+    def _push_palette_to_hue(
+        self,
+        bridge_ip: str,
+        app_key: str,
+        group_id: str,
+        palette: tuple[str, str, str],
+        bri_254: int,
+        transition_ds: int = 8,
+    ) -> None:
+        """Fordeler de 3 harmoniske palettfargene på lysene i valgt Hue-rom (eller gruppe-kall for store rom)."""
+        if not _HUE_APP_KEY_RE.match(app_key) or not _HUE_ID_RE.match(group_id):
+            return
+        bri_clamped = max(1, min(254, int(bri_254)))
+        with self._lock:
+            grp = next((g for g in self._hue_groups if g.get("id") == group_id), None)
+            caps = dict(self._hue_light_caps)
+
+        light_ids = list(grp.get("lights") or []) if grp else []
+        # Hvis rommet har 1-6 lys, gi hver lampe sin nyanse fra 3-fargepaletten (ekte Ambilight/rom-harmoni!)
+        if 1 <= len(light_ids) <= 6 and group_id != "0":
+            for idx, lid in enumerate(light_ids):
+                hx = palette[idx % len(palette)]
+                r, g, b = _hex_to_rgb(hx)
+                cap = caps.get(lid, "xy")
+                state_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+                if cap == "xy":
+                    cx, cy = _rgb_to_hue_xy(r, g, b)
+                    state_body["xy"] = [cx, cy]
+                elif cap == "ct":
+                    state_body["ct"] = _rgb_to_hue_ct(r, g, b)
+                _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
+        else:
+            r, g, b = _hex_to_rgb(palette[0])
+            cx, cy = _rgb_to_hue_xy(r, g, b)
+            action_body = {"on": True, "bri": bri_clamped, "xy": [cx, cy], "transitiontime": transition_ds}
+            _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/groups/{group_id}/action", payload=action_body, timeout=2.0)
+
+    def test_hue_lights(self) -> dict[str, Any]:
+        with self._lock:
+            ip = str(self._cfg.get("hue_bridge_ip") or "")
+            key = str(self._cfg.get("hue_app_key") or "")
+            gid = str(self._cfg.get("hue_group_id") or "0")
+            bri_pct = int(self._cfg.get("hue_brightness_pct") or 65)
+            pal, _act, _mode = self._effective_active_palette_locked()
+        if not ip or not key:
+            raise ValueError("Philips Hue Bridge er ikke tilkoblet ennå.")
+        if not self.is_simulator:
+            if not self._hue_groups:
+                self._fetch_hue_groups_and_caps(ip, key)
+                with self._lock:
+                    gid = str(self._cfg.get("hue_group_id") or "0")
+            bri_254 = max(15, min(254, int(round((bri_pct / 100.0) * 254))))
+            self._push_palette_to_hue(ip, key, gid, pal, bri_254, transition_ds=5)
+        return {"ok": True, "atmosphere": self.status()}
+
+    def _hue_loop(self) -> None:
+        last_sent_sig = ""
+        last_sent_bri = -100
+        last_sent_ts = 0.0
+        ember_phase = 0.0
+
+        while not self._stop_event.is_set():
+            self._hue_wake_event.wait(0.85)
+            self._hue_wake_event.clear()
+            if self._stop_event.is_set():
+                break
+
+            with self._lock:
+                en = bool(self._cfg.get("hue_enabled") and self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key"))
+                ip = str(self._cfg.get("hue_bridge_ip") or "")
+                key = str(self._cfg.get("hue_app_key") or "")
+                gid = str(self._cfg.get("hue_group_id") or "0")
+                bri_pct = int(self._cfg.get("hue_brightness_pct") or 65)
+                bass_on = bool(self._cfg.get("wled_bass_reactive"))
+                pal, should_drive, src_mode = self._effective_active_palette_locked()
+                need_groups = en and not self._hue_groups
+
+            if not en or not should_drive or self.is_simulator:
+                last_sent_sig = ""
+                continue
+
+            if need_groups:
+                try:
+                    self._fetch_hue_groups_and_caps(ip, key)
+                    with self._lock:
+                        gid = str(self._cfg.get("hue_group_id") or "0")
+                except Exception as exc:
+                    with self._lock:
+                        self._hue_last_error = str(exc)
+                    self._stop_event.wait(3.0)
+                    continue
+
+            base_bri = max(10, min(254, int(round((bri_pct / 100.0) * 254))))
+            target_bri = base_bri
+            target_pal = pal
+            transition_ds = 9
+
+            if src_mode == "media" and bass_on and self._get_bass_energy_cb:
+                bass = max(0.0, min(1.0, float(self._get_bass_energy_cb())))
+                # Myk bass-respons rundt valgt lysstyrke uten flimring
+                factor = 0.84 + bass * 0.34
+                target_bri = max(8, min(254, int(round(base_bri * factor))))
+                transition_ds = 5
+            elif src_mode == "fireplace":
+                # Rolig, levende peisglød når «Lun peis» står på
+                ember_phase += 0.7
+                wave = 0.88 + 0.16 * math.sin(ember_phase) + random.uniform(-0.05, 0.05)
+                target_bri = max(10, min(254, int(round(base_bri * wave))))
+                if int(ember_phase) % 2 == 1:
+                    target_pal = (pal[1], pal[0], pal[2])
+                transition_ds = 10
+
+            now = time.monotonic()
+            sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
+            bri_delta = abs(target_bri - last_sent_bri)
+            should_send = (
+                sig != last_sent_sig
+                or (bri_delta >= 12 and (now - last_sent_ts) >= 0.85)
+                or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
+            )
+            if not should_send:
+                continue
+
+            try:
+                self._push_palette_to_hue(ip, key, gid, target_pal, target_bri, transition_ds=transition_ds)
+                last_sent_sig = sig
+                last_sent_bri = target_bri
+                last_sent_ts = now
+                with self._lock:
+                    self._hue_last_error = ""
+            except Exception as exc:
+                with self._lock:
+                    self._hue_last_error = str(exc)
+                self._stop_event.wait(2.5)
 
     def _wled_loop(self) -> None:
         sock: socket.socket | None = None
@@ -553,9 +1192,9 @@ class AtmosphereEngine:
                     port = int(self._cfg["wled_port"])
                     n_leds = int(self._cfg["wled_led_count"])
                     bass_on = bool(self._cfg["wled_bass_reactive"])
-                    pal = self._palette
+                    pal, should_drive, _src_mode = self._effective_active_palette_locked()
 
-                if not en or self.is_simulator:
+                if not en or not should_drive or self.is_simulator:
                     self._stop_event.wait(1.5)
                     continue
 
@@ -589,4 +1228,5 @@ class AtmosphereEngine:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._hue_wake_event.set()
         self.soundscape.shutdown()

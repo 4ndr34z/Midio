@@ -1407,6 +1407,9 @@ def _sanitize_library_upload_path(raw_rel_path: str, raw_subfolder: str = "") ->
         max_len = 140 if idx == len(raw_parts) - 1 else 80
         clean_parts.append(cleaned[:max_len])
 
+    if len(clean_parts) >= 2 and clean_parts[0].upper() == "SMB":
+        raise ValidationError("Mappen «SMB» er reservert for skrivebeskyttet nettverksdeling. Velg en annen målmappe for opplasting.")
+
     filename = clean_parts[-1]
     ext = os.path.splitext(filename)[1].lower()
     if ext not in ALLOWED_LIBRARY_UPLOAD_EXTS:
@@ -1432,14 +1435,34 @@ def _sanitize_library_upload_path(raw_rel_path: str, raw_subfolder: str = "") ->
 
 @player_api_bp.get("/library")
 def player_list_library():
+    from app.services.nas_music import load_music_smb_config, public_music_smb_view
+
     q = str(request.args.get("q") or "").strip()[:100]
     resp = hostd_rpc({"cmd": "library_list", "query": q})
     tracks = resp.get("tracks", []) if resp.get("ok") else []
+    smb_mount = resp.get("smb_mount", {}) if resp.get("ok") and isinstance(resp.get("smb_mount"), dict) else {"mounted": False}
+    try:
+        with get_db_conn() as conn:
+            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+    except Exception:
+        smb_pub = public_music_smb_view({})
+    smb_pub["mount"] = smb_mount
     return jsonify({
         "ok": True,
         "tracks": tracks,
         "folders": _library_folders_summary(tracks),
         "disk": _library_disk_summary(),
+        "smb": smb_pub,
+    })
+
+
+@player_api_bp.post("/library/rescan")
+@lan_session_required
+def player_rescan_library():
+    resp = hostd_rpc({"cmd": "library_rescan"}, timeout=6.0)
+    return jsonify({
+        "ok": bool(resp.get("ok", True)),
+        "media_scan": resp.get("media_scan", {}),
     })
 
 
@@ -3257,7 +3280,13 @@ def player_set_subwoofer_crossover():
 @player_api_bp.get("/nas/browse")
 @lan_session_required
 def player_nas_browse():
-    from app.services.nas_music import browse_nas_library, load_nas_config, public_nas_config_view
+    from app.services.nas_music import (
+        browse_nas_library,
+        load_music_smb_config,
+        load_nas_config,
+        public_music_smb_view,
+        public_nas_config_view,
+    )
 
     section = str(request.args.get("section") or "recent").strip().lower()
     if section not in {"recent", "albums", "playlists"}:
@@ -3268,14 +3297,47 @@ def player_nas_browse():
 
     with get_db_conn() as conn:
         cfg = load_nas_config(conn)
+        smb_cfg = load_music_smb_config(conn)
+
+    lib_resp = hostd_rpc({"cmd": "library_list", "query": q})
+    all_lib_tracks = lib_resp.get("tracks", []) if lib_resp.get("ok") else []
+    smb_mount = lib_resp.get("smb_mount", {}) if lib_resp.get("ok") and isinstance(lib_resp.get("smb_mount"), dict) else {"mounted": False}
+    smb_pub = public_music_smb_view(smb_cfg)
+    smb_pub["mount"] = smb_mount
+    smb_tracks = [
+        tr for tr in all_lib_tracks
+        if isinstance(tr, dict) and (tr.get("is_smb") or str(tr.get("folder") or "") == "SMB" or str(tr.get("folder") or "").startswith("SMB/"))
+    ]
+
     if not cfg.get("enabled") or not cfg.get("base_url"):
-        return jsonify({"ok": True, "configured": False, "nas": public_nas_config_view(cfg), "albums": [], "playlists": [], "tracks": []})
+        return jsonify({
+            "ok": True,
+            "configured": False,
+            "nas": public_nas_config_view(cfg),
+            "smb": smb_pub,
+            "smb_tracks": smb_tracks,
+            "smb_folders": _library_folders_summary(smb_tracks),
+            "albums": [],
+            "playlists": [],
+            "tracks": [],
+        })
     try:
         data = browse_nas_library(cfg, section=section, query=q, album_id=album_id, playlist_id=playlist_id)
         data["nas"] = public_nas_config_view(cfg)
+        data["smb"] = smb_pub
+        data["smb_tracks"] = smb_tracks
+        data["smb_folders"] = _library_folders_summary(smb_tracks)
         return jsonify(data)
     except ValidationError as exc:
-        return jsonify({"ok": False, "configured": True, "nas": public_nas_config_view(cfg), "error": str(exc)}), 400
+        return jsonify({
+            "ok": False,
+            "configured": True,
+            "nas": public_nas_config_view(cfg),
+            "smb": smb_pub,
+            "smb_tracks": smb_tracks,
+            "smb_folders": _library_folders_summary(smb_tracks),
+            "error": str(exc),
+        }), 400
 
 
 @player_api_bp.get("/nas/cover/<path:cover_id>")
@@ -3904,6 +3966,53 @@ def player_atmosphere_config():
     return jsonify(resp)
 
 
+@player_api_bp.post("/atmosphere/hue/discover")
+@lan_session_required
+def player_atmosphere_hue_discover():
+    resp = hostd_rpc({"cmd": "atmosphere_hue_discover"}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke søke etter Philips Hue Bridge.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/atmosphere/hue/pair")
+@lan_session_required
+def player_atmosphere_hue_pair():
+    body = request.get_json(silent=True) or {}
+    bridge_ip = str(body.get("bridge_ip") or "").strip()[:45]
+    resp = hostd_rpc({"cmd": "atmosphere_hue_pair", "bridge_ip": bridge_ip}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke koble til Philips Hue Bridge.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/atmosphere/hue/groups")
+@lan_session_required
+def player_atmosphere_hue_groups():
+    resp = hostd_rpc({"cmd": "atmosphere_hue_groups"}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente rom fra Philips Hue Bridge.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/atmosphere/hue/test")
+@lan_session_required
+def player_atmosphere_hue_test():
+    resp = hostd_rpc({"cmd": "atmosphere_hue_test"}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke teste Philips Hue-lysene.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/atmosphere/hue/unpair")
+@lan_session_required
+def player_atmosphere_hue_unpair():
+    resp = hostd_rpc({"cmd": "atmosphere_hue_unpair"}, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke koble fra Philips Hue Bridge.")}), 400
+    return jsonify(resp)
+
+
 @player_api_bp.post("/atmosphere/soundscape")
 @lan_session_required
 def player_atmosphere_soundscape():
@@ -3989,6 +4098,7 @@ def player_list_audiobooks():
 
     resp = hostd_rpc({"cmd": "audiobooks_list", "query": q, "force_rescan": force_rescan}, timeout=12.0)
     raw_books = resp.get("books", []) if resp.get("ok") else []
+    scan_info = resp.get("scan", {"scanning": False}) if resp.get("ok") and isinstance(resp.get("scan"), dict) else {"scanning": False}
     nas_mount = resp.get("nas_mount", {"mounted": False})
 
     with get_db_conn() as conn:
@@ -4033,6 +4143,7 @@ def player_list_audiobooks():
         "profiles": profiles,
         "continue_listening": continue_books[:12],
         "books": enriched_books,
+        "scan": scan_info,
         "disk": audiobooks_disk_summary(),
         "nas": {**nas_cfg_pub, "mount": nas_mount},
     })
@@ -4045,6 +4156,7 @@ def player_get_audiobook_detail(book_uid: str):
         list_bookmarks,
         match_progress_for_book,
         resolve_profile,
+        sanitize_public_book_files,
     )
 
     clean_uid = (book_uid or "").strip()[:220]
@@ -4053,7 +4165,10 @@ def player_get_audiobook_detail(book_uid: str):
         return jsonify({"ok": False, "error": resp.get("error", "Fant ikke lydboken.")}), 404
 
     book = dict(resp["book"])
-    book.pop("files", None)
+    public_files = sanitize_public_book_files(book)
+    book["files"] = public_files
+    if not book.get("total_size_bytes"):
+        book["total_size_bytes"] = sum(int(f.get("size_bytes") or 0) for f in public_files)
     with get_db_conn() as conn:
         prof = resolve_profile(conn, request.args.get("profile"))
         prog_rows = get_profile_progress_list(conn, int(prof["id"]))
@@ -4531,6 +4646,70 @@ def player_audiobook_cd_rip_finalize():
 def player_audiobook_cd_rip_cancel():
     resp = hostd_rpc({"cmd": "audiobook_cd_rip_cancel"}, timeout=6.0)
     return jsonify(resp)
+
+
+@player_api_bp.get("/audiobooks/<book_uid>/file/<int:file_idx>")
+def player_download_audiobook_file(book_uid: str, file_idx: int):
+    """Strømmer eller laster ned en lydbokfil med full HTTP 206 Range-støtte (og valgfri iOS AAC-konvertering)."""
+    from app.services.audiobooks import resolve_audiobook_download_path
+    from app.validators import resolve_contained_path
+
+    clean_uid = (book_uid or "").strip()[:220]
+    resp = hostd_rpc({"cmd": "audiobook_get", "book_uid": clean_uid}, timeout=8.0)
+    if not resp.get("ok") or not isinstance(resp.get("book"), dict):
+        return jsonify({"ok": False, "error": "Fant ikke lydboken."}), 404
+    book = resp["book"]
+
+    want_aac = str(request.args.get("transcode") or "").strip().lower() == "aac"
+    if want_aac:
+        tr_resp = hostd_rpc(
+            {"cmd": "audiobook_transcode_aac", "book_uid": clean_uid, "file_index": int(file_idx)},
+            timeout=245.0,
+        )
+        if not tr_resp.get("ok") or not tr_resp.get("cache_filename"):
+            return jsonify({"ok": False, "error": tr_resp.get("error", "Kunne ikke konvertere lydfil til AAC.")}), 502
+        run_dir: Path = current_app.config["RUN_DIR"]
+        try:
+            aac_path = resolve_contained_path(run_dir / "ab_aac_cache", str(tr_resp["cache_filename"]))
+        except ValidationError:
+            return jsonify({"ok": False, "error": "Ugyldig AAC-mellomlagersti."}), 400
+        if not aac_path.is_file():
+            return jsonify({"ok": False, "error": "Konvertert AAC-fil mangler."}), 404
+        dl_resp = send_file(aac_path, mimetype="audio/mp4", conditional=True, max_age=0)
+        dl_resp.headers["Accept-Ranges"] = "bytes"
+        dl_resp.headers["Cache-Control"] = "no-store"
+        return dl_resp
+
+    try:
+        safe_path, mime = resolve_audiobook_download_path(book, int(file_idx))
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 404
+
+    dl_resp = send_file(safe_path, mimetype=mime, conditional=True, max_age=0)
+    dl_resp.headers["Accept-Ranges"] = "bytes"
+    dl_resp.headers["Cache-Control"] = "no-store"
+    return dl_resp
+
+
+@player_api_bp.post("/audiobooks/offline-sync")
+@lan_session_required
+def player_audiobook_offline_sync():
+    """Fletter inn frakoblede posisjoner og bokmerker fra PWA ('På farten') når enheten er tilbake på nett."""
+    from app.services.audiobooks import merge_offline_client_sync
+
+    body = request.get_json(silent=True) or {}
+    prof_arg = body.get("profile") or body.get("profile_slug")
+    prog_items = body.get("progress") if isinstance(body.get("progress"), list) else []
+    bm_items = body.get("bookmarks") if isinstance(body.get("bookmarks"), list) else []
+
+    with get_db_conn() as conn:
+        merged = merge_offline_client_sync(
+            conn,
+            profile_slug=prof_arg,
+            progress_items=prog_items,
+            bookmark_items=bm_items,
+        )
+    return jsonify(merged)
 
 
 @player_api_bp.post("/fleet/audiobook-sync")
