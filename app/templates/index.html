@@ -229,6 +229,24 @@
         <span id="volume-value" class="w-8 text-right font-mono text-[10px] font-black text-amber-300">55 %</span>
       </div>
 
+      <!-- 1B. 1-trykks Stemningsvelger (Lydlandskap + Kvelds-EQ + Romlys i ett trykk) -->
+      <button
+        type="button"
+        id="toggle-mood-popover-btn"
+        aria-expanded="false"
+        aria-controls="mood-popover"
+        data-i18n-title="mood_sheet_title"
+        title="{{ t.mood_sheet_title }}"
+        class="relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-300/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9 xl:w-auto xl:px-3"
+      >
+        <svg class="h-3.5 w-3.5 shrink-0 text-amber-300 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 4.8L19 9.7l-4.8 1.9L12 16.5l-2.2-4.9L5 9.7l5.1-1.9L12 3z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z" />
+        </svg>
+        <span id="mood-btn-label" class="hidden max-w-[7rem] truncate xl:inline" data-i18n="mood_bar_btn">{{ t.mood_bar_btn }}</span>
+        <span id="mood-active-dot" class="pointer-events-none absolute -right-0.5 -top-0.5 hidden h-2.5 w-2.5 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.95)]"></span>
+      </button>
+
       <!-- 2. Lydprofil, 10-bånds EQ & Nordisk Atmosfære -->
       <button
         type="button"
@@ -3116,6 +3134,169 @@
   </div>
 </div>
 
+<!-- POPUP 1B: 1-trykks Stemningsvelger i rommet (Lydlandskap + EQ + Romlys + Innsovning) -->
+<div
+  id="mood-popover"
+  role="dialog"
+  aria-label="{{ t.mood_sheet_title }}"
+  data-i18n-aria="mood_sheet_title"
+  class="spatial-sheet midio-scroll fixed right-2.5 top-[4.25rem] z-[66] hidden max-h-[calc(100vh-9.25rem)] w-[calc(100vw-1.25rem)] max-w-md overflow-y-auto rounded-[2rem] p-4 sm:right-6 sm:top-[4.85rem] sm:p-5 lg:right-8"
+>
+  <div class="mx-auto mb-2.5 h-1 w-10 rounded-full bg-white/20" aria-hidden="true"></div>
+  <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+    <div class="min-w-0">
+      <div class="flex items-center gap-2">
+        <h3 class="text-sm font-black tracking-tight text-white" data-i18n="mood_sheet_title">{{ t.mood_sheet_title }}</h3>
+        <svg width="40" height="12" viewBox="0 0 40 12" aria-label="Aktiv fargepalett" class="shrink-0">
+          <circle id="mood-dot-0" cx="6" cy="6" r="4.5" fill="#f59e0b" />
+          <circle id="mood-dot-1" cx="20" cy="6" r="4.5" fill="#fbbf24" />
+          <circle id="mood-dot-2" cx="34" cy="6" r="4.5" fill="#38bdf8" />
+        </svg>
+      </div>
+      <p class="mt-0.5 text-[11px] text-zinc-300" data-i18n="mood_sheet_sub">{{ t.mood_sheet_sub }}</p>
+    </div>
+    <div class="flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        id="mood-off-btn"
+        data-i18n="mood_off_btn"
+        class="hidden rounded-xl border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500/25"
+      >{{ t.mood_off_btn }}</button>
+      <button
+        type="button"
+        data-close-popover="mood-popover"
+        class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-base font-bold text-zinc-300 transition hover:bg-white/15 hover:text-white"
+        aria-label="{{ t.admin_close_btn }}"
+      >&times;</button>
+    </div>
+  </div>
+
+  <!-- 6 store, taktile 1-trykks stemningskort -->
+  <div class="mt-3.5 grid grid-cols-2 gap-2">
+    <button type="button" data-mood-id="fireplace" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">🔥</span>
+        <span class="flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full bg-[#ea580c]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#f59e0b]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#dc2626]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_fireplace_title">{{ t.mood_fireplace_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_fireplace_sub">{{ t.mood_fireplace_sub }}</span>
+    </button>
+
+    <button type="button" data-mood-id="rain_calm" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-sky-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">🌧</span>
+        <span class="flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full bg-[#0284c7]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#38bdf8]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#0d9488]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_rain_title">{{ t.mood_rain_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_rain_sub">{{ t.mood_rain_sub }}</span>
+    </button>
+
+    <button type="button" data-mood-id="night_forest" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-emerald-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">🌲</span>
+        <span class="flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full bg-[#059669]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#10b981]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#d97706]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_forest_title">{{ t.mood_forest_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_forest_sub">{{ t.mood_forest_sub }}</span>
+    </button>
+
+    <button type="button" data-mood-id="vinyl_lounge" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">💿</span>
+        <span class="flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full bg-[#d97706]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#f59e0b]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#b45309]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_vinyl_title">{{ t.mood_vinyl_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_vinyl_sub">{{ t.mood_vinyl_sub }}</span>
+    </button>
+
+    <button type="button" data-mood-id="album_glow" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">🎨</span>
+        <span class="flex items-center gap-1">
+          <span id="mood-album-sw-0" class="h-2 w-2 rounded-full bg-[#f59e0b]"></span>
+          <span id="mood-album-sw-1" class="h-2 w-2 rounded-full bg-[#fbbf24]"></span>
+          <span id="mood-album-sw-2" class="h-2 w-2 rounded-full bg-[#38bdf8]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_album_title">{{ t.mood_album_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_album_sub">{{ t.mood_album_sub }}</span>
+    </button>
+
+    <button type="button" data-mood-id="party_pulse" class="mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-pink-400/50 hover:bg-white/[0.08]">
+      <div class="flex w-full items-center justify-between">
+        <span class="text-lg" aria-hidden="true">🎉</span>
+        <span class="flex items-center gap-1">
+          <span class="h-2 w-2 rounded-full bg-[#ec4899]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#f59e0b]"></span>
+          <span class="h-2 w-2 rounded-full bg-[#38bdf8]"></span>
+        </span>
+      </div>
+      <span class="mt-1.5 text-xs font-extrabold text-white" data-i18n="mood_party_title">{{ t.mood_party_title }}</span>
+      <span class="mt-0.5 text-[10.5px] leading-tight text-zinc-300" data-i18n="mood_party_sub">{{ t.mood_party_sub }}</span>
+    </button>
+  </div>
+
+  <!-- To rene glidere: Bakgrunnslyd & Romlys -->
+  <div class="mt-3.5 space-y-2.5 rounded-2xl border border-white/10 bg-black/30 p-3">
+    <div class="flex items-center gap-2.5">
+      <span class="w-28 shrink-0 text-[11px] font-extrabold text-zinc-200" data-i18n="mood_bg_sound_label">{{ t.mood_bg_sound_label }}</span>
+      <input id="mood-ss-vol-slider" type="range" min="5" max="100" value="24" class="hifi-range flex-1" aria-label="Volum bakgrunnslyd" />
+      <span id="mood-ss-vol-label" class="w-9 text-right font-mono text-[11px] font-bold text-amber-300">24%</span>
+    </div>
+    <div class="flex items-center gap-2.5">
+      <span class="w-28 shrink-0 text-[11px] font-extrabold text-zinc-200" data-i18n="mood_room_lights_label">{{ t.mood_room_lights_label }}</span>
+      <input id="mood-light-bri-slider" type="range" min="10" max="100" value="65" class="hifi-range flex-1" aria-label="Lysstyrke romlys" />
+      <span id="mood-light-bri-label" class="w-9 text-right font-mono text-[11px] font-bold text-amber-300">65%</span>
+    </div>
+  </div>
+
+  <!-- Hurtig Innsovning (Sleep-timer) -->
+  <div class="mt-3">
+    <div class="flex items-center justify-between px-0.5">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-300" data-i18n="sleep_title">{{ t.sleep_title }}</span>
+      <span class="text-[10.5px] text-zinc-400" data-i18n="sleep_sub">{{ t.sleep_sub }}</span>
+    </div>
+    <div class="glass-inset mt-1.5 grid grid-cols-5 gap-1 rounded-2xl p-1">
+      <button type="button" data-sleep-min="0" data-i18n="sleep_off" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.sleep_off }}</button>
+      <button type="button" data-sleep-min="15" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">15m</button>
+      <button type="button" data-sleep-min="30" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">30m</button>
+      <button type="button" data-sleep-min="60" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">60m</button>
+      <button type="button" data-sleep-min="90" class="sleep-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">90m</button>
+    </div>
+  </div>
+
+  <!-- Status & 1-klikks snarvei til lysvelger for Home Assistant / Hue -->
+  <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px]">
+    <label id="mood-lights-toggle-wrap" class="hidden cursor-pointer items-center gap-2 font-bold text-emerald-200">
+      <input type="checkbox" id="mood-lights-master-cb" class="accent-emerald-400" />
+      <span id="mood-lights-status-text">Styrer romlys</span>
+    </label>
+    <span id="mood-lights-empty-text" class="text-zinc-300">Koble til lamper fra Home Assistant eller Hue</span>
+    <button
+      type="button"
+      id="mood-open-lights-setup-btn"
+      data-i18n="mood_connect_lights_btn"
+      class="rounded-xl border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+    >{{ t.mood_connect_lights_btn }}</button>
+  </div>
+</div>
+
 <!-- POPUP 2: 10-bånds Hi-Fi Equalizer per utgang, Auto-Loudness, Nordisk Atmosfære & Sleep-timer (Spatial Glass) -->
 <div
   id="sound-popover"
@@ -4566,6 +4747,99 @@
                 <p id="mqtt-topic-info" class="truncate font-mono text-[11px] text-zinc-300"></p>
               </div>
             </form>
+          </section>
+
+          <!-- Direkte Stemningslys fra Home Assistant (1-klikks visuell lysvelger uten YAML) -->
+          <section id="ha-lights-admin-card" class="glass-inset rounded-2xl border border-amber-400/25 p-4 sm:p-5">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-extrabold text-white" data-i18n="ha_lights_title">{{ t.ha_lights_title }}</h3>
+                <p class="mt-0.5 text-xs text-zinc-300" data-i18n="ha_lights_sub">{{ t.ha_lights_sub }}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  id="ha-lights-autofill-btn"
+                  data-i18n="ha_lights_find_btn"
+                  class="rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 transition hover:border-sky-300/70 hover:bg-sky-500/25"
+                >{{ t.ha_lights_find_btn }}</button>
+                <span id="ha-lights-status-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-400">Ikke tilkoblet</span>
+              </div>
+            </div>
+
+            <div class="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div class="sm:col-span-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label for="ha-lights-url-input" class="block text-[11px] font-semibold text-zinc-300" data-i18n="ha_lights_url_label">{{ t.ha_lights_url_label }}</label>
+                  <a
+                    id="ha-lights-profile-link"
+                    href="#"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="hidden text-[11px] font-extrabold text-amber-300 hover:text-amber-200"
+                  >Åpne HA Profil → Sikkerhet ↗</a>
+                </div>
+                <input
+                  id="ha-lights-url-input"
+                  type="text"
+                  maxlength="180"
+                  placeholder="http://192.168.16.170"
+                  class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div class="sm:col-span-2">
+                <label for="ha-lights-token-input" class="block text-[11px] font-semibold text-zinc-300" data-i18n="ha_lights_token_label">{{ t.ha_lights_token_label }}</label>
+                <input
+                  id="ha-lights-token-input"
+                  type="password"
+                  maxlength="1024"
+                  autocomplete="new-password"
+                  placeholder="eyJhbGciOiJIUzI1NiIs..."
+                  class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div class="sm:col-span-4">
+                <p class="text-[11px] text-zinc-300" data-i18n="ha_lights_token_help">{{ t.ha_lights_token_help }}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 sm:col-span-4">
+                <button
+                  type="button"
+                  id="ha-lights-connect-btn"
+                  data-i18n="ha_lights_fetch_btn"
+                  class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 transition hover:bg-amber-400"
+                >{{ t.ha_lights_fetch_btn }}</button>
+                <button
+                  type="button"
+                  id="ha-lights-test-btn"
+                  data-i18n="ha_lights_test_btn"
+                  class="hidden rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/25"
+                >{{ t.ha_lights_test_btn }}</button>
+                <button
+                  type="button"
+                  id="ha-lights-refresh-btn"
+                  data-i18n="ha_lights_refresh_btn"
+                  class="hidden rounded-xl border border-white/15 bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 transition hover:border-white/35"
+                >{{ t.ha_lights_refresh_btn }}</button>
+                <button
+                  type="button"
+                  id="ha-lights-unpair-btn"
+                  data-i18n="ha_lights_unpair_btn"
+                  class="hidden rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20"
+                >{{ t.ha_lights_unpair_btn }}</button>
+              </div>
+            </div>
+
+            <!-- Klikkbare lys- og rombrikker hentet fra Home Assistant -->
+            <div id="ha-lights-picker-wrap" class="mt-4 hidden border-t border-white/10 pt-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-bold text-zinc-200" data-i18n="ha_lights_pick_hint">{{ t.ha_lights_pick_hint }}</p>
+                <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                  <input type="checkbox" id="ha-lights-enable-cb" class="accent-emerald-400" />
+                  <span>Aktiv</span>
+                </label>
+              </div>
+              <div id="ha-lights-chips-grid" class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"></div>
+            </div>
           </section>
         </div>
 

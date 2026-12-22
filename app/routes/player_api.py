@@ -4031,6 +4031,17 @@ def player_atmosphere_soundscape():
     return jsonify(resp)
 
 
+@player_api_bp.post("/atmosphere/mood")
+@lan_session_required
+def player_atmosphere_mood():
+    body = request.get_json(silent=True) or {}
+    mood_val = str(body.get("mood") or "off").strip()[:32]
+    resp = hostd_rpc({"cmd": "atmosphere_mood_set", "mood": mood_val}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke aktivere stemning.")}), 400
+    return jsonify(resp)
+
+
 @player_api_bp.get("/follow-me")
 @lan_session_required
 def player_follow_me_status():

@@ -15,6 +15,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from hostd.backends.atmosphere import (
+    AtmosphereEngine,
+    MOOD_PRESETS,
+    _normalize_private_ha_url,
+)
 from hostd.backends.mqtt_bridge import (
     HA_DISCOVERY_ENTITY_COUNT,
     MidioMqttBridge,
@@ -253,6 +258,91 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                     self.assertEqual(res_no_mosq["ha_web_url"], "http://192.168.16.170")
             finally:
                 bridge.shutdown()
+
+    def test_ha_lights_url_ssrf_and_mood_engine_security(self) -> None:
+        self.assertEqual(_normalize_private_ha_url("http://192.168.16.170/"), "http://192.168.16.170")
+        self.assertEqual(_normalize_private_ha_url("http://192.168.16.170:8123"), "http://192.168.16.170:8123")
+        with self.assertRaises(ValueError):
+            _normalize_private_ha_url("http://127.0.0.1:8123")
+        with self.assertRaises(ValueError):
+            _normalize_private_ha_url("http://169.254.169.254")
+        with self.assertRaises(ValueError):
+            _normalize_private_ha_url("https://8.8.8.8:8123")
+        with self.assertRaises(ValueError):
+            _normalize_private_ha_url("http://user:pass@192.168.16.170:8123")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            atm = AtmosphereEngine(
+                state_dir=Path(tmp),
+                is_simulator=False,
+                get_bass_energy_cb=lambda: 0.4,
+                is_playing_cb=lambda: True,
+            )
+            try:
+                fake_tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.midiotesttoken1234567890"
+                # 1. Uautentisert stue-configure skal IKKE kunne endre ha_url / ha_token / ha_entity_ids
+                atm.configure(
+                    {
+                        "ha_url": "http://192.168.16.170",
+                        "ha_token": fake_tok,
+                        "ha_entity_ids": ["light.stue"],
+                    },
+                    allow_ha_credentials=False,
+                )
+                self.assertFalse(atm.status()["ha"]["paired"])
+
+                # 2. Admin-tilkobling henter og klassifiserer farge vs fargetemperatur vs dimbar
+                fake_states = [
+                    {
+                        "entity_id": "light.stue_farge",
+                        "state": "on",
+                        "attributes": {"friendly_name": "Stue Farge", "supported_color_modes": ["rgb", "color_temp"]},
+                    },
+                    {
+                        "entity_id": "light.kjokken_hvit",
+                        "state": "off",
+                        "attributes": {"friendly_name": "Kjøkken Hvit", "supported_color_modes": ["color_temp"]},
+                    },
+                    {"entity_id": "switch.kaffetrakter", "state": "off", "attributes": {}},
+                ]
+                sent_calls: list[dict] = []
+
+                def _fake_ha_req(ha_url, token, method, path, payload=None, timeout=3.0):
+                    if path == "/api/states":
+                        return fake_states
+                    if path == "/api/services/light/turn_on":
+                        sent_calls.append({"url": ha_url, "token": token, "payload": payload})
+                        return []
+                    return {}
+
+                with mock.patch("hostd.backends.atmosphere._ha_api_request", side_effect=_fake_ha_req):
+                    res = atm.connect_and_fetch_ha_lights(
+                        ha_url="http://192.168.16.170",
+                        ha_token=fake_tok,
+                        ha_entity_ids=["light.stue_farge", "light.kjokken_hvit", "switch.evil_ignored"],
+                        ha_enabled=True,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(len(res["lights"]), 2)
+                    st = atm.status()
+                    self.assertNotIn("ha_token", st["config"])
+                    self.assertEqual(st["ha"]["entity_ids"], ["light.stue_farge", "light.kjokken_hvit"])
+
+                    # 3. Peiskveld-stemning skal låse peispaletten selv mens musikk spiller, og sende RGB til fargelampe og Kelvin til hvitlampe
+                    atm.configure({"active_mood": "fireplace", "ha_brightness_pct": 48})
+                    self.assertEqual(atm.status()["primary_hex"], MOOD_PRESETS["fireplace"]["palette"][0])
+                    sent_calls.clear()
+                    atm.test_ha_lights()
+                    self.assertGreaterEqual(len(sent_calls), 2)
+                    by_eid = {c["payload"]["entity_id"]: c["payload"] for c in sent_calls[-2:]}
+                    self.assertIn("rgb_color", by_eid["light.stue_farge"])
+                    self.assertIn("color_temp_kelvin", by_eid["light.kjokken_hvit"])
+
+                    # 4. Bytte av ha_url uten nytt token skal nullstille lagret token (0 % token-lekkasje)
+                    atm.configure({"ha_url": "http://192.168.16.250"}, allow_ha_credentials=True)
+                    self.assertFalse(atm.status()["ha"]["paired"])
+            finally:
+                atm.shutdown()
 
 
 if __name__ == "__main__":

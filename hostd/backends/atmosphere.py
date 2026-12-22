@@ -57,8 +57,103 @@ SOUNDSCAPE_PALETTES: dict[str, tuple[str, str, str]] = {
     "vinyl_warmth": ("#d97706", "#f59e0b", "#b45309"),
 }
 
+MOOD_PRESETS: dict[str, dict[str, Any]] = {
+    "off": {
+        "label_nb": "Av",
+        "label_en": "Off",
+        "soundscape": "off",
+        "ss_vol": None,
+        "eq_preset": None,
+        "loudness": None,
+        "brightness_pct": None,
+        "bass_reactive": False,
+        "follow_album": True,
+        "palette": DEFAULT_PALETTE,
+    },
+    "fireplace": {
+        "label_nb": "Peiskveld",
+        "label_en": "Fireside",
+        "soundscape": "fireplace",
+        "ss_vol": 26,
+        "eq_preset": "warm",
+        "loudness": True,
+        "brightness_pct": 48,
+        "bass_reactive": False,
+        "follow_album": False,
+        "palette": ("#ea580c", "#f59e0b", "#dc2626"),
+    },
+    "rain_calm": {
+        "label_nb": "Regn & Ro",
+        "label_en": "Rain & Calm",
+        "soundscape": "coastal_rain",
+        "ss_vol": 24,
+        "eq_preset": "warm",
+        "loudness": True,
+        "brightness_pct": 38,
+        "bass_reactive": False,
+        "follow_album": False,
+        "palette": ("#0284c7", "#38bdf8", "#0d9488"),
+    },
+    "night_forest": {
+        "label_nb": "Nattskog",
+        "label_en": "Night Forest",
+        "soundscape": "night_forest",
+        "ss_vol": 22,
+        "eq_preset": "night",
+        "loudness": True,
+        "brightness_pct": 32,
+        "bass_reactive": False,
+        "follow_album": False,
+        "palette": ("#059669", "#10b981", "#d97706"),
+    },
+    "vinyl_lounge": {
+        "label_nb": "Vinyl & Lounge",
+        "label_en": "Vinyl & Lounge",
+        "soundscape": "vinyl_warmth",
+        "ss_vol": 18,
+        "eq_preset": "warm",
+        "loudness": True,
+        "brightness_pct": 62,
+        "bass_reactive": False,
+        "follow_album": True,
+        "palette": ("#d97706", "#f59e0b", "#b45309"),
+    },
+    "album_glow": {
+        "label_nb": "Albumglød",
+        "label_en": "Album Glow",
+        "soundscape": "off",
+        "ss_vol": None,
+        "eq_preset": None,
+        "loudness": None,
+        "brightness_pct": 72,
+        "bass_reactive": False,
+        "follow_album": True,
+        "palette": DEFAULT_PALETTE,
+    },
+    "party_pulse": {
+        "label_nb": "Fest & Energi",
+        "label_en": "Party & Pulse",
+        "soundscape": "off",
+        "ss_vol": None,
+        "eq_preset": "bass",
+        "loudness": False,
+        "brightness_pct": 92,
+        "bass_reactive": True,
+        "follow_album": True,
+        "palette": ("#ec4899", "#f59e0b", "#38bdf8"),
+    },
+}
+
+MOOD_LABEL_TO_ID: dict[str, str] = {}
+for _mid, _mdef in MOOD_PRESETS.items():
+    MOOD_LABEL_TO_ID[_mid] = _mid
+    MOOD_LABEL_TO_ID[str(_mdef["label_nb"]).lower()] = _mid
+    MOOD_LABEL_TO_ID[str(_mdef["label_en"]).lower()] = _mid
+
 _HUE_APP_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 _HUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_HA_LIGHT_ENTITY_RE = re.compile(r"^light\.[a-z0-9_]{1,64}$")
+_HA_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{20,1024}$")
 _SIGNIFY_MAC_PREFIXES = ("00:17:88:", "ec:b5:fa:", "c4:29:96:")
 
 
@@ -222,6 +317,111 @@ def _validate_private_lan_ip(raw_ip: str, label: str = "Adresse") -> str:
     if ip_obj.version != 4 or not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast:
         raise ValueError(f"{label} må være en lokal privat LAN IP-adresse (f.eks. 192.168.x.x).")
     return str(ip_obj)
+
+
+def _normalize_private_ha_url(raw_url: str) -> str:
+    """Validerer og normaliserer lokal Home Assistant URL (støtter også ren IP og auto-oppdager port 8123 vs 80)."""
+    import urllib.parse
+
+    val = (raw_url or "").strip().rstrip("/")
+    if not val:
+        return ""
+    had_scheme = val.startswith(("http://", "https://"))
+    candidate = val if had_scheme else f"http://{val}"
+    parsed = urllib.parse.urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Ugyldig Home Assistant-adresse (bruk f.eks. http://192.168.16.170 eller 192.168.16.170:8123).")
+    if parsed.username or parsed.password or (parsed.path and parsed.path != "/"):
+        raise ValueError("Oppgi kun base-adresse til Home Assistant uten brukernavn eller sti.")
+
+    host_str = parsed.hostname.strip()
+    try:
+        clean_ip = _validate_private_lan_ip(host_str, label="Home Assistant-adresse")
+    except ValueError:
+        # Tillat lokalt vertsnavn kun dersom det løses opp til en privat LAN IPv4 (SSRF-vern)
+        try:
+            infos = socket.getaddrinfo(host_str, None, socket.AF_INET, socket.SOCK_STREAM)
+            clean_ip = ""
+            for info in infos:
+                cand_ip = str(info[4][0] or "").strip()
+                try:
+                    clean_ip = _validate_private_lan_ip(cand_ip, label="Home Assistant-adresse")
+                    if clean_ip:
+                        break
+                except ValueError:
+                    continue
+        except socket.gaierror as exc:
+            raise ValueError(f"Fant ikke «{host_str}» på lokalnettet.") from exc
+        if not clean_ip:
+            raise ValueError("Home Assistant-adressen må peke til en lokal privatnett-adresse (LAN).")
+
+    explicit_port = parsed.port
+    if explicit_port is not None:
+        if explicit_port < 1 or explicit_port > 65535:
+            raise ValueError("Ugyldig portnummer for Home Assistant.")
+        if (parsed.scheme == "http" and explicit_port == 80) or (parsed.scheme == "https" and explicit_port == 443):
+            return f"{parsed.scheme}://{clean_ip}"
+        return f"{parsed.scheme}://{clean_ip}:{explicit_port}"
+
+    # Dersom bruker kun skrev inn IP uten port (f.eks. '192.168.16.170'), sjekk om HA svarer på 8123 eller 80
+    if not had_scheme:
+        try:
+            with socket.create_connection((clean_ip, 8123), timeout=0.35):
+                return f"http://{clean_ip}:8123"
+        except OSError:
+            pass
+    return f"{parsed.scheme}://{clean_ip}"
+
+
+def _rgb_to_kelvin(r: int, g: int, b: int) -> int:
+    """Konverterer RGB-stemningsfarge til behagelig fargetemperatur (2100K varm peis .. 4200K kjølig kystregn)."""
+    warmth = (int(r) - int(b)) / 255.0
+    kelvin = int(round(3100 - warmth * 950))
+    return max(2000, min(4600, kelvin))
+
+
+def _ha_api_request(
+    ha_url: str,
+    token: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 3.0,
+) -> Any:
+    """Utfører et herdet, lokalt REST-kall mot Home Assistant (kun privat LAN, null redirects)."""
+    base_url = _normalize_private_ha_url(ha_url)
+    clean_tok = (token or "").strip()
+    if not base_url or not clean_tok:
+        raise ValueError("Mangler Home Assistant-adresse eller tilgangsnøkkel.")
+    if not _HA_TOKEN_RE.match(clean_tok):
+        raise ValueError("Ugyldig Home Assistant-tilgangsnøkkel (Long-Lived Access Token).")
+    if not path.startswith("/api/") or ".." in path or any(ch.isspace() for ch in path):
+        raise ValueError("Ugyldig Home Assistant API-sti.")
+
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {clean_tok}",
+        "Accept": "application/json",
+    }
+    if body_bytes is not None:
+        headers["Content-Type"] = "application/json"
+
+    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls_ctx.check_hostname = False
+    tls_ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.HTTPSHandler(context=tls_ctx))
+
+    req = urllib.request.Request(f"{base_url}{path}", data=body_bytes, headers=headers, method=method.upper())
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read(524288).decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise PermissionError("Home Assistant avviste tilgangsnøkkelen (401/403). Opprett en ny Long-Lived Access Token.") from exc
+        raise ConnectionError(f"Home Assistant svarte med HTTP {exc.code}.") from exc
+    except Exception as exc:
+        raise ConnectionError(f"Fikk ikke kontakt med Home Assistant på {base_url}.") from exc
 
 
 def _hue_bridge_request(
@@ -690,6 +890,7 @@ class AtmosphereEngine:
         self._stop_event = threading.Event()
         self._hue_wake_event = threading.Event()
         self._cfg: dict[str, Any] = {
+            "active_mood": "off",
             "ui_glow_enabled": True,
             "wled_enabled": False,
             "wled_host": "",
@@ -704,11 +905,19 @@ class AtmosphereEngine:
             "hue_group_id": "0",
             "hue_group_name": "",
             "hue_brightness_pct": 65,
+            "ha_enabled": False,
+            "ha_url": "",
+            "ha_token": "",
+            "ha_entity_ids": [],
+            "ha_brightness_pct": 65,
         }
         self._hue_groups: list[dict[str, Any]] = []
         self._hue_light_caps: dict[str, str] = {}  # light_id -> "xy" | "ct" | "bri"
         self._hue_discovered: list[dict[str, str]] = []
         self._hue_last_error = ""
+        self._ha_lights: list[dict[str, Any]] = []
+        self._ha_light_caps: dict[str, str] = {}  # entity_id -> "rgb" | "ct" | "bri" | "onoff"
+        self._ha_last_error = ""
         self._palette: tuple[str, str, str] = DEFAULT_PALETTE
         self._last_art_key = ""
         self._bass_energy = 0.0
@@ -721,10 +930,18 @@ class AtmosphereEngine:
         self._hue_thread.start()
         if self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key") and not self.is_simulator:
             threading.Thread(target=self._quiet_boot_refresh_hue, name="midio-hue-init", daemon=True).start()
+        if self._cfg.get("ha_url") and self._cfg.get("ha_token") and not self.is_simulator:
+            threading.Thread(target=self._quiet_boot_refresh_ha, name="midio-ha-lights-init", daemon=True).start()
 
     def _quiet_boot_refresh_hue(self) -> None:
         try:
             self.refresh_hue_groups()
+        except Exception:
+            pass
+
+    def _quiet_boot_refresh_ha(self) -> None:
+        try:
+            self.refresh_ha_lights()
         except Exception:
             pass
 
@@ -793,10 +1010,46 @@ class AtmosphereEngine:
             self._cfg["hue_group_name"] = str(raw.get("hue_group_name") or "").strip()[:64]
         if "hue_brightness_pct" in raw and raw["hue_brightness_pct"] is not None:
             self._cfg["hue_brightness_pct"] = max(10, min(100, int(raw["hue_brightness_pct"])))
+        if "active_mood" in raw:
+            m_key = MOOD_LABEL_TO_ID.get(str(raw.get("active_mood") or "off").strip().lower(), "off")
+            self._cfg["active_mood"] = m_key
+        if "ha_enabled" in raw:
+            self._cfg["ha_enabled"] = bool(raw["ha_enabled"])
+        if "ha_brightness_pct" in raw and raw["ha_brightness_pct"] is not None:
+            self._cfg["ha_brightness_pct"] = max(10, min(100, int(raw["ha_brightness_pct"])))
+        if "ha_url" in raw:
+            new_ha_url = _normalize_private_ha_url(str(raw.get("ha_url") or ""))
+            old_ha_url = str(self._cfg.get("ha_url") or "")
+            raw_tok_in = str(raw.get("ha_token") or "").strip()
+            if new_ha_url != old_ha_url and (not raw_tok_in or raw_tok_in == "********"):
+                # Ny Home Assistant-adresse uten ny nøkkel -> nullstill nøkkel så den aldri sendes til fremmed vert
+                if old_ha_url:
+                    self._cfg["ha_token"] = ""
+                    self._ha_lights = []
+            self._cfg["ha_url"] = new_ha_url
+        if "ha_token" in raw and raw.get("ha_token") != "********":
+            tok = str(raw.get("ha_token") or "").strip()
+            if tok and not _HA_TOKEN_RE.match(tok):
+                raise ValueError("Ugyldig Home Assistant-tilgangsnøkkel.")
+            self._cfg["ha_token"] = tok
+        if "ha_entity_ids" in raw and isinstance(raw["ha_entity_ids"], list):
+            clean_eids: list[str] = []
+            for item in raw["ha_entity_ids"]:
+                eid = str(item or "").strip().lower()
+                if _HA_LIGHT_ENTITY_RE.match(eid) and eid not in clean_eids:
+                    clean_eids.append(eid)
+                if len(clean_eids) >= 16:
+                    break
+            self._cfg["ha_entity_ids"] = clean_eids
 
-    def configure(self, raw: dict[str, Any]) -> dict[str, Any]:
+    def configure(self, raw: dict[str, Any], *, allow_ha_credentials: bool = False) -> dict[str, Any]:
+        safe_raw = dict(raw)
+        if not allow_ha_credentials:
+            safe_raw.pop("ha_url", None)
+            safe_raw.pop("ha_token", None)
+            safe_raw.pop("ha_entity_ids", None)
         with self._lock:
-            self._apply_cfg_locked(raw)
+            self._apply_cfg_locked(safe_raw)
             self._save_cfg_locked()
         self._hue_wake_event.set()
         return self.status()
@@ -828,9 +1081,22 @@ class AtmosphereEngine:
         return pal
 
     def _effective_active_palette_locked(self) -> tuple[tuple[str, str, str], bool, str]:
-        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på musikk eller Nordisk Lydlandskap."""
+        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på valgt Stemning, musikk eller Nordisk Lydlandskap."""
         playing = bool(self._is_playing_cb()) if self._is_playing_cb else False
         ss_mode = str(self.soundscape.status().get("mode") or "off")
+        mood_id = str(self._cfg.get("active_mood") or "off")
+        mood_def = MOOD_PRESETS.get(mood_id)
+
+        if mood_id != "off" and mood_def:
+            if not mood_def.get("follow_album"):
+                src_tag = "fireplace" if mood_id == "fireplace" else mood_id
+                return (tuple(mood_def["palette"]), True, src_tag)
+            if playing:
+                return (self._palette, True, "media")
+            return (tuple(mood_def["palette"]), True, mood_id)
+
+        if ss_mode in SOUNDSCAPE_PALETTES and not playing:
+            return (SOUNDSCAPE_PALETTES[ss_mode], True, ss_mode)
         if playing:
             return (self._palette, True, "media")
         if ss_mode in SOUNDSCAPE_PALETTES:
@@ -844,9 +1110,15 @@ class AtmosphereEngine:
             eff_pal, _active, _src_mode = self._effective_active_palette_locked()
             p0, p1, p2 = eff_pal
             r, g, b = _hex_to_rgb(p0)
-            pub_cfg = {k: v for k, v in self._cfg.items() if k != "hue_app_key"}
+            pub_cfg = {k: v for k, v in self._cfg.items() if k not in ("hue_app_key", "ha_token")}
             pub_cfg["hue_paired"] = bool(self._cfg.get("hue_app_key") and self._cfg.get("hue_bridge_ip"))
+            pub_cfg["ha_paired"] = bool(self._cfg.get("ha_token") and self._cfg.get("ha_url"))
+            mood_id = str(self._cfg.get("active_mood") or "off")
+            mood_meta = MOOD_PRESETS.get(mood_id, MOOD_PRESETS["off"])
+            selected_eids = list(self._cfg.get("ha_entity_ids") or [])
             return {
+                "active_mood": mood_id,
+                "active_mood_label": str(mood_meta["label_nb"]),
                 "palette": [p0, p1, p2],
                 "primary_hex": p0,
                 "secondary_hex": p1,
@@ -865,6 +1137,16 @@ class AtmosphereEngine:
                     "groups": list(self._hue_groups),
                     "discovered": list(self._hue_discovered),
                     "last_error": self._hue_last_error,
+                },
+                "ha": {
+                    "paired": bool(pub_cfg["ha_paired"]),
+                    "enabled": bool(self._cfg.get("ha_enabled")),
+                    "url": str(self._cfg.get("ha_url") or ""),
+                    "entity_ids": selected_eids,
+                    "selected_count": len(selected_eids),
+                    "brightness_pct": int(self._cfg.get("ha_brightness_pct") or 65),
+                    "lights": list(self._ha_lights),
+                    "last_error": self._ha_last_error,
                 },
                 "soundscape": self.soundscape.status(),
             }
@@ -1100,10 +1382,184 @@ class AtmosphereEngine:
             self._push_palette_to_hue(ip, key, gid, pal, bri_254, transition_ds=5)
         return {"ok": True, "atmosphere": self.status()}
 
+    def connect_and_fetch_ha_lights(
+        self,
+        *,
+        ha_url: str = "",
+        ha_token: str = "",
+        ha_entity_ids: list[str] | None = None,
+        ha_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Lagrer Home Assistant URL/nøkkel (admin) og henter alle tilgjengelige lys og lysgrupper (light.*)."""
+        updates: dict[str, Any] = {}
+        if ha_url:
+            updates["ha_url"] = ha_url
+        if ha_token and ha_token != "********":
+            updates["ha_token"] = ha_token
+        if ha_entity_ids is not None:
+            updates["ha_entity_ids"] = ha_entity_ids
+        if ha_enabled is not None:
+            updates["ha_enabled"] = bool(ha_enabled)
+        if updates:
+            with self._lock:
+                self._apply_cfg_locked(updates)
+                self._save_cfg_locked()
+        return self.refresh_ha_lights()
+
+    def refresh_ha_lights(self) -> dict[str, Any]:
+        with self._lock:
+            url = str(self._cfg.get("ha_url") or "")
+            tok = str(self._cfg.get("ha_token") or "")
+        if not url or not tok:
+            raise ValueError("Skriv inn Home Assistant-adresse og tilgangsnøkkel først.")
+
+        if self.is_simulator:
+            sim_lights = [
+                {"entity_id": "light.stue_tak", "name": "Stue Taklampe", "cap": "rgb", "state": "on", "is_group": True},
+                {"entity_id": "light.sofa_led", "name": "Sofa LED-stripe", "cap": "rgb", "state": "on", "is_group": False},
+                {"entity_id": "light.leselampe", "name": "Leselampe", "cap": "ct", "state": "off", "is_group": False},
+            ]
+            with self._lock:
+                self._ha_lights = sim_lights
+                self._ha_light_caps = {x["entity_id"]: x["cap"] for x in sim_lights}
+                self._ha_last_error = ""
+                if not self._cfg.get("ha_entity_ids"):
+                    self._cfg["ha_entity_ids"] = ["light.stue_tak", "light.sofa_led"]
+                self._cfg["ha_enabled"] = True
+                self._save_cfg_locked()
+            return {"ok": True, "lights": sim_lights, "atmosphere": self.status()}
+
+        states_raw = _ha_api_request(url, tok, "GET", "/api/states", timeout=3.5)
+        if not isinstance(states_raw, list):
+            raise ConnectionError("Uventet svar fra Home Assistant /api/states.")
+
+        color_modes_rgb = {"rgb", "rgbw", "rgbww", "hs", "xy"}
+        lights: list[dict[str, Any]] = []
+        caps: dict[str, str] = {}
+
+        for item in states_raw:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("entity_id") or "").strip().lower()
+            if not _HA_LIGHT_ENTITY_RE.match(eid):
+                continue
+            attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+            st_val = str(item.get("state") or "off").lower()
+            sup_modes = {
+                str(m).lower()
+                for m in (attrs.get("supported_color_modes") or [])
+                if isinstance(m, str)
+            }
+            if sup_modes & color_modes_rgb:
+                cap = "rgb"
+            elif "color_temp" in sup_modes:
+                cap = "ct"
+            elif "brightness" in sup_modes:
+                cap = "bri"
+            else:
+                cap = "onoff"
+            is_grp = isinstance(attrs.get("entity_id"), list) and len(attrs.get("entity_id") or []) > 1
+            fname = str(attrs.get("friendly_name") or eid.replace("light.", "").replace("_", " ").title())[:64]
+            caps[eid] = cap
+            lights.append(
+                {
+                    "entity_id": eid,
+                    "name": fname,
+                    "cap": cap,
+                    "state": st_val,
+                    "is_group": is_grp,
+                }
+            )
+
+        lights.sort(
+            key=lambda x: (
+                1 if x["state"] == "unavailable" else 0,
+                0 if x["is_group"] else 1,
+                0 if x["cap"] == "rgb" else (1 if x["cap"] == "ct" else 2),
+                x["name"].lower(),
+            )
+        )
+
+        with self._lock:
+            self._ha_lights = lights
+            self._ha_light_caps = caps
+            self._ha_last_error = ""
+            if lights and not self._cfg.get("ha_enabled"):
+                self._cfg["ha_enabled"] = True
+            self._save_cfg_locked()
+        self._hue_wake_event.set()
+        return {"ok": True, "lights": lights, "atmosphere": self.status()}
+
+    def unpair_ha_lights(self) -> dict[str, Any]:
+        with self._lock:
+            self._cfg["ha_enabled"] = False
+            self._cfg["ha_token"] = ""
+            self._cfg["ha_entity_ids"] = []
+            self._ha_lights = []
+            self._ha_light_caps = {}
+            self._ha_last_error = ""
+            self._save_cfg_locked()
+        return {"ok": True, "atmosphere": self.status()}
+
+    def _push_palette_to_ha(
+        self,
+        ha_url: str,
+        ha_token: str,
+        entity_ids: list[str],
+        palette: tuple[str, str, str],
+        bri_pct: int,
+        transition_s: float = 1.1,
+    ) -> None:
+        if not ha_url or not ha_token or not entity_ids:
+            return
+        clamped_pct = max(5, min(100, int(bri_pct)))
+        with self._lock:
+            caps = dict(self._ha_light_caps)
+
+        for idx, eid in enumerate(entity_ids[:16]):
+            if not _HA_LIGHT_ENTITY_RE.match(eid):
+                continue
+            hx = palette[idx % len(palette)]
+            r, g, b = _hex_to_rgb(hx)
+            cap = caps.get(eid, "rgb")
+            svc_body: dict[str, Any] = {"entity_id": eid}
+            if cap == "rgb":
+                svc_body["rgb_color"] = [r, g, b]
+                svc_body["brightness_pct"] = clamped_pct
+                svc_body["transition"] = round(transition_s, 1)
+            elif cap == "ct":
+                svc_body["color_temp_kelvin"] = _rgb_to_kelvin(r, g, b)
+                svc_body["brightness_pct"] = clamped_pct
+                svc_body["transition"] = round(transition_s, 1)
+            elif cap == "bri":
+                svc_body["brightness_pct"] = clamped_pct
+                svc_body["transition"] = round(transition_s, 1)
+            _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.2)
+
+    def test_ha_lights(self) -> dict[str, Any]:
+        with self._lock:
+            url = str(self._cfg.get("ha_url") or "")
+            tok = str(self._cfg.get("ha_token") or "")
+            eids = list(self._cfg.get("ha_entity_ids") or [])
+            bri_pct = int(self._cfg.get("ha_brightness_pct") or 65)
+            pal, _act, _mode = self._effective_active_palette_locked()
+        if not url or not tok:
+            raise ValueError("Home Assistant er ikke koblet til med tilgangsnøkkel ennå.")
+        if not eids:
+            raise ValueError("Velg minst ett lys i listen først.")
+        if not self.is_simulator:
+            if not self._ha_light_caps:
+                self.refresh_ha_lights()
+            self._push_palette_to_ha(url, tok, eids, pal, bri_pct, transition_s=0.8)
+        return {"ok": True, "atmosphere": self.status()}
+
     def _hue_loop(self) -> None:
         last_sent_sig = ""
         last_sent_bri = -100
         last_sent_ts = 0.0
+        last_ha_sig = ""
+        last_ha_bri = -100
+        last_ha_ts = 0.0
         ember_phase = 0.0
 
         while not self._stop_event.is_set():
@@ -1113,72 +1569,119 @@ class AtmosphereEngine:
                 break
 
             with self._lock:
-                en = bool(self._cfg.get("hue_enabled") and self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key"))
+                hue_en = bool(self._cfg.get("hue_enabled") and self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key"))
                 ip = str(self._cfg.get("hue_bridge_ip") or "")
                 key = str(self._cfg.get("hue_app_key") or "")
                 gid = str(self._cfg.get("hue_group_id") or "0")
                 bri_pct = int(self._cfg.get("hue_brightness_pct") or 65)
+                ha_en = bool(
+                    self._cfg.get("ha_enabled")
+                    and self._cfg.get("ha_url")
+                    and self._cfg.get("ha_token")
+                    and self._cfg.get("ha_entity_ids")
+                )
+                ha_url = str(self._cfg.get("ha_url") or "")
+                ha_tok = str(self._cfg.get("ha_token") or "")
+                ha_eids = list(self._cfg.get("ha_entity_ids") or [])
+                ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or bri_pct or 65)
                 bass_on = bool(self._cfg.get("wled_bass_reactive"))
                 pal, should_drive, src_mode = self._effective_active_palette_locked()
-                need_groups = en and not self._hue_groups
+                need_groups = hue_en and not self._hue_groups
+                need_ha_caps = ha_en and not self._ha_light_caps
 
-            if not en or not should_drive or self.is_simulator:
+            if (not hue_en and not ha_en) or not should_drive or self.is_simulator:
                 last_sent_sig = ""
+                last_ha_sig = ""
                 continue
 
-            if need_groups:
-                try:
-                    self._fetch_hue_groups_and_caps(ip, key)
-                    with self._lock:
-                        gid = str(self._cfg.get("hue_group_id") or "0")
-                except Exception as exc:
-                    with self._lock:
-                        self._hue_last_error = str(exc)
-                    self._stop_event.wait(3.0)
-                    continue
-
-            base_bri = max(10, min(254, int(round((bri_pct / 100.0) * 254))))
-            target_bri = base_bri
+            bass_factor = 1.0
+            ember_wave = 1.0
             target_pal = pal
             transition_ds = 9
 
             if src_mode == "media" and bass_on and self._get_bass_energy_cb:
                 bass = max(0.0, min(1.0, float(self._get_bass_energy_cb())))
-                # Myk bass-respons rundt valgt lysstyrke uten flimring
-                factor = 0.84 + bass * 0.34
-                target_bri = max(8, min(254, int(round(base_bri * factor))))
+                bass_factor = 0.84 + bass * 0.34
                 transition_ds = 5
             elif src_mode == "fireplace":
-                # Rolig, levende peisglød når «Lun peis» står på
                 ember_phase += 0.7
-                wave = 0.88 + 0.16 * math.sin(ember_phase) + random.uniform(-0.05, 0.05)
-                target_bri = max(10, min(254, int(round(base_bri * wave))))
+                ember_wave = 0.88 + 0.16 * math.sin(ember_phase) + random.uniform(-0.05, 0.05)
                 if int(ember_phase) % 2 == 1:
                     target_pal = (pal[1], pal[0], pal[2])
                 transition_ds = 10
 
+            dyn_scale = bass_factor * ember_wave
             now = time.monotonic()
-            sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
-            bri_delta = abs(target_bri - last_sent_bri)
-            should_send = (
-                sig != last_sent_sig
-                or (bri_delta >= 12 and (now - last_sent_ts) >= 0.85)
-                or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
-            )
-            if not should_send:
-                continue
 
-            try:
-                self._push_palette_to_hue(ip, key, gid, target_pal, target_bri, transition_ds=transition_ds)
-                last_sent_sig = sig
-                last_sent_bri = target_bri
-                last_sent_ts = now
-                with self._lock:
-                    self._hue_last_error = ""
-            except Exception as exc:
-                with self._lock:
-                    self._hue_last_error = str(exc)
-                self._stop_event.wait(2.5)
+            if hue_en:
+                if need_groups:
+                    try:
+                        self._fetch_hue_groups_and_caps(ip, key)
+                        with self._lock:
+                            gid = str(self._cfg.get("hue_group_id") or "0")
+                    except Exception as exc:
+                        with self._lock:
+                            self._hue_last_error = str(exc)
+                        hue_en = False
+
+                if hue_en:
+                    base_bri = max(10, min(254, int(round((bri_pct / 100.0) * 254))))
+                    target_bri = max(8, min(254, int(round(base_bri * dyn_scale))))
+                    sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
+                    bri_delta = abs(target_bri - last_sent_bri)
+                    should_send = (
+                        sig != last_sent_sig
+                        or (bri_delta >= 12 and (now - last_sent_ts) >= 0.85)
+                        or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
+                    )
+                    if should_send:
+                        try:
+                            self._push_palette_to_hue(ip, key, gid, target_pal, target_bri, transition_ds=transition_ds)
+                            last_sent_sig = sig
+                            last_sent_bri = target_bri
+                            last_sent_ts = now
+                            with self._lock:
+                                self._hue_last_error = ""
+                        except Exception as exc:
+                            with self._lock:
+                                self._hue_last_error = str(exc)
+
+            if ha_en:
+                if need_ha_caps:
+                    try:
+                        self.refresh_ha_lights()
+                    except Exception as exc:
+                        with self._lock:
+                            self._ha_last_error = str(exc)
+                        ha_en = False
+
+                if ha_en:
+                    target_ha_pct = max(5, min(100, int(round(ha_bri_pct * dyn_scale))))
+                    ha_sig = f"{','.join(ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
+                    ha_delta = abs(target_ha_pct - last_ha_bri)
+                    should_send_ha = (
+                        ha_sig != last_ha_sig
+                        or (ha_delta >= 6 and (now - last_ha_ts) >= 1.1)
+                        or (src_mode == "fireplace" and (now - last_ha_ts) >= 2.5 and ha_delta >= 3)
+                    )
+                    if should_send_ha:
+                        try:
+                            self._push_palette_to_ha(
+                                ha_url,
+                                ha_tok,
+                                ha_eids,
+                                target_pal,
+                                target_ha_pct,
+                                transition_s=round(transition_ds / 10.0, 1),
+                            )
+                            last_ha_sig = ha_sig
+                            last_ha_bri = target_ha_pct
+                            last_ha_ts = now
+                            with self._lock:
+                                self._ha_last_error = ""
+                        except Exception as exc:
+                            with self._lock:
+                                self._ha_last_error = str(exc)
 
     def _wled_loop(self) -> None:
         sock: socket.socket | None = None

@@ -1414,10 +1414,63 @@ def admin_republish_mqtt():
         {
             "ok": True,
             "republished": bool(resp.get("republished")),
-            "entity_count": int(resp.get("entity_count") or 15),
+            "entity_count": int(resp.get("entity_count") or 16),
             "mqtt": resp.get("mqtt", {}),
         }
     )
+
+
+@admin_api_bp.post("/atmosphere/ha/connect")
+@admin_required
+def admin_atmosphere_ha_connect():
+    body = request.get_json(silent=True) or {}
+    req_rpc: dict[str, Any] = {
+        "cmd": "atmosphere_ha_connect",
+        "ha_url": str(body.get("ha_url") or "").strip()[:180],
+        "ha_token": str(body.get("ha_token") or "").strip()[:1024],
+    }
+    if isinstance(body.get("ha_entity_ids"), list):
+        req_rpc["ha_entity_ids"] = body["ha_entity_ids"][:16]
+    if "ha_enabled" in body:
+        req_rpc["ha_enabled"] = bool(body.get("ha_enabled"))
+    resp = hostd_rpc(req_rpc, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente lys fra Home Assistant.")}), 400
+    log_audit_event("atmosphere_ha_connected", _client_ip(), {"ha_url": req_rpc["ha_url"][:80]})
+    return jsonify(resp)
+
+
+@admin_api_bp.post("/atmosphere/ha/select")
+@admin_required
+def admin_atmosphere_ha_select():
+    body = request.get_json(silent=True) or {}
+    eids = body.get("ha_entity_ids") if isinstance(body.get("ha_entity_ids"), list) else []
+    req_rpc: dict[str, Any] = {"cmd": "atmosphere_ha_select", "ha_entity_ids": eids[:16]}
+    if "ha_enabled" in body:
+        req_rpc["ha_enabled"] = bool(body.get("ha_enabled"))
+    resp = hostd_rpc(req_rpc, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere valgte lys.")}), 400
+    return jsonify(resp)
+
+
+@admin_api_bp.post("/atmosphere/ha/test")
+@admin_required
+def admin_atmosphere_ha_test():
+    resp = hostd_rpc({"cmd": "atmosphere_ha_test"}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke teste Home Assistant-lys.")}), 400
+    return jsonify(resp)
+
+
+@admin_api_bp.post("/atmosphere/ha/unpair")
+@admin_required
+def admin_atmosphere_ha_unpair():
+    resp = hostd_rpc({"cmd": "atmosphere_ha_unpair"}, timeout=6.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke koble fra Home Assistant-lys.")}), 400
+    log_audit_event("atmosphere_ha_unpaired", _client_ip(), {})
+    return jsonify(resp)
 
 
 @admin_api_bp.post("/linein")

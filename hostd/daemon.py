@@ -37,7 +37,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from hostd.backends.airplay_sender import OwnToneMultiroomController
-from hostd.backends.atmosphere import AtmosphereEngine
+from hostd.backends.atmosphere import AtmosphereEngine, MOOD_LABEL_TO_ID, MOOD_PRESETS
 from hostd.backends.audio_meter import PipeWireAudioMeter
 from hostd.backends.audiobook_engine import AudiobookEngine
 from hostd.backends.ble_proximity import detect_primary_lan_ipv4
@@ -6015,7 +6015,10 @@ class MidioStateEngine:
                 self.backend.set_eq_config(preset=val.lower())
         elif act == "linein":
             self.start_line_in()
+        elif act == "mood":
+            self.apply_mood_scene(val)
         elif act == "soundscape":
+            self.atmosphere.configure({"active_mood": "off"})
             self.atmosphere.soundscape.set_soundscape(mode=val.lower() or "off")
         elif act == "intercom":
             if val.startswith("{"):
@@ -6060,6 +6063,56 @@ class MidioStateEngine:
                 except Exception as exc:
                     logger.warning("MQTT NRK-restart feilet: %s", exc)
         self.mqtt.publish_state(self.get_status())
+
+    def apply_mood_scene(self, raw_mood: str) -> dict[str, Any]:
+        """Aktiverer en helhetlig 1-trykks Stemning (Lydlandskap + Hi-Fi EQ + Loudness + Romlys)."""
+        mood_id = MOOD_LABEL_TO_ID.get((raw_mood or "off").strip().lower(), "off")
+        preset = MOOD_PRESETS.get(mood_id, MOOD_PRESETS["off"])
+
+        was_active = bool(self.atmosphere.soundscape.status().get("active"))
+        ss_mode = str(preset.get("soundscape") or "off")
+        ss_vol = preset.get("ss_vol")
+        ss_st = self.atmosphere.soundscape.set_soundscape(
+            mode=ss_mode,
+            volume_pct=(int(ss_vol) if ss_vol is not None else None),
+        )
+
+        eq_p = preset.get("eq_preset")
+        loud = preset.get("loudness")
+        if eq_p is not None or loud is not None:
+            eq_kw: dict[str, Any] = {}
+            if eq_p is not None:
+                eq_kw["preset"] = str(eq_p)
+            if loud is not None:
+                eq_kw["loudness_enabled"] = bool(loud)
+            try:
+                self.backend.set_eq_config(**eq_kw)
+            except Exception:
+                pass
+
+        atm_updates: dict[str, Any] = {"active_mood": mood_id}
+        if preset.get("brightness_pct") is not None:
+            bri = int(preset["brightness_pct"])
+            atm_updates["hue_brightness_pct"] = bri
+            atm_updates["ha_brightness_pct"] = bri
+        if preset.get("bass_reactive") is not None:
+            atm_updates["wled_bass_reactive"] = bool(preset["bass_reactive"])
+
+        self._refresh_atmosphere_palette()
+        atm_st = self.atmosphere.configure(atm_updates)
+
+        now_active = bool(ss_st.get("active"))
+        with self._lock:
+            self._bump_rev_locked()
+        if was_active != now_active:
+            threading.Thread(
+                target=self._reconcile_live_output_engines,
+                name="mood-soundscape-bridge",
+                daemon=True,
+            ).start()
+        if self.mqtt.status().get("connected"):
+            self.mqtt.publish_state(self.get_status(), force=True)
+        return {"ok": True, "mood": mood_id, "soundscape": ss_st, "atmosphere": atm_st}
 
     def _cancel_sync_cal_resources(self) -> None:
         with self._sync_cal_lock:
@@ -7373,6 +7426,43 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return res_unp
+        if cmd == "atmosphere_mood_set":
+            return self.apply_mood_scene(str(req.get("mood") or "off"))
+        if cmd == "atmosphere_ha_connect":
+            try:
+                res_ha = self.atmosphere.connect_and_fetch_ha_lights(
+                    ha_url=str(req.get("ha_url") or ""),
+                    ha_token=str(req.get("ha_token") or ""),
+                    ha_entity_ids=req.get("ha_entity_ids") if isinstance(req.get("ha_entity_ids"), list) else None,
+                    ha_enabled=req.get("ha_enabled") if "ha_enabled" in req else None,
+                )
+            except (ValueError, ConnectionError, PermissionError) as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return res_ha
+        if cmd == "atmosphere_ha_select":
+            eids = req.get("ha_entity_ids") if isinstance(req.get("ha_entity_ids"), list) else []
+            upd: dict[str, Any] = {"ha_entity_ids": eids}
+            if "ha_enabled" in req:
+                upd["ha_enabled"] = bool(req.get("ha_enabled"))
+            try:
+                st_ha = self.atmosphere.configure(upd, allow_ha_credentials=True)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": True, "atmosphere": st_ha}
+        if cmd == "atmosphere_ha_test":
+            try:
+                return self.atmosphere.test_ha_lights()
+            except (ValueError, ConnectionError, PermissionError) as exc:
+                return {"ok": False, "error": str(exc)}
+        if cmd == "atmosphere_ha_unpair":
+            res_hau = self.atmosphere.unpair_ha_lights()
+            with self._lock:
+                self._bump_rev_locked()
+            return res_hau
         if cmd == "soundscape_set":
             was_active = bool(self.atmosphere.soundscape.status().get("active"))
             ss_st = self.atmosphere.soundscape.set_soundscape(

@@ -23,7 +23,7 @@ logger = logging.getLogger("midio.mqtt")
 
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _SAFE_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
-HA_DISCOVERY_ENTITY_COUNT = 15
+HA_DISCOVERY_ENTITY_COUNT = 16
 
 
 class MqttConnackError(ConnectionError):
@@ -652,6 +652,7 @@ class MidioMqttBridge:
             "loudness": "ON" if dsp.get("loudness_enabled") else "OFF",
             "tv_casting": "ON" if casting else "OFF",
             "soundscape": str(ss.get("mode") or "off"),
+            "mood": str(atm.get("active_mood_label") or "Av"),
             "album_hex": primary_hex,
             "album_rgb": primary_rgb,
         }
@@ -837,6 +838,18 @@ class MidioMqttBridge:
                     "value_template": "{{ value_json.tv_casting }}",
                     "payload_on": "ON",
                     "payload_off": "OFF",
+                },
+            ),
+            (
+                "select",
+                "mood",
+                {
+                    "name": "Stemning",
+                    "icon": "mdi:creation",
+                    "options": ["Av", "Peiskveld", "Regn & Ro", "Nattskog", "Vinyl & Lounge", "Albumglød", "Fest & Energi"],
+                    "state_topic": state_topic,
+                    "value_template": "{{ value_json.mood }}",
+                    "command_topic": f"{base}/cmd/mood",
                 },
             ),
             (

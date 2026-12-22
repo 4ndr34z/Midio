@@ -5076,24 +5076,32 @@
     }
   }
 
-  // --- Popovers (Høyttalere & Lyd/Timer) og Admin-modaler (100 % DOM API, null innerHTML) ---
+  // --- Popovers (Høyttalere, Stemning & Lyd/Timer) og Admin-modaler (100 % DOM API, null innerHTML) ---
   function closeAllPopovers() {
     const spPop = document.getElementById("speakers-popover");
+    const moodPop = document.getElementById("mood-popover");
     const sndPop = document.getElementById("sound-popover");
     const flPop = document.getElementById("fleet-popover");
     const qpPop = document.getElementById("quick-prefs-popover");
     const spBtn = document.getElementById("toggle-speakers-popover-btn");
+    const moodBtn = document.getElementById("toggle-mood-popover-btn");
     const sndBtn = document.getElementById("toggle-sound-popover-btn");
     const flBtn = document.getElementById("fleet-switcher-btn");
     const qpBtn = document.getElementById("toggle-quick-prefs-btn");
     spPop?.classList.add("hidden");
+    moodPop?.classList.add("hidden");
     sndPop?.classList.add("hidden");
     flPop?.classList.add("hidden");
     qpPop?.classList.add("hidden");
     spBtn?.setAttribute("aria-expanded", "false");
+    moodBtn?.setAttribute("aria-expanded", "false");
     sndBtn?.setAttribute("aria-expanded", "false");
     flBtn?.setAttribute("aria-expanded", "false");
     qpBtn?.setAttribute("aria-expanded", "false");
+    if (moodBtn) {
+      moodBtn.className =
+        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-300/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+    }
     if (sndBtn) {
       sndBtn.className =
         "flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9";
@@ -5111,6 +5119,13 @@
       if (popoverId === "speakers-popover") {
         document.getElementById("toggle-speakers-popover-btn")?.setAttribute("aria-expanded", "true");
         updateBottomSpeakersButton();
+      } else if (popoverId === "mood-popover") {
+        const moodBtn = document.getElementById("toggle-mood-popover-btn");
+        moodBtn?.setAttribute("aria-expanded", "true");
+        if (moodBtn) {
+          moodBtn.className =
+            "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-extrabold text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+        }
       } else if (popoverId === "sound-popover") {
         const sndBtn = document.getElementById("toggle-sound-popover-btn");
         sndBtn?.setAttribute("aria-expanded", "true");
@@ -10089,20 +10104,78 @@
     });
   }
 
+  let latestAtmosphereState = null;
+
+  function getMoodDisplayLabel(moodId) {
+    const map = {
+      fireplace: tx("Peiskveld", "Fireside"),
+      rain_calm: tx("Regn & Ro", "Rain & Calm"),
+      night_forest: tx("Nattskog", "Night Forest"),
+      vinyl_lounge: tx("Vinyl & Lounge", "Vinyl & Lounge"),
+      album_glow: tx("Albumglød", "Album Glow"),
+      party_pulse: tx("Fest & Energi", "Party & Pulse"),
+    };
+    return map[moodId] || tx("Stemning", "Mood");
+  }
+
+  function syncHaProfileSecurityLink(rawUrl) {
+    const link = document.getElementById("ha-lights-profile-link");
+    if (!link) return;
+    let val = (rawUrl || "").trim().replace(/\/+$/, "");
+    if (val && !/^https?:\/\//i.test(val)) val = `http://${val}`;
+    if (/^https?:\/\/(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/i.test(val)) {
+      link.href = `${val}/profile/security`;
+      link.classList.remove("hidden");
+    } else {
+      link.classList.add("hidden");
+    }
+  }
+
   function renderAtmosphereView(atm) {
     if (!atm || typeof atm !== "object") return;
+    latestAtmosphereState = atm;
     const pal = Array.isArray(atm.palette) && atm.palette.length >= 3 ? atm.palette : ["#f59e0b", "#fbbf24", "#38bdf8"];
     ["atm-dot-0", "atm-dot-1", "atm-dot-2"].forEach((id, idx) => {
       document.getElementById(id)?.setAttribute("fill", pal[idx] || "#f59e0b");
+    });
+    ["mood-dot-0", "mood-dot-1", "mood-dot-2"].forEach((id, idx) => {
+      document.getElementById(id)?.setAttribute("fill", pal[idx] || "#f59e0b");
+    });
+    ["mood-album-sw-0", "mood-album-sw-1", "mood-album-sw-2"].forEach((id, idx) => {
+      const el = document.getElementById(id);
+      if (el) el.style.backgroundColor = pal[idx] || "#f59e0b";
     });
 
     const ss = atm.soundscape || {};
     const curMode = ss.mode || "off";
     const ssActive = Boolean(ss.active && curMode !== "off");
+    const activeMood = String(atm.active_mood || atm.config?.active_mood || "off");
+    const anyMoodActive = activeMood !== "off" || ssActive;
+
     const sndDot = document.getElementById("sound-active-dot");
     if (sndDot) {
       sndDot.classList.toggle("hidden", !ssActive);
     }
+    const moodDot = document.getElementById("mood-active-dot");
+    if (moodDot) {
+      moodDot.classList.toggle("hidden", !anyMoodActive);
+      moodDot.style.backgroundColor = pal[0] || "#fbbf24";
+    }
+    const moodLbl = document.getElementById("mood-btn-label");
+    if (moodLbl) {
+      moodLbl.textContent = activeMood !== "off" ? getMoodDisplayLabel(activeMood) : tx("Stemning", "Mood");
+    }
+    document.getElementById("mood-off-btn")?.classList.toggle("hidden", !anyMoodActive);
+
+    document.querySelectorAll(".mood-preset-card").forEach((card) => {
+      const mid = card.getAttribute("data-mood-id") || "";
+      const isAct = mid === activeMood;
+      card.setAttribute("aria-pressed", isAct ? "true" : "false");
+      card.className = isAct
+        ? "mood-preset-card group flex flex-col items-start rounded-2xl border-2 border-amber-400 bg-amber-500/20 p-3 text-left shadow-lg transition"
+        : "mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]";
+    });
+
     document.querySelectorAll(".ss-mode-btn").forEach((btn) => {
       const act = btn.getAttribute("data-ss-mode") === curMode;
       const isSpan2 = btn.getAttribute("data-ss-mode") === "vinyl_warmth";
@@ -10117,6 +10190,12 @@
       volSl.value = String(ss.volume_pct);
     }
     if (volLbl && ss.volume_pct != null) volLbl.textContent = `${ss.volume_pct}%`;
+    const moodSsSl = document.getElementById("mood-ss-vol-slider");
+    const moodSsLbl = document.getElementById("mood-ss-vol-label");
+    if (moodSsSl && document.activeElement !== moodSsSl && ss.volume_pct != null) {
+      moodSsSl.value = String(ss.volume_pct);
+    }
+    if (moodSsLbl && ss.volume_pct != null) moodSsLbl.textContent = `${ss.volume_pct}%`;
 
     const cfg = atm.config || {};
     const wEn = document.getElementById("atm-wled-enable-cb");
@@ -10160,11 +10239,166 @@
     }
     const hueBriSl = document.getElementById("atm-hue-bri-slider");
     const hueBriLbl = document.getElementById("atm-hue-bri-label");
-    const briVal = Number(hue.brightness_pct ?? cfg.hue_brightness_pct ?? 65);
+    const ha = atm.ha || {};
+    const haPaired = Boolean(ha.paired || cfg.ha_paired);
+    const haSelectedIds = Array.isArray(ha.entity_ids) ? ha.entity_ids : (Array.isArray(cfg.ha_entity_ids) ? cfg.ha_entity_ids : []);
+    const briVal = Number(haPaired ? (ha.brightness_pct ?? hue.brightness_pct ?? 65) : (hue.brightness_pct ?? cfg.hue_brightness_pct ?? 65));
     if (hueBriSl && document.activeElement !== hueBriSl) {
       hueBriSl.value = String(briVal);
     }
     if (hueBriLbl) hueBriLbl.textContent = `${briVal}%`;
+    const moodBriSl = document.getElementById("mood-light-bri-slider");
+    const moodBriLbl = document.getElementById("mood-light-bri-label");
+    if (moodBriSl && document.activeElement !== moodBriSl) {
+      moodBriSl.value = String(briVal);
+    }
+    if (moodBriLbl) moodBriLbl.textContent = `${briVal}%`;
+
+    // Statuslinje i Stemningspanelet + visuell Home Assistant-lysvelger i Smarthjem-fanen
+    const toggleWrap = document.getElementById("mood-lights-toggle-wrap");
+    const masterCb = document.getElementById("mood-lights-master-cb");
+    const statusTxt = document.getElementById("mood-lights-status-text");
+    const emptyTxt = document.getElementById("mood-lights-empty-text");
+    const setupBtn = document.getElementById("mood-open-lights-setup-btn");
+    const anyPaired = Boolean((haPaired && haSelectedIds.length > 0) || huePaired || cfg.wled_enabled);
+
+    if (toggleWrap && emptyTxt && setupBtn) {
+      toggleWrap.classList.toggle("hidden", !anyPaired);
+      toggleWrap.classList.toggle("inline-flex", anyPaired);
+      emptyTxt.classList.toggle("hidden", anyPaired);
+      if (anyPaired) {
+        const lightsOn = Boolean((haPaired && ha.enabled) || (huePaired && hue.enabled) || cfg.wled_enabled);
+        if (masterCb && document.activeElement !== masterCb) masterCb.checked = lightsOn;
+        const parts = [];
+        if (haPaired && haSelectedIds.length > 0) {
+          parts.push(tx(`${haSelectedIds.length} HA-lys`, `${haSelectedIds.length} HA lights`));
+        }
+        if (huePaired) {
+          parts.push(hue.group_name ? `Hue (${hue.group_name})` : "Hue");
+        }
+        if (cfg.wled_enabled) parts.push("WLED");
+        if (statusTxt) statusTxt.textContent = `${tx("Romlys", "Room lights")}: ${parts.join(" + ")}`;
+        setupBtn.textContent = tx("Velg lys →", "Edit lights →");
+      } else {
+        setupBtn.textContent = tx("💡 Koble til lys →", "💡 Connect lights →");
+      }
+    }
+
+    const haBadge = document.getElementById("ha-lights-status-badge");
+    const haUrlInp = document.getElementById("ha-lights-url-input");
+    const haTokInp = document.getElementById("ha-lights-token-input");
+    const haTestBtn = document.getElementById("ha-lights-test-btn");
+    const haRefBtn = document.getElementById("ha-lights-refresh-btn");
+    const haUnpBtn = document.getElementById("ha-lights-unpair-btn");
+    const haPickerWrap = document.getElementById("ha-lights-picker-wrap");
+    const haEnCb = document.getElementById("ha-lights-enable-cb");
+    const haGrid = document.getElementById("ha-lights-chips-grid");
+
+    if (haUrlInp && document.activeElement !== haUrlInp && (ha.url || cfg.ha_url)) {
+      haUrlInp.value = ha.url || cfg.ha_url || "";
+      syncHaProfileSecurityLink(haUrlInp.value);
+    }
+    if (haTokInp && document.activeElement !== haTokInp) {
+      haTokInp.value = haPaired ? "********" : "";
+    }
+    if (haEnCb && document.activeElement !== haEnCb) {
+      haEnCb.checked = Boolean(ha.enabled ?? cfg.ha_enabled);
+    }
+    haTestBtn?.classList.toggle("hidden", !haPaired);
+    haRefBtn?.classList.toggle("hidden", !haPaired);
+    haUnpBtn?.classList.toggle("hidden", !haPaired);
+    haPickerWrap?.classList.toggle("hidden", !haPaired);
+
+    if (haBadge) {
+      if (haPaired) {
+        const selCnt = haSelectedIds.length;
+        haBadge.textContent = selCnt > 0
+          ? tx(`Tilkoblet • ${selCnt} lys valgt`, `Connected • ${selCnt} lights selected`)
+          : tx("Tilkoblet • velg lys under", "Connected • pick lights below");
+        haBadge.className = selCnt > 0
+          ? "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-extrabold text-emerald-200"
+          : "rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-extrabold text-amber-200";
+      } else {
+        haBadge.textContent = tx("Ikke tilkoblet", "Not connected");
+        haBadge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-400";
+      }
+    }
+
+    if (haGrid && haPaired) {
+      const lightsList = Array.isArray(ha.lights) ? ha.lights : [];
+      const gridSig = `${haSelectedIds.join(",")}|${lightsList.map((l) => `${l.entity_id}:${l.name}:${l.cap}:${l.state}`).join("|")}`;
+      if (haGrid.dataset.sig !== gridSig) {
+        haGrid.dataset.sig = gridSig;
+        haGrid.replaceChildren();
+        if (!lightsList.length) {
+          const emptyP = document.createElement("p");
+          emptyP.className = "col-span-full text-xs text-zinc-300";
+          emptyP.textContent = tx(
+            "Fant ingen lys (light.*) i Home Assistant ennå. Legg til lamper i Home Assistant og klikk «↻ Oppdater lys».",
+            "No lights (light.*) found in Home Assistant yet. Add lights in Home Assistant and click '↻ Refresh lights'."
+          );
+          haGrid.appendChild(emptyP);
+        } else {
+          lightsList.forEach((l) => {
+            const selected = haSelectedIds.includes(l.entity_id);
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.setAttribute("aria-pressed", selected ? "true" : "false");
+            btn.className = selected
+              ? "flex items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-amber-500/20 px-3 py-2.5 text-left transition"
+              : "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-900/90 px-3 py-2.5 text-left transition hover:border-white/30";
+
+            const left = document.createElement("div");
+            left.className = "min-w-0";
+            const title = document.createElement("p");
+            title.className = "truncate text-xs font-extrabold text-white";
+            const icon = l.is_group ? "🏠 " : (l.cap === "rgb" ? "🎨 " : "💡 ");
+            title.textContent = `${icon}${l.name || l.entity_id}`;
+            left.appendChild(title);
+
+            const capSub = document.createElement("p");
+            capSub.className = "mt-0.5 truncate text-[10.5px] text-zinc-300";
+            const capLabel = l.cap === "rgb"
+              ? tx("Full farge", "Full color")
+              : l.cap === "ct"
+                ? tx("Varm/kald hvit", "Color temp")
+                : l.cap === "bri"
+                  ? tx("Dimbar", "Dimmable")
+                  : tx("Av/På", "On/Off");
+            capSub.textContent = `${capLabel} • ${l.entity_id}`;
+            left.appendChild(capSub);
+            btn.appendChild(left);
+
+            const check = document.createElement("span");
+            check.className = selected
+              ? "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-400 text-xs font-black text-zinc-950"
+              : "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/20 text-xs text-transparent";
+            check.textContent = "✓";
+            btn.appendChild(check);
+
+            btn.addEventListener("click", async () => {
+              const curIds = Array.isArray(latestAtmosphereState?.ha?.entity_ids)
+                ? [...latestAtmosphereState.ha.entity_ids]
+                : [];
+              const nextIds = curIds.includes(l.entity_id)
+                ? curIds.filter((x) => x !== l.entity_id)
+                : [...curIds, l.entity_id];
+              try {
+                const res = await apiRequest("/api/admin/atmosphere/ha/select", "POST", {
+                  ha_entity_ids: nextIds,
+                  ha_enabled: nextIds.length > 0,
+                });
+                if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            });
+
+            haGrid.appendChild(btn);
+          });
+        }
+      }
+    }
 
     const hueGrpSel = document.getElementById("atm-hue-group-select");
     if (hueGrpSel && document.activeElement !== hueGrpSel) {
@@ -12483,6 +12717,199 @@
       if (lbl) lbl.textContent = `${v}%`;
       clearTimeout(hueBriTimer);
       hueBriTimer = setTimeout(() => saveAtmosphereLightingConfig(false), 220);
+    });
+
+    // --- 1-trykks Stemningsvelger (#mood-popover) & Home Assistant Stemningslys ---
+    const activateRoomMood = async (moodId) => {
+      try {
+        const res = await apiRequest("/api/player/atmosphere/mood", "POST", { mood: moodId });
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        await refreshPlayerStatus(true);
+        if (moodId === "off") {
+          showToast(tx("Stemning slått av.", "Mood turned off."));
+        } else {
+          showToast(tx(`✨ Stemning: ${getMoodDisplayLabel(moodId)}`, `✨ Mood: ${getMoodDisplayLabel(moodId)}`));
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    document.querySelectorAll(".mood-preset-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        const mid = card.getAttribute("data-mood-id") || "off";
+        const curMood = String(latestAtmosphereState?.active_mood || latestAtmosphereState?.config?.active_mood || "off");
+        activateRoomMood(curMood === mid ? "off" : mid);
+      });
+    });
+
+    document.getElementById("mood-off-btn")?.addEventListener("click", () => activateRoomMood("off"));
+
+    let moodSsTimer = null;
+    document.getElementById("mood-ss-vol-slider")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value || 24);
+      const lbl = document.getElementById("mood-ss-vol-label");
+      if (lbl) lbl.textContent = `${v}%`;
+      const otherSl = document.getElementById("ss-vol-slider");
+      const otherLbl = document.getElementById("ss-vol-label");
+      if (otherSl) otherSl.value = String(v);
+      if (otherLbl) otherLbl.textContent = `${v}%`;
+      clearTimeout(moodSsTimer);
+      moodSsTimer = setTimeout(async () => {
+        try {
+          const res = await apiRequest("/api/player/atmosphere/soundscape", "POST", { volume_pct: v });
+          if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }, 180);
+    });
+
+    let moodBriTimer = null;
+    document.getElementById("mood-light-bri-slider")?.addEventListener("input", (ev) => {
+      const v = Number(ev.target.value || 65);
+      const lbl = document.getElementById("mood-light-bri-label");
+      if (lbl) lbl.textContent = `${v}%`;
+      const hueSl = document.getElementById("atm-hue-bri-slider");
+      const hueLbl = document.getElementById("atm-hue-bri-label");
+      if (hueSl) hueSl.value = String(v);
+      if (hueLbl) hueLbl.textContent = `${v}%`;
+      clearTimeout(moodBriTimer);
+      moodBriTimer = setTimeout(async () => {
+        try {
+          const res = await apiRequest("/api/player/atmosphere/config", "POST", {
+            hue_brightness_pct: v,
+            ha_brightness_pct: v,
+          });
+          if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }, 200);
+    });
+
+    document.getElementById("mood-lights-master-cb")?.addEventListener("change", async (ev) => {
+      const enableLights = Boolean(ev.target.checked);
+      const payload = {};
+      if (latestAtmosphereState?.ha?.paired) payload.ha_enabled = enableLights;
+      if (latestAtmosphereState?.hue?.paired) payload.hue_enabled = enableLights;
+      try {
+        const res = await apiRequest("/api/player/atmosphere/config", "POST", payload);
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("mood-open-lights-setup-btn")?.addEventListener("click", async () => {
+      closeAllPopovers();
+      if (isAdmin) {
+        openModal("admin-modal");
+        activateAdminTab("tab-smarthome");
+        await loadAdminOverview();
+        if (latestAtmosphereState) renderAtmosphereView(latestAtmosphereState);
+        document.getElementById("ha-lights-admin-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else {
+        pendingAdminTabAfterLogin = "tab-smarthome";
+        pendingAdminFocusSelector = "#ha-lights-url-input";
+        openModal("login-modal");
+        document.getElementById("admin-pin-input")?.focus();
+      }
+    });
+
+    document.getElementById("ha-lights-url-input")?.addEventListener("input", (ev) => {
+      syncHaProfileSecurityLink(ev.target.value);
+    });
+
+    document.getElementById("ha-lights-autofill-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("ha-lights-autofill-btn");
+      const urlInp = document.getElementById("ha-lights-url-input");
+      if (!btn || !urlInp) return;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = tx("⏳ Søker...", "⏳ Scanning...");
+      try {
+        const res = await apiRequest("/api/admin/mqtt/discover", "POST", {});
+        const hit = (Array.isArray(res.devices) ? res.devices : []).find((d) => d.is_homeassistant || d.ha_web_url);
+        if (hit) {
+          urlInp.value = hit.ha_web_url || `http://${hit.ip}`;
+          syncHaProfileSecurityLink(urlInp.value);
+          showToast(tx(`Fant Home Assistant på ${urlInp.value}!`, `Found Home Assistant at ${urlInp.value}!`));
+          document.getElementById("ha-lights-token-input")?.focus();
+        } else {
+          showToast(tx("Fant ikke Home Assistant automatisk – skriv inn IP-adressen.", "Could not find Home Assistant automatically – enter its IP."), true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+
+    const connectOrRefreshHaLights = async (isRefreshOnly) => {
+      const btn = document.getElementById(isRefreshOnly ? "ha-lights-refresh-btn" : "ha-lights-connect-btn");
+      const urlVal = (document.getElementById("ha-lights-url-input")?.value || "").trim();
+      const tokVal = (document.getElementById("ha-lights-token-input")?.value || "").trim();
+      if (!isRefreshOnly && (!urlVal || !tokVal)) {
+        showToast(tx("Fyll inn Home Assistant-adresse og tilgangsnøkkel først.", "Enter Home Assistant URL and access token first."), true);
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/atmosphere/ha/connect", "POST", {
+          ha_url: urlVal,
+          ha_token: tokVal,
+          ha_enabled: true,
+        });
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        const cnt = Array.isArray(res.lights) ? res.lights.length : 0;
+        showToast(tx(`Hentet ${cnt} lys fra Home Assistant!`, `Fetched ${cnt} lights from Home Assistant!`));
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    document.getElementById("ha-lights-connect-btn")?.addEventListener("click", () => connectOrRefreshHaLights(false));
+    document.getElementById("ha-lights-refresh-btn")?.addEventListener("click", () => connectOrRefreshHaLights(true));
+
+    document.getElementById("ha-lights-enable-cb")?.addEventListener("change", async (ev) => {
+      try {
+        const curIds = Array.isArray(latestAtmosphereState?.ha?.entity_ids) ? latestAtmosphereState.ha.entity_ids : [];
+        const res = await apiRequest("/api/admin/atmosphere/ha/select", "POST", {
+          ha_entity_ids: curIds,
+          ha_enabled: Boolean(ev.target.checked),
+        });
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("ha-lights-test-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("ha-lights-test-btn");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/atmosphere/ha/test", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("✨ Sendte stemningsfarger til valgte lys!", "✨ Sent mood colors to selected lights!"));
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("ha-lights-unpair-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/atmosphere/ha/unpair", "POST", {});
+        if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+        showToast(tx("Koblet fra Home Assistant-lys.", "Disconnected Home Assistant lights."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
 
     document.getElementById("atm-hue-discover-btn")?.addEventListener("click", async (ev) => {
@@ -15100,10 +15527,14 @@
       });
     });
 
-    // Høyttaler- og Lyd/Timer-popups fra det faste bunnpanelet
+    // Høyttaler-, Stemning- og Lyd/Timer-popups fra topplinjen
     document.getElementById("toggle-speakers-popover-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       togglePopover("speakers-popover");
+    });
+    document.getElementById("toggle-mood-popover-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("mood-popover");
     });
     document.getElementById("toggle-sound-popover-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -15227,9 +15658,11 @@
 
     document.addEventListener("click", (ev) => {
       const spPop = document.getElementById("speakers-popover");
+      const moodPop = document.getElementById("mood-popover");
       const sndPop = document.getElementById("sound-popover");
       const flPop = document.getElementById("fleet-popover");
       const spBtn = document.getElementById("toggle-speakers-popover-btn");
+      const moodBtn = document.getElementById("toggle-mood-popover-btn");
       const sndBtn = document.getElementById("toggle-sound-popover-btn");
       const flBtn = document.getElementById("fleet-switcher-btn");
       const fsSpBtn = document.getElementById("fs-open-speakers-btn");
@@ -15239,9 +15672,11 @@
       const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
       if (
         (spPop && path.includes(spPop)) ||
+        (moodPop && path.includes(moodPop)) ||
         (sndPop && path.includes(sndPop)) ||
         (flPop && path.includes(flPop)) ||
         (spBtn && path.includes(spBtn)) ||
+        (moodBtn && path.includes(moodBtn)) ||
         (sndBtn && path.includes(sndBtn)) ||
         (flBtn && path.includes(flBtn)) ||
         (fsSpBtn && path.includes(fsSpBtn)) ||
@@ -15253,9 +15688,11 @@
       if (
         t &&
         (t.closest("#speakers-popover") ||
+          t.closest("#mood-popover") ||
           t.closest("#sound-popover") ||
           t.closest("#fleet-popover") ||
           t.closest("#toggle-speakers-popover-btn") ||
+          t.closest("#toggle-mood-popover-btn") ||
           t.closest("#toggle-sound-popover-btn") ||
           t.closest("#fleet-switcher-btn") ||
           t.closest("#quick-open-fleet-btn") ||
@@ -15268,18 +15705,20 @@
         return;
       }
       const spOpen = spPop && !spPop.classList.contains("hidden");
+      const moodOpen = moodPop && !moodPop.classList.contains("hidden");
       const sndOpen = sndPop && !sndPop.classList.contains("hidden");
       const flOpen = flPop && !flPop.classList.contains("hidden");
-      if (spOpen || sndOpen || flOpen) {
+      if (spOpen || moodOpen || sndOpen || flOpen) {
         closeAllPopovers();
       }
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         const spOpen = !document.getElementById("speakers-popover")?.classList.contains("hidden");
+        const moodOpen = !document.getElementById("mood-popover")?.classList.contains("hidden");
         const sndOpen = !document.getElementById("sound-popover")?.classList.contains("hidden");
         const flOpen = !document.getElementById("fleet-popover")?.classList.contains("hidden");
-        if (spOpen || sndOpen || flOpen) {
+        if (spOpen || moodOpen || sndOpen || flOpen) {
           closeAllPopovers();
           return;
         }
