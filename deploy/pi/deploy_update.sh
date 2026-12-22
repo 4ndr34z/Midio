@@ -53,6 +53,10 @@ PY
     if ! command -v espeak-ng >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y espeak-ng >/dev/null 2>&1 || true
     fi
+    if ! dpkg -s cifs-utils >/dev/null 2>&1 || ! dpkg -s nfs-common >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1; then
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y cifs-utils nfs-common cdparanoia >/dev/null 2>&1 || true
+    fi
     if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/piper ]]; then
       sudo /opt/midio-hostd-venv/bin/pip install --quiet piper-tts || true
     fi
