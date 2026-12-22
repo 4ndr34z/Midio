@@ -415,7 +415,14 @@ class MpvIpcController:
                 return {"error": str(exc)}
             return {"error": "empty_response"}
 
-    def play_url(self, stream_url: str, loop: bool = False, start_sec: int = 0, af_filter: str = "") -> bool:
+    def play_url(
+        self,
+        stream_url: str,
+        loop: bool = False,
+        start_sec: int = 0,
+        af_filter: str = "",
+        speed: float = 1.0,
+    ) -> bool:
         if stream_url.startswith("cdda://"):
             # Moderne mpv (0.38+/0.40 på Debian Trixie) forventer cdda:///dev/sr0 + start=#<spor_nr> (1-indeksert kapittel)
             raw_rest = stream_url[len("cdda://") :]
@@ -475,9 +482,24 @@ class MpvIpcController:
                 res = self.command(["loadfile", stream_url, "replace"])
         else:
             res = self.command(["loadfile", stream_url, "replace"])
+        clamped_speed = max(0.5, min(2.5, round(float(speed or 1.0), 2)))
+        self.command(["set_property", "speed", clamped_speed])
         self.command(["set_property", "loop-file", "inf" if loop else "no"])
         self.command(["set_property", "af", af_filter])
         self.command(["set_property", "pause", False])
+        return res.get("error") == "success"
+
+    def set_speed(self, speed: float) -> bool:
+        clamped = max(0.5, min(2.5, round(float(speed or 1.0), 2)))
+        if not self.ipc_sock.exists():
+            return False
+        res = self.command(["set_property", "speed", clamped])
+        return res.get("error") == "success"
+
+    def seek_absolute(self, target_sec: float) -> bool:
+        if not self.ipc_sock.exists():
+            return False
+        res = self.command(["seek", max(0.0, float(target_sec)), "absolute"])
         return res.get("error") == "success"
 
     def get_chapter(self) -> int | None:
@@ -757,14 +779,22 @@ class LinuxPiBackend:
         else:
             self.mpv.set_dsp_filter(self.eq.build_mpv_filter_for_output(out_key, self._master_volume))
 
-    # --- Radio, Podkast, DSP & HDMI-CEC via mpv ---
-    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
+    # --- Radio, Podkast, Lydbok, DSP & HDMI-CEC via mpv ---
+    def play_stream(
+        self,
+        url: str,
+        volume: int,
+        muted: bool,
+        loop: bool = False,
+        start_sec: int = 0,
+        speed: float = 1.0,
+    ) -> bool:
         if self.cec_auto_wake:
             self.cec_power(True)
         out_key = self._current_primary_eq_output_key()
         self.eq.set_active_output_key(out_key)
         af_str = "" if self.eq.has_active_pipewire_filters() else self.eq.build_mpv_filter_for_output(out_key, volume)
-        ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
+        ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str, speed=speed)
         # Når PipeWire-bussen (midio_input_bus -> pw-loopback -> HDMI/BT) er aktiv, må mpv holde 100 % unity-gain
         # for å unngå dobbel kubisk volumdemping (vol^3 * hdmi_vol^3 = -15 til -25 dB for lavt på TV!).
         if self._is_pipewire_bus_active():
@@ -775,6 +805,12 @@ class LinuxPiBackend:
 
     def seek_relative(self, delta_sec: int) -> bool:
         return self.mpv.seek_relative(delta_sec)
+
+    def seek_absolute(self, target_sec: float) -> bool:
+        return self.mpv.seek_absolute(target_sec)
+
+    def set_playback_speed(self, speed: float) -> bool:
+        return self.mpv.set_speed(speed)
 
     def get_playback_progress(self) -> tuple[int, int]:
         return self.mpv.get_position_and_duration()

@@ -13,6 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_UP_PATH = BASE_DIR / "migrations" / "001_initial_schema.up.sql"
 SCHEMA_V2_UP_PATH = BASE_DIR / "migrations" / "002_v2_features.up.sql"
 SCHEMA_V3_UP_PATH = BASE_DIR / "migrations" / "003_country_radio.up.sql"
+SCHEMA_V4_UP_PATH = BASE_DIR / "migrations" / "004_audiobooks.up.sql"
 DEFAULT_LOGOS_DIR = BASE_DIR / "app" / "static" / "logos"
 DEFAULT_ICONS_DIR = BASE_DIR / "app" / "static" / "icons"
 
@@ -876,6 +877,7 @@ def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None
     schema_sql = SCHEMA_UP_PATH.read_text(encoding="utf-8")
     schema_v2_sql = SCHEMA_V2_UP_PATH.read_text(encoding="utf-8")
     schema_v3_sql = SCHEMA_V3_UP_PATH.read_text(encoding="utf-8")
+    schema_v4_sql = SCHEMA_V4_UP_PATH.read_text(encoding="utf-8")
 
     initial_pin = os.environ.get("MIDIO_ADMIN_PIN", "1234").strip() or "1234"
     device_name = os.environ.get("MIDIO_DEVICE_NAME", "Midio").strip() or "Midio"
@@ -889,6 +891,7 @@ def bootstrap_database(database_url: str, logos_dir: Path | None = None) -> None
                 cur.execute(schema_sql)
                 cur.execute(schema_v2_sql)
                 cur.execute(schema_v3_sql)
+                cur.execute(schema_v4_sql)
 
                 # Finn eksisterende lagret radioland (hvis allerede konfigurert)
                 cur.execute("SELECT value_json FROM app_settings WHERE key = 'radio_country'")

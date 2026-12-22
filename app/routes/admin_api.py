@@ -1507,3 +1507,55 @@ def admin_save_jukebox():
     log_audit_event("jukebox_config_updated", _client_ip(), {"enabled": bool(cfg_in.get("enabled"))})
     return jsonify({"ok": True, "jukebox": resp.get("jukebox", {})})
 
+
+@admin_api_bp.get("/audiobooks/nas")
+@admin_required
+def admin_get_audiobook_nas():
+    from app.services.audiobooks import load_audiobook_nas_config, public_audiobook_nas_view
+
+    with get_db_conn() as conn:
+        cfg = load_audiobook_nas_config(conn)
+    m_resp = hostd_rpc({"cmd": "audiobook_nas_status"}, timeout=5.0)
+    return jsonify({
+        "ok": True,
+        "nas": public_audiobook_nas_view(cfg),
+        "mount": m_resp.get("nas_mount", {}) if m_resp.get("ok") else {"mounted": False},
+    })
+
+
+@admin_api_bp.post("/audiobooks/nas")
+@admin_required
+def admin_save_audiobook_nas():
+    from app.services.audiobooks import public_audiobook_nas_view, validate_and_save_audiobook_nas_config
+
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    try:
+        with get_db_conn() as conn:
+            stored, mount_payload = validate_and_save_audiobook_nas_config(conn, cfg_in)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    if stored["enabled"]:
+        m_resp = hostd_rpc({"cmd": "audiobook_nas_mount", "config": mount_payload}, timeout=20.0)
+        if not m_resp.get("ok"):
+            return jsonify({
+                "ok": False,
+                "error": m_resp.get("error", "Kunne ikke montere delt NAS-mappe."),
+                "nas": public_audiobook_nas_view(stored),
+            }), 400
+    else:
+        m_resp = hostd_rpc({"cmd": "audiobook_nas_unmount"}, timeout=12.0)
+
+    log_audit_event(
+        "audiobook_nas_updated",
+        _client_ip(),
+        {"enabled": stored["enabled"], "protocol": stored["protocol"], "host": stored["host"], "share": stored["share"]},
+    )
+    return jsonify({
+        "ok": True,
+        "nas": public_audiobook_nas_view(stored),
+        "mount": m_resp,
+    })
+
+

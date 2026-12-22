@@ -82,7 +82,7 @@ apt-get install "${APT_OPTS[@]}" \
 # Debian Trixie flyttet systemd.pc til en egen pakke 'systemd-dev'
 apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
-  libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite 2>/dev/null || true
+  libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite cifs-utils nfs-common 2>/dev/null || true
 systemctl stop squeezelite.service 2>/dev/null || true
 systemctl disable squeezelite.service 2>/dev/null || true
 systemctl mask squeezelite.service 2>/dev/null || true
@@ -200,7 +200,8 @@ systemctl reset-failed shairport-sync 2>/dev/null || true
 systemctl enable --now shairport-sync
 
 echo "==> [4/7] Setter opp Spotify Connect (librespot) og OwnTone (AirPlay 2 Multi-rom Utsender)..."
-mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers
+chmod 777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers 2>/dev/null || true
 python3 "${MIDIO_ROOT}/hostd/assets/generate_fallback_wav.py" || true
 if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" ]]; then
   cp "${MIDIO_ROOT}/hostd/assets/fallback_alarm.wav" /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
@@ -389,11 +390,11 @@ for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
 PY
 
 # Smal sudoers-regel (med POSIX-ankret regex) og avgrenset D-Bus-policy for TV-mottakere, HDMI/EDID-probe, BLE-fyr, WFD/MICE, enhetsnavn og OTA
-chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" 2>/dev/null || true
-chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" 2>/dev/null || true
+chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
+chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then

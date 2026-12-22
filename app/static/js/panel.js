@@ -281,7 +281,8 @@
     const ssInfo = (st.atmosphere && st.atmosphere.soundscape) || {};
     const ssOnly = !playing && Boolean(ssInfo.active);
     const anyAudio = playing || ssOnly;
-    const src = (st.source || "idle").toUpperCase();
+    const rawSrc = (st.source || "idle").toLowerCase();
+    const src = rawSrc === "audiobook" ? "LYDBOK" : rawSrc.toUpperCase();
     const tr = st.track || {};
     const station = st.station || {};
 
@@ -699,6 +700,49 @@
     if (r && r.status) renderStatus(r.status);
   });
 
+  let panelResumeBookId = "";
+  async function refreshPanelAudiobookShortcut() {
+    const abBtn = document.getElementById("panel-audiobook-btn");
+    const abLbl = document.getElementById("panel-audiobook-btn-label");
+    if (!abBtn) return;
+    try {
+      let profId = "felles";
+      try {
+        profId = window.localStorage.getItem("midio_ab_profile") || "felles";
+      } catch (_e) {}
+      const res = await api(`/api/player/audiobooks?profile=${encodeURIComponent(profId)}`);
+      const top = res && Array.isArray(res.continue_listening) && res.continue_listening.length ? res.continue_listening[0] : null;
+      if (top && top.book_uid) {
+        panelResumeBookId = top.book_uid;
+        if (abLbl) abLbl.textContent = `📖 ${top.title}`;
+        abBtn.classList.remove("hidden");
+        abBtn.classList.add("inline-flex");
+      } else {
+        panelResumeBookId = "";
+        abBtn.classList.add("hidden");
+        abBtn.classList.remove("inline-flex");
+      }
+    } catch (_e) {}
+  }
+
+  document.getElementById("panel-audiobook-btn")?.addEventListener("click", async () => {
+    if (!panelResumeBookId) return;
+    let profId = "felles";
+    try {
+      profId = window.localStorage.getItem("midio_ab_profile") || "felles";
+    } catch (_e) {}
+    const r = await api("/api/player/audiobooks/play", "POST", {
+      book_uid: panelResumeBookId,
+      profile: profId,
+    });
+    if (r && r.ok !== false) {
+      if (r.status) renderStatus(r.status);
+      showPanelToast("Fortsetter lydbok");
+    } else {
+      showPanelToast((r && r.error) || "Kunne ikke starte lydbok.", true);
+    }
+  });
+
   document.getElementById("panel-fleet-group-btn")?.addEventListener("click", async () => {
     const r = await api("/api/player/fleet/group", "POST", { enable: true });
     if (r && r.status) renderStatus(r.status);
@@ -837,10 +881,12 @@
   dismissBootSplash();
   updateClockAndNightDim();
   refreshNrkGuide();
+  refreshPanelAudiobookShortcut();
   pollStatusAndViz();
   requestAnimationFrame(animateVuLoop);
   setInterval(updateClockAndNightDim, 10000);
   setInterval(pollStatusAndViz, 1500);
   setInterval(pollVizFast, 320);
   setInterval(refreshNrkGuide, 35000);
+  setInterval(refreshPanelAudiobookShortcut, 25000);
 })();

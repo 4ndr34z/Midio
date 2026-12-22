@@ -166,12 +166,12 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null
     gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 >/dev/null 2>&1 || true
 fi
 
-# Sikre Vinyl-ID (fpcalc), USB CD-spiller/FLAC-ripper, RTL-SDR DAB+/FM og Squeezelite på verten
-if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v flac >/dev/null 2>&1 || ! command -v rtl_fm >/dev/null 2>&1 || ! command -v welle-cli >/dev/null 2>&1 || ! command -v squeezelite >/dev/null 2>&1; then
-  echo "[$(date -Is)] Installerer Vinyl-ID, USB CD/FLAC, RTL-SDR DAB+/FM og Squeezelite..."
+# Sikre Vinyl-ID (fpcalc), USB CD-spiller/FLAC-ripper, RTL-SDR DAB+/FM, Squeezelite og NAS SMB/NFS-verktøy på verten
+if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v flac >/dev/null 2>&1 || ! command -v rtl_fm >/dev/null 2>&1 || ! command -v welle-cli >/dev/null 2>&1 || ! command -v squeezelite >/dev/null 2>&1 || ! [[ -x /sbin/mount.cifs || -x /usr/sbin/mount.cifs ]] || ! [[ -x /sbin/mount.nfs || -x /usr/sbin/mount.nfs ]]; then
+  echo "[$(date -Is)] Installerer Vinyl-ID, USB CD/FLAC, RTL-SDR DAB+/FM, Squeezelite og NAS SMB/NFS-verktøy..."
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends \
-    libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite >/dev/null 2>&1 || true
+    libchromaprint-tools cdparanoia eject flac rtl-sdr welle.io squeezelite cifs-utils nfs-common >/dev/null 2>&1 || true
 fi
 if systemctl is-active --quiet squeezelite.service 2>/dev/null || ! systemctl is-masked --quiet squeezelite.service 2>/dev/null; then
   systemctl stop squeezelite.service 2>/dev/null || true
@@ -192,7 +192,8 @@ fi
 
 DISP_NAME="$(grep "^MIDIO_DEVICE_NAME=" "${MIDIO_ROOT}/.env" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r\n"' || true)"
 DISP_NAME="${DISP_NAME:-Midio}"
-mkdir -p /run/midio /var/lib/midio/owntone-media /var/lib/midio/owntone-cache
+mkdir -p /run/midio /var/lib/midio/owntone-media /var/lib/midio/owntone-cache /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers
+chmod 0777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers 2>/dev/null || true
 if [[ ! -f /var/lib/midio/owntone.conf ]]; then
   cp -f "${MIDIO_ROOT}/deploy/pi/owntone.conf" /var/lib/midio/owntone.conf
   sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /var/lib/midio/owntone.conf 2>/dev/null || true
@@ -364,11 +365,11 @@ for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
         break
 PY
 
-chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" 2>/dev/null || true
-chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" 2>/dev/null || true
+chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
+chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${HOSTD_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then

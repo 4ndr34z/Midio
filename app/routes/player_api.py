@@ -138,9 +138,56 @@ def _persist_podcast_progress_if_playing(status: dict[str, Any]) -> None:
         pass
 
 
+def _persist_audiobook_progress_if_needed(status: dict[str, Any]) -> None:
+    from app.services.audiobooks import push_audiobook_sync_to_peers_async, resolve_profile, upsert_audiobook_progress
+
+    ab = status.get("audiobook") if (status.get("source") == "audiobook" and status.get("playing")) else None
+    stopped_ab = status.get("last_stopped_audiobook")
+    target_ab = ab or (stopped_ab if isinstance(stopped_ab, dict) else None)
+    if not isinstance(target_ab, dict) or not target_ab.get("book_uid"):
+        return
+
+    b_pos = max(0, int(target_ab.get("book_position_sec") or status.get("media_position_sec") or 0))
+    b_dur = max(0, int(target_ab.get("book_duration_sec") or status.get("media_duration_sec") or 0))
+    is_stop_event = ab is None and stopped_ab is not None
+    if b_pos < 2 and not is_stop_event:
+        return
+
+    try:
+        with get_db_conn() as conn:
+            prof = resolve_profile(conn, target_ab.get("profile_id") or target_ab.get("profile_slug"))
+            saved = upsert_audiobook_progress(
+                conn,
+                profile_id=int(prof["id"]),
+                book_uid=str(target_ab["book_uid"]),
+                book_title=str(target_ab.get("title") or "Lydbok"),
+                author=str(target_ab.get("author") or ""),
+                narrator=str(target_ab.get("narrator") or ""),
+                cover_filename=str(target_ab.get("cover_id") or ""),
+                source_kind=str(target_ab.get("source_kind") or "local"),
+                rel_path=str(target_ab.get("rel_path") or ""),
+                chapter_index=int(target_ab.get("chapter_index") or 0),
+                chapter_title=str(target_ab.get("chapter_title") or ""),
+                file_rel_path=str(target_ab.get("file_rel_path") or ""),
+                file_position_sec=int(target_ab.get("file_position_sec") or 0),
+                book_position_sec=b_pos,
+                book_duration_sec=b_dur,
+                playback_speed=float(target_ab.get("playback_speed") or 1.0),
+                completed=True if target_ab.get("completed") else None,
+                mark_paused=is_stop_event,
+            )
+        if is_stop_event:
+            hostd_rpc({"cmd": "audiobook_ack_stopped"}, timeout=2.0)
+            status["last_stopped_audiobook"] = None
+        push_audiobook_sync_to_peers_async(profile=prof, progress=saved, force=is_stop_event)
+    except Exception:
+        pass
+
+
 def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
     station = status.get("station")
     _persist_podcast_progress_if_playing(status)
+    _persist_audiobook_progress_if_needed(status)
 
     try:
         with get_db_conn() as conn:
@@ -444,17 +491,46 @@ def player_volume():
 @lan_session_required
 def player_sleep():
     body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode") or "minutes").strip().lower()
+    if mode not in {"minutes", "end_of_chapter"}:
+        mode = "minutes"
     try:
         minutes = int(body.get("minutes", 0))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "Ugyldig antall minutter."}), 400
 
-    if not 0 <= minutes <= 240:
+    if mode == "minutes" and not 0 <= minutes <= 240:
         return jsonify({"ok": False, "error": "Sleep-timer må være mellom 0 og 240 minutter."}), 400
 
-    resp = hostd_rpc({"cmd": "set_sleep_timer", "minutes": minutes})
+    resp = hostd_rpc({"cmd": "set_sleep_timer", "minutes": minutes, "mode": mode})
     if not resp.get("ok"):
-        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere sleep-timer.")}), 502
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere sleep-timer.")}), 400
+
+    # Automatisk «Før sovetimer»-bokmerke når brukeren aktiverer sovetimer midt i en lydbok
+    if mode == "end_of_chapter" or minutes > 0:
+        try:
+            st_resp = hostd_rpc({"cmd": "status"}, timeout=2.5)
+            cur_st = st_resp.get("status") or {}
+            cur_ab = cur_st.get("audiobook") if (cur_st.get("source") == "audiobook" and cur_st.get("playing")) else None
+            if isinstance(cur_ab, dict) and cur_ab.get("book_uid"):
+                from app.services.audiobooks import create_bookmark, resolve_profile
+
+                with get_db_conn() as conn:
+                    prof = resolve_profile(conn, cur_ab.get("profile_id") or cur_ab.get("profile_slug"))
+                    label = "🌙 Startet sovetimer (ved kapittelslutt)" if mode == "end_of_chapter" else f"🌙 Startet sovetimer ({minutes} min)"
+                    create_bookmark(
+                        conn,
+                        profile_id=int(prof["id"]),
+                        book_uid=str(cur_ab["book_uid"]),
+                        book_position_sec=max(0, int(cur_ab.get("book_position_sec") or 0)),
+                        chapter_index=max(0, int(cur_ab.get("chapter_index") or 0)),
+                        chapter_title=str(cur_ab.get("chapter_title") or ""),
+                        note=label,
+                        kind="sleep_guard",
+                    )
+        except Exception:
+            pass
+
     return jsonify(resp)
 
 
@@ -3888,5 +3964,592 @@ def player_fleet_presence_rssi():
 
     resp = hostd_rpc({"cmd": "follow_me_peer_rssi", "mac_hash": mac_hash}, timeout=3.5)
     return jsonify(resp)
+
+
+# =============================================================================
+# 11. DEDIKERT LYDBOK-ARKIV, PROFILER, KAPITLER, BOKMERKER, NAS & CD->M4B
+# =============================================================================
+
+@player_api_bp.get("/audiobooks")
+def player_list_audiobooks():
+    from app.services.audiobooks import (
+        audiobooks_disk_summary,
+        get_profile_progress_list,
+        list_profiles,
+        load_audiobook_nas_config,
+        match_progress_for_book,
+        public_audiobook_nas_view,
+        resolve_profile,
+    )
+
+    q = str(request.args.get("q") or "").strip()[:100]
+    force_rescan = str(request.args.get("rescan") or "") in {"1", "true"}
+    prof_arg = request.args.get("profile")
+
+    resp = hostd_rpc({"cmd": "audiobooks_list", "query": q, "force_rescan": force_rescan}, timeout=12.0)
+    raw_books = resp.get("books", []) if resp.get("ok") else []
+    nas_mount = resp.get("nas_mount", {"mounted": False})
+
+    with get_db_conn() as conn:
+        profiles = list_profiles(conn)
+        active_profile = resolve_profile(conn, prof_arg)
+        prog_rows = get_profile_progress_list(conn, int(active_profile["id"]))
+        nas_cfg_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn))
+
+    enriched_books: list[dict[str, Any]] = []
+    continue_books: list[dict[str, Any]] = []
+
+    for b in raw_books:
+        if not isinstance(b, dict):
+            continue
+        item = dict(b)
+        pr = match_progress_for_book(item, prog_rows)
+        if pr:
+            pos = max(0, int(pr.get("book_position_sec") or 0))
+            dur = max(1, int(item.get("duration_sec") or pr.get("book_duration_sec") or 1))
+            pct = min(100, int(round((pos / dur) * 100)))
+            item["progress"] = {
+                "book_position_sec": pos,
+                "book_duration_sec": dur,
+                "percent": pct,
+                "chapter_index": int(pr.get("chapter_index") or 0),
+                "chapter_title": str(pr.get("chapter_title") or ""),
+                "playback_speed": float(pr.get("playback_speed") or 1.0),
+                "completed": bool(pr.get("completed", False)),
+                "updated_epoch": float(pr.get("updated_epoch") or 0.0),
+            }
+            if pos >= 5 and not pr.get("completed"):
+                continue_books.append(item)
+        else:
+            item["progress"] = None
+        enriched_books.append(item)
+
+    continue_books.sort(key=lambda x: float((x.get("progress") or {}).get("updated_epoch") or 0.0), reverse=True)
+
+    return jsonify({
+        "ok": True,
+        "profile": active_profile,
+        "profiles": profiles,
+        "continue_listening": continue_books[:12],
+        "books": enriched_books,
+        "disk": audiobooks_disk_summary(),
+        "nas": {**nas_cfg_pub, "mount": nas_mount},
+    })
+
+
+@player_api_bp.get("/audiobooks/<book_uid>")
+def player_get_audiobook_detail(book_uid: str):
+    from app.services.audiobooks import (
+        get_profile_progress_list,
+        list_bookmarks,
+        match_progress_for_book,
+        resolve_profile,
+    )
+
+    clean_uid = (book_uid or "").strip()[:220]
+    resp = hostd_rpc({"cmd": "audiobook_get", "book_uid": clean_uid}, timeout=8.0)
+    if not resp.get("ok") or not isinstance(resp.get("book"), dict):
+        return jsonify({"ok": False, "error": resp.get("error", "Fant ikke lydboken.")}), 404
+
+    book = dict(resp["book"])
+    book.pop("files", None)
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, request.args.get("profile"))
+        prog_rows = get_profile_progress_list(conn, int(prof["id"]))
+        pr = match_progress_for_book(book, prog_rows)
+        bms = list_bookmarks(conn, int(prof["id"]), clean_uid)
+
+    if pr:
+        dur = max(1, int(book.get("duration_sec") or pr.get("book_duration_sec") or 1))
+        pos = max(0, int(pr.get("book_position_sec") or 0))
+        book["progress"] = {
+            "book_position_sec": pos,
+            "book_duration_sec": dur,
+            "percent": min(100, int(round((pos / dur) * 100))),
+            "chapter_index": int(pr.get("chapter_index") or 0),
+            "chapter_title": str(pr.get("chapter_title") or ""),
+            "playback_speed": float(pr.get("playback_speed") or 1.0),
+            "completed": bool(pr.get("completed", False)),
+            "last_paused_epoch": float(pr.get("last_paused_epoch") or 0.0),
+        }
+    else:
+        book["progress"] = None
+
+    return jsonify({
+        "ok": True,
+        "profile": prof,
+        "book": book,
+        "bookmarks": bms,
+    })
+
+
+@player_api_bp.post("/audiobooks/play")
+@lan_session_required
+def player_play_audiobook():
+    from app.services.audiobooks import (
+        compute_smart_rewind_sec,
+        get_profile_progress_list,
+        match_progress_for_book,
+        resolve_profile,
+        upsert_audiobook_progress,
+    )
+
+    body = request.get_json(silent=True) or {}
+    book_uid = str(body.get("book_uid") or "").strip()[:220]
+    if not book_uid:
+        return jsonify({"ok": False, "error": "Mangler lydbok-ID."}), 400
+
+    b_resp = hostd_rpc({"cmd": "audiobook_get", "book_uid": book_uid}, timeout=8.0)
+    if not b_resp.get("ok") or not isinstance(b_resp.get("book"), dict):
+        return jsonify({"ok": False, "error": b_resp.get("error", "Fant ikke lydboken.")}), 404
+    book = b_resp["book"]
+
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, body.get("profile_id") or body.get("profile"))
+        prog_rows = get_profile_progress_list(conn, int(prof["id"]))
+        pr = match_progress_for_book(book, prog_rows)
+
+    explicit_pos = body.get("start_sec")
+    explicit_chap = body.get("chapter_index")
+    rewind_applied = 0
+    speed = float(body.get("speed") or (pr.get("playback_speed") if pr else 1.0) or 1.0)
+    speed = max(0.75, min(2.0, round(speed, 2)))
+
+    if explicit_chap is not None:
+        chaps = book.get("chapters") or []
+        c_idx = max(0, min(max(0, len(chaps) - 1), int(explicit_chap)))
+        start_sec = int(chaps[c_idx]["start_sec"]) if chaps else 0
+    elif explicit_pos is not None:
+        start_sec = max(0, int(explicit_pos))
+    elif pr and not pr.get("completed") and int(pr.get("book_position_sec") or 0) > 0:
+        saved_pos = int(pr["book_position_sec"])
+        paused_epoch = float(pr.get("last_paused_epoch") or pr.get("updated_epoch") or 0.0)
+        if paused_epoch > 0 and body.get("smart_rewind", True):
+            rewind_applied = compute_smart_rewind_sec(max(0.0, time.time() - paused_epoch))
+        start_sec = max(0, saved_pos - rewind_applied)
+    else:
+        start_sec = 0
+
+    p_resp = hostd_rpc(
+        {
+            "cmd": "audiobook_play",
+            "book_uid": book_uid,
+            "start_sec": start_sec,
+            "speed": speed,
+            "profile_id": int(prof["id"]),
+            "profile_slug": str(prof["slug"]),
+            "profile_name": str(prof["display_name"]),
+        },
+        timeout=10.0,
+    )
+    if not p_resp.get("ok"):
+        return jsonify({"ok": False, "error": p_resp.get("error", "Kunne ikke starte lydboken.")}), 502
+
+    st = p_resp.get("status") or {}
+    cur_ab = st.get("audiobook") or {}
+    try:
+        with get_db_conn() as conn:
+            upsert_audiobook_progress(
+                conn,
+                profile_id=int(prof["id"]),
+                book_uid=book_uid,
+                book_title=book["title"],
+                author=book.get("author") or "",
+                narrator=book.get("narrator") or "",
+                cover_filename=book.get("cover_id") or "",
+                source_kind=book.get("source_kind") or "local",
+                rel_path=book.get("rel_path") or "",
+                chapter_index=int(cur_ab.get("chapter_index") or 0),
+                chapter_title=str(cur_ab.get("chapter_title") or ""),
+                file_rel_path=str(cur_ab.get("file_rel_path") or ""),
+                file_position_sec=int(cur_ab.get("file_position_sec") or 0),
+                book_position_sec=start_sec,
+                book_duration_sec=int(book.get("duration_sec") or 0),
+                playback_speed=speed,
+                completed=False,
+                mark_paused=False,
+            )
+    except Exception:
+        pass
+
+    return jsonify({
+        "ok": True,
+        "smart_rewind_sec": rewind_applied,
+        "profile": prof,
+        "status": _enrich_status(st),
+    })
+
+
+@player_api_bp.post("/audiobooks/chapter")
+@lan_session_required
+def player_audiobook_chapter():
+    body = request.get_json(silent=True) or {}
+    payload: dict[str, Any] = {"cmd": "audiobook_chapter"}
+    if body.get("chapter_index") is not None:
+        payload["chapter_index"] = max(0, int(body["chapter_index"]))
+    else:
+        payload["delta"] = int(body.get("delta") or 1)
+    resp = hostd_rpc(payload, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke bytte kapittel.")}), 400
+    return jsonify({"ok": True, "position_sec": resp.get("position_sec", 0), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/audiobooks/seek")
+@lan_session_required
+def player_audiobook_seek():
+    body = request.get_json(silent=True) or {}
+    pos = max(0, int(body.get("position_sec") or 0))
+    resp = hostd_rpc({"cmd": "audiobook_seek", "position_sec": pos}, timeout=8.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke spole i lydboken.")}), 400
+    return jsonify({"ok": True, "position_sec": resp.get("position_sec", pos), "status": _enrich_status(resp.get("status", {}))})
+
+
+@player_api_bp.post("/audiobooks/speed")
+@lan_session_required
+def player_audiobook_speed():
+    from app.services.audiobooks import push_audiobook_sync_to_peers_async, resolve_profile, upsert_audiobook_progress
+
+    body = request.get_json(silent=True) or {}
+    try:
+        spd = max(0.75, min(2.0, round(float(body.get("speed") or 1.0), 2)))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Ugyldig avspillingshastighet."}), 400
+
+    resp = hostd_rpc({"cmd": "audiobook_speed", "speed": spd}, timeout=5.0)
+    book_uid = str(body.get("book_uid") or "").strip()[:220]
+    st = resp.get("status") or {}
+    cur_ab = st.get("audiobook") if st.get("source") == "audiobook" else None
+
+    target_uid = str((cur_ab or {}).get("book_uid") or book_uid)
+    if target_uid:
+        try:
+            with get_db_conn() as conn:
+                prof = resolve_profile(conn, (cur_ab or {}).get("profile_id") or body.get("profile"))
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE audiobook_progress SET playback_speed = %s, updated_at = NOW() WHERE profile_id = %s AND book_uid = %s",
+                        (spd, int(prof["id"]), target_uid),
+                    )
+                    if cur.rowcount == 0 and cur_ab:
+                        saved = upsert_audiobook_progress(
+                            conn,
+                            profile_id=int(prof["id"]),
+                            book_uid=target_uid,
+                            book_title=str(cur_ab.get("title") or "Lydbok"),
+                            author=str(cur_ab.get("author") or ""),
+                            playback_speed=spd,
+                            book_position_sec=int(cur_ab.get("book_position_sec") or 0),
+                            book_duration_sec=int(cur_ab.get("book_duration_sec") or 0),
+                        )
+                        push_audiobook_sync_to_peers_async(profile=prof, progress=saved, force=True)
+                    else:
+                        conn.commit()
+        except Exception:
+            pass
+
+    return jsonify({"ok": True, "playback_speed": spd, "status": _enrich_status(st)})
+
+
+@player_api_bp.post("/audiobooks/mark-state")
+@lan_session_required
+def player_audiobook_mark_state():
+    from app.services.audiobooks import push_audiobook_sync_to_peers_async, resolve_profile, upsert_audiobook_progress
+
+    body = request.get_json(silent=True) or {}
+    book_uid = str(body.get("book_uid") or "").strip()[:220]
+    action = str(body.get("action") or "reset").strip().lower()
+    b_resp = hostd_rpc({"cmd": "audiobook_get", "book_uid": book_uid}, timeout=6.0)
+    if not b_resp.get("ok") or not isinstance(b_resp.get("book"), dict):
+        return jsonify({"ok": False, "error": "Fant ikke lydboken."}), 404
+    book = b_resp["book"]
+    dur = int(book.get("duration_sec") or 0)
+
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, body.get("profile"))
+        saved = upsert_audiobook_progress(
+            conn,
+            profile_id=int(prof["id"]),
+            book_uid=book_uid,
+            book_title=book["title"],
+            author=book.get("author") or "",
+            narrator=book.get("narrator") or "",
+            source_kind=book.get("source_kind") or "local",
+            rel_path=book.get("rel_path") or "",
+            book_position_sec=(dur if action == "complete" else 0),
+            book_duration_sec=dur,
+            completed=(action == "complete"),
+            mark_paused=True,
+        )
+    push_audiobook_sync_to_peers_async(profile=prof, progress=saved, force=True)
+    return jsonify({"ok": True, "progress": saved})
+
+
+@player_api_bp.get("/audiobooks/profiles")
+def player_list_audiobook_profiles():
+    from app.services.audiobooks import list_profiles
+
+    with get_db_conn() as conn:
+        profiles = list_profiles(conn)
+    return jsonify({"ok": True, "profiles": profiles})
+
+
+@player_api_bp.post("/audiobooks/profiles")
+@lan_session_required
+def player_create_audiobook_profile():
+    from app.services.audiobooks import create_profile, list_profiles
+
+    body = request.get_json(silent=True) or {}
+    try:
+        with get_db_conn() as conn:
+            created = create_profile(conn, str(body.get("display_name") or ""), str(body.get("avatar_color") or ""))
+            profiles = list_profiles(conn)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "profile": created, "profiles": profiles})
+
+
+@player_api_bp.delete("/audiobooks/profiles/<int:profile_id>")
+@lan_session_required
+def player_delete_audiobook_profile(profile_id: int):
+    from app.services.audiobooks import delete_profile, list_profiles
+
+    try:
+        with get_db_conn() as conn:
+            delete_profile(conn, profile_id)
+            profiles = list_profiles(conn)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "profiles": profiles})
+
+
+@player_api_bp.post("/audiobooks/bookmarks")
+@lan_session_required
+def player_add_audiobook_bookmark():
+    from app.services.audiobooks import create_bookmark, list_bookmarks, push_audiobook_sync_to_peers_async, resolve_profile
+
+    body = request.get_json(silent=True) or {}
+    book_uid = str(body.get("book_uid") or "").strip()[:220]
+    pos = max(0, int(body.get("book_position_sec") or 0))
+    ch_idx = max(0, int(body.get("chapter_index") or 0))
+    ch_title = str(body.get("chapter_title") or "").strip()[:240]
+    note = str(body.get("note") or "").strip()[:260]
+
+    try:
+        with get_db_conn() as conn:
+            prof = resolve_profile(conn, body.get("profile"))
+            bm = create_bookmark(
+                conn,
+                profile_id=int(prof["id"]),
+                book_uid=book_uid,
+                book_position_sec=pos,
+                chapter_index=ch_idx,
+                chapter_title=ch_title,
+                note=note,
+                kind="manual",
+            )
+            all_bms = list_bookmarks(conn, int(prof["id"]), book_uid)
+        push_audiobook_sync_to_peers_async(profile=prof, bookmarks=[bm], force=True)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "bookmark": bm, "bookmarks": all_bms})
+
+
+@player_api_bp.delete("/audiobooks/bookmarks/<int:bookmark_id>")
+@lan_session_required
+def player_remove_audiobook_bookmark(bookmark_id: int):
+    from app.services.audiobooks import delete_bookmark, resolve_profile
+
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, request.args.get("profile"))
+        ok = delete_bookmark(conn, int(prof["id"]), bookmark_id)
+    return jsonify({"ok": ok})
+
+
+@player_api_bp.post("/audiobooks/<book_uid>/metadata")
+@lan_session_required
+def player_update_audiobook_metadata(book_uid: str):
+    body = request.get_json(silent=True) or {}
+    cov_b64 = str(body.get("cover_b64") or "").strip()
+    if len(cov_b64) > 6_000_000:
+        return jsonify({"ok": False, "error": "Omslagsbildet er for stort (maks 4 MB)."}), 400
+    resp = hostd_rpc(
+        {
+            "cmd": "audiobook_update_meta",
+            "book_uid": str(book_uid or "").strip()[:220],
+            "title": body.get("title"),
+            "author": body.get("author"),
+            "narrator": body.get("narrator"),
+            "description": body.get("description"),
+            "cover_b64": cov_b64,
+        },
+        timeout=12.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke lagre bokinformasjon.")}), 400
+    return jsonify({"ok": True, "book": resp.get("book")})
+
+
+@player_api_bp.post("/audiobooks/upload-chunk")
+@lan_session_required
+def player_upload_audiobook_chunk():
+    from app.services.audiobooks import AUDIOBOOK_MIN_FREE_BYTES, sanitize_audiobook_upload_path
+
+    upload_id = str(request.headers.get("X-Upload-Id") or "").strip()
+    if not UPLOAD_ID_RE.match(upload_id):
+        return jsonify({"ok": False, "error": "Ugyldig opplastings-ID."}), 400
+
+    raw_rel = str(request.headers.get("X-Rel-Path") or "").strip()
+    raw_sub = str(request.headers.get("X-Subfolder") or "").strip()
+    try:
+        chunk_idx = int(request.headers.get("X-Chunk-Index") or "0")
+        total_chunks = int(request.headers.get("X-Total-Chunks") or "1")
+        total_size = int(request.headers.get("X-Total-Size") or "0")
+        expected_offset = int(request.headers.get("X-Offset") or "0")
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig chunk-metadata."}), 400
+
+    if chunk_idx < 0 or total_chunks < 1 or chunk_idx >= total_chunks or total_chunks > 4096:
+        return jsonify({"ok": False, "error": "Chunk-indeks utenfor gyldig område."}), 400
+    if total_size < 1 or total_size > 4 * 1024 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "Filstørrelsen må være mellom 1 byte og 4 GB."}), 400
+
+    try:
+        ab_root, target_path, rel_display = sanitize_audiobook_upload_path(raw_rel, raw_sub)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    chunk_bytes = request.get_data(cache=False)
+    if not chunk_bytes and total_size > 0:
+        return jsonify({"ok": False, "error": "Tom datablokk mottatt."}), 400
+
+    try:
+        free_now = shutil.disk_usage(ab_root).free
+    except OSError:
+        return jsonify({"ok": False, "error": "Kunne ikke lese ledig lagringsplass."}), 500
+    remaining_needed = max(len(chunk_bytes), total_size - expected_offset)
+    if free_now - remaining_needed < AUDIOBOOK_MIN_FREE_BYTES:
+        return jsonify({"ok": False, "error": "Ikke nok ledig plass på Midio (holder alltid minst 512 MB i reserve)."}), 507
+
+    parent_dir = target_path.parent
+    try:
+        cur_walk = ab_root
+        for rel_seg in parent_dir.relative_to(ab_root).parts:
+            cur_walk = cur_walk / rel_seg
+            if not cur_walk.exists():
+                cur_walk.mkdir(mode=0o777, exist_ok=True)
+                try:
+                    os.chmod(cur_walk, 0o777)
+                except OSError:
+                    pass
+    except OSError as exc:
+        return jsonify({"ok": False, "error": f"Kunne ikke opprette lydbokmappe: {exc}"}), 500
+
+    part_path = parent_dir / f".{target_path.name[:90]}.{upload_id}.ab_part"
+    try:
+        if chunk_idx == 0:
+            with open(part_path, "wb") as fh:
+                fh.write(chunk_bytes)
+        else:
+            if not part_path.is_file() or part_path.stat().st_size != expected_offset:
+                return jsonify({"ok": False, "error": "Uventet filposisjon under lydbok-opplasting."}), 409
+            with open(part_path, "ab") as fh:
+                fh.write(chunk_bytes)
+
+        completed = chunk_idx == (total_chunks - 1)
+        if completed:
+            if part_path.stat().st_size != total_size:
+                part_path.unlink(missing_ok=True)
+                return jsonify({"ok": False, "error": "Filstørrelsen stemte ikke etter siste blokk."}), 400
+            try:
+                os.chmod(part_path, 0o666)
+            except OSError:
+                pass
+            os.replace(part_path, target_path)
+    except OSError as exc:
+        part_path.unlink(missing_ok=True)
+        return jsonify({"ok": False, "error": f"Skrivefeil til lydbok-arkivet: {exc}"}), 500
+
+    return jsonify({"ok": True, "completed": completed, "rel_path": rel_display, "chunk_index": chunk_idx})
+
+
+@player_api_bp.post("/audiobooks/upload-abort")
+@lan_session_required
+def player_abort_audiobook_upload():
+    from app.services.audiobooks import get_audiobooks_root
+
+    body = request.get_json(silent=True) or {}
+    upload_id = str(body.get("upload_id") or "").strip()
+    ab_root = get_audiobooks_root()
+    if UPLOAD_ID_RE.match(upload_id) and ab_root.is_dir():
+        for p in ab_root.rglob(f"*.{upload_id}.ab_part"):
+            try:
+                if not p.is_symlink():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return jsonify({"ok": True})
+
+
+@player_api_bp.post("/audiobooks/upload-complete")
+@lan_session_required
+def player_complete_audiobook_upload():
+    hostd_rpc({"cmd": "audiobooks_list", "query": "", "force_rescan": True}, timeout=20.0)
+    return player_list_audiobooks()
+
+
+@player_api_bp.get("/audiobooks/cd-rip/status")
+def player_audiobook_cd_rip_status():
+    resp = hostd_rpc({"cmd": "audiobook_cd_rip_status"}, timeout=5.0)
+    return jsonify({"ok": bool(resp.get("ok")), "cd_rip": resp.get("cd_rip", {})})
+
+
+@player_api_bp.post("/audiobooks/cd-rip/start-disc")
+@lan_session_required
+def player_audiobook_cd_rip_start():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "audiobook_cd_rip_start", "meta": body}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte ripping av lydbok-CD.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/audiobooks/cd-rip/finalize")
+@lan_session_required
+def player_audiobook_cd_rip_finalize():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "audiobook_cd_rip_finalize", "meta": body}, timeout=180.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke ferdigstille .m4b-lydbok.")}), 400
+    return jsonify(resp)
+
+
+@player_api_bp.post("/audiobooks/cd-rip/cancel")
+@lan_session_required
+def player_audiobook_cd_rip_cancel():
+    resp = hostd_rpc({"cmd": "audiobook_cd_rip_cancel"}, timeout=6.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/fleet/audiobook-sync")
+def player_fleet_audiobook_sync_receive():
+    """Mottar HMAC-SHA256-verifisert lydbok-posisjon, lytterprofil og bokmerker fra sammenkoblet Midio-boks på LAN."""
+    from app.services.audiobooks import apply_incoming_fleet_audiobook_sync
+
+    peer, raw_body = _authenticate_signed_fleet_request()
+    if peer is None:
+        return jsonify({"ok": False, "error": "Ugyldig eller utløpt flåte-signatur."}), 401
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig JSON."}), 400
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Ugyldig datapakke."}), 400
+
+    with get_db_conn() as conn:
+        res = apply_incoming_fleet_audiobook_sync(conn, payload)
+    return jsonify(res)
+
 
 

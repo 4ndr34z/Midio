@@ -137,6 +137,7 @@ def verify_csrf_request() -> None:
         "/api/player/fleet/remote-exec",
         "/api/player/fleet/clone-receive",
         "/api/player/fleet/sync-meta",
+        "/api/player/fleet/audiobook-sync",
     }:
         try:
             rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
@@ -720,6 +721,7 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/player/fleet/remote-exec",
     "/api/player/fleet/clone-receive",
     "/api/player/fleet/sync-meta",
+    "/api/player/fleet/audiobook-sync",
     "/api/player/jukebox/guest-state",
     "/api/player/jukebox/guest-auth",
     "/api/player/jukebox/guest-search",

@@ -201,6 +201,7 @@
           idle: "Ready",
           radio: "Live Radio",
           podcast: "Podcast",
+          audiobook: "Audiobook",
           library: "Local Library",
           video: "HDMI Video",
           screencast: "Screen Share",
@@ -219,6 +220,7 @@
           idle: "Klar",
           radio: "Nettradio",
           podcast: "Podkast",
+          audiobook: "Lydbok",
           library: "Lokalt Bibliotek",
           video: "HDMI Video",
           screencast: "Skjermdeling",
@@ -661,7 +663,7 @@
 
     const station = status.station;
     const track = status.track || {};
-    const isSeekable = playing && (source === "podcast" || source === "library" || source === "nas" || source === "cd" || source === "video");
+    const isSeekable = playing && (source === "podcast" || source === "audiobook" || source === "library" || source === "nas" || source === "cd" || source === "video");
 
     let activeSlug = "";
     let mediaArtUrl = "";
@@ -741,6 +743,36 @@
         fallbackLogoUrl = station.logo_filename ? `/logos/${encodeURIComponent(station.logo_filename)}` : "";
         mediaArtUrl = fallbackLogoUrl;
         applySafeArtwork(nowImg, nowPh, mediaArtUrl, "");
+      } else if (source === "audiobook") {
+        const ab = status.audiobook || {};
+        const abTitle = ab.title || track.title || tx("Lydbok", "Audiobook");
+        const abAuthor = ab.author || track.artist || tx("Lydbok", "Audiobook");
+        const chapIdx = Math.max(0, Number(ab.chapter_index) || 0);
+        const chapTot = Math.max(1, Number(ab.chapter_count) || 1);
+        const chapLbl = ab.chapter_title
+          ? `${ab.chapter_title} (${chapIdx + 1}/${chapTot})`
+          : `${tx("Kapittel", "Chapter")} ${chapIdx + 1}/${chapTot}`;
+        const spdNum = Number(ab.playback_speed || 1);
+        const spdTxt = `${spdNum % 1 === 0 ? spdNum.toFixed(1) : spdNum}×`;
+        const profLbl = ab.profile_name ? ` • ${ab.profile_name}` : "";
+
+        mediaArtist = abAuthor;
+        mediaTitle = abTitle;
+        mediaAlbum = chapLbl;
+        fsHeaderSourceText = `${getSourceLabel("audiobook")}${profLbl}`;
+        fsArtistText = ab.narrator ? `${abAuthor} • ${tx("Lest av", "Read by")} ${ab.narrator}` : abAuthor;
+        fsTitleText = abTitle;
+        fsAlbumText = chapLbl;
+
+        setMarqueeText(nowArtist, `${abAuthor}${profLbl}`);
+        setMarqueeText(nowTitle, abTitle);
+        if (nowAlbum) nowAlbum.textContent = chapLbl;
+        if (techBadge) techBadge.textContent = `${tx("LYDBOK", "AUDIOBOOK")} • ${spdTxt}`;
+
+        const artToken = String(track.artwork_file || "").trim();
+        fallbackLogoUrl = ab.cover_url || "";
+        mediaArtUrl = fallbackLogoUrl || (artToken ? `/artwork/current?v=${encodeURIComponent(artToken)}` : "");
+        applySafeArtwork(nowImg, nowPh, mediaArtUrl, fallbackLogoUrl);
       } else {
         const extArtist = trB(track.artist) || getSourceLabel(source) || tx("Trådløs lyd", "Wireless Audio");
         const extTitle = trB(track.title) || tx("Aktiv strømming", "Active stream");
@@ -863,6 +895,28 @@
       const isLiveNrk = Boolean(playing && source === "radio" && station && (station.nrk_channel_id || station.category === "nrk"));
       fsNrkRestartBtn.classList.toggle("hidden", !isLiveNrk);
     }
+
+    const fsAbToolbar = document.getElementById("fs-audiobook-toolbar");
+    if (fsAbToolbar) {
+      const isAbPlaying = Boolean(playing && source === "audiobook");
+      fsAbToolbar.classList.toggle("hidden", !isAbPlaying);
+      fsAbToolbar.classList.toggle("flex", isAbPlaying);
+      if (isAbPlaying) {
+        const ab = status.audiobook || {};
+        const spdNum = Number(ab.playback_speed || 1);
+        const spdBtn = document.getElementById("fs-ab-speed-btn");
+        if (spdBtn) spdBtn.textContent = `${spdNum % 1 === 0 ? spdNum.toFixed(1) : spdNum}×`;
+        const eocBtn = document.getElementById("fs-ab-eoc-sleep-btn");
+        if (eocBtn) {
+          const eocOn = status.sleep_mode === "end_of_chapter";
+          eocBtn.classList.toggle("bg-indigo-500", eocOn);
+          eocBtn.classList.toggle("text-white", eocOn);
+          eocBtn.classList.toggle("bg-indigo-500/15", !eocOn);
+          eocBtn.classList.toggle("text-indigo-200", !eocOn);
+        }
+      }
+    }
+    syncAudiobookLiveStatus(status);
 
     const lineinPill = document.getElementById("radio-linein-pill-btn");
     if (lineinPill && status.line_in) {
@@ -2554,11 +2608,14 @@
     document.getElementById("view-listen")?.classList.toggle("hidden", viewName !== "listen");
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
     document.getElementById("view-podcasts")?.classList.toggle("hidden", viewName !== "podcasts");
+    document.getElementById("view-audiobooks")?.classList.toggle("hidden", viewName !== "audiobooks");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
     document.getElementById("view-tv")?.classList.toggle("hidden", viewName !== "tv");
 
     if (viewName === "podcasts") {
       loadPodcastsOverview();
+    } else if (viewName === "audiobooks") {
+      loadAudiobooksOverview(false);
     } else if (viewName === "library") {
       loadLocalLibrary("");
     } else if (viewName === "tv") {
@@ -9330,7 +9387,7 @@
 
     // Forrige/Neste knapper i Dynamic Island: synlige på lg+ når CD eller spolbar kilde spiller
     const canStepOrSeek = Boolean(
-      playing && (src === "cd" || src === "podcast" || src === "library" || src === "nas" || Number(status.media_duration_sec) > 0)
+      playing && (src === "cd" || src === "podcast" || src === "audiobook" || src === "library" || src === "nas" || Number(status.media_duration_sec) > 0)
     );
     const prevBtn = document.getElementById("pill-prev-btn");
     const nextBtn = document.getElementById("pill-next-btn");
@@ -9621,6 +9678,23 @@
               closeGlobalSearch();
               switchMainView("podcasts");
               openPodcastFeed(fid);
+            },
+          });
+        }
+      });
+
+      cachedAudiobooksForSearch.forEach((ab) => {
+        const hay = `${ab.title || ""} ${ab.author || ""} ${ab.narrator || ""} ${ab.description || ""}`.toLowerCase();
+        if (!q || hay.includes(q)) {
+          hits.push({
+            badge: tx("LYDBOK", "AUDIOBOOK"),
+            badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
+            title: ab.title || "Lydbok",
+            sub: [ab.author, ab.narrator ? `${tx("Lest av", "Read by")} ${ab.narrator}` : ""].filter(Boolean).join(" • "),
+            onPick: () => {
+              closeGlobalSearch();
+              switchMainView("audiobooks");
+              openAudiobookDetailModal(ab.book_uid);
             },
           });
         }
@@ -11313,6 +11387,1288 @@
     document.getElementById("fm-mode-select")?.addEventListener("change", saveFollowMeToggle);
   }
 
+  // =========================================================================
+  // DEDIKERT LYDBOK-MODUL (.m4b / Kapitler / Lytterprofiler / Bokmerker / NAS / CD->.m4b)
+  // =========================================================================
+  let cachedAudiobooksForSearch = [];
+  const ALLOWED_AB_FILE_RE = /\.(m4b|m4a|mp4|mp3|opus|ogg|oga|flac|aac|wav|cue|opf|json|txt|nfo|jpg|jpeg|png|webp)$/i;
+  const IGNORED_AB_FILE_RE = /^(\.ds_store|thumbs\.db|desktop\.ini|\._.*)$/i;
+  const AB_SPEED_STEPS = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
+
+  const abState = {
+    profileSlug: (() => {
+      try {
+        return window.localStorage.getItem("midio_ab_profile") || "felles";
+      } catch (_e) {
+        return "felles";
+      }
+    })(),
+    profile: { id: 1, slug: "felles", display_name: "Felles", avatar_color: "#f59e0b", is_default: true },
+    profiles: [],
+    books: [],
+    continueBooks: [],
+    filter: "all",
+    query: "",
+    openBookUid: "",
+    openBook: null,
+    openBookmarks: [],
+    nasFormTouched: false,
+    cdRipPollTimer: null,
+    uploading: false,
+  };
+
+  function abAvatarClass(hex) {
+    const h = String(hex || "").toLowerCase();
+    if (h.includes("10b981")) return "ab-avatar-emerald";
+    if (h.includes("38bdf8")) return "ab-avatar-sky";
+    if (h.includes("a855f7")) return "ab-avatar-purple";
+    if (h.includes("f43f5e")) return "ab-avatar-rose";
+    if (h.includes("6366f1")) return "ab-avatar-indigo";
+    return "ab-avatar-amber";
+  }
+
+  function formatBookDuration(totalSec) {
+    const s = Math.max(0, Math.round(Number(totalSec) || 0));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (hrs > 0) {
+      return window.MidioI18n && window.MidioI18n.isEn() ? `${hrs}h ${mins}m` : `${hrs}t ${mins}m`;
+    }
+    return `${Math.max(1, mins)}m`;
+  }
+
+  function formatAbSpeed(spd) {
+    const n = Number(spd || 1);
+    return `${n % 1 === 0 ? n.toFixed(1) : n}×`;
+  }
+
+  function renderListenContinueAudiobook() {
+    const card = document.getElementById("listen-continue-audiobook");
+    if (!card) return;
+    const top = abState.continueBooks && abState.continueBooks.length ? abState.continueBooks[0] : null;
+    if (!top || !top.book_uid) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const cov = document.getElementById("listen-ab-cover");
+    if (cov) {
+      cov.src = top.cover_url || "/static/icons/icon-512.png?v=7.9";
+    }
+    const profBadge = document.getElementById("listen-ab-profile-badge");
+    if (profBadge) profBadge.textContent = abState.profile?.display_name || "Felles";
+    const titleEl = document.getElementById("listen-ab-title");
+    if (titleEl) titleEl.textContent = top.title || tx("Lydbok", "Audiobook");
+    const pr = top.progress || {};
+    const subEl = document.getElementById("listen-ab-sub");
+    if (subEl) {
+      const chPart = pr.chapter_title || `${tx("Kapittel", "Chapter")} ${(Number(pr.chapter_index) || 0) + 1}`;
+      subEl.textContent = [top.author, chPart].filter(Boolean).join(" • ");
+    }
+    const progEl = document.getElementById("listen-ab-progress");
+    if (progEl) progEl.value = Math.min(100, Math.max(0, Number(pr.percent) || 0));
+    const timeEl = document.getElementById("listen-ab-time");
+    if (timeEl) {
+      const rem = Math.max(0, (Number(top.duration_sec) || 0) - (Number(pr.book_position_sec) || 0));
+      timeEl.textContent = `${pr.percent || 0}% • -${formatBookDuration(rem)}`;
+    }
+    const resBtn = document.getElementById("listen-ab-resume-btn");
+    if (resBtn) resBtn.dataset.bookUid = top.book_uid;
+    const detBtn = document.getElementById("listen-ab-details-btn");
+    if (detBtn) detBtn.dataset.bookUid = top.book_uid;
+  }
+
+  function renderAudiobookProfilesBar() {
+    const bar = document.getElementById("ab-profiles-bar");
+    if (!bar) return;
+    clearChildren(bar);
+    abState.profiles.forEach((p) => {
+      const isCur = p.slug === abState.profile?.slug;
+      const wrap = el(
+        "div",
+        isCur
+          ? "inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/20 px-3 py-1 text-xs font-extrabold text-white shadow"
+          : "inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-xs font-semibold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+      );
+      const pickBtn = el("button", "inline-flex items-center gap-1.5");
+      pickBtn.type = "button";
+      const dot = el("span", `inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black ${abAvatarClass(p.avatar_color)}`, (p.display_name || "F").slice(0, 1).toUpperCase());
+      pickBtn.appendChild(dot);
+      pickBtn.appendChild(el("span", "", p.display_name));
+      pickBtn.addEventListener("click", () => {
+        abState.profileSlug = p.slug;
+        try {
+          window.localStorage.setItem("midio_ab_profile", p.slug);
+        } catch (_e) {}
+        loadAudiobooksOverview(false);
+      });
+      wrap.appendChild(pickBtn);
+
+      if (!p.is_default && p.slug !== "felles") {
+        const delBtn = el("button", "ml-1 rounded-full px-1 text-[11px] font-black text-zinc-400 hover:text-rose-300", "×");
+        delBtn.type = "button";
+        delBtn.title = tx("Slett lytterprofil", "Delete listener profile");
+        delBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          try {
+            await apiRequest(`/api/player/audiobooks/profiles/${encodeURIComponent(p.id)}`, "DELETE");
+            if (abState.profileSlug === p.slug) {
+              abState.profileSlug = "felles";
+              try {
+                window.localStorage.setItem("midio_ab_profile", "felles");
+              } catch (_e) {}
+            }
+            loadAudiobooksOverview(false);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        wrap.appendChild(delBtn);
+      }
+      bar.appendChild(wrap);
+    });
+  }
+
+  function createAudiobookCard(book, compactContinue = false) {
+    const pr = book.progress || null;
+    const isPlayingThis = Boolean(
+      lastKnownStatus?.playing &&
+      lastKnownStatus?.source === "audiobook" &&
+      lastKnownStatus?.audiobook?.book_uid === book.book_uid
+    );
+    const card = el(
+      "div",
+      isPlayingThis
+        ? "glass-inset group relative flex flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 shadow-lg transition sm:p-4"
+        : "glass-inset group relative flex flex-col justify-between rounded-3xl border border-white/10 p-3.5 transition hover:border-white/25 sm:p-4"
+    );
+
+    const topRow = el("div", "flex cursor-pointer items-start gap-3.5");
+    const cov = document.createElement("img");
+    cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+    cov.alt = book.title || "Lydbok";
+    cov.loading = "lazy";
+    cov.className = compactContinue
+      ? "h-20 w-20 shrink-0 rounded-2xl border border-white/15 bg-zinc-950 object-cover shadow-md"
+      : "h-24 w-24 shrink-0 rounded-2xl border border-white/15 bg-zinc-950 object-cover shadow-lg";
+    topRow.appendChild(cov);
+
+    const info = el("div", "min-w-0 flex-1");
+    const badges = el("div", "flex flex-wrap items-center gap-1.5");
+    const srcBadge = el(
+      "span",
+      book.source_kind === "nas"
+        ? "rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-sky-200"
+        : "rounded-full border border-amber-400/30 bg-amber-500/12 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-amber-200",
+      book.source_kind === "nas" ? "NAS" : tx("LOKAL", "LOCAL")
+    );
+    badges.appendChild(srcBadge);
+    badges.appendChild(
+      el(
+        "span",
+        "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[9px] font-bold text-zinc-300",
+        `${book.codec || "M4B"} • ${book.chapter_count || 1} ${tx("kap.", "ch.")} • ${formatBookDuration(book.duration_sec)}`
+      )
+    );
+    if (pr && pr.completed) {
+      badges.appendChild(
+        el("span", "rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[9px] font-extrabold text-emerald-200", tx("FERDIGHØRT", "COMPLETED"))
+      );
+    }
+    info.appendChild(badges);
+
+    info.appendChild(el("h4", "mt-1.5 line-clamp-2 text-sm font-black leading-snug text-white group-hover:text-amber-200 sm:text-base", book.title || tx("Lydbok", "Audiobook")));
+    info.appendChild(el("p", "mt-0.5 truncate text-xs font-bold text-amber-300/90", book.author || ""));
+    if (book.narrator) {
+      info.appendChild(el("p", "truncate text-[11px] text-zinc-400", `${tx("Innleser:", "Narrator:")} ${book.narrator}`));
+    } else if (book.description && !compactContinue) {
+      info.appendChild(el("p", "mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400", book.description));
+    }
+
+    topRow.appendChild(info);
+    topRow.addEventListener("click", () => openAudiobookDetailModal(book.book_uid));
+    card.appendChild(topRow);
+
+    const footer = el("div", "mt-3 border-t border-white/[0.08] pt-2.5");
+    if (pr && (pr.book_position_sec > 0 || pr.completed)) {
+      const pRow = el("div", "mb-2 flex items-center justify-between gap-2 text-[11px]");
+      const chTxt = pr.chapter_title || `${tx("Kapittel", "Chapter")} ${(Number(pr.chapter_index) || 0) + 1}`;
+      pRow.appendChild(el("span", "truncate font-semibold text-zinc-300", chTxt));
+      const rem = Math.max(0, (Number(book.duration_sec) || 0) - (Number(pr.book_position_sec) || 0));
+      pRow.appendChild(
+        el(
+          "span",
+          "shrink-0 font-mono font-bold text-amber-300",
+          pr.completed ? "100%" : `${pr.percent || 0}% • -${formatBookDuration(rem)}`
+        )
+      );
+      footer.appendChild(pRow);
+      const bar = document.createElement("progress");
+      bar.className = "midio-progress mb-2.5 h-1.5 w-full";
+      bar.max = 100;
+      bar.value = pr.completed ? 100 : Math.min(100, Math.max(0, Number(pr.percent) || 0));
+      footer.appendChild(bar);
+    }
+
+    const actions = el("div", "flex items-center justify-between gap-2");
+    const playBtn = el(
+      "button",
+      isPlayingThis
+        ? "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3.5 py-2 text-xs font-black text-emerald-100"
+        : "inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-2 text-xs font-black text-zinc-950 shadow transition hover:brightness-105 active:scale-95",
+      isPlayingThis
+        ? tx("Spiller nå", "Playing now")
+        : (pr && pr.book_position_sec > 5 && !pr.completed ? tx("▶ Fortsett", "▶ Resume") : tx("▶ Spill", "▶ Play"))
+    );
+    playBtn.type = "button";
+    playBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (isPlayingThis) {
+        document.getElementById("open-fullscreen-player-btn")?.click();
+      } else {
+        playAudiobook(book.book_uid);
+      }
+    });
+    actions.appendChild(playBtn);
+
+    const chapBtn = el(
+      "button",
+      "rounded-full border border-white/12 bg-white/[0.06] px-3 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/14",
+      tx("Kapitler & Info", "Chapters & Info")
+    );
+    chapBtn.type = "button";
+    chapBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openAudiobookDetailModal(book.book_uid);
+    });
+    actions.appendChild(chapBtn);
+    footer.appendChild(actions);
+    card.appendChild(footer);
+    return card;
+  }
+
+  function renderAudiobooksShelf() {
+    const contSec = document.getElementById("ab-continue-section");
+    const contGrid = document.getElementById("ab-continue-grid");
+    const contProfLbl = document.getElementById("ab-continue-profile-label");
+    if (contSec && contGrid) {
+      clearChildren(contGrid);
+      const showCont = abState.filter === "all" && !abState.query && abState.continueBooks.length > 0;
+      contSec.classList.toggle("hidden", !showCont);
+      if (contProfLbl) contProfLbl.textContent = abState.profile?.display_name || "";
+      if (showCont) {
+        abState.continueBooks.slice(0, 4).forEach((b) => {
+          contGrid.appendChild(createAudiobookCard(b, true));
+        });
+      }
+    }
+
+    const shelfGrid = document.getElementById("ab-shelf-grid");
+    if (!shelfGrid) return;
+    clearChildren(shelfGrid);
+
+    const q = abState.query.trim().toLowerCase();
+    const filtered = abState.books.filter((b) => {
+      const pr = b.progress || null;
+      if (abState.filter === "progress" && (!pr || pr.completed || (Number(pr.book_position_sec) || 0) < 5)) return false;
+      if (abState.filter === "local" && b.source_kind !== "local") return false;
+      if (abState.filter === "nas" && b.source_kind !== "nas") return false;
+      if (abState.filter === "completed" && (!pr || !pr.completed)) return false;
+      if (q) {
+        const hay = `${b.title || ""} ${b.author || ""} ${b.narrator || ""} ${b.description || ""} ${b.series || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const cntBadge = document.getElementById("ab-count-badge");
+    if (cntBadge) cntBadge.textContent = String(abState.books.length);
+
+    if (!filtered.length) {
+      const emptyMsg = abState.books.length
+        ? tx("Ingen lydbøker samsvarer med valgt filter eller søk.", "No audiobooks match the selected filter or search.")
+        : tr("ab_empty_shelf");
+      shelfGrid.appendChild(el("p", "col-span-full rounded-2xl border border-white/10 bg-black/25 p-5 text-center text-xs text-zinc-400 sm:text-sm", emptyMsg));
+      return;
+    }
+
+    filtered.forEach((b) => {
+      shelfGrid.appendChild(createAudiobookCard(b, false));
+    });
+  }
+
+  function renderAudiobookNasSummary(nas) {
+    if (!nas) return;
+    const mounted = Boolean(nas.mount?.mounted);
+    const dot = document.getElementById("ab-nas-state-dot");
+    if (dot) {
+      dot.className = mounted
+        ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+        : "h-2 w-2 rounded-full bg-zinc-500";
+    }
+    const badge = document.getElementById("ab-nas-status-badge");
+    if (badge) {
+      badge.textContent = mounted
+        ? `${tx("Tilkoblet", "Mounted")} (${(nas.protocol || "smb").toUpperCase()})`
+        : tx("Ikke tilkoblet", "Not mounted");
+      badge.className = mounted
+        ? "rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
+        : "rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+    }
+    const msg = document.getElementById("ab-nas-status-msg");
+    if (msg) {
+      msg.textContent = mounted && nas.host
+        ? `${nas.host}/${nas.share || ""}${nas.subdir ? "/" + nas.subdir : ""}`
+        : "";
+    }
+    if (!abState.nasFormTouched && nas.host) {
+      const pSel = document.getElementById("ab-nas-proto");
+      const hInp = document.getElementById("ab-nas-host");
+      const sInp = document.getElementById("ab-nas-share");
+      const subInp = document.getElementById("ab-nas-subdir");
+      const uInp = document.getElementById("ab-nas-user");
+      const vSel = document.getElementById("ab-nas-vers");
+      if (pSel && nas.protocol) pSel.value = nas.protocol;
+      if (hInp) hInp.value = nas.host || "";
+      if (sInp) sInp.value = nas.share || "";
+      if (subInp) subInp.value = nas.subdir || "";
+      if (uInp) uInp.value = nas.username || "";
+      if (vSel && nas.smb_version) vSel.value = nas.smb_version;
+      document.getElementById("ab-nas-smb-creds")?.classList.toggle("hidden", nas.protocol === "nfs");
+    }
+  }
+
+  async function loadAudiobooksOverview(forceRescan = false) {
+    try {
+      const res = await apiRequest(
+        `/api/player/audiobooks?profile=${encodeURIComponent(abState.profileSlug)}${forceRescan ? "&rescan=1" : ""}`
+      );
+      if (!res || !res.ok) return;
+      abState.profile = res.profile || abState.profile;
+      abState.profileSlug = abState.profile.slug || "felles";
+      abState.profiles = Array.isArray(res.profiles) ? res.profiles : [];
+      abState.books = Array.isArray(res.books) ? res.books : [];
+      abState.continueBooks = Array.isArray(res.continue_listening) ? res.continue_listening : [];
+      cachedAudiobooksForSearch = abState.books;
+
+      const diskBadge = document.getElementById("ab-disk-badge");
+      if (diskBadge && res.disk && Number(res.disk.free_gb) > 0) {
+        diskBadge.textContent = `${Number(res.disk.free_gb).toFixed(1)} GB ${tx("ledig", "free")}`;
+        diskBadge.classList.remove("hidden");
+      }
+
+      renderAudiobookProfilesBar();
+      renderAudiobookNasSummary(res.nas);
+      renderListenContinueAudiobook();
+      renderAudiobooksShelf();
+    } catch (_err) {
+      // Stille ved bakgrunnsinnlasting
+    }
+  }
+
+  async function playAudiobook(bookUid, extra = {}) {
+    if (!bookUid) return;
+    try {
+      const res = await apiRequest("/api/player/audiobooks/play", "POST", {
+        book_uid: bookUid,
+        profile: abState.profileSlug,
+        ...extra,
+      });
+      if (res?.status) renderStatus(res.status);
+      if (Number(res?.smart_rewind_sec) > 0) {
+        showToast(
+          tx(
+            `Fortsetter lydbok (spolte automatisk ${res.smart_rewind_sec}s tilbake etter pause)`,
+            `Resuming audiobook (auto-rewound ${res.smart_rewind_sec}s after pause)`
+          )
+        );
+      } else {
+        showToast(tx("Spiller lydbok", "Playing audiobook"));
+      }
+      loadAudiobooksOverview(false);
+      if (abState.openBookUid === bookUid) {
+        openAudiobookDetailModal(bookUid);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderAudiobookDetailModalContent() {
+    const book = abState.openBook;
+    if (!book) return;
+    const pr = book.progress || null;
+    const isPlayingThis = Boolean(
+      lastKnownStatus?.playing &&
+      lastKnownStatus?.source === "audiobook" &&
+      lastKnownStatus?.audiobook?.book_uid === book.book_uid
+    );
+    const livePos = isPlayingThis
+      ? Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0)
+      : Math.max(0, Number(pr?.book_position_sec) || 0);
+    const dur = Math.max(1, Number(book.duration_sec) || 1);
+    const pct = pr?.completed && !isPlayingThis ? 100 : Math.min(100, Math.round((livePos / dur) * 100));
+    const curSpd = Number((isPlayingThis ? lastKnownStatus?.audiobook?.playback_speed : pr?.playback_speed) || 1.0);
+    const activeChapIdx = isPlayingThis
+      ? Math.max(0, Number(lastKnownStatus?.audiobook?.chapter_index) || 0)
+      : Math.max(0, Number(pr?.chapter_index) || 0);
+
+    const srcBadge = document.getElementById("ab-modal-source-badge");
+    if (srcBadge) srcBadge.textContent = book.source_kind === "nas" ? "NAS" : tx("LOKAL", "LOCAL");
+    const metaBadge = document.getElementById("ab-modal-meta-badge");
+    if (metaBadge) {
+      metaBadge.textContent = `${book.codec || "M4B"} • ${book.chapter_count || 1} ${tx("kapitler", "chapters")} • ${formatBookDuration(dur)}`;
+    }
+    const profPill = document.getElementById("ab-modal-profile-pill");
+    if (profPill) profPill.textContent = `${tx("Lytter:", "Listener:")} ${abState.profile?.display_name || "Felles"}`;
+
+    const cov = document.getElementById("ab-modal-cover");
+    if (cov) cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+    const titleEl = document.getElementById("ab-modal-title");
+    if (titleEl) titleEl.textContent = book.title || tx("Lydbok", "Audiobook");
+    const authEl = document.getElementById("ab-modal-author");
+    if (authEl) authEl.textContent = book.author || "";
+    const narEl = document.getElementById("ab-modal-narrator");
+    if (narEl) {
+      narEl.textContent = book.narrator ? `${tx("Lest av", "Narrated by")} ${book.narrator}` : "";
+    }
+
+    const progLbl = document.getElementById("ab-modal-progress-label");
+    if (progLbl) {
+      if (pr?.completed && !isPlayingThis) {
+        progLbl.textContent = tx("Ferdighørt (100%)", "Completed (100%)");
+      } else if (livePos > 0 || isPlayingThis) {
+        progLbl.textContent = `${formatCountdown(livePos)} / ${formatCountdown(dur)} (${pct}%)`;
+      } else {
+        progLbl.textContent = tx("Ikke påbegynt", "Not started");
+      }
+    }
+    const remLbl = document.getElementById("ab-modal-remaining-label");
+    if (remLbl) {
+      const remRealSec = Math.max(0, dur - livePos) / Math.max(0.5, curSpd);
+      remLbl.textContent =
+        curSpd !== 1
+          ? `${formatBookDuration(remRealSec)} ${tx("igjen ved", "left at")} ${formatAbSpeed(curSpd)}`
+          : `${formatBookDuration(remRealSec)} ${tx("igjen", "left")}`;
+    }
+    const progBar = document.getElementById("ab-modal-progress");
+    if (progBar) progBar.value = pct;
+
+    const resLbl = document.getElementById("ab-modal-resume-label");
+    if (resLbl) {
+      resLbl.textContent = isPlayingThis
+        ? tx("Åpne i fullskjerm", "Open fullscreen")
+        : (livePos > 5 && !pr?.completed ? tx("Fortsett der du slapp", "Resume listening") : tx("Spill lydbok", "Play audiobook"));
+    }
+
+    document.querySelectorAll("#ab-modal-speed-row .ab-speed-pill").forEach((btn) => {
+      const s = Number(btn.getAttribute("data-ab-speed") || 1);
+      const active = Math.abs(s - curSpd) < 0.02;
+      btn.className = active
+        ? "ab-speed-pill rounded-full bg-amber-500 px-2.5 py-1 font-mono text-xs font-black text-zinc-950 shadow"
+        : "ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white";
+    });
+
+    const eocBtn = document.getElementById("ab-modal-sleep-eoc-btn");
+    if (eocBtn) {
+      const eocOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+      eocBtn.className = eocOn
+        ? "rounded-full border border-indigo-300 bg-indigo-500 px-3 py-1 text-xs font-extrabold text-white shadow"
+        : "rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-1 text-xs font-extrabold text-indigo-200 hover:bg-indigo-500/25";
+    }
+
+    const descEl = document.getElementById("ab-modal-description");
+    if (descEl) {
+      descEl.textContent =
+        book.description ||
+        tx("Ingen beskrivelse funnet i lydbokfilen ennå. Du kan legge inn beskrivelse under.", "No description embedded yet. You can add one below.");
+    }
+
+    const eTitle = document.getElementById("ab-edit-title");
+    const eAuth = document.getElementById("ab-edit-author");
+    const eNar = document.getElementById("ab-edit-narrator");
+    const eDesc = document.getElementById("ab-edit-desc");
+    if (eTitle) eTitle.value = book.title || "";
+    if (eAuth) eAuth.value = book.author || "";
+    if (eNar) eNar.value = book.narrator || "";
+    if (eDesc) eDesc.value = book.description || "";
+
+    // Bokmerker
+    const bmBox = document.getElementById("ab-modal-bookmarks-list");
+    if (bmBox) {
+      clearChildren(bmBox);
+      if (!abState.openBookmarks.length) {
+        bmBox.appendChild(el("p", "py-3 text-xs text-zinc-500", tx("Ingen bokmerker lagret for denne boken ennå.", "No bookmarks saved for this book yet.")));
+      } else {
+        abState.openBookmarks.forEach((bm) => {
+          const row = el("div", "flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.04] px-2.5 py-2");
+          const jumpBtn = el("button", "min-w-0 flex-1 text-left");
+          jumpBtn.type = "button";
+          const topLine = el("div", "flex items-center gap-1.5");
+          topLine.appendChild(
+            el(
+              "span",
+              "font-mono text-[11px] font-bold text-amber-300",
+              `${bm.kind === "sleep_guard" ? "🌙 " : "🔖 "}${formatCountdown(bm.book_position_sec || 0)}`
+            )
+          );
+          if (bm.chapter_title) {
+            topLine.appendChild(el("span", "truncate text-[10px] text-zinc-400", `• ${bm.chapter_title}`));
+          }
+          jumpBtn.appendChild(topLine);
+          if (bm.note) {
+            jumpBtn.appendChild(el("p", "mt-0.5 truncate text-xs font-semibold text-zinc-100", bm.note));
+          }
+          jumpBtn.addEventListener("click", () => {
+            playAudiobook(book.book_uid, { start_sec: Number(bm.book_position_sec) || 0, smart_rewind: false });
+          });
+          row.appendChild(jumpBtn);
+
+          const delBtn = el("button", "shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300", "×");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", async () => {
+            try {
+              await apiRequest(`/api/player/audiobooks/bookmarks/${encodeURIComponent(bm.id)}?profile=${encodeURIComponent(abState.profileSlug)}`, "DELETE");
+              abState.openBookmarks = abState.openBookmarks.filter((x) => x.id !== bm.id);
+              renderAudiobookDetailModalContent();
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          row.appendChild(delBtn);
+          bmBox.appendChild(row);
+        });
+      }
+    }
+
+    // Kapitler
+    const chList = document.getElementById("ab-modal-chapters-list");
+    const chCnt = document.getElementById("ab-modal-chapters-count");
+    const chaps = Array.isArray(book.chapters) ? book.chapters : [];
+    if (chCnt) chCnt.textContent = `${chaps.length}`;
+    if (chList) {
+      clearChildren(chList);
+      chaps.forEach((ch, idx) => {
+        const isCur = idx === activeChapIdx && (livePos > 0 || isPlayingThis);
+        const btn = el(
+          "button",
+          isCur
+            ? "flex w-full items-center justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-left transition"
+            : "flex w-full items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-2 text-left transition hover:bg-white/[0.09]"
+        );
+        btn.type = "button";
+        const left = el("div", "flex min-w-0 items-center gap-2.5");
+        left.appendChild(
+          el(
+            "span",
+            isCur ? "font-mono text-xs font-black text-amber-300" : "font-mono text-xs font-bold text-zinc-500",
+            String(idx + 1).padStart(2, "0")
+          )
+        );
+        left.appendChild(el("span", "truncate text-xs font-bold text-white sm:text-[13px]", ch.title || `${tx("Kapittel", "Chapter")} ${idx + 1}`));
+        const right = el(
+          "span",
+          "shrink-0 font-mono text-[11px] font-semibold text-zinc-400",
+          `${formatCountdown(ch.start_sec || 0)} • ${formatBookDuration(ch.duration_sec || 60)}`
+        );
+        btn.appendChild(left);
+        btn.appendChild(right);
+        btn.addEventListener("click", () => {
+          if (isPlayingThis) {
+            apiRequest("/api/player/audiobooks/chapter", "POST", { chapter_index: idx })
+              .then((r) => {
+                if (r?.status) renderStatus(r.status);
+              })
+              .catch((err) => showToast(err.message, true));
+          } else {
+            playAudiobook(book.book_uid, { chapter_index: idx, smart_rewind: false });
+          }
+        });
+        chList.appendChild(btn);
+      });
+    }
+  }
+
+  async function openAudiobookDetailModal(bookUid) {
+    if (!bookUid) return;
+    const modal = document.getElementById("audiobook-detail-modal");
+    if (!modal) return;
+    abState.openBookUid = bookUid;
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+    try {
+      const res = await apiRequest(`/api/player/audiobooks/${encodeURIComponent(bookUid)}?profile=${encodeURIComponent(abState.profileSlug)}`);
+      if (res && res.ok && res.book) {
+        abState.openBook = res.book;
+        abState.openBookmarks = Array.isArray(res.bookmarks) ? res.bookmarks : [];
+        if (res.profile) abState.profile = res.profile;
+        renderAudiobookDetailModalContent();
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function closeAudiobookDetailModal() {
+    const modal = document.getElementById("audiobook-detail-modal");
+    modal?.classList.add("hidden");
+    modal?.classList.remove("flex");
+    abState.openBookUid = "";
+  }
+
+  function syncAudiobookLiveStatus(status) {
+    if (!status) return;
+    const modal = document.getElementById("audiobook-detail-modal");
+    if (modal && !modal.classList.contains("hidden") && abState.openBook) {
+      renderAudiobookDetailModalContent();
+    }
+    if (status.audiobook_cd_rip) {
+      renderAudiobookCdRipStatus(status.audiobook_cd_rip);
+    }
+  }
+
+  function renderAudiobookCdRipStatus(rip) {
+    if (!rip) return;
+    const badge = document.getElementById("ab-cdrip-discs-badge");
+    const finBtn = document.getElementById("ab-cdrip-finalize-btn");
+    const canBtn = document.getElementById("ab-cdrip-cancel-btn");
+    const wrap = document.getElementById("ab-cdrip-progress-wrap");
+    const stTxt = document.getElementById("ab-cdrip-state-text");
+    const pctTxt = document.getElementById("ab-cdrip-pct-text");
+    const bar = document.getElementById("ab-cdrip-progress-bar");
+    const discInp = document.getElementById("ab-cdrip-disc-num");
+
+    const discsCount = Number(rip.discs_completed ?? rip.ripped_discs ?? 0);
+    const stage = String(rip.stage || rip.state || "idle");
+    const busy = stage === "ripping_disc" || stage === "muxing_m4b" || Boolean(rip.active);
+
+    if (badge) {
+      badge.textContent = discsCount > 0 ? `${discsCount} ${tx("plater rippet", "discs ripped")}` : tx("Klar", "Ready");
+    }
+    finBtn?.classList.toggle("hidden", discsCount < 1 || busy);
+    canBtn?.classList.toggle("hidden", discsCount < 1 && !busy);
+    wrap?.classList.toggle("hidden", stage === "idle");
+
+    let humanMsg = stage;
+    if (stage === "ripping_disc") {
+      humanMsg = `${tx("Ripper plate", "Ripping disc")} ${rip.current_disc || 1} (${tx("spor", "track")} ${rip.current_track || 1}/${rip.total_tracks_on_disc || 1})...`;
+    } else if (stage === "awaiting_next_disc") {
+      humanMsg = `${discsCount} ${tx("plate(r) klar – sett inn neste plate eller klikk Fullfør .m4b", "disc(s) ready – insert next disc or click Finalize .m4b")}`;
+    } else if (stage === "muxing_m4b") {
+      humanMsg = tx("Setter sammen kapitteldelt .m4b-lydbok...", "Muxing chaptered .m4b audiobook...");
+    } else if (stage === "done") {
+      humanMsg = tx("Ferdig! .m4b-lydbok lagret i arkivet.", "Done! .m4b audiobook saved to archive.");
+    } else if (stage === "error") {
+      humanMsg = rip.error || tx("Feil under ripping", "Error during ripping");
+    }
+    if (stTxt) stTxt.textContent = humanMsg;
+    const pct = Math.min(100, Math.max(0, Number(rip.percent ?? rip.progress_pct ?? 0)));
+    if (pctTxt) pctTxt.textContent = `${pct}%`;
+    if (bar) bar.value = pct;
+    if (discInp && !busy && discsCount >= 1) {
+      discInp.value = String(discsCount + 1);
+    }
+  }
+
+  async function collectAudiobookDroppedEntries(dataTransfer) {
+    const out = [];
+    const items = Array.from(dataTransfer?.items || []);
+    const entries = items
+      .map((it) => (typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null))
+      .filter(Boolean);
+
+    const acceptAb = (name) => !IGNORED_AB_FILE_RE.test(name) && ALLOWED_AB_FILE_RE.test(name);
+
+    if (!entries.length) {
+      Array.from(dataTransfer?.files || []).forEach((file) => {
+        const rel = file.webkitRelativePath || file.name;
+        if (acceptAb(file.name)) out.push({ file, relPath: rel });
+      });
+      return out;
+    }
+
+    const walk = async (entry, prefix) => {
+      if (entry.isFile) {
+        await new Promise((resolve) => {
+          entry.file(
+            (file) => {
+              const rel = prefix ? `${prefix}/${file.name}` : file.name;
+              if (acceptAb(file.name)) out.push({ file, relPath: rel });
+              resolve();
+            },
+            () => resolve()
+          );
+        });
+      } else if (entry.isDirectory) {
+        if (IGNORED_AB_FILE_RE.test(entry.name)) return;
+        const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const reader = entry.createReader();
+        while (true) {
+          const batch = await new Promise((resolve) => {
+            reader.readEntries((r) => resolve(Array.isArray(r) ? r : []), () => resolve([]));
+          });
+          if (!batch.length) break;
+          for (const child of batch) {
+            await walk(child, nextPrefix);
+          }
+        }
+      }
+    };
+
+    for (const e of entries) {
+      await walk(e, "");
+    }
+    return out;
+  }
+
+  async function uploadAudiobookEntries(entries) {
+    if (!entries.length || abState.uploading) return;
+    const valid = entries.filter((it) => it.file && it.file.size > 0 && ALLOWED_AB_FILE_RE.test(it.file.name) && !IGNORED_AB_FILE_RE.test(it.file.name));
+    if (!valid.length) {
+      showToast(tx("Fant ingen støttede lydbokfiler i utvalget.", "No supported audiobook files found."), true);
+      return;
+    }
+
+    abState.uploading = true;
+    const box = document.getElementById("ab-upload-status-box");
+    const txt = document.getElementById("ab-upload-status-text");
+    const pctEl = document.getElementById("ab-upload-pct-text");
+    const bar = document.getElementById("ab-upload-progress-bar");
+    const subfolder = document.getElementById("ab-upload-subfolder")?.value?.trim() || "";
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+
+    box?.classList.remove("hidden");
+    const totalBytes = valid.reduce((acc, it) => acc + it.file.size, 0);
+    let sentBytes = 0;
+    const CHUNK_SIZE = 2 * 1024 * 1024;
+
+    try {
+      for (let fIdx = 0; fIdx < valid.length; fIdx += 1) {
+        const item = valid[fIdx];
+        const uploadId = `ab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+        const totalSize = item.file.size;
+        const totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+
+        for (let cIdx = 0; cIdx < totalChunks; cIdx += 1) {
+          const offset = cIdx * CHUNK_SIZE;
+          const slice = item.file.slice(offset, Math.min(totalSize, offset + CHUNK_SIZE));
+          if (txt) txt.textContent = `${tx("Laster opp", "Uploading")} (${fIdx + 1}/${valid.length}): ${item.file.name}`;
+
+          const resp = await fetch("/api/player/audiobooks/upload-chunk", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "X-CSRF-Token": csrfToken,
+              "X-Upload-Id": uploadId,
+              "X-Rel-Path": encodeURIComponent(item.relPath || item.file.name),
+              "X-Subfolder": encodeURIComponent(subfolder),
+              "X-Chunk-Index": String(cIdx),
+              "X-Total-Chunks": String(totalChunks),
+              "X-Total-Size": String(totalSize),
+              "X-Offset": String(offset),
+            },
+            body: slice,
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) {
+            throw new Error(data.error || tx("Opplasting av lydbok feilet.", "Audiobook upload failed."));
+          }
+          sentBytes += slice.size;
+          const pct = Math.min(100, Math.round((sentBytes / Math.max(1, totalBytes)) * 100));
+          if (pctEl) pctEl.textContent = `${pct}%`;
+          if (bar) bar.value = pct;
+        }
+      }
+
+      if (txt) txt.textContent = tx("Indekserer kapitler og omslag...", "Indexing chapters and cover art...");
+      await apiRequest("/api/player/audiobooks/upload-complete", "POST", {});
+      showToast(tx("Lydbok lastet opp og indeksert!", "Audiobook uploaded and indexed!"));
+      await loadAudiobooksOverview(true);
+    } catch (err) {
+      showToast(err.message || tx("Feil ved opplasting", "Upload error"), true);
+    } finally {
+      abState.uploading = false;
+      setTimeout(() => box?.classList.add("hidden"), 2400);
+    }
+  }
+
+  function bindAudiobookControls() {
+    // «Lytt nå» hurtigkort for påbegynt lydbok
+    document.getElementById("listen-ab-resume-btn")?.addEventListener("click", (ev) => {
+      const uid = ev.currentTarget?.dataset.bookUid || "";
+      if (uid) playAudiobook(uid);
+    });
+    document.getElementById("listen-ab-details-btn")?.addEventListener("click", (ev) => {
+      const uid = ev.currentTarget?.dataset.bookUid || "";
+      if (uid) openAudiobookDetailModal(uid);
+    });
+
+    // Åpne/lukke paneler i Lydbok-fanen
+    document.getElementById("ab-toggle-upload-btn")?.addEventListener("click", () => {
+      document.getElementById("ab-upload-panel")?.classList.toggle("hidden");
+    });
+    document.getElementById("ab-toggle-cdrip-btn")?.addEventListener("click", async () => {
+      const p = document.getElementById("ab-cdrip-panel");
+      if (!p) return;
+      const willShow = p.classList.contains("hidden");
+      p.classList.toggle("hidden", !willShow);
+      if (willShow) {
+        try {
+          const r = await apiRequest("/api/player/audiobooks/cd-rip/status");
+          if (r?.cd_rip) renderAudiobookCdRipStatus(r.cd_rip);
+        } catch (_e) {}
+      }
+    });
+    document.getElementById("ab-toggle-nas-btn")?.addEventListener("click", async () => {
+      if (!isAdmin) {
+        document.getElementById("open-admin-btn")?.click();
+        showToast(tx("Lås opp Admin-PIN for å endre NAS-tilkobling for lydbøker.", "Unlock Admin PIN to configure Audiobook NAS."));
+        return;
+      }
+      const p = document.getElementById("ab-nas-panel");
+      if (!p) return;
+      const willShow = p.classList.contains("hidden");
+      p.classList.toggle("hidden", !willShow);
+      if (willShow) {
+        try {
+          const r = await apiRequest("/api/admin/audiobooks/nas");
+          if (r?.nas) renderAudiobookNasSummary({ ...r.nas, mount: r.mount });
+        } catch (_e) {}
+      }
+    });
+    document.getElementById("ab-rescan-btn")?.addEventListener("click", async () => {
+      showToast(tx("Skanner lydbokarkiv...", "Scanning audiobook archive..."));
+      await loadAudiobooksOverview(true);
+    });
+
+    // Ny lytterprofil («Hvem lytter?»)
+    document.getElementById("ab-toggle-new-profile-btn")?.addEventListener("click", () => {
+      const f = document.getElementById("ab-new-profile-form");
+      if (!f) return;
+      const show = f.classList.contains("hidden");
+      f.classList.toggle("hidden", !show);
+      f.classList.toggle("flex", show);
+      if (show) document.getElementById("ab-new-profile-name")?.focus();
+    });
+    document.getElementById("ab-new-profile-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById("ab-new-profile-name");
+      const col = document.getElementById("ab-new-profile-color");
+      const name = inp?.value?.trim() || "";
+      if (!name) return;
+      try {
+        const res = await apiRequest("/api/player/audiobooks/profiles", "POST", {
+          display_name: name,
+          avatar_color: col?.value || "#f59e0b",
+        });
+        if (inp) inp.value = "";
+        ev.currentTarget.classList.add("hidden");
+        ev.currentTarget.classList.remove("flex");
+        if (res?.profile?.slug) {
+          abState.profileSlug = res.profile.slug;
+          try {
+            window.localStorage.setItem("midio_ab_profile", res.profile.slug);
+          } catch (_e) {}
+        }
+        await loadAudiobooksOverview(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Filter og søk
+    document.querySelectorAll(".ab-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        abState.filter = btn.getAttribute("data-ab-filter") || "all";
+        document.querySelectorAll(".ab-filter-btn").forEach((b) => {
+          const on = b === btn;
+          b.className = on
+            ? "ab-filter-btn rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-extrabold text-white shadow"
+            : "ab-filter-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+        });
+        renderAudiobooksShelf();
+      });
+    });
+    document.getElementById("ab-search-input")?.addEventListener("input", (ev) => {
+      abState.query = ev.target.value || "";
+      renderAudiobooksShelf();
+    });
+
+    // Opplasting: filer, bokmappe & drag-and-drop
+    const abFilesInp = document.getElementById("ab-upload-files-input");
+    const abFolderInp = document.getElementById("ab-upload-folder-input");
+    const abDrop = document.getElementById("ab-upload-dropzone");
+    abFilesInp?.addEventListener("change", () => {
+      const picked = Array.from(abFilesInp.files || []).map((f) => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+      abFilesInp.value = "";
+      if (picked.length) uploadAudiobookEntries(picked);
+    });
+    abFolderInp?.addEventListener("change", () => {
+      const picked = Array.from(abFolderInp.files || []).map((f) => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+      abFolderInp.value = "";
+      if (picked.length) uploadAudiobookEntries(picked);
+    });
+    if (abDrop) {
+      let depth = 0;
+      abDrop.addEventListener("dragenter", (ev) => {
+        ev.preventDefault();
+        depth += 1;
+        abDrop.classList.add("bg-amber-500/10");
+      });
+      abDrop.addEventListener("dragover", (ev) => {
+        ev.preventDefault();
+      });
+      abDrop.addEventListener("dragleave", (ev) => {
+        ev.preventDefault();
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) abDrop.classList.remove("bg-amber-500/10");
+      });
+      abDrop.addEventListener("drop", async (ev) => {
+        ev.preventDefault();
+        depth = 0;
+        abDrop.classList.remove("bg-amber-500/10");
+        const items = await collectAudiobookDroppedEntries(ev.dataTransfer);
+        if (items.length) uploadAudiobookEntries(items);
+      });
+    }
+
+    // Flerplate Lydbok-CD -> .m4b-ripper
+    const pollCdRipWhileActive = () => {
+      if (abState.cdRipPollTimer) clearInterval(abState.cdRipPollTimer);
+      abState.cdRipPollTimer = setInterval(async () => {
+        try {
+          const r = await apiRequest("/api/player/audiobooks/cd-rip/status");
+          if (r?.cd_rip) {
+            renderAudiobookCdRipStatus(r.cd_rip);
+            const st = String(r.cd_rip.stage || r.cd_rip.state || "idle");
+            if (st !== "ripping_disc" && st !== "muxing_m4b" && !r.cd_rip.active) {
+              clearInterval(abState.cdRipPollTimer);
+              abState.cdRipPollTimer = null;
+              if (st === "done") loadAudiobooksOverview(true);
+            }
+          }
+        } catch (_e) {}
+      }, 1200);
+    };
+    document.getElementById("ab-cdrip-start-btn")?.addEventListener("click", async () => {
+      const title = document.getElementById("ab-cdrip-title")?.value?.trim() || "";
+      if (!title) {
+        showToast(tx("Skriv inn boktittel før du starter ripping.", "Enter book title before ripping."), true);
+        return;
+      }
+      try {
+        const res = await apiRequest("/api/player/audiobooks/cd-rip/start-disc", "POST", {
+          title,
+          author: document.getElementById("ab-cdrip-author")?.value?.trim() || "",
+          narrator: document.getElementById("ab-cdrip-narrator")?.value?.trim() || "",
+          description: document.getElementById("ab-cdrip-desc")?.value?.trim() || "",
+          disc_number: Number(document.getElementById("ab-cdrip-disc-num")?.value || 1),
+        });
+        if (res?.cd_rip) renderAudiobookCdRipStatus(res.cd_rip);
+        showToast(tx("Ripper lydbok-CD i bakgrunnen...", "Ripping audiobook CD in background..."));
+        pollCdRipWhileActive();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("ab-cdrip-finalize-btn")?.addEventListener("click", async () => {
+      try {
+        showToast(tx("Setter sammen alle plater til én kapitteldelt .m4b...", "Muxing all discs into one chaptered .m4b..."));
+        pollCdRipWhileActive();
+        const res = await apiRequest("/api/player/audiobooks/cd-rip/finalize", "POST", {
+          title: document.getElementById("ab-cdrip-title")?.value?.trim() || "",
+          author: document.getElementById("ab-cdrip-author")?.value?.trim() || "",
+          narrator: document.getElementById("ab-cdrip-narrator")?.value?.trim() || "",
+          description: document.getElementById("ab-cdrip-desc")?.value?.trim() || "",
+        });
+        if (res?.cd_rip) renderAudiobookCdRipStatus(res.cd_rip);
+        showToast(tx("Ferdig! .m4b-lydboken ligger nå i bokhyllen.", "Done! The .m4b audiobook is now on your bookshelf."));
+        await loadAudiobooksOverview(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("ab-cdrip-cancel-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/audiobooks/cd-rip/cancel", "POST", {});
+        if (res?.cd_rip) renderAudiobookCdRipStatus(res.cd_rip);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // NAS SMB/NFS-skjema for lydbøker
+    document.getElementById("ab-nas-proto")?.addEventListener("change", (ev) => {
+      abState.nasFormTouched = true;
+      document.getElementById("ab-nas-smb-creds")?.classList.toggle("hidden", ev.target.value === "nfs");
+    });
+    document.getElementById("ab-nas-form")?.addEventListener("input", () => {
+      abState.nasFormTouched = true;
+    });
+    document.getElementById("ab-nas-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        showToast(tx("Kobler til NAS-lydbokmappe...", "Mounting Audiobook NAS share..."));
+        const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          enabled: true,
+          protocol: document.getElementById("ab-nas-proto")?.value || "smb",
+          host: document.getElementById("ab-nas-host")?.value?.trim() || "",
+          share: document.getElementById("ab-nas-share")?.value?.trim() || "",
+          subdir: document.getElementById("ab-nas-subdir")?.value?.trim() || "",
+          username: document.getElementById("ab-nas-user")?.value?.trim() || "",
+          password: document.getElementById("ab-nas-pass")?.value || "",
+          smb_version: document.getElementById("ab-nas-vers")?.value || "3.0",
+        });
+        const pwInp = document.getElementById("ab-nas-pass");
+        if (pwInp) pwInp.value = "";
+        renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
+        showToast(tx("NAS-lydbokmappe tilkoblet! Indekserer bøker...", "Audiobook NAS mounted! Indexing books..."));
+        await loadAudiobooksOverview(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("ab-nas-unmount-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          enabled: false,
+          protocol: document.getElementById("ab-nas-proto")?.value || "smb",
+          host: document.getElementById("ab-nas-host")?.value?.trim() || "",
+          share: document.getElementById("ab-nas-share")?.value?.trim() || "",
+        });
+        renderAudiobookNasSummary({ ...(res.nas || {}), mount: { mounted: false } });
+        showToast(tx("NAS-lydbokmappe koblet fra.", "Audiobook NAS unmounted."));
+        await loadAudiobooksOverview(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Bokdetalj-modal kontroller
+    const abModal = document.getElementById("audiobook-detail-modal");
+    document.getElementById("ab-modal-close-btn")?.addEventListener("click", closeAudiobookDetailModal);
+    abModal?.addEventListener("click", (ev) => {
+      if (ev.target === abModal) closeAudiobookDetailModal();
+    });
+    document.getElementById("ab-modal-resume-btn")?.addEventListener("click", () => {
+      if (!abState.openBookUid) return;
+      const isPlayingThis = Boolean(
+        lastKnownStatus?.playing &&
+        lastKnownStatus?.source === "audiobook" &&
+        lastKnownStatus?.audiobook?.book_uid === abState.openBookUid
+      );
+      if (isPlayingThis) {
+        closeAudiobookDetailModal();
+        document.getElementById("open-fullscreen-player-btn")?.click();
+      } else {
+        playAudiobook(abState.openBookUid);
+      }
+    });
+    document.getElementById("ab-modal-restart-btn")?.addEventListener("click", () => {
+      if (abState.openBookUid) playAudiobook(abState.openBookUid, { start_sec: 0, smart_rewind: false });
+    });
+    document.getElementById("ab-modal-complete-btn")?.addEventListener("click", async () => {
+      if (!abState.openBookUid) return;
+      try {
+        await apiRequest("/api/player/audiobooks/mark-state", "POST", {
+          book_uid: abState.openBookUid,
+          profile: abState.profileSlug,
+          action: "complete",
+        });
+        showToast(tx("Markert som ferdighørt.", "Marked as completed."));
+        await openAudiobookDetailModal(abState.openBookUid);
+        loadAudiobooksOverview(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.querySelectorAll("#ab-modal-speed-row .ab-speed-pill").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const spd = Number(btn.getAttribute("data-ab-speed") || 1);
+        try {
+          const res = await apiRequest("/api/player/audiobooks/speed", "POST", {
+            speed: spd,
+            book_uid: abState.openBookUid,
+            profile: abState.profileSlug,
+          });
+          if (res?.status) renderStatus(res.status);
+          if (abState.openBook) {
+            abState.openBook.progress = { ...(abState.openBook.progress || {}), playback_speed: spd };
+            renderAudiobookDetailModalContent();
+          }
+          showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(spd)}`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    document.getElementById("ab-modal-sleep-eoc-btn")?.addEventListener("click", async () => {
+      const alreadyOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+      try {
+        const res = await apiRequest(
+          "/api/player/sleep",
+          "POST",
+          alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter", profile: abState.profileSlug }
+        );
+        if (res?.status) renderStatus(res.status);
+        showToast(
+          alreadyOn
+            ? tx("Sovetimer skrudd av.", "Sleep timer off.")
+            : tx("Sovetimer aktiv: toner mykt ned ved kapittelslutt (bokmerke satt).", "Sleep timer set for end of chapter (bookmark saved).")
+        );
+        if (abState.openBookUid) openAudiobookDetailModal(abState.openBookUid);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.querySelectorAll(".ab-modal-sleep-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mins = Number(btn.getAttribute("data-ab-sleep-min") || 0);
+        try {
+          const res = await apiRequest("/api/player/sleep", "POST", { minutes: mins, profile: abState.profileSlug });
+          if (res?.status) renderStatus(res.status);
+          showToast(mins > 0 ? `${tx("Sovetimer:", "Sleep timer:")} ${mins} min` : tx("Sovetimer av", "Sleep timer off"));
+          if (abState.openBookUid) openAudiobookDetailModal(abState.openBookUid);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    document.getElementById("ab-add-bookmark-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!abState.openBookUid) return;
+      const inp = document.getElementById("ab-bookmark-note-input");
+      const isPlayingThis = Boolean(
+        lastKnownStatus?.playing &&
+        lastKnownStatus?.source === "audiobook" &&
+        lastKnownStatus?.audiobook?.book_uid === abState.openBookUid
+      );
+      const pos = isPlayingThis
+        ? Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0)
+        : Math.max(0, Number(abState.openBook?.progress?.book_position_sec) || 0);
+      const chIdx = isPlayingThis
+        ? Number(lastKnownStatus?.audiobook?.chapter_index || 0)
+        : Number(abState.openBook?.progress?.chapter_index || 0);
+      const chTitle = isPlayingThis
+        ? (lastKnownStatus?.audiobook?.chapter_title || "")
+        : (abState.openBook?.progress?.chapter_title || "");
+      try {
+        const res = await apiRequest("/api/player/audiobooks/bookmarks", "POST", {
+          book_uid: abState.openBookUid,
+          profile: abState.profileSlug,
+          book_position_sec: pos,
+          chapter_index: chIdx,
+          chapter_title: chTitle,
+          note: inp?.value?.trim() || tx("Bokmerke", "Bookmark"),
+        });
+        if (inp) inp.value = "";
+        if (Array.isArray(res?.bookmarks)) {
+          abState.openBookmarks = res.bookmarks;
+          renderAudiobookDetailModalContent();
+        }
+        showToast(tx("Bokmerke lagret og synkronisert!", "Bookmark saved and synced!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("ab-modal-edit-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!abState.openBookUid) return;
+      try {
+        const res = await apiRequest(`/api/player/audiobooks/${encodeURIComponent(abState.openBookUid)}/metadata`, "POST", {
+          title: document.getElementById("ab-edit-title")?.value?.trim() || "",
+          author: document.getElementById("ab-edit-author")?.value?.trim() || "",
+          narrator: document.getElementById("ab-edit-narrator")?.value?.trim() || "",
+          description: document.getElementById("ab-edit-desc")?.value?.trim() || "",
+        });
+        if (res?.book) {
+          abState.openBook = { ...abState.openBook, ...res.book };
+          renderAudiobookDetailModalContent();
+        }
+        document.getElementById("ab-modal-edit-details")?.removeAttribute("open");
+        showToast(tx("Bokinformasjon oppdatert!", "Book metadata updated!"));
+        loadAudiobooksOverview(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Fullskjerm-spillerens dedikerte lydbok-knapper
+    document.getElementById("fs-ab-prev-chap-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/audiobooks/chapter", "POST", { delta: -1 });
+        if (res?.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-ab-next-chap-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/player/audiobooks/chapter", "POST", { delta: 1 });
+        if (res?.status) renderStatus(res.status);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-ab-speed-btn")?.addEventListener("click", async () => {
+      const cur = Number(lastKnownStatus?.audiobook?.playback_speed || 1.0);
+      let idx = AB_SPEED_STEPS.findIndex((s) => Math.abs(s - cur) < 0.03);
+      if (idx < 0) idx = 2;
+      const nextSpd = AB_SPEED_STEPS[(idx + 1) % AB_SPEED_STEPS.length];
+      try {
+        const res = await apiRequest("/api/player/audiobooks/speed", "POST", { speed: nextSpd });
+        if (res?.status) renderStatus(res.status);
+        showToast(`${tx("Hastighet:", "Speed:")} ${formatAbSpeed(nextSpd)}`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-ab-bookmark-btn")?.addEventListener("click", async () => {
+      const ab = lastKnownStatus?.audiobook;
+      if (!ab?.book_uid) return;
+      try {
+        await apiRequest("/api/player/audiobooks/bookmarks", "POST", {
+          book_uid: ab.book_uid,
+          profile: ab.profile_slug || abState.profileSlug,
+          book_position_sec: Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0),
+          chapter_index: Number(ab.chapter_index || 0),
+          chapter_title: ab.chapter_title || "",
+          note: `${tx("Hurtigbokmerke", "Quick bookmark")} (${formatCountdown(lastKnownStatus?.media_position_sec || 0)})`,
+        });
+        showToast(tx("🔖 Bokmerke lagret!", "🔖 Bookmark saved!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-ab-eoc-sleep-btn")?.addEventListener("click", async () => {
+      const alreadyOn = lastKnownStatus?.sleep_mode === "end_of_chapter";
+      try {
+        const res = await apiRequest(
+          "/api/player/sleep",
+          "POST",
+          alreadyOn ? { minutes: 0 } : { mode: "end_of_chapter", profile: lastKnownStatus?.audiobook?.profile_slug || abState.profileSlug }
+        );
+        if (res?.status) renderStatus(res.status);
+        showToast(
+          alreadyOn
+            ? tx("Sovetimer skrudd av.", "Sleep timer off.")
+            : tx("🌙 Toner mykt ned ved kapittelslutt (bokmerke lagret).", "🌙 Fades out at end of chapter (bookmark saved).")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-ab-chapters-btn")?.addEventListener("click", () => {
+      const uid = lastKnownStatus?.audiobook?.book_uid || "";
+      if (uid) openAudiobookDetailModal(uid);
+    });
+  }
+
   // --- Event Listeners ---
   document.addEventListener("DOMContentLoaded", () => {
     bindAudioSyncControls();
@@ -11553,6 +12909,15 @@
         const targetSec = Math.max(0, Number(fsSeekEl.value) || 0);
         const curSec = Math.max(0, Number(lastKnownStatus?.media_position_sec) || 0);
         fsSeekDragging = false;
+        if (lastKnownStatus?.source === "audiobook") {
+          try {
+            const res = await apiRequest("/api/player/audiobooks/seek", "POST", { position_sec: Math.round(targetSec) });
+            if (res?.status) renderStatus(res.status);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+          return;
+        }
         const delta = Math.round(targetSec - curSec);
         if (Math.abs(delta) >= 1) {
           await seekMedia(delta);
@@ -12584,6 +13949,8 @@
 
     if (window.location.hash === "#tv") {
       switchMainView("tv");
+    } else if (window.location.hash === "#audiobooks") {
+      switchMainView("audiobooks");
     }
 
     // Øyeblikkelig re-opptegning ved språkbytte (NO <-> EN) uten å avbryte pågående lyd/video
@@ -12609,11 +13976,14 @@
         if (currentOpenPodcastFeedId > 0 && epPanel && !epPanel.classList.contains("hidden")) {
           openPodcastFeed(currentOpenPodcastFeedId);
         }
+      } else if (activeMainView === "audiobooks") {
+        loadAudiobooksOverview(false);
       } else if (activeMainView === "library") {
         loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
       } else if (activeMainView === "tv") {
         loadTvOverview();
       }
+      renderListenContinueAudiobook();
       const adminModal = document.getElementById("admin-modal");
       if (adminModal && !adminModal.classList.contains("hidden") && isAdmin) {
         loadAdminOverview();
@@ -12629,6 +13999,8 @@
     bindSeventhGenerationControls();
     bindEighthGenerationControls();
     bindSpatialGlassControls();
+    bindAudiobookControls();
+    setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android

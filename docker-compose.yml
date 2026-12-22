@@ -59,9 +59,11 @@ services:
       MIDIO_RUN_DIR: /run/midio
       MIDIO_LOGOS_DIR: /var/lib/midio/logos
       MIDIO_TLS_DIR: /srv/midio/tls
+      MIDIO_AUDIOBOOKS_DIR: /var/lib/midio/audiobooks
     volumes:
       - /run/midio:/run/midio
       - /var/lib/midio/owntone-media:/var/lib/midio/owntone-media
+      - /var/lib/midio/audiobooks:/var/lib/midio/audiobooks
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
       - midio_tls:/srv/midio/tls

@@ -39,6 +39,7 @@ if str(ROOT_DIR) not in sys.path:
 from hostd.backends.airplay_sender import OwnToneMultiroomController
 from hostd.backends.atmosphere import AtmosphereEngine
 from hostd.backends.audio_meter import PipeWireAudioMeter
+from hostd.backends.audiobook_engine import AudiobookEngine
 from hostd.backends.ble_proximity import detect_primary_lan_ipv4
 from hostd.backends.cec_remote import CecRemoteListener
 from hostd.backends.follow_me import FollowMeProximityCoordinator
@@ -118,6 +119,10 @@ class MidioStateEngine:
 
         self.sleep_until_ts = 0.0
         self.sleep_fade_active = False
+        self.sleep_end_of_chapter = False
+        self.sleep_eoc_target_chapter = -1
+        self.current_audiobook: dict[str, Any] | None = None
+        self.last_stopped_audiobook: dict[str, Any] | None = None
 
         self.stations_by_slug: dict[str, dict[str, Any]] = {}
         self.alarms: list[dict[str, Any]] = []
@@ -267,6 +272,13 @@ class MidioStateEngine:
             is_bt_audio_busy_cb=lambda: bool(self.playing and self.backend.has_selected_bluetooth_speakers()),
             on_handoff_target_cb=self._on_follow_me_handoff,
         )
+        self.audiobooks = AudiobookEngine(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+        )
+        self._ab_nas_boot_file = self.state_dir / "ab_nas_boot.json"
+        threading.Thread(target=self._auto_remount_audiobook_nas_on_boot, name="ab-nas-boot", daemon=True).start()
         self._web_announcement_banner: dict[str, Any] | None = None
 
         # Sangtekst-klokke (Live Lyrics) + Sosial Jukebox / Fest-kø
@@ -1700,8 +1712,23 @@ class MidioStateEngine:
         self._fade_generation += 1
         self._radio_dead_ticks = 0
         prev = self.source
-        inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+        inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd", "audiobook"}
         internal_sources = {"radio", "podcast", "library", "nas", "dab_fm", "alarm"}
+        if prev == "audiobook" and next_source != "audiobook":
+            if self.current_audiobook:
+                snap = dict(self.current_audiobook)
+                snap["stopped_at"] = time.time()
+                self.last_stopped_audiobook = snap
+            self.current_audiobook = None
+            self.sleep_end_of_chapter = False
+            self.sleep_eoc_target_chapter = -1
+            self.backend.set_playback_speed(1.0)
+            self.backend.stop_radio()
+            self.backend.stop_inbound_pipe_feeder()
+            self.inbound_airplay_bridge_active = False
+            if self.using_airplay_sender and next_source not in inbound_sources:
+                self.airplay_sender.stop()
+                self.using_airplay_sender = False
         if prev == "cd" and next_source != "cd":
             self.usb_cd.stop_playback()
             self.backend.stop_inbound_pipe_feeder()
@@ -1739,10 +1766,12 @@ class MidioStateEngine:
         self._media_pos_sampled_ts = 0.0
         if next_source != "podcast":
             self.current_podcast = None
+        if next_source != "audiobook":
+            self.current_audiobook = None
         if next_source != "library":
             self.current_library_path = ""
             self.current_library_uri = ""
-        if next_source not in {"podcast", "library"}:
+        if next_source not in {"podcast", "library", "audiobook"}:
             self.media_position_sec = 0
             self.media_duration_sec = 0
         self.radio_icy_raw = ""
@@ -1873,7 +1902,7 @@ class MidioStateEngine:
             is_inbound_ext = is_standalone_ss or (
                 is_playing
                 and (
-                    active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+                    active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd", "audiobook"}
                     or is_fm_bus
                 )
             )
@@ -1904,7 +1933,7 @@ class MidioStateEngine:
                         or (
                             self.playing
                             and (
-                                self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd"}
+                                self.source in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd", "audiobook"}
                                 or (self.source == "dab_fm" and self.rtlsdr.status().get("active_mode") == "fm")
                             )
                         )
@@ -2225,6 +2254,10 @@ class MidioStateEngine:
         clamped = max(-21600, min(21600, int(delta_sec)))
         with self._lock:
             cur_src = self.source
+            cur_pos_now = self.media_position_sec
+        if cur_src == "audiobook":
+            return self.seek_audiobook_absolute(max(0, cur_pos_now + clamped))
+        with self._lock:
             use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
             use_loc = self.using_local_backend
             self.media_position_sec = max(0, self.media_position_sec + clamped)
@@ -2240,6 +2273,223 @@ class MidioStateEngine:
             ok_loc = self.backend.seek_relative(clamped) if use_loc else False
             ok = ok_ap or ok_loc
         return {"ok": ok, "position_sec": self.media_position_sec, "status": self.get_status()}
+
+    # --- Dedikert Lydbok-avspilling (mpv + scaletempo2 + synkron AirPlay 2 PCM-bro) ---
+    def _auto_remount_audiobook_nas_on_boot(self) -> None:
+        time.sleep(3.5)
+        if not self._ab_nas_boot_file.is_file():
+            return
+        try:
+            cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
+                st = self.audiobooks.get_nas_mount_status()
+                if not st.get("mounted"):
+                    self.audiobooks.mount_nas_share(cfg)
+        except Exception as exc:
+            logger.debug("Auto-remount av lydbok-NAS ved boot feilet: %s", exc)
+
+    def save_audiobook_nas_boot_cache(self, cfg: dict[str, Any] | None) -> None:
+        try:
+            if not cfg or not cfg.get("enabled"):
+                self._ab_nas_boot_file.unlink(missing_ok=True)
+                return
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._ab_nas_boot_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(self._ab_nas_boot_file)
+        except OSError:
+            pass
+
+    def play_audiobook(
+        self,
+        *,
+        book_uid: str,
+        start_sec: int = 0,
+        speed: float = 1.0,
+        profile_id: int = 1,
+        profile_slug: str = "felles",
+        profile_name: str = "Felles",
+    ) -> dict[str, Any]:
+        target = self.audiobooks.resolve_playback_target(book_uid, start_sec)
+        if not target:
+            return {"ok": False, "error": "Fant ikke lydboken i arkivet."}
+
+        book = target["book"]
+        chap = target["chapter"]
+        clamped_speed = max(0.75, min(2.0, round(float(speed or 1.0), 2)))
+        want_airplay, _want_local = self._active_engine_targets()
+
+        with self._lock:
+            self._interrupt_previous_locked("audiobook")
+            self.source = "audiobook"
+            self.playing = True
+            self.active_stream_url = str(target["abs_path"])
+            self.using_local_backend = True
+            self.using_airplay_sender = want_airplay
+            self.current_station = {
+                "slug": book["book_uid"],
+                "name": book["author"],
+                "subtitle": book["title"],
+                "codec": str(book.get("codec") or "M4B")[:16],
+                "bitrate": 128,
+                "accent_color": "#f59e0b",
+            }
+            self.current_audiobook = {
+                "book_uid": book["book_uid"],
+                "content_sig": book.get("content_sig") or "",
+                "profile_id": int(profile_id or 1),
+                "profile_slug": str(profile_slug or "felles")[:64],
+                "profile_name": str(profile_name or "Felles")[:80],
+                "title": book["title"],
+                "author": book["author"],
+                "narrator": book.get("narrator") or "",
+                "source_kind": book["source_kind"],
+                "rel_path": book["rel_path"],
+                "cover_id": book.get("cover_id") or "",
+                "cover_url": book.get("cover_url") or "",
+                "chapter_index": int(chap.get("index") or 0),
+                "chapter_title": str(chap.get("title") or book["title"]),
+                "chapter_start_sec": int(chap.get("start_sec") or 0),
+                "chapter_end_sec": int(chap.get("end_sec") or book["duration_sec"]),
+                "chapter_count": int(book.get("chapter_count") or 1),
+                "file_index": int(target["file_index"]),
+                "file_rel_path": str(target["file_rel_path"]),
+                "file_start_sec": int(target["file_start_sec"]),
+                "file_position_sec": int(target["file_offset_sec"]),
+                "book_position_sec": int(target["book_position_sec"]),
+                "book_duration_sec": int(book["duration_sec"]),
+                "playback_speed": clamped_speed,
+                "completed": False,
+            }
+            self.media_position_sec = int(target["book_position_sec"])
+            self.media_duration_sec = int(book["duration_sec"])
+            self._media_pos_float = float(self.media_position_sec)
+            self._media_pos_sampled_ts = time.time()
+            self._last_play_start_ts = time.time()
+            self.track_title = f"{book['title']} · {chap.get('title') or 'Kapittel 1'}"[:200]
+            self.track_artist = book["author"][:160]
+            self.track_album = (f"Lest av {book['narrator']}" if book.get("narrator") else "Lydbok")[:160]
+            self.artwork_file = str(target.get("artwork_file") or "")
+            vol, muted = self.volume, self.muted
+            self._bump_rev_locked()
+
+        with self._playback_io_lock:
+            ok_loc = self.backend.play_stream(
+                str(target["abs_path"]),
+                volume=(100 if want_airplay else vol),
+                muted=(False if want_airplay else muted),
+                loop=False,
+                start_sec=int(target["file_offset_sec"]),
+                speed=clamped_speed,
+            )
+            ok_bridge = False
+            if ok_loc and want_airplay:
+                pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                    ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
+                    if not ok_bridge:
+                        self.backend.stop_inbound_pipe_feeder()
+            else:
+                self.backend.stop_inbound_pipe_feeder()
+                if self.using_airplay_sender:
+                    self.airplay_sender.stop()
+
+        with self._lock:
+            self.inbound_airplay_bridge_active = ok_bridge
+            self.using_airplay_sender = ok_bridge
+            self._bump_rev_locked()
+        return {"ok": ok_loc, "status": self.get_status()}
+
+    def seek_audiobook_absolute(self, book_position_sec: int) -> dict[str, Any]:
+        with self._lock:
+            ab = dict(self.current_audiobook) if (self.source == "audiobook" and self.playing and self.current_audiobook) else None
+            vol, muted = self.volume, self.muted
+            want_airplay = self.inbound_airplay_bridge_active
+        if not ab:
+            return {"ok": False, "error": "Ingen aktiv lydbok spilles nå."}
+
+        target = self.audiobooks.resolve_playback_target(ab["book_uid"], book_position_sec)
+        if not target:
+            return {"ok": False, "error": "Fant ikke kapittelposisjon."}
+
+        same_file = int(target["file_index"]) == int(ab.get("file_index", -1))
+        if same_file:
+            ok = self.backend.seek_absolute(float(target["file_offset_sec"]))
+        else:
+            with self._playback_io_lock:
+                ok = self.backend.play_stream(
+                    str(target["abs_path"]),
+                    volume=(100 if want_airplay else vol),
+                    muted=(False if want_airplay else muted),
+                    loop=False,
+                    start_sec=int(target["file_offset_sec"]),
+                    speed=float(ab.get("playback_speed") or 1.0),
+                )
+
+        chap = target["chapter"]
+        book = target["book"]
+        with self._lock:
+            if self.source == "audiobook" and self.current_audiobook:
+                self.active_stream_url = str(target["abs_path"])
+                self.current_audiobook.update(
+                    {
+                        "chapter_index": int(chap.get("index") or 0),
+                        "chapter_title": str(chap.get("title") or book["title"]),
+                        "chapter_start_sec": int(chap.get("start_sec") or 0),
+                        "chapter_end_sec": int(chap.get("end_sec") or book["duration_sec"]),
+                        "file_index": int(target["file_index"]),
+                        "file_rel_path": str(target["file_rel_path"]),
+                        "file_start_sec": int(target["file_start_sec"]),
+                        "file_position_sec": int(target["file_offset_sec"]),
+                        "book_position_sec": int(target["book_position_sec"]),
+                    }
+                )
+                if self.sleep_end_of_chapter:
+                    self.sleep_eoc_target_chapter = int(chap.get("index") or 0)
+                self.media_position_sec = int(target["book_position_sec"])
+                self._media_pos_float = float(self.media_position_sec)
+                self._media_pos_sampled_ts = time.time()
+                self._last_play_start_ts = time.time()
+                self.track_title = f"{book['title']} · {chap.get('title') or ''}"[:200]
+                self._bump_rev_locked()
+        return {"ok": ok, "position_sec": int(target["book_position_sec"]), "status": self.get_status()}
+
+    def step_audiobook_chapter(self, *, delta: int = 0, chapter_index: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            ab = dict(self.current_audiobook) if (self.source == "audiobook" and self.playing and self.current_audiobook) else None
+        if not ab:
+            return {"ok": False, "error": "Ingen aktiv lydbok spilles nå."}
+        book = self.audiobooks.get_book(ab["book_uid"])
+        if not book:
+            return {"ok": False, "error": "Fant ikke lydbokdata."}
+        chapters = book.get("chapters") or []
+        if not chapters:
+            return {"ok": False, "error": "Lydboken har ingen kapitler."}
+
+        cur_idx = int(ab.get("chapter_index") or 0)
+        if chapter_index is not None:
+            next_idx = max(0, min(len(chapters) - 1, int(chapter_index)))
+        elif delta < 0:
+            # Hvis man er mer enn 8 sek ut i kapittelet, hopp først til starten av nåværende kapittel
+            in_chap_elapsed = int(ab.get("book_position_sec") or 0) - int(ab.get("chapter_start_sec") or 0)
+            next_idx = cur_idx if in_chap_elapsed > 8 else max(0, cur_idx - 1)
+        else:
+            next_idx = max(0, min(len(chapters) - 1, cur_idx + int(delta)))
+
+        return self.seek_audiobook_absolute(int(chapters[next_idx]["start_sec"]))
+
+    def set_audiobook_speed(self, speed: float) -> dict[str, Any]:
+        clamped = max(0.75, min(2.0, round(float(speed or 1.0), 2)))
+        ok = True
+        with self._lock:
+            is_ab = self.source == "audiobook" and self.playing and self.current_audiobook is not None
+            if is_ab and self.current_audiobook is not None:
+                self.current_audiobook["playback_speed"] = clamped
+                self._bump_rev_locked()
+        if is_ab:
+            ok = self.backend.set_playback_speed(clamped)
+        return {"ok": ok, "playback_speed": clamped, "status": self.get_status()}
 
     def _get_now_playing_summary(self) -> str:
         with self._lock:
@@ -2866,11 +3116,18 @@ class MidioStateEngine:
 
     def stop_all(self) -> dict[str, Any]:
         with self._lock:
+            if self.source == "audiobook" and self.current_audiobook:
+                snap = dict(self.current_audiobook)
+                snap["stopped_at"] = time.time()
+                self.last_stopped_audiobook = snap
             prev = self.source
             self._fade_generation += 1
             self.source = "idle"
             self.playing = False
             self.current_station = None
+            self.current_audiobook = None
+            self.sleep_end_of_chapter = False
+            self.sleep_eoc_target_chapter = -1
             self.track_title = ""
             self.track_artist = ""
             self.track_album = ""
@@ -2893,6 +3150,8 @@ class MidioStateEngine:
             self.video.tv_widgets.configure({"now_playing_viz": "cover"})
 
         with self._playback_io_lock:
+            if prev == "audiobook":
+                self.backend.set_playback_speed(1.0)
             self.backend.stop_inbound_pipe_feeder()
             self.backend.stop_radio()
             self.airplay_sender.stop()
@@ -2956,25 +3215,53 @@ class MidioStateEngine:
         else:
             self.airplay_sender.sync_master_baseline(vol)
 
-    def set_sleep_timer(self, minutes: int) -> dict[str, Any]:
+    def set_sleep_timer(self, minutes: int, mode: str = "minutes") -> dict[str, Any]:
+        clean_mode = (mode or "minutes").strip().lower()
         mins = max(0, min(240, int(minutes)))
         restore_apply: tuple[int, bool] | None = None
         with self._lock:
-            if mins == 0:
+            if clean_mode == "end_of_chapter":
+                if self.source == "audiobook" and self.playing and self.current_audiobook:
+                    self.sleep_until_ts = 0.0
+                    self.sleep_end_of_chapter = True
+                    self.sleep_eoc_target_chapter = int(self.current_audiobook.get("chapter_index") or 0)
+                    if not self.sleep_fade_active:
+                        self.pre_fade_volume = self.volume
+                    self.sleep_fade_active = False
+                    self._bump_rev_locked()
+                else:
+                    return {"ok": False, "error": "«Ved kapittelslutt» krever at en lydbok spilles av."}
+            elif mins == 0:
                 self.sleep_until_ts = 0.0
+                self.sleep_end_of_chapter = False
+                self.sleep_eoc_target_chapter = -1
                 if self.sleep_fade_active:
                     self.volume = self.pre_fade_volume
                     self.sleep_fade_active = False
                     restore_apply = (self.volume, self.muted)
+                self._bump_rev_locked()
             else:
+                self.sleep_end_of_chapter = False
+                self.sleep_eoc_target_chapter = -1
                 self.sleep_until_ts = time.time() + (mins * 60)
-                self.pre_fade_volume = self.volume
+                if not self.sleep_fade_active:
+                    self.pre_fade_volume = self.volume
                 self.sleep_fade_active = False
+                self._bump_rev_locked()
         if restore_apply is not None:
             self._apply_live_volume_targets(restore_apply[0], restore_apply[1])
-        return {"ok": True, "sleep_remaining_sec": self._sleep_remaining_sec()}
+        return {
+            "ok": True,
+            "sleep_mode": "end_of_chapter" if self.sleep_end_of_chapter else ("timer" if self.sleep_until_ts > 0 else "off"),
+            "sleep_remaining_sec": self._sleep_remaining_sec(),
+        }
 
     def _sleep_remaining_sec(self) -> int:
+        if self.sleep_end_of_chapter and self.source == "audiobook" and self.playing and self.current_audiobook:
+            ch_end = int(self.current_audiobook.get("chapter_end_sec") or 0)
+            b_pos = int(self.current_audiobook.get("book_position_sec") or self.media_position_sec)
+            spd = max(0.5, float(self.current_audiobook.get("playback_speed") or 1.0))
+            return max(1, int(round(max(0, ch_end - b_pos) / spd)))
         if self.sleep_until_ts <= 0:
             return 0
         return max(0, int(self.sleep_until_ts - time.time()))
@@ -3339,7 +3626,7 @@ class MidioStateEngine:
 
     def _tick_media_progress(self) -> None:
         with self._lock:
-            if self.source not in {"podcast", "library", "nas", "cd"} or not self.playing:
+            if self.source not in {"podcast", "library", "nas", "cd", "audiobook"} or not self.playing:
                 return
             cur_src = self.source
             use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
@@ -3347,6 +3634,67 @@ class MidioStateEngine:
             has_queue = len(self._play_queue) > 0
             cur_pos = self.media_position_sec
             cur_dur = self.media_duration_sec
+            ab_snap = dict(self.current_audiobook) if (self.source == "audiobook" and self.current_audiobook) else None
+
+        if cur_src == "audiobook" and ab_snap:
+            f_pos, f_dur = self.backend.get_playback_progress()
+            book = self.audiobooks.get_book(ab_snap["book_uid"])
+            if not book:
+                return
+            chapters = book.get("chapters") or []
+            files = book.get("files") or []
+            f_idx = int(ab_snap.get("file_index") or 0)
+            f_start = int(ab_snap.get("file_start_sec") or 0)
+            total_dur = max(1, int(book.get("duration_sec") or 1))
+
+            if f_pos > 0 or f_dur > 0:
+                book_pos = min(total_dur, max(0, f_start + f_pos))
+                active_chap = chapters[0] if chapters else {"index": 0, "title": book["title"], "start_sec": 0, "end_sec": total_dur}
+                for ch in chapters:
+                    if ch["start_sec"] <= book_pos < ch["end_sec"]:
+                        active_chap = ch
+                        break
+                else:
+                    if chapters and book_pos >= chapters[-1]["start_sec"]:
+                        active_chap = chapters[-1]
+
+                with self._lock:
+                    if self.source == "audiobook" and self.playing and self.current_audiobook:
+                        old_ch = int(self.current_audiobook.get("chapter_index") or 0)
+                        new_ch = int(active_chap.get("index") or 0)
+                        self.current_audiobook.update(
+                            {
+                                "chapter_index": new_ch,
+                                "chapter_title": str(active_chap.get("title") or book["title"]),
+                                "chapter_start_sec": int(active_chap.get("start_sec") or 0),
+                                "chapter_end_sec": int(active_chap.get("end_sec") or total_dur),
+                                "file_position_sec": int(f_pos),
+                                "book_position_sec": int(book_pos),
+                                "book_duration_sec": total_dur,
+                            }
+                        )
+                        self.media_position_sec = int(book_pos)
+                        self.media_duration_sec = total_dur
+                        self._media_pos_float = float(book_pos)
+                        self._media_pos_sampled_ts = time.time()
+                        new_t = f"{book['title']} · {active_chap.get('title') or ''}"[:200]
+                        if self.track_title != new_t or old_ch != new_ch or (book_pos % 4 == 0):
+                            self.track_title = new_t
+                            self._bump_rev_locked()
+                return
+
+            # Sjekk om nåværende lydfil i en mappebasert lydbok nettopp ble ferdigspilt
+            if since_start >= 2.5 and not self.backend.is_stream_healthy():
+                if f_idx + 1 < len(files):
+                    nxt_start = int(files[f_idx + 1]["start_sec"])
+                    self.seek_audiobook_absolute(nxt_start)
+                else:
+                    with self._lock:
+                        if self.current_audiobook:
+                            self.current_audiobook["book_position_sec"] = total_dur
+                            self.current_audiobook["completed"] = True
+                    self.stop_all()
+            return
 
         if cur_src == "cd":
             ch_prog = self.usb_cd.get_playback_progress()
@@ -3461,28 +3809,53 @@ class MidioStateEngine:
     def _tick_sleep_timer(self) -> None:
         fade_apply: tuple[int, bool] | None = None
         ss_active = bool(self.atmosphere.soundscape.status().get("active"))
+        restore_vol: int | None = None
         with self._lock:
-            if self.sleep_until_ts <= 0:
-                return
-            rem = self.sleep_until_ts - time.time()
-            if rem <= 0:
-                self.sleep_until_ts = 0.0
-                restore_vol = self.pre_fade_volume
-                self.sleep_fade_active = False
-            elif rem <= 15.0 and (self.playing or ss_active):
-                self.sleep_fade_active = True
-                faded = max(3, int(round(self.pre_fade_volume * (rem / 15.0))))
-                self.volume = faded
-                fade_apply = (faded, self.muted)
+            if self.sleep_end_of_chapter:
+                if self.source != "audiobook" or not self.playing or not self.current_audiobook:
+                    self.sleep_end_of_chapter = False
+                    self.sleep_eoc_target_chapter = -1
+                    return
+                cur_ch = int(self.current_audiobook.get("chapter_index") or 0)
+                ch_end = int(self.current_audiobook.get("chapter_end_sec") or 0)
+                b_pos = int(self.current_audiobook.get("book_position_sec") or self.media_position_sec)
+                spd = max(0.5, float(self.current_audiobook.get("playback_speed") or 1.0))
+                rem = (ch_end - b_pos) / spd
+                if (self.sleep_eoc_target_chapter >= 0 and cur_ch != self.sleep_eoc_target_chapter) or rem <= 0.8:
+                    self.sleep_end_of_chapter = False
+                    self.sleep_eoc_target_chapter = -1
+                    restore_vol = self.pre_fade_volume
+                    self.sleep_fade_active = False
+                elif rem <= 25.0:
+                    self.sleep_fade_active = True
+                    faded = max(3, int(round(self.pre_fade_volume * (rem / 25.0))))
+                    self.volume = faded
+                    fade_apply = (faded, self.muted)
+                else:
+                    return
             else:
-                return
+                if self.sleep_until_ts <= 0:
+                    return
+                rem = self.sleep_until_ts - time.time()
+                if rem <= 0:
+                    self.sleep_until_ts = 0.0
+                    restore_vol = self.pre_fade_volume
+                    self.sleep_fade_active = False
+                elif rem <= 25.0 and (self.playing or ss_active):
+                    self.sleep_fade_active = True
+                    faded = max(3, int(round(self.pre_fade_volume * (rem / 25.0))))
+                    self.volume = faded
+                    fade_apply = (faded, self.muted)
+                else:
+                    return
 
         if fade_apply is not None:
             self._apply_live_volume_targets(fade_apply[0], fade_apply[1])
             return
 
-        self.stop_all()
-        self.set_volume(volume=restore_vol)
+        if restore_vol is not None:
+            self.stop_all()
+            self.set_volume(volume=restore_vol)
 
     def _tick_alarms(self) -> None:
         now = dt.datetime.now()
@@ -3587,6 +3960,9 @@ class MidioStateEngine:
                 "muted": self.muted,
                 "station": self.current_station,
                 "podcast": self.current_podcast,
+                "audiobook": self.current_audiobook,
+                "last_stopped_audiobook": self.last_stopped_audiobook,
+                "audiobook_cd_rip": self.audiobooks.get_cd_rip_status(),
                 "media_position_sec": self.media_position_sec,
                 "media_duration_sec": self.media_duration_sec,
                 "track": {
@@ -3598,6 +3974,7 @@ class MidioStateEngine:
                     "icy_art_url": self.radio_icy_art_url,
                 },
                 "alarm_fallback_active": self.alarm_fallback_active,
+                "sleep_mode": "end_of_chapter" if self.sleep_end_of_chapter else ("timer" if self.sleep_until_ts > 0 else "off"),
                 "sleep_remaining_sec": self._sleep_remaining_sec(),
                 "multiroom_active": self.using_airplay_sender or has_extra,
                 "airplay_speakers": speakers,
@@ -6455,7 +6832,87 @@ class MidioStateEngine:
         if cmd == "set_volume":
             return self.set_volume(req.get("volume"), req.get("muted"))
         if cmd == "set_sleep_timer":
-            return self.set_sleep_timer(int(req.get("minutes", 0)))
+            return self.set_sleep_timer(int(req.get("minutes", 0)), str(req.get("mode") or "minutes"))
+        if cmd == "audiobooks_list":
+            books = self.audiobooks.list_books(
+                query=str(req.get("query") or ""),
+                force_rescan=bool(req.get("force_rescan", False)),
+            )
+            return {"ok": True, "books": books, "nas_mount": self.audiobooks.get_nas_mount_status()}
+        if cmd == "audiobook_get":
+            b = self.audiobooks.get_book(str(req.get("book_uid") or ""))
+            if not b:
+                return {"ok": False, "error": "Fant ikke lydboken."}
+            return {"ok": True, "book": b}
+        if cmd == "audiobook_play":
+            return self.play_audiobook(
+                book_uid=str(req.get("book_uid") or ""),
+                start_sec=max(0, int(req.get("start_sec") or 0)),
+                speed=float(req.get("speed") or 1.0),
+                profile_id=int(req.get("profile_id") or 1),
+                profile_slug=str(req.get("profile_slug") or "felles"),
+                profile_name=str(req.get("profile_name") or "Felles"),
+            )
+        if cmd == "audiobook_seek":
+            return self.seek_audiobook_absolute(max(0, int(req.get("position_sec") or 0)))
+        if cmd == "audiobook_chapter":
+            ch_idx = req.get("chapter_index")
+            return self.step_audiobook_chapter(
+                delta=int(req.get("delta") or 0),
+                chapter_index=(int(ch_idx) if ch_idx is not None else None),
+            )
+        if cmd == "audiobook_speed":
+            return self.set_audiobook_speed(float(req.get("speed") or 1.0))
+        if cmd == "audiobook_ack_stopped":
+            with self._lock:
+                self.last_stopped_audiobook = None
+            return {"ok": True}
+        if cmd == "audiobook_update_meta":
+            cov_b64 = str(req.get("cover_b64") or "").strip()
+            cov_bytes = None
+            if cov_b64:
+                try:
+                    cov_bytes = base64.b64decode(cov_b64, validate=True)
+                except Exception:
+                    cov_bytes = None
+            updated = self.audiobooks.save_book_override_metadata(
+                str(req.get("book_uid") or ""),
+                title=req.get("title"),
+                author=req.get("author"),
+                narrator=req.get("narrator"),
+                description=req.get("description"),
+                cover_bytes=cov_bytes,
+            )
+            if not updated:
+                return {"ok": False, "error": "Fant ikke lydboken å oppdatere."}
+            return {"ok": True, "book": updated}
+        if cmd == "audiobook_nas_status":
+            return {"ok": True, "nas_mount": self.audiobooks.get_nas_mount_status()}
+        if cmd == "audiobook_nas_mount":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
+            res_m = self.audiobooks.mount_nas_share(cfg_in)
+            if res_m.get("ok"):
+                self.save_audiobook_nas_boot_cache({**cfg_in, "enabled": True})
+            return res_m
+        if cmd == "audiobook_nas_unmount":
+            self.save_audiobook_nas_boot_cache(None)
+            return self.audiobooks.unmount_nas_share()
+        if cmd == "audiobook_cd_rip_status":
+            return {"ok": True, "cd_rip": self.audiobooks.get_cd_rip_status()}
+        if cmd == "audiobook_cd_rip_start":
+            if self.playing and self.source == "cd":
+                self.stop_all()
+            meta_in = req.get("meta") if isinstance(req.get("meta"), dict) else {}
+            return self.audiobooks.start_cd_disc_rip(
+                usb_cd=self.usb_cd,
+                meta=meta_in,
+                on_done_cb=self._on_cd_state_changed,
+            )
+        if cmd == "audiobook_cd_rip_finalize":
+            meta_in = req.get("meta") if isinstance(req.get("meta"), dict) else {}
+            return self.audiobooks.finalize_cd_m4b(meta=meta_in)
+        if cmd == "audiobook_cd_rip_cancel":
+            return {"ok": True, "cd_rip": self.audiobooks.cancel_cd_rip()}
         if cmd == "select_output":
             sink_id = str(req.get("sink_id", ""))
             ok = self.backend.select_audio_output(sink_id)

@@ -118,17 +118,26 @@ class SimulatorBackend:
         if self.mpv.is_available():
             self.mpv.set_dsp_filter(self.eq.build_mpv_filter_for_output(out_key, self._master_volume))
 
-    def play_stream(self, url: str, volume: int, muted: bool, loop: bool = False, start_sec: int = 0) -> bool:
+    def play_stream(
+        self,
+        url: str,
+        volume: int,
+        muted: bool,
+        loop: bool = False,
+        start_sec: int = 0,
+        speed: float = 1.0,
+    ) -> bool:
         self._active_url = url
         self._simulated_playing = True
         self._sim_started_at = time.time()
         self._sim_offset_sec = max(0, int(start_sec))
+        self._sim_speed = max(0.5, min(2.5, round(float(speed or 1.0), 2)))
         self._master_volume = max(0, min(100, int(volume)))
         out_key = self._current_primary_eq_output_key()
         self.eq.set_active_output_key(out_key)
         if self.mpv.is_available():
             af_str = self.eq.build_mpv_filter_for_output(out_key, self._master_volume)
-            ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str)
+            ok = self.mpv.play_url(url, loop=loop, start_sec=start_sec, af_filter=af_str, speed=self._sim_speed)
             self.mpv.set_volume(volume, muted)
             return ok
         return True
@@ -137,6 +146,19 @@ class SimulatorBackend:
         self._sim_offset_sec = max(0, self._sim_offset_sec + int(delta_sec))
         if self.mpv.is_available():
             return self.mpv.seek_relative(delta_sec)
+        return True
+
+    def seek_absolute(self, target_sec: float) -> bool:
+        self._sim_started_at = time.time()
+        self._sim_offset_sec = max(0, int(target_sec))
+        if self.mpv.is_available():
+            return self.mpv.seek_absolute(target_sec)
+        return True
+
+    def set_playback_speed(self, speed: float) -> bool:
+        self._sim_speed = max(0.5, min(2.5, round(float(speed or 1.0), 2)))
+        if self.mpv.is_available():
+            return self.mpv.set_speed(self._sim_speed)
         return True
 
     def get_playback_progress(self) -> tuple[int, int]:

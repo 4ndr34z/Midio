@@ -308,6 +308,17 @@
           {% endfor %}
           <button
             type="button"
+            id="panel-audiobook-btn"
+            class="hidden items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
+          >
+            <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            </svg>
+            <span id="panel-audiobook-btn-label" class="max-w-[11rem] truncate">Fortsett lydbok</span>
+          </button>
+          <button
+            type="button"
             id="panel-cd-btn"
             class="hidden items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95"
           >
@@ -360,5 +371,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/panel.js', v='9.1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/panel.js', v='9.2') }}" defer></script>
 {% endblock %}

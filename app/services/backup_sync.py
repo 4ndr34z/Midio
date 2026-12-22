@@ -12,8 +12,8 @@ from typing import Any
 from app.hostd_client import hostd_rpc, sync_schedules_to_hostd
 from app.validators import ValidationError, slugify_name, validate_public_stream_url
 
-BACKUP_SCHEMA_VERSION = 2
-VALID_CATEGORIES = ("stations", "podcasts", "dsp_eq", "alarms")
+BACKUP_SCHEMA_VERSION = 3
+VALID_CATEGORIES = ("stations", "podcasts", "audiobooks", "dsp_eq", "alarms")
 _SAFE_LOGO_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,120}\.(svg|png|jpg|jpeg|webp)$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -164,6 +164,42 @@ def export_backup_bundle(
             )
             bundle["alarms"] = cur.fetchall()
 
+        if "audiobooks" in cats:
+            cur.execute(
+                """
+                SELECT slug, display_name, avatar_color, is_default, sort_order
+                FROM audiobook_profiles
+                ORDER BY is_default DESC, sort_order ASC, display_name ASC
+                """
+            )
+            bundle["audiobook_profiles"] = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT pr.slug AS profile_slug, ap.book_uid, ap.book_title, ap.author, ap.narrator,
+                       ap.source_kind, ap.rel_path, ap.chapter_index, ap.chapter_title,
+                       ap.file_rel_path, ap.file_position_sec, ap.book_position_sec,
+                       ap.book_duration_sec, ap.playback_speed::float AS playback_speed, ap.completed
+                FROM audiobook_progress ap
+                JOIN audiobook_profiles pr ON pr.id = ap.profile_id
+                ORDER BY ap.updated_at DESC
+                LIMIT 200
+                """
+            )
+            bundle["audiobook_progress"] = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT pr.slug AS profile_slug, bm.book_uid, bm.book_position_sec,
+                       bm.chapter_index, bm.chapter_title, bm.note, bm.kind
+                FROM audiobook_bookmarks bm
+                JOIN audiobook_profiles pr ON pr.id = bm.profile_id
+                ORDER BY bm.created_at DESC
+                LIMIT 300
+                """
+            )
+            bundle["audiobook_bookmarks"] = cur.fetchall()
+
     if "dsp_eq" in cats:
         eq_resp = hostd_rpc({"cmd": "eq_export"})
         if eq_resp.get("ok") and isinstance(eq_resp.get("dsp_eq"), dict):
@@ -191,7 +227,7 @@ def import_backup_bundle(
     if not cats:
         raise ValidationError("Velg minst én kategori å importere.")
 
-    counts = {"stations": 0, "podcasts": 0, "dsp_eq": 0, "alarms": 0}
+    counts = {"stations": 0, "podcasts": 0, "audiobooks": 0, "dsp_eq": 0, "alarms": 0}
     logos_map = bundle.get("logos_b64") if isinstance(bundle.get("logos_b64"), dict) else {}
 
     with conn.cursor() as cur:
@@ -429,6 +465,98 @@ def import_backup_bundle(
                             (lbl, atime, dmask, st_id, tvol, fade, en, rp_id),
                         )
                         counts["alarms"] += 1
+
+        if "audiobooks" in cats:
+            prof_slug_to_id: dict[str, int] = {}
+            if isinstance(bundle.get("audiobook_profiles"), list):
+                for raw_pr in bundle["audiobook_profiles"][:24]:
+                    if not isinstance(raw_pr, dict):
+                        continue
+                    pslug = slugify_name(str(raw_pr.get("slug") or raw_pr.get("display_name") or ""))[:60]
+                    pname = str(raw_pr.get("display_name") or "").strip()[:75]
+                    if not pslug or len(pname) < 1:
+                        continue
+                    pcol = str(raw_pr.get("avatar_color") or "#f59e0b").strip()
+                    if not _HEX_COLOR_RE.match(pcol):
+                        pcol = "#f59e0b"
+                    cur.execute(
+                        """
+                        INSERT INTO audiobook_profiles (slug, display_name, avatar_color, is_default, sort_order)
+                        VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (slug) DO UPDATE SET
+                            display_name = EXCLUDED.display_name,
+                            avatar_color = EXCLUDED.avatar_color
+                        RETURNING id
+                        """,
+                        (
+                            pslug,
+                            pname,
+                            pcol,
+                            bool(pslug == "felles" or raw_pr.get("is_default", False)),
+                            max(0, min(999, int(raw_pr.get("sort_order") or 50))),
+                        ),
+                    )
+                    prow = cur.fetchone()
+                    if prow:
+                        prof_slug_to_id[pslug] = int(prow["id"])
+
+            cur.execute("SELECT id, slug FROM audiobook_profiles")
+            for erow in cur.fetchall():
+                prof_slug_to_id.setdefault(str(erow["slug"]), int(erow["id"]))
+
+            if isinstance(bundle.get("audiobook_progress"), list):
+                for apr in bundle["audiobook_progress"][:200]:
+                    if not isinstance(apr, dict):
+                        continue
+                    buid = str(apr.get("book_uid") or "").strip()[:220]
+                    btitle = str(apr.get("book_title") or "").strip()[:235]
+                    pid = prof_slug_to_id.get(str(apr.get("profile_slug") or "felles")) or prof_slug_to_id.get("felles")
+                    if not buid or not btitle or not pid:
+                        continue
+                    skind = str(apr.get("source_kind") or "local").strip().lower()
+                    if skind not in {"local", "nas"}:
+                        skind = "local"
+                    spd = max(0.5, min(2.5, round(float(apr.get("playback_speed") or 1.0), 2)))
+                    cur.execute(
+                        """
+                        INSERT INTO audiobook_progress (
+                            profile_id, book_uid, book_title, author, narrator, source_kind,
+                            rel_path, chapter_index, chapter_title, file_rel_path,
+                            file_position_sec, book_position_sec, book_duration_sec,
+                            playback_speed, completed, updated_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (profile_id, book_uid) DO UPDATE SET
+                            book_position_sec = GREATEST(audiobook_progress.book_position_sec, EXCLUDED.book_position_sec),
+                            file_position_sec = CASE
+                                WHEN EXCLUDED.book_position_sec >= audiobook_progress.book_position_sec THEN EXCLUDED.file_position_sec
+                                ELSE audiobook_progress.file_position_sec
+                            END,
+                            chapter_index = CASE
+                                WHEN EXCLUDED.book_position_sec >= audiobook_progress.book_position_sec THEN EXCLUDED.chapter_index
+                                ELSE audiobook_progress.chapter_index
+                            END,
+                            playback_speed = EXCLUDED.playback_speed,
+                            completed = EXCLUDED.completed
+                        """,
+                        (
+                            pid,
+                            buid,
+                            btitle,
+                            str(apr.get("author") or "")[:175],
+                            str(apr.get("narrator") or "")[:175],
+                            skind,
+                            str(apr.get("rel_path") or "")[:500],
+                            max(0, int(apr.get("chapter_index") or 0)),
+                            str(apr.get("chapter_title") or "")[:235],
+                            str(apr.get("file_rel_path") or "")[:500],
+                            max(0, int(apr.get("file_position_sec") or 0)),
+                            max(0, int(apr.get("book_position_sec") or 0)),
+                            max(0, int(apr.get("book_duration_sec") or 0)),
+                            spd,
+                            bool(apr.get("completed", False)),
+                        ),
+                    )
+                    counts["audiobooks"] += 1
 
     conn.commit()
 

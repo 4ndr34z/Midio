@@ -1115,6 +1115,47 @@
             </div>
           </section>
 
+          <!-- 1B. FORTSETT LYDBOK – Vises automatisk når aktiv lytter har en påbegynt lydbok -->
+          <section id="listen-continue-audiobook" aria-label="Fortsett lydbok" class="glass-panel hidden rounded-[1.75rem] border border-amber-400/25 p-3.5 sm:p-4">
+            <div class="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div class="flex min-w-0 flex-1 items-center gap-3.5">
+                <img
+                  id="listen-ab-cover"
+                  src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}"
+                  alt="Lydbokomslag"
+                  class="h-16 w-16 shrink-0 rounded-2xl border border-white/15 bg-zinc-950 object-cover shadow-lg sm:h-20 sm:w-20"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-200" data-i18n="ab_continue_heading">{{ t.ab_continue_heading }}</span>
+                    <span id="listen-ab-profile-badge" class="rounded-full border border-white/12 bg-white/[0.07] px-2.5 py-0.5 text-[10px] font-bold text-zinc-200">Felles</span>
+                  </div>
+                  <h3 id="listen-ab-title" class="mt-1 truncate text-sm font-black text-white sm:text-base">Lydbok</h3>
+                  <p id="listen-ab-sub" class="truncate text-xs text-zinc-300/85">Kapittel 1</p>
+                  <div class="mt-2 flex items-center gap-2.5">
+                    <progress id="listen-ab-progress" class="midio-progress h-1.5 flex-1" max="100" value="0"></progress>
+                    <span id="listen-ab-time" class="shrink-0 font-mono text-[11px] font-bold text-amber-300">0%</span>
+                  </div>
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  id="listen-ab-resume-btn"
+                  class="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-4 text-xs font-black text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-95 sm:flex-none"
+                >
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg>
+                  <span id="listen-ab-resume-label">Fortsett</span>
+                </button>
+                <button
+                  type="button"
+                  id="listen-ab-details-btn"
+                  class="inline-flex h-10 items-center justify-center rounded-full border border-white/15 bg-white/[0.07] px-3.5 text-xs font-extrabold text-zinc-100 transition hover:bg-white/15 active:scale-95"
+                >Kapitler</button>
+              </div>
+            </div>
+          </section>
+
           <!-- 2. HUSETS FAVORITTER – Øverst under Spiller nå (Rutenett på iPad/Desktop, karusell på mobil) -->
           <section aria-labelledby="spatial-fav-heading">
             <div class="mb-3 flex items-center justify-between px-1">
@@ -1541,6 +1582,281 @@
             </button>
             {% endfor %}
           </div>
+        </section>
+      </div>
+
+      <!-- VISNING 2B: Dedikert Lydbokarkiv (.m4b / Kapitler / Beskrivelse / Lytterprofiler / NAS / CD->.m4b-ripper) -->
+      <div id="view-audiobooks" class="hidden space-y-6">
+        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="ab_heading">{{ t.ab_heading }}</h2>
+                <span id="ab-count-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-200">0</span>
+                <span id="ab-disk-badge" class="hidden rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200"></span>
+              </div>
+              <p class="mt-1 text-xs text-zinc-400 sm:text-sm" data-i18n="ab_sub">{{ t.ab_sub }}</p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                id="ab-toggle-upload-btn"
+                class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
+              >
+                <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" />
+                </svg>
+                <span data-i18n="ab_upload_btn">{{ t.ab_upload_btn }}</span>
+              </button>
+
+              <button
+                type="button"
+                id="ab-toggle-cdrip-btn"
+                class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95"
+              >
+                <svg class="h-3.5 w-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <circle cx="12" cy="12" r="2.6" />
+                </svg>
+                <span data-i18n="ab_cd_rip_btn">{{ t.ab_cd_rip_btn }}</span>
+              </button>
+
+              <button
+                type="button"
+                id="ab-toggle-nas-btn"
+                class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.07] px-3.5 py-2 text-xs font-extrabold text-zinc-100 transition hover:bg-white/15 active:scale-95"
+              >
+                <span id="ab-nas-state-dot" class="h-2 w-2 rounded-full bg-zinc-500"></span>
+                <span data-i18n="ab_nas_btn">{{ t.ab_nas_btn }}</span>
+              </button>
+
+              <button
+                type="button"
+                id="ab-rescan-btn"
+                class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/12 active:scale-95"
+              >
+                <span data-i18n="ab_rescan_btn">{{ t.ab_rescan_btn }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Husstands-lytterprofiler («Hvem lytter?») -->
+          <div class="mt-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/10 bg-black/35 px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="ab_who_listens">{{ t.ab_who_listens }}</span>
+              <div id="ab-profiles-bar" class="flex flex-wrap items-center gap-1.5"></div>
+              <button
+                type="button"
+                id="ab-toggle-new-profile-btn"
+                data-i18n="ab_new_profile_btn"
+                class="rounded-full border border-dashed border-white/20 bg-white/[0.04] px-3 py-1 text-xs font-bold text-zinc-300 transition hover:border-amber-400/50 hover:text-white"
+              >{{ t.ab_new_profile_btn }}</button>
+            </div>
+
+            <form id="ab-new-profile-form" class="hidden flex-wrap items-center gap-2">
+              <input
+                id="ab-new-profile-name"
+                type="text"
+                maxlength="32"
+                placeholder="Navn (f.eks. Andreas)"
+                class="w-40 rounded-full border border-white/15 bg-zinc-900 px-3 py-1 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
+              <select
+                id="ab-new-profile-color"
+                class="rounded-full border border-white/15 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-amber-200 focus:border-amber-400 focus:outline-none"
+              >
+                <option value="#f59e0b">Rav</option>
+                <option value="#10b981">Smaragd</option>
+                <option value="#38bdf8">Himmel</option>
+                <option value="#a855f7">Plomme</option>
+                <option value="#f43f5e">Korall</option>
+                <option value="#6366f1">Indigo</option>
+              </select>
+              <button type="submit" class="rounded-full bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Opprett</button>
+            </form>
+          </div>
+
+          <!-- Panel 1: Opplasting av lydbøker (.m4b, .mp3, kapittelmapper, cover.jpg, metadata.opf) til isolert /var/lib/midio/audiobooks -->
+          <div id="ab-upload-panel" class="mt-4 hidden">
+            <div id="ab-upload-dropzone" class="glass-inset rounded-3xl border border-dashed border-amber-400/35 p-4 transition sm:p-5">
+              <div class="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+                <div class="min-w-0">
+                  <h3 class="text-sm font-extrabold text-white">Last opp lydbokfiler eller hele kapittelmapper</h3>
+                  <p class="mt-0.5 text-xs text-zinc-400">
+                    Støtter <span class="font-semibold text-zinc-200">.m4b, .m4a, .mp3, .opus, .ogg, .flac, .aac, .wav</span> samt <span class="font-semibold text-zinc-200">.cue, .opf, cover.jpg og desc.txt</span>. Lagres i eget lydbokarkiv og blandes aldri med FLAC-musikken.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input
+                    id="ab-upload-subfolder"
+                    type="text"
+                    maxlength="120"
+                    placeholder="Valgfri bokmappe (f.eks. Forfatter/Boktittel)"
+                    class="w-full rounded-full border border-white/10 bg-black/40 px-3.5 py-2 text-xs font-semibold text-zinc-100 placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:w-60"
+                  />
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.14] px-4 py-2 text-xs font-extrabold text-white shadow transition hover:bg-white/[0.22]">
+                    <span>Velg .m4b / filer</span>
+                    <input
+                      id="ab-upload-files-input"
+                      type="file"
+                      multiple
+                      accept=".m4b,.m4a,.mp4,.mp3,.opus,.ogg,.oga,.flac,.aac,.wav,.cue,.opf,.json,.txt,.nfo,.jpg,.jpeg,.png,.webp,audio/*"
+                      class="hidden"
+                    />
+                  </label>
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25">
+                    <span>Velg bokmappe</span>
+                    <input
+                      id="ab-upload-folder-input"
+                      type="file"
+                      webkitdirectory
+                      directory
+                      multiple
+                      class="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+              <div id="ab-upload-status-box" class="mt-3.5 hidden rounded-2xl border border-white/10 bg-black/40 p-3">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span id="ab-upload-status-text" class="truncate font-semibold text-zinc-200">Laster opp...</span>
+                  <span id="ab-upload-pct-text" class="font-mono font-bold text-amber-300">0%</span>
+                </div>
+                <progress id="ab-upload-progress-bar" class="midio-progress mt-2 h-1.5 w-full" max="100" value="0"></progress>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: Flerplate fysisk Lydbok-CD -> Én sømløs .m4b med kapitler -->
+          <div id="ab-cdrip-panel" class="mt-4 hidden">
+            <div class="glass-inset rounded-3xl border border-sky-400/30 p-4 sm:p-5">
+              <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 class="text-sm font-extrabold text-white">Fysisk Lydbok-CD &rarr; Én kapitteldelt .m4b-bok</h3>
+                  <p class="mt-0.5 text-xs text-zinc-400">Ripper Plate 1, Plate 2, osv. fra USB CD-spilleren og setter alt sammen til én .m4b-lydbok med innebygde kapitler i lydbokarkivet.</p>
+                </div>
+                <span id="ab-cdrip-discs-badge" class="rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1 font-mono text-[11px] font-bold text-sky-200">Klar</span>
+              </div>
+
+              <div class="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                <input id="ab-cdrip-title" type="text" maxlength="140" placeholder="Boktittel *" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:col-span-2" />
+                <input id="ab-cdrip-author" type="text" maxlength="120" placeholder="Forfatter" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                <input id="ab-cdrip-narrator" type="text" maxlength="120" placeholder="Innleser (valgfritt)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+              </div>
+
+              <div class="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                <input id="ab-cdrip-desc" type="text" maxlength="800" placeholder="Kort beskrivelse av boken (valgfritt)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:col-span-3" />
+                <div class="flex items-center gap-2 rounded-xl border border-white/10 bg-black/40 px-3 py-1.5">
+                  <span class="text-xs font-bold text-zinc-400">Plate nr.</span>
+                  <input id="ab-cdrip-disc-num" type="number" min="1" max="40" value="1" class="w-16 rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 font-mono text-xs font-bold text-amber-300" />
+                </div>
+              </div>
+
+              <div class="mt-3.5 flex flex-wrap items-center gap-2">
+                <button type="button" id="ab-cdrip-start-btn" class="rounded-full bg-sky-400 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-sky-300">Ripp innsatt CD-plate</button>
+                <button type="button" id="ab-cdrip-finalize-btn" class="hidden rounded-full bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Fullfør og lag .m4b-lydbok</button>
+                <button type="button" id="ab-cdrip-cancel-btn" class="hidden rounded-full border border-rose-400/40 bg-rose-500/15 px-3.5 py-2 text-xs font-extrabold text-rose-200 hover:bg-rose-500/25">Avbryt økt</button>
+              </div>
+
+              <div id="ab-cdrip-progress-wrap" class="mt-3 hidden rounded-2xl border border-white/10 bg-black/40 p-3">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span id="ab-cdrip-state-text" class="font-semibold text-zinc-200">Forbereder...</span>
+                  <span id="ab-cdrip-pct-text" class="font-mono font-bold text-sky-300">0%</span>
+                </div>
+                <progress id="ab-cdrip-progress-bar" class="midio-progress mt-2 h-1.5 w-full" max="100" value="0"></progress>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Dedikert NAS-nettverksmappe (SMB/CIFS & NFS) for lydbøker (krever Admin) -->
+          <div id="ab-nas-panel" class="mt-4 hidden">
+            <div class="glass-inset rounded-3xl border border-white/15 p-4 sm:p-5">
+              <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 class="text-sm font-extrabold text-white">Dedikert NAS-mappe for Lydbøker (SMB/CIFS &amp; NFS)</h3>
+                  <p class="mt-0.5 text-xs text-zinc-400">Monteres skrivebeskyttet på <code class="font-mono text-amber-200">/var/lib/midio/audiobooks-nas</code> og huskes automatisk etter omstart – 100 % isolert fra FLAC-arkivet.</p>
+                </div>
+                <span id="ab-nas-status-badge" class="rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300">Ikke tilkoblet</span>
+              </div>
+
+              <form id="ab-nas-form" class="mt-3.5 space-y-3">
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                  <select id="ab-nas-proto" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-bold text-amber-200 focus:border-amber-400 focus:outline-none">
+                    <option value="smb">SMB / CIFS (Synology, QNAP, Windows, Unraid)</option>
+                    <option value="nfs">NFSv3 / NFSv4 (Linux / TrueNAS)</option>
+                  </select>
+                  <input id="ab-nas-host" type="text" maxlength="120" placeholder="NAS IP eller vertsnavn (f.eks. 192.168.16.10)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                  <input id="ab-nas-share" type="text" maxlength="160" placeholder="Share / Export (f.eks. media eller /volume1/books)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                  <input id="ab-nas-subdir" type="text" maxlength="160" placeholder="Undermappe (valgfritt, f.eks. Audiobooks)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                </div>
+
+                <div id="ab-nas-smb-creds" class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <input id="ab-nas-user" type="text" maxlength="90" autocomplete="off" placeholder="SMB-brukernavn (tomt for gjest)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                  <input id="ab-nas-pass" type="password" maxlength="120" autocomplete="new-password" placeholder="SMB-passord (beholdes kryptert hvis tomt)" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none" />
+                  <select id="ab-nas-vers" class="rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs font-bold text-zinc-200 focus:border-amber-400 focus:outline-none">
+                    <option value="3.0">SMB 3.0 (Anbefalt)</option>
+                    <option value="3.1.1">SMB 3.1.1</option>
+                    <option value="2.1">SMB 2.1</option>
+                  </select>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="submit" id="ab-nas-mount-btn" class="rounded-full bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Lagre &amp; Koble til NAS</button>
+                    <button type="button" id="ab-nas-unmount-btn" class="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-zinc-200 hover:bg-white/12">Koble fra</button>
+                  </div>
+                  <p id="ab-nas-status-msg" class="text-xs font-medium text-zinc-400"></p>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Filterknapper + Søk i lydbøker -->
+          <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="inline-flex flex-wrap gap-1 rounded-full border border-white/10 bg-black/40 p-1">
+              <button type="button" data-ab-filter="all" data-i18n="ab_filter_all" class="ab-filter-btn rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-extrabold text-white shadow">{{ t.ab_filter_all }}</button>
+              <button type="button" data-ab-filter="progress" data-i18n="ab_filter_progress" class="ab-filter-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.ab_filter_progress }}</button>
+              <button type="button" data-ab-filter="local" data-i18n="ab_filter_local" class="ab-filter-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.ab_filter_local }}</button>
+              <button type="button" data-ab-filter="nas" data-i18n="ab_filter_nas" class="ab-filter-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.ab_filter_nas }}</button>
+              <button type="button" data-ab-filter="completed" data-i18n="ab_filter_done" class="ab-filter-btn rounded-full px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white">{{ t.ab_filter_done }}</button>
+            </div>
+
+            <div class="relative w-full sm:w-72">
+              <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path stroke-linecap="round" d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                type="search"
+                id="ab-search-input"
+                data-i18n-placeholder="ab_search_ph"
+                placeholder="{{ t.ab_search_ph }}"
+                autocomplete="off"
+                class="glass-inset w-full rounded-2xl py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder-zinc-500 transition focus:border-amber-400/70 focus:outline-none focus:ring-1 focus:ring-amber-400/60"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- Fortsett der du slapp (for aktiv lytterprofil) -->
+        <section id="ab-continue-section" class="glass-panel hidden rounded-[2rem] p-4 sm:p-6">
+          <div class="mb-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]"></span>
+              <h3 class="text-base font-extrabold tracking-tight text-white" data-i18n="pod_continue_heading">{{ t.pod_continue_heading }}</h3>
+            </div>
+            <span id="ab-continue-profile-label" class="text-xs font-bold text-amber-300"></span>
+          </div>
+          <div id="ab-continue-grid" class="grid grid-cols-1 gap-3 md:grid-cols-2"></div>
+        </section>
+
+        <!-- Bokhylle -->
+        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <div class="mb-4 flex items-center justify-between">
+            <h3 class="text-base font-extrabold tracking-tight text-white" data-i18n="ab_shelf_heading">{{ t.ab_shelf_heading }}</h3>
+          </div>
+          <div id="ab-shelf-grid" class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3"></div>
         </section>
       </div>
 
@@ -3049,16 +3365,16 @@
   </div>
 </div>
 
-<!-- KUN ÉN REN VERKTØYLINJE NEDERST: 5-faners kapsel-navigasjon (Lytt nå | Radio | Podkast | Kilder | TV) -->
-<div id="spatial-bottom-chrome" class="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-2.5 pt-1.5 sm:px-6">
+<!-- KUN ÉN REN VERKTØYLINJE NEDERST: 6-faners kapsel-navigasjon (Lytt nå | Radio | Podkast | Lydbok | Kilder | TV) -->
+<div id="spatial-bottom-chrome" class="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-2 pt-1.5 sm:px-6">
   <nav
     aria-label="Hovednavigasjon"
-    class="spatial-dock pointer-events-auto mx-auto flex max-w-md items-center justify-between gap-0.5 rounded-full p-1"
+    class="spatial-dock pointer-events-auto mx-auto flex max-w-xl items-center justify-between gap-0.5 rounded-full p-1"
   >
     <button
       type="button"
       data-main-view="listen"
-      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow transition"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2 py-1.5 text-[11px] font-extrabold text-white shadow transition sm:px-2.5"
     >
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M12 3a9 9 0 1 0 9 9A9 9 0 0 0 12 3zm-1.5 12.75v-7.5L16.5 12z" />
@@ -3068,7 +3384,7 @@
     <button
       type="button"
       data-main-view="radio"
-      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5"
     >
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path stroke-linecap="round" d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19" />
@@ -3079,7 +3395,7 @@
     <button
       type="button"
       data-main-view="podcasts"
-      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5"
     >
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 1a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
@@ -3089,8 +3405,19 @@
     </button>
     <button
       type="button"
+      data-main-view="audiobooks"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11v17H4.5A2.5 2.5 0 0 0 2 22.5v-17Z" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13v17h6.5a2.5 2.5 0 0 1 2.5 2.5v-17Z" />
+      </svg>
+      <span data-i18n="tab_audiobooks">{{ t.tab_audiobooks }}</span>
+    </button>
+    <button
+      type="button"
       data-main-view="library"
-      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white"
+      class="main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5"
     >
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle cx="12" cy="12" r="9" />
@@ -3339,6 +3666,42 @@
             class="rounded-2xl border border-white/10 bg-white/[0.05] px-3 py-3 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50 hover:bg-white/10 hover:text-white"
           >+1m</button>
         </div>
+      </div>
+
+      <!-- Dedikert Lydbok-verktøylinje i Fullskjerm (vises kun når aktiv kilde er lydbok) -->
+      <div id="fs-audiobook-toolbar" class="mt-4 hidden flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          id="fs-ab-prev-chap-btn"
+          class="rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-1.5 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:text-white"
+        >&laquo; Forrige kap.</button>
+        <button
+          type="button"
+          id="fs-ab-speed-btn"
+          title="Trykk for å bytte avspillingshastighet (tonehøyde bevares)"
+          class="rounded-full border border-amber-400/40 bg-amber-500/15 px-3.5 py-1.5 font-mono text-xs font-black text-amber-200 transition hover:bg-amber-500/25"
+        >1.0&times;</button>
+        <button
+          type="button"
+          id="fs-ab-bookmark-btn"
+          class="rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-1.5 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:text-white"
+        >🔖 Bokmerke</button>
+        <button
+          type="button"
+          id="fs-ab-eoc-sleep-btn"
+          data-i18n="ab_sleep_eoc"
+          class="rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-1.5 text-xs font-extrabold text-indigo-200 transition hover:bg-indigo-500/25"
+        >{{ t.ab_sleep_eoc }}</button>
+        <button
+          type="button"
+          id="fs-ab-chapters-btn"
+          class="rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-1.5 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:text-white"
+        >📖 Kapitler</button>
+        <button
+          type="button"
+          id="fs-ab-next-chap-btn"
+          class="rounded-full border border-white/12 bg-white/[0.07] px-3.5 py-1.5 text-xs font-extrabold text-zinc-200 transition hover:border-amber-400/50 hover:text-white"
+        >Neste kap. &raquo;</button>
       </div>
     </div>
 
@@ -4795,6 +5158,151 @@
           </div>
         </div>
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- LYDBOK-DETALJMODAL (Omslag, Beskrivelse, Kapitler, Hastighet, Sovetimer ved kapittelslutt & Bokmerker) -->
+<div
+  id="audiobook-detail-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="ab-modal-title"
+  class="fixed inset-0 z-50 hidden items-start justify-center overflow-y-auto bg-black/80 p-3 backdrop-blur-2xl sm:items-center sm:p-6"
+>
+  <div class="glass-panel relative my-auto w-full max-w-3xl rounded-[2rem] border border-white/15 p-4 shadow-2xl sm:p-6">
+    <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-3.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="ab-modal-source-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase text-amber-200">LOKAL</span>
+        <span id="ab-modal-meta-badge" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[10px] font-bold text-zinc-300">M4B</span>
+        <span id="ab-modal-profile-pill" class="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-200">Felles</span>
+      </div>
+      <button
+        type="button"
+        id="ab-modal-close-btn"
+        class="rounded-full border border-white/15 bg-white/10 px-3.5 py-1 text-xs font-extrabold text-white transition hover:bg-white/20"
+      >Lukk &times;</button>
+    </div>
+
+    <div class="mt-4 flex flex-col gap-5 sm:flex-row">
+      <img
+        id="ab-modal-cover"
+        src="{{ url_for('static', filename='icons/icon-512.png', v='7.9') }}"
+        alt="Bokomslag"
+        class="mx-auto h-40 w-40 shrink-0 rounded-3xl border border-white/15 bg-zinc-950 object-cover shadow-2xl sm:mx-0 sm:h-44 sm:w-44"
+      />
+
+      <div class="min-w-0 flex-1">
+        <h2 id="ab-modal-title" class="text-xl font-black leading-tight tracking-tight text-white sm:text-2xl">Lydbok</h2>
+        <p id="ab-modal-author" class="mt-1 text-sm font-bold text-amber-300"></p>
+        <p id="ab-modal-narrator" class="mt-0.5 text-xs font-medium text-zinc-400"></p>
+
+        <div class="mt-3.5 rounded-2xl border border-white/10 bg-black/35 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span id="ab-modal-progress-label" class="font-bold text-zinc-200">Ikke påbegynt</span>
+            <span id="ab-modal-remaining-label" class="font-mono text-[11px] font-bold text-amber-300"></span>
+          </div>
+          <progress id="ab-modal-progress" class="midio-progress mt-2 h-2 w-full" max="100" value="0"></progress>
+        </div>
+
+        <div class="mt-3.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            id="ab-modal-resume-btn"
+            class="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-5 text-xs font-black text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-95 sm:text-sm"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg>
+            <span id="ab-modal-resume-label">Spill lydbok</span>
+          </button>
+          <button
+            type="button"
+            id="ab-modal-restart-btn"
+            class="rounded-full border border-white/15 bg-white/[0.07] px-4 py-2.5 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15"
+          >Spill fra start</button>
+          <button
+            type="button"
+            id="ab-modal-complete-btn"
+            class="rounded-full border border-white/12 bg-white/[0.04] px-3.5 py-2.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12"
+          >Marker ferdighørt</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Hastighet per bok (0.75x - 2.0x med tonehøyde-bevaring) & Sovetimer ved kapittelslutt -->
+    <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div class="rounded-2xl border border-white/10 bg-black/35 p-3">
+        <p class="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400">Hastighet for denne boken</p>
+        <div id="ab-modal-speed-row" class="mt-2 flex flex-wrap gap-1.5">
+          <button type="button" data-ab-speed="0.75" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">0.75&times;</button>
+          <button type="button" data-ab-speed="0.9" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">0.9&times;</button>
+          <button type="button" data-ab-speed="1" class="ab-speed-pill rounded-full bg-amber-500 px-2.5 py-1 font-mono text-xs font-black text-zinc-950">1.0&times;</button>
+          <button type="button" data-ab-speed="1.15" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">1.15&times;</button>
+          <button type="button" data-ab-speed="1.25" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">1.25&times;</button>
+          <button type="button" data-ab-speed="1.5" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">1.5&times;</button>
+          <button type="button" data-ab-speed="1.75" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">1.75&times;</button>
+          <button type="button" data-ab-speed="2" class="ab-speed-pill rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-300 hover:text-white">2.0&times;</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 bg-black/35 p-3">
+        <p class="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400">Sovetimer (setter automatisk bokmerke)</p>
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          <button type="button" id="ab-modal-sleep-eoc-btn" data-i18n="ab_sleep_eoc" class="rounded-full border border-indigo-400/40 bg-indigo-500/15 px-3 py-1 text-xs font-extrabold text-indigo-200 hover:bg-indigo-500/25">{{ t.ab_sleep_eoc }}</button>
+          <button type="button" data-ab-sleep-min="15" class="ab-modal-sleep-btn rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-300 hover:text-white">15m</button>
+          <button type="button" data-ab-sleep-min="30" class="ab-modal-sleep-btn rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-300 hover:text-white">30m</button>
+          <button type="button" data-ab-sleep-min="45" class="ab-modal-sleep-btn rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-300 hover:text-white">45m</button>
+          <button type="button" data-ab-sleep-min="0" class="ab-modal-sleep-btn rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-300 hover:text-white">Av</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Beskrivelse & Rediger bokinfo -->
+    <div class="mt-4 rounded-2xl border border-white/10 bg-black/35 p-3.5">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-zinc-300">Beskrivelse</h3>
+      </div>
+      <p id="ab-modal-description" class="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-zinc-300 sm:text-sm"></p>
+
+      <details id="ab-modal-edit-details" class="mt-3 border-t border-white/10 pt-2.5">
+        <summary class="cursor-pointer text-xs font-bold text-amber-300 hover:text-amber-200">Rediger tittel, forfatter, innleser eller beskrivelse</summary>
+        <form id="ab-modal-edit-form" class="mt-2.5 space-y-2">
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input id="ab-edit-title" type="text" maxlength="160" placeholder="Tittel" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white" />
+            <input id="ab-edit-author" type="text" maxlength="140" placeholder="Forfatter" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white" />
+            <input id="ab-edit-narrator" type="text" maxlength="140" placeholder="Innleser" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white" />
+          </div>
+          <textarea id="ab-edit-desc" rows="3" maxlength="3000" placeholder="Beskrivelse av lydboken..." class="w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs text-white"></textarea>
+          <button type="submit" class="rounded-full bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">Lagre bokinfo</button>
+        </form>
+      </details>
+    </div>
+
+    <!-- Bokmerker & Kapittelliste (2 kolonner på nettbrett/desktop) -->
+    <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <!-- Bokmerker (5/12) -->
+      <div class="rounded-2xl border border-white/10 bg-black/35 p-3.5 lg:col-span-5">
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-zinc-300">Bokmerker</h3>
+        <form id="ab-add-bookmark-form" class="mt-2 flex items-center gap-1.5">
+          <input
+            id="ab-bookmark-note-input"
+            type="text"
+            maxlength="140"
+            placeholder="Notat ved nåværende posisjon..."
+            class="min-w-0 flex-1 rounded-full border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+          />
+          <button type="submit" class="shrink-0 rounded-full bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">+ Lagre</button>
+        </form>
+        <div id="ab-modal-bookmarks-list" class="midio-scroll mt-3 max-h-60 space-y-1.5 overflow-y-auto pr-1"></div>
+      </div>
+
+      <!-- Kapitler (7/12) -->
+      <div class="rounded-2xl border border-white/10 bg-black/35 p-3.5 lg:col-span-7">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-zinc-300">Kapitler</h3>
+          <span id="ab-modal-chapters-count" class="font-mono text-[11px] font-bold text-amber-300">0</span>
+        </div>
+        <div id="ab-modal-chapters-list" class="midio-scroll mt-2.5 max-h-64 space-y-1.5 overflow-y-auto pr-1"></div>
+      </div>
     </div>
   </div>
 </div>

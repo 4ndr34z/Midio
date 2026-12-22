@@ -144,11 +144,11 @@ EOF
       sudo sed -i 's/^After=\(.*\)/After=\1 docker.service/' /etc/systemd/system/midio-hostd.service 2>/dev/null || true
     fi
 
-    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py 2>/dev/null || true
-    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py 2>/dev/null || true
+    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
+    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
 
     sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
     sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
@@ -197,7 +197,8 @@ PWE
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."
-    sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
+    sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers
+    sudo chmod 0777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers 2>/dev/null || true
     sudo python3 /opt/midio/hostd/assets/generate_fallback_wav.py >/dev/null 2>&1 || true
     if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f /opt/midio/hostd/assets/fallback_alarm.wav ]]; then
       sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav

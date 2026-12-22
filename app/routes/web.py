@@ -441,7 +441,7 @@ def pwa_manifest():
 @web_bp.get("/sw.js")
 def pwa_service_worker():
     """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
-    sw_body = """const CACHE_NAME = 'midio-pwa-v9.1';
+    sw_body = """const CACHE_NAME = 'midio-pwa-v9.2';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
@@ -523,6 +523,8 @@ def serve_current_artwork():
             art_path = resolve_contained_path(run_dir, "vinyl_cover.jpg")
         elif "cd_cover.jpg" in v_hint:
             art_path = resolve_contained_path(run_dir, "cd_cover.jpg")
+        elif "ab_cover.jpg" in v_hint:
+            art_path = resolve_contained_path(run_dir, "ab_cover.jpg")
         else:
             art_path = resolve_contained_path(run_dir / "artwork", "airplay_cover.bin")
     except ValidationError:
@@ -539,6 +541,25 @@ def serve_current_artwork():
     resp = send_file(io.BytesIO(raw), mimetype=mime, max_age=0)
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return resp
+
+
+@web_bp.get("/artwork/audiobook/<cover_id>")
+def serve_audiobook_cover(cover_id: str):
+    clean_id = (cover_id or "").strip().lower()
+    if not re.match(r"^ab_[a-f0-9]{20}$", clean_id):
+        abort(404)
+    run_dir: Path = current_app.config["RUN_DIR"]
+    try:
+        art_path = resolve_contained_path(run_dir / "ab_covers", f"{clean_id}.jpg")
+    except ValidationError:
+        abort(404)
+    if not art_path.is_file():
+        abort(404)
+    raw = art_path.read_bytes()
+    mime = detect_image_mime(raw)
+    if not mime:
+        abort(404)
+    return send_file(io.BytesIO(raw), mimetype=mime, max_age=3600)
 
 
 @web_bp.get("/artwork/live/<art_id>")

@@ -181,7 +181,11 @@ def call_peer_json(
         headers["X-Midio-Fleet-Sig"] = compute_fleet_signature(secret_hex, ts_str, method, path, body_bytes)
 
     # Prøv lokal HTTPS (443) først ved paring/kloning så Admin-PIN aldri sendes i klartekst over LAN, fallback til HTTP for kun status
-    schemes = ("https", "http") if (port == 443 or "/pair-accept" in path or "/clone-receive" in path) else ("http", "https")
+    schemes = (
+        ("https", "http")
+        if (port == 443 or "/pair-accept" in path or "/clone-receive" in path or "/audiobook-sync" in path or "/remote-exec" in path)
+        else ("http", "https")
+    )
     last_err = "Fikk ikke svar fra Midio-boksen."
 
     for scheme in schemes:

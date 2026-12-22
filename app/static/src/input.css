@@ -1046,7 +1046,7 @@ html[data-theme="roon"] #spatial-bottom-chrome {
 }
 
 html[data-theme="roon"] #spatial-bottom-chrome > nav.spatial-dock {
-  max-width: 32rem !important;
+  max-width: 38rem !important;
   border-radius: 0 !important;
   border: none !important;
   background: transparent !important;
@@ -1943,4 +1943,39 @@ input[type="range"].panel-vol-slider::-moz-range-thumb {
   background: linear-gradient(180deg, #fef3c7 0%, #f59e0b 100%);
   border: 3px solid #09090b;
   box-shadow: 0 0 16px rgba(245, 158, 11, 0.75);
+}
+
+/* CSP-sikre avatarfarger for lytterprofiler i Lydbok (ingen inline style="") */
+.ab-avatar-amber { background-color: #f59e0b; color: #09090b; }
+.ab-avatar-emerald { background-color: #10b981; color: #09090b; }
+.ab-avatar-sky { background-color: #38bdf8; color: #09090b; }
+.ab-avatar-purple { background-color: #a855f7; color: #ffffff; }
+.ab-avatar-rose { background-color: #f43f5e; color: #ffffff; }
+.ab-avatar-indigo { background-color: #6366f1; color: #ffffff; }
+
+html[data-theme="roon"] #audiobook-detail-modal .glass-panel {
+  background: #faf7f0 !important;
+  border-color: #cfc8ba !important;
+  color: #171614 !important;
+}
+html[data-theme="roon"] #audiobook-detail-modal h2,
+html[data-theme="roon"] #audiobook-detail-modal h3,
+html[data-theme="roon"] #audiobook-detail-modal .text-white {
+  color: #171614 !important;
+}
+html[data-theme="roon"] #audiobook-detail-modal .text-zinc-300,
+html[data-theme="roon"] #audiobook-detail-modal .text-zinc-400 {
+  color: #57534e !important;
+}
+html[data-theme="roon"] #audiobook-detail-modal .bg-black\/35,
+html[data-theme="roon"] #audiobook-detail-modal .bg-black\/40,
+html[data-theme="roon"] #audiobook-detail-modal .bg-zinc-950\/70 {
+  background-color: #ebe5d8 !important;
+  border-color: #cfc8ba !important;
+}
+html[data-theme="roon"] #audiobook-detail-modal input:not([type="range"]):not([type="checkbox"]),
+html[data-theme="roon"] #audiobook-detail-modal textarea {
+  background-color: #ffffff !important;
+  color: #171614 !important;
+  border-color: #c7bfb0 !important;
 }
