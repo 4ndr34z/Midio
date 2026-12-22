@@ -564,6 +564,9 @@
   // --- Oppdater UI med fersk spillerstatus ---
   function renderStatus(status) {
     if (!status) return;
+    if (status.ui_build_id && window.MidioI18n?.checkBuildId) {
+      if (window.MidioI18n.checkBuildId(status.ui_build_id)) return;
+    }
     lastKnownStatus = status;
     if (status.tv_now_playing_viz) {
       syncTvVizUiState(String(status.tv_now_playing_viz));
@@ -2595,15 +2598,17 @@
     }
   }
 
-  // --- Hovedvisning: Lytt nå / Direkteradio / Podkaster / Kilder / TV ---
+  // --- Hovedvisning: Lytt nå / Direkteradio / Podkaster / Lydbok / Kilder / TV ---
   function switchMainView(viewName) {
+    if (!viewName) return;
+    const prevView = activeMainView;
     activeMainView = viewName;
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
       const v = tab.getAttribute("data-main-view");
       const active = v === viewName;
       tab.className = active
-        ? "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow transition"
-        : "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white";
+        ? "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2 py-1.5 text-[11px] font-extrabold text-white shadow transition sm:px-2.5"
+        : "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5";
     });
     document.getElementById("view-listen")?.classList.toggle("hidden", viewName !== "listen");
     document.getElementById("view-radio")?.classList.toggle("hidden", viewName !== "radio");
@@ -2611,6 +2616,14 @@
     document.getElementById("view-audiobooks")?.classList.toggle("hidden", viewName !== "audiobooks");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
     document.getElementById("view-tv")?.classList.toggle("hidden", viewName !== "tv");
+
+    if (prevView !== viewName && typeof window.scrollTo === "function") {
+      try {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } catch (_e) {
+        window.scrollTo(0, 0);
+      }
+    }
 
     if (viewName === "podcasts") {
       loadPodcastsOverview();
@@ -12670,20 +12683,41 @@
   }
 
   // --- Event Listeners ---
-  document.addEventListener("DOMContentLoaded", () => {
-    bindAudioSyncControls();
-    // Hoved-navigasjon (Radio / Podkast / Bibliotek)
+  const runWhenDomReady = (fn) => {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", fn, { once: true });
+    } else {
+      fn();
+    }
+  };
+
+  runWhenDomReady(() => {
+    window.__MIDIO_APP_BOOTED__ = true;
+
+    // 0. Skuddsikker hovednavigasjon i bunndokken (både direkte og delegert, kjøres aller først!)
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        const view = tab.getAttribute("data-main-view") || "radio";
+      tab.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const view = tab.getAttribute("data-main-view") || "listen";
         switchMainView(view);
       });
     });
 
-    // Delegerte klikk på kanalavspilling, favorittstjerne og podkastkort (fungerer også for dynamiske kort!)
+    bindAudioSyncControls();
+
+    // Delegerte klikk på hovedfaner, kanalavspilling, favorittstjerne og podkastkort
     document.body.addEventListener("click", (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
+
+      const navTab = target.closest(".main-view-tab");
+      if (navTab) {
+        const view = navTab.getAttribute("data-main-view") || "listen";
+        if (activeMainView !== view) {
+          switchMainView(view);
+        }
+        return;
+      }
 
       const favBtn = target.closest('[data-action="toggle-favorite"]');
       if (favBtn) {
@@ -14003,9 +14037,14 @@
     setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadFleetOverview(false), 1600);
 
-    // Registrer lokal PWA Service Worker for ekte full app-modus på iOS og Android
+    // Registrer lokal PWA Service Worker med updateViaCache: 'none' så iOS/Android alltid ser serverendringer øyeblikkelig
     if ("serviceWorker" in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch(() => {});
     }
 
     // Start sanntids SSE-strøm + lett fallback-polling hvis SSE skulle miste kontakt

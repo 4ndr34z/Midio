@@ -438,28 +438,82 @@ def pwa_manifest():
     return resp
 
 
+@web_bp.get("/api/ui-version")
+def ui_version_probe():
+    """Lettvekts versjonsprobe (0 cache) så åpne PWA-klienter automatisk oppdaterer seg ved serverendringer."""
+    resp = jsonify({
+        "ok": True,
+        "ui_build_id": str(current_app.config.get("UI_BUILD_ID") or ""),
+    })
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
 @web_bp.get("/sw.js")
 def pwa_service_worker():
-    """Minimal, self-hosted PWA Service Worker for full app-modus på iOS og Android."""
-    sw_body = """const CACHE_NAME = 'midio-pwa-v9.2';
-self.addEventListener('install', (event) => {
+    """Minimal, sikker PWA Service Worker: avbryter aldri statiske JS/CSS-nedlastinger og varsler klienter ved ny build."""
+    build_id = str(current_app.config.get("UI_BUILD_ID") or "live")
+    sw_body = f"""const BUILD_ID = '{build_id}';
+const CACHE_NAME = 'midio-pwa-' + BUILD_ID;
+const ackedClients = new Set();
+
+self.addEventListener('message', (event) => {{
+  if (event && event.data && event.data.type === 'MIDIO_CLIENT_ACK' && event.source && event.source.id) {{
+    ackedClients.add(event.source.id);
+  }}
+}});
+
+self.addEventListener('install', () => {{
   self.skipWaiting();
-});
-self.addEventListener('activate', (event) => {
+}});
+
+self.addEventListener('activate', (event) => {{
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+      .then(() => self.clients.matchAll({{ type: 'window', includeUncontrolled: true }}))
+      .then((clients) => {{
+        clients.forEach((client) => {{
+          try {{
+            client.postMessage({{ type: 'MIDIO_BUILD_ID', ui_build_id: BUILD_ID }});
+          }} catch (_e) {{}}
+        }});
+        // Redningsnett for eldre PWA-vinduer som står fast med gammel/avbrutt JS uten meldingslytter
+        return new Promise((resolve) => {{
+          setTimeout(() => {{
+            Promise.all(
+              clients.map((client) => {{
+                if (!ackedClients.has(client.id) && typeof client.navigate === 'function') {{
+                  return client.navigate(client.url).catch(() => null);
+                }}
+                return Promise.resolve(null);
+              }})
+            ).then(() => resolve());
+          }}, 750);
+        }});
+      }})
   );
-});
-self.addEventListener('fetch', (event) => {
+}});
+
+self.addEventListener('fetch', (event) => {{
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
-  event.respondWith(fetch(req));
-});
+  // Rør aldri /api/, /static/, /logos/ eller /artwork/ i Service Worker-tråden (unngår WebKit avkutting ved SW-oppdatering)
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/static/') ||
+    url.pathname.startsWith('/logos/') ||
+    url.pathname.startsWith('/artwork/')
+  ) {{
+    return;
+  }}
+  if (req.mode === 'navigate') {{
+    event.respondWith(fetch(new Request(req, {{ cache: 'no-store' }})));
+  }}
+}});
 """
     resp = Response(sw_body, mimetype="application/javascript")
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"

@@ -10,15 +10,16 @@
   <meta name="apple-mobile-web-app-title" content="Midio" />
   <meta name="format-detection" content="telephone=no" />
   <meta name="csrf-token" content="{{ csrf_token }}" />
+  <meta name="midio-build-id" content="{{ ui_build_id|default('') }}" />
   <title>{% block title %}{{ t.page_title if t is defined else 'Midio – Hi-Fi Multi-rom, Radio & Podkast' }}{% endblock %}</title>
-  <link rel="manifest" href="{{ url_for('web.pwa_manifest', v='7.9') }}" />
+  <link rel="manifest" href="{{ url_for('web.pwa_manifest', v=ui_build_id|default('live')) }}" />
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='icons/midio-icon.svg', v='7.9') }}" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=7.9" />
   <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icons/favicon-32.png', v='7.9') }}" />
   <link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='icons/favicon-64.png', v='7.9') }}" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=7.9" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=7.9" />
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v='9.2') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css', v=ui_build_id|default('live')) }}" />
 </head>
 <body
   class="midio-mesh-bg min-h-screen text-zinc-100 antialiased selection:bg-amber-500 selection:text-zinc-950"
@@ -68,11 +69,11 @@
     class="pointer-events-none fixed right-4 top-4 z-[70] hidden max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl"
   ></div>
 
-  <script src="{{ url_for('static', filename='js/i18n.js', v='9.2') }}" defer></script>
-  <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v='5.9') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/i18n.js', v=ui_build_id|default('live')) }}" defer></script>
+  <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v=ui_build_id|default('live')) }}" defer></script>
   {% block scripts %}
-  <script src="{{ url_for('static', filename='js/trueroom-mic.js', v='6.3') }}" defer></script>
-  <script src="{{ url_for('static', filename='js/app.js', v='9.2') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/trueroom-mic.js', v=ui_build_id|default('live')) }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js', v=ui_build_id|default('live')) }}" defer></script>
   {% endblock %}
 </body>
 </html>

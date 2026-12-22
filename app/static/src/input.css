@@ -52,6 +52,14 @@
     padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem);
   }
 
+  .main-view-tab {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   /* Sikre at fullskjerm-spiller, modaler og toasts aldri skjules bak iOS statuslinje / Dynamic Island */
   #fullscreen-player-modal,
   #admin-modal,

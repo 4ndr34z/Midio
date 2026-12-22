@@ -371,5 +371,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/panel.js', v='9.2') }}" defer></script>
+<script src="{{ url_for('static', filename='js/panel.js', v=ui_build_id|default('live')) }}" defer></script>
 {% endblock %}

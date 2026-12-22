@@ -1398,7 +1398,70 @@
     window.dispatchEvent(new CustomEvent("midio:langchange", { detail: { lang: norm } }));
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  const bootBuildId =
+    (typeof document !== "undefined" &&
+      document.querySelector &&
+      document.querySelector('meta[name="midio-build-id"]')?.getAttribute("content")) ||
+    "";
+  let autoUpdateInFlight = false;
+
+  async function triggerSeamlessPwaUpdate(nextBuildId) {
+    if (autoUpdateInFlight) return;
+    try {
+      if (nextBuildId && window.sessionStorage) {
+        const lastReloaded = window.sessionStorage.getItem("midio_reloaded_to_build") || "";
+        if (lastReloaded === nextBuildId) return;
+        window.sessionStorage.setItem("midio_reloaded_to_build", nextBuildId);
+      }
+    } catch (_e) {}
+    autoUpdateInFlight = true;
+    try {
+      if (window.caches && typeof window.caches.keys === "function") {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+    } catch (_e) {}
+    try {
+      if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch (_e) {}
+    window.location.reload();
+  }
+
+  function checkBuildId(serverBuildId) {
+    const clean = String(serverBuildId || "").trim();
+    if (!bootBuildId || !clean || clean === bootBuildId) return false;
+    triggerSeamlessPwaUpdate(clean);
+    return true;
+  }
+
+  async function pollServerBuildId() {
+    if (!bootBuildId || autoUpdateInFlight || typeof fetch !== "function") return;
+    try {
+      const resp = await fetch(`/api/ui-version?_=${Date.now()}`, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.ui_build_id) {
+        checkBuildId(data.ui_build_id);
+      }
+    } catch (_e) {}
+  }
+
+  function onDomReady(fn) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", fn, { once: true });
+    } else {
+      fn();
+    }
+  }
+
+  onDomReady(() => {
     persistLang(currentLang);
     applyDom();
     document.querySelectorAll("[data-set-lang]").forEach((btn) => {
@@ -1409,6 +1472,67 @@
     });
     // Sikkerhetsnett: skjul oppstartssplash automatisk selv på sider uten egen skjulekrok
     setTimeout(dismissBootSplash, 900);
+
+    // 100 % automatisk, knappeløs PWA-oppdatering ved serverendringer, BFCache-gjenopptakelse og oppvåkning
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .then((reg) => reg.update().catch(() => {}))
+        .catch(() => {});
+    }
+    if (navigator.serviceWorker && typeof navigator.serviceWorker.addEventListener === "function") {
+      navigator.serviceWorker.addEventListener("message", (ev) => {
+        if (ev && ev.data && ev.data.type === "MIDIO_BUILD_ID") {
+          try {
+            if (ev.source && typeof ev.source.postMessage === "function") {
+              ev.source.postMessage({ type: "MIDIO_CLIENT_ACK", build_id: bootBuildId });
+            } else if (navigator.serviceWorker.controller) {
+              navigator.serviceWorker.controller.postMessage({ type: "MIDIO_CLIENT_ACK", build_id: bootBuildId });
+            }
+          } catch (_e) {}
+          if (ev.data.ui_build_id) {
+            checkBuildId(ev.data.ui_build_id);
+          }
+        }
+      });
+    }
+    window.addEventListener("pageshow", (ev) => {
+      if (ev && ev.persisted) {
+        pollServerBuildId();
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        pollServerBuildId();
+        if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistration === "function") {
+          navigator.serviceWorker.getRegistration().then((r) => r && r.update().catch(() => {})).catch(() => {});
+        }
+      }
+    });
+    window.addEventListener("focus", pollServerBuildId);
+    window.addEventListener("online", pollServerBuildId);
+    setInterval(() => {
+      if (!document.hidden) pollServerBuildId();
+    }, 25000);
+
+    // Selvhelbredende vakt: hvis hovedskriptet på forsiden noensinne ble avbrutt over Wi-Fi under innlasting, hent ferskt automatisk én gang
+    if (document.getElementById("spatial-bottom-chrome")) {
+      window.addEventListener("load", () => {
+        setTimeout(() => {
+          if (!window.__MIDIO_APP_BOOTED__) {
+            const healKey = `midio_healed_${bootBuildId || "v"}`;
+            let alreadyTried = false;
+            try {
+              alreadyTried = window.sessionStorage?.getItem(healKey) === "1";
+              if (!alreadyTried) window.sessionStorage?.setItem(healKey, "1");
+            } catch (_e) {}
+            if (!alreadyTried) {
+              triggerSeamlessPwaUpdate("");
+            }
+          }
+        }, 2000);
+      });
+    }
   });
 
   window.MidioI18n = {
@@ -1420,5 +1544,7 @@
     trBackend,
     applyDom,
     dismissBootSplash,
+    checkBuildId,
+    pollServerBuildId,
   };
 })();

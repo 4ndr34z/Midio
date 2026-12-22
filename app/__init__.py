@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 import time
+from pathlib import Path
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
@@ -53,6 +55,26 @@ def create_app() -> Flask:
 
     valid_themes = {"nordic", "spatial", "hifi", "roon", "bento"}
 
+    def _compute_ui_build_id() -> str:
+        """Beregner deterministisk SHA-256 build-fingerprint av alle lokale maler, JS og CSS."""
+        h = hashlib.sha256()
+        root = Path(app.root_path)
+        tracked_files = sorted(
+            list((root / "templates").rglob("*.html"))
+            + list((root / "static" / "js").rglob("*.js"))
+            + list((root / "static" / "css").rglob("*.css"))
+        )
+        for fp in tracked_files:
+            try:
+                if fp.is_file():
+                    h.update(fp.name.encode("utf-8"))
+                    h.update(fp.read_bytes())
+            except OSError:
+                pass
+        return h.hexdigest()[:12]
+
+    app.config["UI_BUILD_ID"] = _compute_ui_build_id()
+
     def _active_ui_theme() -> str:
         theme_file = app.config["LOGOS_DIR"] / "ui_theme.json"
         try:
@@ -69,7 +91,11 @@ def create_app() -> Flask:
 
     @app.context_processor
     def inject_globals():
-        return {"csrf_token": get_csrf_token(), "ui_theme": _active_ui_theme()}
+        return {
+            "csrf_token": get_csrf_token(),
+            "ui_theme": _active_ui_theme(),
+            "ui_build_id": app.config["UI_BUILD_ID"],
+        }
 
     @app.after_request
     def apply_security_headers(response):

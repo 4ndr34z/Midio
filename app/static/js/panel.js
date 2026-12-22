@@ -268,6 +268,9 @@
 
   function renderStatus(st) {
     if (!st) return;
+    if (st.ui_build_id && window.MidioI18n && typeof window.MidioI18n.checkBuildId === "function") {
+      if (window.MidioI18n.checkBuildId(st.ui_build_id)) return;
+    }
     curStatus = st;
     if (
       st.ui_theme &&

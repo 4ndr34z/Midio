@@ -699,6 +699,7 @@ def verify_access_unlock_pin(pin_input: str, actor_ip: str) -> tuple[bool, str, 
 # Eksplisitt allowlist for stier som alltid skal være tilgjengelige selv når nettverkslåsen er aktiv
 _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/healthz",
+    "/api/ui-version",
     "/cast",
     "/jukebox",
     "/favicon.ico",

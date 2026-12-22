@@ -230,6 +230,7 @@ def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
             "paired": status["homekit"].get("paired", False),
         }
     status["ui_theme"] = _read_persisted_ui_theme()
+    status["ui_build_id"] = str(current_app.config.get("UI_BUILD_ID") or "")
     return status
 
 
