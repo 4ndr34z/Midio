@@ -120,7 +120,7 @@
 
       const addBtn = el(
         "button",
-        "shrink-0 rounded-full border border-white/15 bg-white/[0.15] px-3.5 py-1.5 text-xs font-extrabold text-white shadow hover:bg-white/[0.22] active:scale-95",
+        "shrink-0 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-3.5 py-1.5 text-xs font-black text-zinc-950 shadow transition hover:brightness-105 active:scale-95",
         tx("+ I kø", "+ Queue")
       );
       addBtn.type = "button";

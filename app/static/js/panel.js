@@ -30,8 +30,8 @@
     if (!banner || !msg) return;
     banner.textContent = msg;
     banner.className = isError
-      ? "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-rose-400/45 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-rose-100 shadow-2xl backdrop-blur-xl"
-      : "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+      ? "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-rose-400/50 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-rose-100 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm"
+      : "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-zinc-50 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm";
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => banner.classList.add("hidden"), 2800);
   }
@@ -344,10 +344,9 @@
     if (icPlay) icPlay.classList.toggle("hidden", anyAudio);
     if (icStop) icStop.classList.toggle("hidden", !anyAudio);
     if (playBtn) {
-      playBtn.classList.toggle("border-rose-400/35", anyAudio);
-      playBtn.classList.toggle("bg-rose-500/15", anyAudio);
-      playBtn.classList.toggle("border-white/15", !anyAudio);
-      playBtn.classList.toggle("bg-white/[0.14]", !anyAudio);
+      playBtn.className = anyAudio
+        ? "flex h-12 flex-1 items-center justify-center gap-2.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-5 text-sm font-extrabold text-rose-100 shadow-lg backdrop-blur-md transition hover:bg-rose-500/30 active:scale-[0.98] sm:text-base"
+        : "flex h-12 flex-1 items-center justify-center gap-2.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-5 text-sm font-black text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-[0.98] sm:text-base";
     }
 
     const muted = Boolean(st.muted);

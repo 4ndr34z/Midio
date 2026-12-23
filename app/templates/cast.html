@@ -144,9 +144,9 @@
           <button
             type="submit"
             id="cast-submit-btn"
-            class="flex w-full items-center justify-center gap-2.5 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-6 py-4 text-base font-extrabold text-emerald-100 shadow-xl backdrop-blur-md transition hover:border-emerald-300/60 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+            class="flex w-full items-center justify-center gap-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-emerald-500 px-6 py-4 text-base font-black text-zinc-950 shadow-[0_12px_32px_rgba(16,185,129,0.28)] transition hover:brightness-105 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-emerald-300"
           >
-            <svg class="h-5 w-5 shrink-0 text-emerald-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <svg class="h-5 w-5 shrink-0 text-zinc-950" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
               <rect x="2" y="3" width="20" height="14" rx="2.5" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 21h8M12 17v4" />
             </svg>
@@ -154,6 +154,21 @@
           </button>
         </div>
       </form>
+
+      <div class="mt-6 grid grid-cols-1 gap-2 border-t border-white/10 pt-4 text-[11px] leading-snug text-zinc-400 sm:grid-cols-3">
+        <div class="rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2">
+          <p class="font-extrabold text-amber-300">Apple AirPlay</p>
+          <p class="mt-0.5">Skjermdublering fra Mac, iPhone og iPad</p>
+        </div>
+        <div class="rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2">
+          <p class="font-extrabold text-sky-300">Windows &amp; Linux</p>
+          <p class="mt-0.5">Trykk <span class="font-mono text-zinc-200">Win + K</span> eller Trådløs skjerm</p>
+        </div>
+        <div class="rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2">
+          <p class="font-extrabold text-emerald-300">Nettleser (WebRTC)</p>
+          <p class="mt-0.5">1080p skjerm + lyd direkte med knappen over</p>
+        </div>
+      </div>
 
       <div id="cast-live-controls" class="mt-6 hidden space-y-4">
         <div class="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-4">

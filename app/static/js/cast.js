@@ -36,8 +36,8 @@
     if (!banner) return;
     banner.textContent = msg;
     banner.className = isError
-      ? "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-rose-400/60 bg-rose-950/95 px-4 py-3 text-sm font-semibold text-rose-100 shadow-2xl backdrop-blur-xl"
-      : "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+      ? "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-rose-400/60 bg-rose-950/95 px-4 py-2.5 text-center text-xs font-bold text-rose-100 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm"
+      : "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-zinc-50 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm";
     clearTimeout(showToast._timer);
     showToast._timer = setTimeout(() => {
       banner.classList.add("hidden");

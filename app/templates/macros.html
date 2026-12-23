@@ -21,33 +21,30 @@
   data-station-name="{{ st.name }}"
   data-category="{{ st.category }}"
   data-nrk-channel="{{ st.nrk_channel_id or '' }}"
-  class="station-card glass-card group w-32 shrink-0 rounded-[1.35rem] transition-all duration-200 hover:-translate-y-0.5 sm:w-36 md:w-auto"
+  class="station-card glass-card group rounded-2xl transition-all duration-200 hover:-translate-y-0.5"
 >
   <button
     type="button"
     data-action="play-station"
     data-slug="{{ st.slug }}"
-    class="flex w-full flex-col p-2.5 text-left active:scale-[0.98] focus:outline-none md:flex-row md:items-center md:gap-3 md:p-3"
+    class="flex min-h-[4.25rem] w-full items-center gap-3 p-2.5 text-left active:scale-[0.98] focus:outline-none sm:p-3"
   >
-    <div class="relative aspect-square w-full overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-md md:h-12 md:w-12 md:shrink-0">
+    <div class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-md sm:h-12 sm:w-12">
       <img
         src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
         alt="{{ st.name }}"
         loading="lazy"
         class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
       />
-      <div class="pointer-events-none absolute right-2 top-2 flex items-center gap-1 md:hidden">
-        {{ eq_indicator(st.slug, t) }}
-      </div>
     </div>
-    <div class="mt-2 min-w-0 flex-1 px-0.5 md:mt-0 md:px-0">
+    <div class="min-w-0 flex-1">
       <span class="block truncate text-xs font-extrabold tracking-tight text-white transition group-hover:text-amber-200 sm:text-sm">{{ st.name }}</span>
       <p class="nrk-card-program mt-0.5 hidden truncate text-[11px] font-bold text-amber-300"></p>
       <p class="nrk-card-sub mt-0.5 truncate text-[11px] font-medium text-zinc-400">{{ st.subtitle or st.region }}</p>
     </div>
-    <div class="hidden shrink-0 items-center gap-1.5 md:flex">
+    <div class="flex shrink-0 items-center gap-1.5">
       {{ eq_indicator(st.slug, t) }}
-      <span class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200">
+      <span class="hidden h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200 sm:flex">
         <svg class="ml-0.5 h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <polygon points="6 4 20 12 6 20 6 4" />
         </svg>

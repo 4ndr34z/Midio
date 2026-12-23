@@ -297,6 +297,29 @@
     return svg;
   }
 
+  function createSpeakerIconSvg(active = false, cls = "h-4 w-4") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.1");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", cls);
+    const cone = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    cone.setAttribute("stroke-linecap", "round");
+    cone.setAttribute("stroke-linejoin", "round");
+    cone.setAttribute("d", "M11 5L6 9H3v6h3l5 4V5z");
+    svg.appendChild(cone);
+    if (active) {
+      const wave = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      wave.setAttribute("stroke-linecap", "round");
+      wave.setAttribute("stroke-linejoin", "round");
+      wave.setAttribute("d", "M15.54 8.46a5 5 0 0 1 0 7.07M18.8 5.6a9.5 9.5 0 0 1 0 12.8");
+      svg.appendChild(wave);
+    }
+    return svg;
+  }
+
   function showToast(message, isError = false, isWorking = false) {
     const banner = document.getElementById("toast-banner");
     if (!banner) return;
@@ -308,7 +331,7 @@
       row.appendChild(el("span", "", localized));
       banner.appendChild(row);
       banner.className =
-        "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-amber-400/60 bg-zinc-900/95 px-4 py-3 text-sm font-semibold text-amber-100 shadow-2xl backdrop-blur-xl";
+        "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/60 bg-zinc-900/95 px-4 py-2.5 text-center text-xs font-semibold text-amber-100 shadow-2xl backdrop-blur-xl sm:text-sm";
       if (toastTimer) {
         clearTimeout(toastTimer);
         toastTimer = null;
@@ -318,8 +341,8 @@
 
     banner.textContent = localized;
     banner.className = isError
-      ? "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-rose-500/50 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-rose-200 shadow-2xl backdrop-blur-xl"
-      : "pointer-events-none fixed right-4 top-4 z-[70] max-w-sm rounded-2xl border border-emerald-400/45 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl";
+      ? "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-rose-500/50 bg-zinc-900/95 px-4 py-2.5 text-center text-xs font-semibold text-rose-200 shadow-2xl backdrop-blur-xl sm:text-sm"
+      : "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-emerald-400/45 bg-zinc-900/95 px-4 py-2.5 text-center text-xs font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl sm:text-sm";
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       banner.classList.add("hidden");
@@ -909,34 +932,35 @@
     }
     if (heroEq) {
       heroEq.className = playing || ssOnlyActive
-        ? "eq-playing flex h-2.5 shrink-0 items-end gap-0.5"
-        : "eq-idle flex h-2.5 shrink-0 items-end gap-0.5";
+        ? "eq-playing hidden h-2.5 shrink-0 items-end gap-0.5 sm:flex"
+        : "eq-idle hidden h-2.5 shrink-0 items-end gap-0.5 sm:flex";
     }
 
-    // Dynamic Island «Spiller nå» i topplinjen: 100 % skjult i hvilemodus, utvides mykt når lyd eller lokal lydbok er aktiv
+    // Dynamic Island «Spiller nå» i topplinjen: skjult på «Lytt nå» (som har egen stor spiller) og i hvilemodus, vises på underfaner ved aktiv lyd
     const dynIsland = document.getElementById("top-dynamic-island");
     const fleetBtn = document.getElementById("fleet-switcher-btn");
     const searchBtnTop = document.getElementById("open-global-search-btn");
     const wasIslandHidden = Boolean(dynIsland?.classList.contains("hidden"));
+    const showIsland = Boolean(anyAudioActive && activeMainView !== "listen");
     if (dynIsland) {
-      dynIsland.classList.toggle("hidden", !anyAudioActive);
-      dynIsland.classList.toggle("flex", anyAudioActive);
+      dynIsland.classList.toggle("hidden", !showIsland);
+      dynIsland.classList.toggle("flex", showIsland);
     }
     if (devTitle) {
-      devTitle.classList.toggle("hidden", anyAudioActive);
-      devTitle.classList.toggle("md:block", anyAudioActive);
+      devTitle.classList.toggle("hidden", showIsland);
+      devTitle.classList.toggle("md:block", showIsland);
     }
     if (fleetBtn) {
-      fleetBtn.classList.toggle("hidden", anyAudioActive);
-      fleetBtn.classList.toggle("inline-flex", !anyAudioActive);
-      fleetBtn.classList.toggle("lg:inline-flex", anyAudioActive);
+      fleetBtn.classList.toggle("hidden", showIsland);
+      fleetBtn.classList.toggle("inline-flex", !showIsland);
+      fleetBtn.classList.toggle("lg:inline-flex", showIsland);
     }
     if (searchBtnTop) {
-      searchBtnTop.classList.toggle("hidden", anyAudioActive);
-      searchBtnTop.classList.toggle("flex", !anyAudioActive);
-      searchBtnTop.classList.toggle("sm:flex", anyAudioActive);
+      searchBtnTop.classList.toggle("hidden", showIsland);
+      searchBtnTop.classList.toggle("flex", !showIsland);
+      searchBtnTop.classList.toggle("sm:flex", showIsland);
     }
-    if (anyAudioActive && wasIslandHidden) {
+    if (showIsland && wasIslandHidden) {
       window.requestAnimationFrame(() => refreshAllMarquees());
     }
 
@@ -967,6 +991,9 @@
     }
     if (fsPlayBtn) {
       fsPlayBtn.dataset.playing = showStopOrPauseIcon ? "1" : "0";
+      fsPlayBtn.className = showStopOrPauseIcon
+        ? "inline-flex h-14 items-center justify-center gap-2.5 rounded-full border border-rose-400/45 bg-gradient-to-r from-rose-500/25 to-rose-600/20 px-8 text-sm font-black uppercase tracking-wider text-rose-100 shadow-[0_12px_35px_rgba(244,63,94,0.25)] transition hover:border-rose-300 hover:from-rose-500/35 hover:to-rose-600/30 focus:outline-none focus:ring-2 focus:ring-amber-500"
+        : "inline-flex h-14 items-center justify-center gap-2.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-8 text-sm font-black uppercase tracking-wider text-zinc-950 shadow-[0_12px_35px_rgba(245,158,11,0.3)] transition hover:brightness-105 focus:outline-none focus:ring-2 focus:ring-amber-500";
     }
     fsPlayIcon?.classList.toggle("hidden", showStopOrPauseIcon);
     fsStopIcon?.classList.toggle("hidden", !showStopOrPauseIcon);
@@ -1186,7 +1213,12 @@
         ? "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
         : "h-2 w-2 rounded-full bg-zinc-500";
     }
-    if (fsTechBadge && techBadge) fsTechBadge.textContent = techBadge.textContent;
+    if (fsTechBadge && techBadge) {
+      const tbTxt = String(techBadge.textContent || "").trim();
+      fsTechBadge.textContent = tbTxt;
+      const isDup = tbTxt.toLowerCase() === String(fsHeaderSourceText || "").trim().toLowerCase();
+      fsTechBadge.classList.toggle("sm:inline-block", !isDup && Boolean(tbTxt));
+    }
     if (fsHeroEq) {
       fsHeroEq.className = playing
         ? "eq-playing flex h-4 shrink-0 items-end gap-0.5"
@@ -1593,16 +1625,16 @@
     }
     if (popOpen) {
       btn.className =
-        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
-      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-zinc-950 sm:h-4 sm:w-4");
+        "relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 md:w-auto md:px-3";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-zinc-950");
     } else if (extraActive) {
       btn.className =
-        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-emerald-400/55 bg-emerald-500/20 text-[11px] font-extrabold text-emerald-200 transition hover:border-emerald-300 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
-      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-emerald-300 sm:h-4 sm:w-4");
+        "relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-emerald-400/55 bg-emerald-500/20 text-[11px] font-extrabold text-emerald-200 transition hover:border-emerald-300 hover:bg-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-amber-500 md:w-auto md:px-3";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-emerald-300");
     } else {
       btn.className =
-        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
-      if (icon) icon.setAttribute("class", "h-3.5 w-3.5 shrink-0 text-amber-400 sm:h-4 sm:w-4");
+        "relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-500 md:w-auto md:px-3";
+      if (icon) icon.setAttribute("class", "h-4 w-4 shrink-0 text-amber-400");
     }
   }
 
@@ -2041,7 +2073,7 @@
         badge.textContent = tx(`${selectedRemote} aktiv`, `${selectedRemote} active`);
         badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-300";
       } else {
-        badge.textContent = multiroomActive ? tx("Multi-rom", "Multi-room") : tx("Kun Pi", "Pi Only");
+        badge.textContent = multiroomActive ? tx("Multi-rom", "Multi-room") : tx("Lokal utgang", "Local output");
         badge.className = "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
       }
     }
@@ -2789,7 +2821,7 @@
       const isPlayingNow = Boolean(currentPlayingSlug && currentPlayingSlug === st.slug);
       const tile = el(
         "div",
-        `station-card glass-card group w-32 shrink-0 rounded-[1.35rem] transition-all duration-200 hover:-translate-y-0.5 sm:w-36 md:w-auto${isPlayingNow ? " station-active-ring" : ""}`
+        `station-card glass-card group rounded-2xl transition-all duration-200 hover:-translate-y-0.5${isPlayingNow ? " station-active-ring" : ""}`
       );
       tile.setAttribute("data-station-card", st.slug);
       tile.setAttribute("data-station-id", String(st.id || ""));
@@ -2799,7 +2831,7 @@
 
       const btn = el(
         "button",
-        "flex w-full flex-col p-2.5 text-left active:scale-[0.98] focus:outline-none md:flex-row md:items-center md:gap-3 md:p-3"
+        "flex min-h-[4.25rem] w-full items-center gap-3 p-2.5 text-left active:scale-[0.98] focus:outline-none sm:p-3"
       );
       btn.type = "button";
       btn.setAttribute("data-action", "play-station");
@@ -2807,7 +2839,7 @@
 
       const artBox = el(
         "div",
-        "relative aspect-square w-full overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-md md:h-12 md:w-12 md:shrink-0"
+        "relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-md sm:h-12 sm:w-12"
       );
       const img = document.createElement("img");
       img.src = `/logos/${encodeURIComponent(st.logo_filename)}?v=2`;
@@ -2815,11 +2847,8 @@
       img.loading = "lazy";
       img.className = "h-full w-full object-cover transition duration-500 group-hover:scale-105";
       artBox.appendChild(img);
-      const mobEq = el("div", "pointer-events-none absolute right-2 top-2 flex items-center gap-1 md:hidden");
-      mobEq.appendChild(createEqIndicatorNode(st.slug, isPlayingNow));
-      artBox.appendChild(mobEq);
 
-      const textWrap = el("div", "mt-2 min-w-0 flex-1 px-0.5 md:mt-0 md:px-0");
+      const textWrap = el("div", "min-w-0 flex-1");
       textWrap.appendChild(
         el(
           "span",
@@ -2832,19 +2861,26 @@
         el("p", "nrk-card-sub mt-0.5 truncate text-[11px] font-medium text-zinc-400", st.subtitle || st.region || "")
       );
 
-      const deskRight = el("div", "hidden shrink-0 items-center gap-1.5 md:flex");
-      deskRight.appendChild(createEqIndicatorNode(st.slug, isPlayingNow));
+      const rightWrap = el("div", "flex shrink-0 items-center gap-1.5");
+      rightWrap.appendChild(createEqIndicatorNode(st.slug, isPlayingNow));
       const playCircle = el(
         "span",
-        "flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200",
-        "▶"
+        "hidden h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200 sm:flex"
       );
-      playCircle.classList.add("text-[10px]");
-      deskRight.appendChild(playCircle);
+      const triSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      triSvg.setAttribute("viewBox", "0 0 24 24");
+      triSvg.setAttribute("fill", "currentColor");
+      triSvg.setAttribute("aria-hidden", "true");
+      triSvg.setAttribute("class", "ml-0.5 h-3 w-3");
+      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      poly.setAttribute("points", "6 4 20 12 6 20 6 4");
+      triSvg.appendChild(poly);
+      playCircle.appendChild(triSvg);
+      rightWrap.appendChild(playCircle);
 
       btn.appendChild(artBox);
       btn.appendChild(textWrap);
-      btn.appendChild(deskRight);
+      btn.appendChild(rightWrap);
       tile.appendChild(btn);
       row.appendChild(tile);
     });
@@ -3054,6 +3090,10 @@
     document.getElementById("view-audiobooks")?.classList.toggle("hidden", viewName !== "audiobooks");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
     document.getElementById("view-tv")?.classList.toggle("hidden", viewName !== "tv");
+
+    if (lastKnownStatus && (prevView === "listen") !== (viewName === "listen")) {
+      renderStatus(lastKnownStatus);
+    }
 
     if (prevView !== viewName && typeof window.scrollTo === "function") {
       try {
@@ -4637,8 +4677,8 @@
         ? `${tx("Tilkoblet", "Mounted")} (${(smb.protocol || "smb").toUpperCase()})`
         : tx("Ikke tilkoblet", "Not mounted");
       badge.className = mounted
-        ? "rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
-        : "rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+        ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
+        : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
     }
 
     const msg = document.getElementById("music-smb-status-msg");
@@ -5094,6 +5134,7 @@
     const sndPop = document.getElementById("sound-popover");
     const flPop = document.getElementById("fleet-popover");
     const qpPop = document.getElementById("quick-prefs-popover");
+    const backdrop = document.getElementById("popover-backdrop");
     const spBtn = document.getElementById("toggle-speakers-popover-btn");
     const moodBtn = document.getElementById("toggle-mood-popover-btn");
     const sndBtn = document.getElementById("toggle-sound-popover-btn");
@@ -5104,18 +5145,15 @@
     sndPop?.classList.add("hidden");
     flPop?.classList.add("hidden");
     qpPop?.classList.add("hidden");
+    backdrop?.classList.add("hidden");
     spBtn?.setAttribute("aria-expanded", "false");
     moodBtn?.setAttribute("aria-expanded", "false");
     sndBtn?.setAttribute("aria-expanded", "false");
     flBtn?.setAttribute("aria-expanded", "false");
     qpBtn?.setAttribute("aria-expanded", "false");
-    if (moodBtn) {
-      moodBtn.className =
-        "relative hidden h-9 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-300/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 xl:inline-flex";
-    }
     if (sndBtn) {
       sndBtn.className =
-        "flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9";
+        "relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-white/25 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 lg:w-auto lg:px-3";
     }
     updateBottomSpeakersButton();
   }
@@ -5127,22 +5165,18 @@
     closeAllPopovers();
     if (willOpen) {
       target.classList.remove("hidden");
+      document.getElementById("popover-backdrop")?.classList.remove("hidden");
       if (popoverId === "speakers-popover") {
         document.getElementById("toggle-speakers-popover-btn")?.setAttribute("aria-expanded", "true");
         updateBottomSpeakersButton();
       } else if (popoverId === "mood-popover") {
-        const moodBtn = document.getElementById("toggle-mood-popover-btn");
-        moodBtn?.setAttribute("aria-expanded", "true");
-        if (moodBtn) {
-          moodBtn.className =
-            "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-extrabold text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
-        }
+        document.getElementById("toggle-mood-popover-btn")?.setAttribute("aria-expanded", "true");
       } else if (popoverId === "sound-popover") {
         const sndBtn = document.getElementById("toggle-sound-popover-btn");
         sndBtn?.setAttribute("aria-expanded", "true");
         if (sndBtn) {
           sndBtn.className =
-            "flex h-8 w-8 items-center justify-center rounded-full border border-amber-300 bg-amber-400 text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 sm:h-9 sm:w-9";
+            "relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-amber-300 bg-amber-400 text-[11px] font-black text-zinc-950 shadow-lg transition focus:outline-none focus:ring-2 focus:ring-amber-500 lg:w-auto lg:px-3";
         }
       } else if (popoverId === "fleet-popover") {
         document.getElementById("fleet-switcher-btn")?.setAttribute("aria-expanded", "true");
@@ -7241,8 +7275,10 @@
   let tvWidgetsFormDirty = false;
 
   function syncTvWidgetsAdminVisibility() {
+    const details = document.getElementById("tv-widgets-admin-details");
     const form = document.getElementById("tv-widgets-form");
     const unlockBtn = document.getElementById("tv-widgets-unlock-btn");
+    if (details) details.classList.toggle("hidden", !isAdmin);
     if (form) form.classList.toggle("hidden", !isAdmin);
     if (unlockBtn) unlockBtn.classList.toggle("hidden", Boolean(isAdmin));
   }
@@ -9614,6 +9650,11 @@
       spCdPlayBtn.classList.toggle("hidden", !hasDisc);
       spCdPlayBtn.classList.toggle("flex", hasDisc);
     }
+    const spCdChevron = document.getElementById("spatial-cd-chevron");
+    if (spCdChevron) {
+      spCdChevron.classList.toggle("hidden", hasDisc);
+      spCdChevron.classList.toggle("flex", !hasDisc);
+    }
 
     // 1. Automatisk hurtigkort på hovedskjermen så snart et USB CD-drev står tilkoblet
     const homeCard = document.getElementById("usb-cd-home-card");
@@ -10906,10 +10947,19 @@
       closeQuickPrefs();
       document.getElementById("open-history-modal-btn")?.click();
     });
+    document.getElementById("quick-open-mood-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeQuickPrefs();
+      document.getElementById("toggle-mood-popover-btn")?.click();
+    });
     document.getElementById("quick-open-fleet-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       closeQuickPrefs();
       togglePopover("fleet-popover");
+    });
+    document.getElementById("popover-backdrop")?.addEventListener("click", () => {
+      closeQuickPrefs();
+      closeAllPopovers();
     });
     prefsPop?.querySelectorAll("[data-set-lang]").forEach((b) => b.addEventListener("click", closeQuickPrefs));
     document.addEventListener("click", (ev) => {
@@ -11966,9 +12016,14 @@
           speakers.forEach((sp) => {
             const active = Boolean(sp.selected);
             const dName = trB(sp.name || sp.id);
-            const card = el("div", "rounded-lg border border-white/[0.07] bg-black/30 p-3");
+            const card = el(
+              "div",
+              active
+                ? "rounded-lg border border-[#d4a359]/45 bg-[#d4a359]/[0.07] px-3 py-2.5"
+                : "rounded-lg border border-white/[0.07] bg-black/30 px-3 py-2"
+            );
             const top = el("div", "flex items-center justify-between gap-2");
-            const toggleBtn = el("button", "flex min-w-0 items-center gap-2.5 text-left");
+            const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-2.5 text-left");
             toggleBtn.type = "button";
             const dot = el(
               "span",
@@ -11977,13 +12032,15 @@
             toggleBtn.appendChild(dot);
             toggleBtn.appendChild(el("span", "truncate text-xs font-bold text-white", dName));
             toggleBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, dName));
-            const valLbl = el("span", "font-mono text-xs font-bold text-zinc-400", active ? `${sp.volume ?? 45}%` : tx("Av", "Off"));
+            const valLbl = el("span", "shrink-0 font-mono text-xs font-bold text-zinc-400", active ? `${sp.volume ?? 45}%` : tx("Av", "Off"));
             top.appendChild(toggleBtn);
             top.appendChild(valLbl);
             card.appendChild(top);
-            const sWrap = el("div", "mt-2");
-            sWrap.appendChild(buildThemeSpeakerSlider(sp, valLbl));
-            card.appendChild(sWrap);
+            if (active) {
+              const sWrap = el("div", "mt-2");
+              sWrap.appendChild(buildThemeSpeakerSlider(sp, valLbl));
+              card.appendChild(sWrap);
+            }
             nordicWrap.appendChild(card);
           });
         }
@@ -11995,9 +12052,14 @@
           speakers.forEach((sp) => {
             const active = Boolean(sp.selected);
             const dName = trB(sp.name || sp.id).toUpperCase();
-            const row = el("div", "rounded border border-white/10 bg-[#080a0e] p-2.5 font-mono");
+            const row = el(
+              "div",
+              active
+                ? "rounded border border-emerald-400/35 bg-[#080d0b] px-2.5 py-2 font-mono"
+                : "rounded border border-white/10 bg-[#080a0e] px-2.5 py-2 font-mono"
+            );
             const top = el("div", "flex items-center justify-between gap-2");
-            const nameBtn = el("button", "flex min-w-0 items-center gap-2 text-left");
+            const nameBtn = el("button", "flex min-w-0 flex-1 items-center gap-2 text-left");
             nameBtn.type = "button";
             nameBtn.appendChild(
               el(
@@ -12012,8 +12074,8 @@
             const badge = el(
               "button",
               active
-                ? "rounded border border-amber-400/35 bg-black px-2 py-0.5 text-[11px] font-black text-amber-300"
-                : "rounded border border-rose-500/30 bg-rose-950/40 px-2 py-0.5 text-[10px] font-black text-rose-300",
+                ? "shrink-0 rounded border border-amber-400/35 bg-black px-2 py-0.5 text-[11px] font-black text-amber-300"
+                : "shrink-0 rounded border border-white/10 bg-zinc-900 px-2 py-0.5 text-[10px] font-bold text-zinc-400",
               active ? `${sp.volume ?? 45}%` : "OFF"
             );
             badge.type = "button";
@@ -12021,44 +12083,56 @@
             top.appendChild(nameBtn);
             top.appendChild(badge);
             row.appendChild(top);
-            const faderWrap = el("div", "mt-2");
-            faderWrap.appendChild(buildThemeSpeakerSlider(sp, active ? badge : null));
-            row.appendChild(faderWrap);
+            if (active) {
+              const faderWrap = el("div", "mt-2");
+              faderWrap.appendChild(buildThemeSpeakerSlider(sp, badge));
+              row.appendChild(faderWrap);
+            }
             hifiWrap.appendChild(row);
           });
         }
 
-        // C) Familie Bento-Hub Rom & Volum (med varmgul høyttalerknapp + direkte volumglider som i Mockup 5)
+        // C) Familie Bento-Hub Rom & Volum (varmgul høyttalerknapp + volumglider kun på aktive rom)
         const bentoWrap = document.getElementById("bento-rooms-strip");
         if (bentoWrap) {
           clearChildren(bentoWrap);
           speakers.forEach((sp) => {
             const active = Boolean(sp.selected);
             const dName = trB(sp.name || sp.id);
-            const card = el("div", "flex items-center gap-3 rounded-xl border border-slate-700/70 bg-[#161e2e] p-2.5");
+            const card = el(
+              "div",
+              active
+                ? "flex items-center gap-2.5 rounded-xl border border-amber-400/45 bg-[#1b2437] p-2.5"
+                : "flex items-center gap-2.5 rounded-xl border border-slate-700/70 bg-[#161e2e] px-2.5 py-2"
+            );
             const iconBtn = el(
               "button",
               active
-                ? "bento-amber-cta flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-950 shadow"
-                : "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-600/60 bg-[#0e1422] text-slate-400"
+                ? "bento-amber-cta flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-950 shadow"
+                : "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-600/60 bg-[#0e1422] text-slate-400"
             );
             iconBtn.type = "button";
-            iconBtn.textContent = active ? "🔊" : "🔈";
+            iconBtn.appendChild(createSpeakerIconSvg(active, "h-3.5 w-3.5"));
             iconBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, dName));
 
             const mid = el("div", "min-w-0 flex-1");
             const head = el("div", "flex items-center justify-between gap-2");
-            head.appendChild(el("span", "truncate text-xs font-extrabold text-white", dName));
+            const nameBtn = el("button", "truncate text-left text-xs font-extrabold text-white", dName);
+            nameBtn.type = "button";
+            nameBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, dName));
             const pctLbl = el(
               "span",
-              active ? "font-mono text-xs font-black text-amber-400" : "text-xs font-bold text-slate-500",
+              active ? "shrink-0 font-mono text-xs font-black text-amber-400" : "shrink-0 text-xs font-bold text-slate-500",
               active ? `${sp.volume ?? 45}%` : tx("Av", "Off")
             );
+            head.appendChild(nameBtn);
             head.appendChild(pctLbl);
             mid.appendChild(head);
-            const barWrap = el("div", "mt-1.5");
-            barWrap.appendChild(buildThemeSpeakerSlider(sp, active ? pctLbl : null));
-            mid.appendChild(barWrap);
+            if (active) {
+              const barWrap = el("div", "mt-1.5");
+              barWrap.appendChild(buildThemeSpeakerSlider(sp, pctLbl));
+              mid.appendChild(barWrap);
+            }
 
             card.appendChild(iconBtn);
             card.appendChild(mid);
@@ -12096,11 +12170,11 @@
               const toggleBtn = el(
                 "button",
                 active
-                  ? "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400 text-xs font-black text-zinc-950 shadow"
-                  : "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-xs text-zinc-400"
+                  ? "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400 text-zinc-950 shadow"
+                  : "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-zinc-400"
               );
               toggleBtn.type = "button";
-              toggleBtn.textContent = active ? "🔊" : "🔈";
+              toggleBtn.appendChild(createSpeakerIconSvg(active, "h-3.5 w-3.5"));
               toggleBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, dName));
 
               const mid = el("div", "min-w-0 flex-1");
@@ -13880,7 +13954,28 @@
           "No audiobooks downloaded to this device yet. Tap ⬇ on any book to save it for offline listening."
         );
       }
-      shelfGrid.appendChild(el("p", "col-span-full rounded-2xl border border-white/10 bg-black/25 p-5 text-center text-xs text-zinc-400 sm:text-sm", emptyMsg));
+      const emptyCard = el("div", "col-span-full flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-black/25 p-6 text-center");
+      emptyCard.appendChild(el("p", "max-w-lg text-xs leading-relaxed text-zinc-400 sm:text-sm", emptyMsg));
+      if (!abState.offlineOnTheGo && abState.filter === "all") {
+        const upBtn = el(
+          "button",
+          "inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2 text-xs font-black text-zinc-950 shadow transition hover:brightness-105",
+          tx("+ Last opp lydbok (.m4b / mappe)", "+ Upload audiobook (.m4b / folder)")
+        );
+        upBtn.type = "button";
+        upBtn.addEventListener("click", () => {
+          const drawer = document.getElementById("ab-tools-drawer");
+          if (drawer?.classList.contains("hidden")) {
+            document.getElementById("ab-toggle-tools-btn")?.click();
+          }
+          const panel = document.getElementById("ab-upload-panel");
+          if (panel?.classList.contains("hidden")) {
+            document.getElementById("ab-toggle-upload-btn")?.click();
+          }
+        });
+        emptyCard.appendChild(upBtn);
+      }
+      shelfGrid.appendChild(emptyCard);
       return;
     }
 
@@ -13921,8 +14016,8 @@
         ? `${tx("Tilkoblet", "Mounted")} (${(nas.protocol || "smb").toUpperCase()})`
         : tx("Ikke tilkoblet", "Not mounted");
       badge.className = mounted
-        ? "rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
-        : "rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+        ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
+        : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
     }
     const msg = document.getElementById("ab-nas-status-msg");
     if (msg) {

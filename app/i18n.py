@@ -52,7 +52,7 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "pod_close_list_btn": "Lukk liste",
         "pod_your_heading": "Dine podkaster",
         "pod_tap_to_open": "Trykk for å åpne episoder",
-        "lib_heading": "Lokalt Musikkbibliotek",
+        "lib_heading": "Kilder & Bibliotek",
         "lib_sub_prefix": "Lossless FLAC, ALAC, WAV & MP3 fra",
         "lib_search_ph": "Søk artist, låt eller album...",
         "tv_heading": "TV, Video & Trådløs Skjermdeling",

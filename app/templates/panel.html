@@ -16,22 +16,22 @@
     <button type="button" id="panel-intercom-banner-close" class="rounded-full border border-white/20 bg-black/35 px-3 py-1 text-xs font-extrabold text-white">&times;</button>
   </div>
 
-  <!-- SLANK AMBIENT TOPPLINJE: Dato, Yr-vær, Neste avtale & Hurtigknapper (én rolig rad uten tunge bokser) -->
-  <header class="glass-panel flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-full px-3.5 py-2 sm:px-5 sm:py-2.5">
-    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 sm:gap-3.5">
-      <a href="/" id="panel-brand-link" class="flex shrink-0 items-center gap-2.5 text-left transition hover:opacity-90" title="Åpne hovedvisningen">
+  <!-- SLANK AMBIENT TOPPLINJE: Dato, Yr-vær, Neste avtale & Hurtigknapper (aldri tekstkollisjon på mobil) -->
+  <header class="glass-panel flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 sm:flex-nowrap sm:gap-3 sm:rounded-full sm:px-5">
+    <div class="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3.5">
+      <a href="/" id="panel-brand-link" class="flex min-w-0 items-center gap-2.5 text-left transition hover:opacity-90" title="Åpne hovedvisningen">
         <img
           src="{{ url_for('static', filename='icons/midio-icon.svg', v='7.9') }}"
           alt="Midio"
           class="h-8 w-8 shrink-0 rounded-[0.6rem] shadow-md sm:h-9 sm:w-9"
         />
-        <span id="panel-date" class="truncate text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200 sm:text-[13px]">{{ device_name }}</span>
+        <span id="panel-date" class="min-w-0 truncate text-xs font-extrabold uppercase tracking-[0.14em] text-zinc-200 sm:text-[13px]">{{ device_name }}</span>
       </a>
 
       {% set has_widgets = (tv_widgets.weather or tv_widgets.calendar) %}
       <div
         id="panel-widgets-strip"
-        class="{% if not has_widgets %}hidden {% endif %}flex min-w-0 flex-wrap items-center gap-2"
+        class="{% if not has_widgets %}hidden {% endif %}hidden min-w-0 items-center gap-2 md:flex"
       >
         <div
           id="panel-weather-pill"
@@ -43,7 +43,7 @@
           <span id="panel-weather-temp" class="truncate text-xs font-extrabold text-white">
             {% if tv_widgets.weather %}{{ tv_widgets.weather.temp_c|round(0)|int }}°C · {{ tv_widgets.weather.place }}{% endif %}
           </span>
-          <span id="panel-weather-sub" class="hidden truncate text-[11px] font-medium text-zinc-300 lg:inline">
+          <span id="panel-weather-sub" class="hidden truncate text-[11px] font-medium text-zinc-300 xl:inline">
             {% if tv_widgets.weather and tv_widgets.weather.summary %}· {{ tv_widgets.weather.summary }}{% endif %}
           </span>
         </div>
@@ -73,7 +73,11 @@
         title="Hus-Intercom & Kunngjøring"
         class="inline-flex h-9 items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/25 active:scale-95"
       >
-        <span data-i18n="panel_intercom_btn">{{ t.panel_intercom_btn }}</span>
+        <svg class="h-3.5 w-3.5 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+        </svg>
+        <span class="hidden sm:inline" data-i18n="panel_intercom_btn">{{ t.panel_intercom_btn }}</span>
       </button>
       <button
         type="button"
@@ -84,13 +88,14 @@
         <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.62-.23-1.2-.62-1.65a1.5 1.5 0 0 1 1.12-2.5H17a5 5 0 0 0 5-5c0-4.42-4.48-8.35-10-8.35Z" />
         </svg>
-        <span id="panel-theme-label" class="hidden sm:inline">Tema</span>
+        <span id="panel-theme-label" class="hidden md:inline">Spatial</span>
       </button>
       <button
         type="button"
         id="panel-night-toggle"
         title="Nattdemping"
-        class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95"
+        aria-label="Nattdemping"
+        class="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 active:scale-95 lg:w-auto lg:px-3"
       >
         <svg class="h-3.5 w-3.5 text-indigo-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
@@ -108,7 +113,7 @@
   <!-- ETT-SKJERMS HOVEDFLATE (0 scrolling på både stående og liggende iPad) -->
   <div class="grid min-h-0 flex-1 grid-cols-1 gap-3.5 md:grid-cols-12">
     <!-- VENSTRE (6/12): Stor Kjøkkenklokke + Spilles nå / Analog VU + Taktil Hurtigvolum -->
-    <section class="glass-panel flex min-h-0 flex-col justify-between rounded-[2rem] p-4 sm:p-6 md:col-span-6">
+    <section class="glass-panel flex min-h-0 flex-col justify-between gap-3 rounded-[2rem] p-4 sm:p-6 md:col-span-6">
       <!-- 1. Stor, lettlest kjøkkenklokke -->
       <div class="flex items-start justify-between gap-3">
         <div>
@@ -128,12 +133,12 @@
         </div>
       </div>
 
-      <!-- 2. Spilles nå-kort med Omslag / Analog VU-veksler -->
-      <div class="my-auto py-3">
+      <!-- 2. Spilles nå-kort med Omslag / Analog VU-veksler (fyller høyden harmonisk uten dødt tomrom) -->
+      <div class="flex min-h-0 flex-1 flex-col justify-center py-1">
         <button
           type="button"
           id="panel-viz-stage"
-          class="group relative flex w-full items-center gap-4 overflow-hidden rounded-[1.5rem] border border-white/12 bg-zinc-950/70 p-3.5 text-left shadow-[0_18px_44px_rgba(0,0,0,0.5)] transition hover:border-white/25 sm:p-4"
+          class="group relative flex min-h-[8.5rem] w-full flex-1 items-center gap-4 overflow-hidden rounded-[1.6rem] border border-white/12 bg-zinc-950/75 p-4 text-left shadow-[0_18px_44px_rgba(0,0,0,0.5)] transition hover:border-white/25 sm:p-5"
           title="Trykk for å bytte mellom Omslag og Analoge VU-metere"
         >
           <img
@@ -144,11 +149,11 @@
             class="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-35 blur-2xl transition duration-700"
           />
           <canvas id="panel-atmosphere-canvas" width="240" height="150" class="pointer-events-none absolute inset-0 h-full w-full opacity-40"></canvas>
-          <div class="panel-viz-scrim pointer-events-none absolute inset-0 bg-gradient-to-r from-black/65 via-black/40 to-black/65"></div>
+          <div class="panel-viz-scrim pointer-events-none absolute inset-0 bg-gradient-to-r from-black/70 via-black/45 to-black/70"></div>
 
           <!-- Standardmodus: Skarpt omslag + tydelig tittel & program -->
-          <div id="panel-artwork-wrap" class="relative z-10 flex w-full min-w-0 items-center gap-4">
-            <div class="aspect-square h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl sm:h-24 sm:w-24 lg:h-28 lg:w-28">
+          <div id="panel-artwork-wrap" class="relative z-10 flex w-full min-w-0 items-center gap-4 sm:gap-5">
+            <div class="aspect-square h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl sm:h-28 sm:w-28 lg:h-32 lg:w-32">
               <img
                 id="panel-artwork-img"
                 src="/static/icons/icon-512.png?v=7.9"
@@ -157,8 +162,8 @@
               />
             </div>
             <div class="min-w-0 flex-1 pr-14">
-              <h1 id="panel-track-title" class="line-clamp-2 text-lg font-black leading-snug tracking-tight text-white sm:text-2xl">Klar til avspilling</h1>
-              <p id="panel-track-artist" class="mt-1 truncate text-xs font-medium text-zinc-300 sm:text-sm">Trykk på en favorittkanal til høyre</p>
+              <h1 id="panel-track-title" class="line-clamp-2 text-lg font-black leading-snug tracking-tight text-white sm:text-2xl lg:text-[1.65rem]">Klar til avspilling</h1>
+              <p id="panel-track-artist" class="mt-1.5 truncate text-xs font-medium text-zinc-300 sm:text-sm">Velg en favorittkanal eller kilde til høyre</p>
             </div>
           </div>
 
@@ -167,12 +172,12 @@
             id="panel-vu-canvas"
             width="640"
             height="400"
-            class="relative z-10 hidden aspect-[16/9] max-h-48 w-full rounded-xl"
+            class="relative z-10 hidden aspect-[16/9] max-h-56 w-full rounded-xl"
           ></canvas>
 
           <span
             id="panel-viz-badge"
-            class="absolute right-3 top-3 z-20 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-100 backdrop-blur-md transition group-hover:bg-white/20"
+            class="absolute right-3.5 top-3.5 z-20 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-100 backdrop-blur-md transition group-hover:bg-white/20"
           >
             <svg class="h-3 w-3 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path stroke-linecap="round" d="M4 19a9 9 0 0 1 16 0M12 19l4-7" />
@@ -188,12 +193,12 @@
           <button
             type="button"
             id="panel-play-stop-btn"
-            class="flex h-12 flex-1 items-center justify-center gap-2.5 rounded-full border border-white/15 bg-white/[0.14] px-5 text-sm font-extrabold text-white shadow-lg backdrop-blur-md transition hover:bg-white/[0.22] active:scale-[0.98] sm:text-base"
+            class="flex h-12 flex-1 items-center justify-center gap-2.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-5 text-sm font-black text-zinc-950 shadow-lg transition hover:brightness-105 active:scale-[0.98] sm:text-base"
           >
-            <svg id="panel-icon-play" class="h-4 w-4 text-amber-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg id="panel-icon-play" class="h-4 w-4 text-zinc-950" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <polygon points="6 4 20 12 6 20 6 4" />
             </svg>
-            <svg id="panel-icon-stop" class="hidden h-4 w-4 text-rose-300" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg id="panel-icon-stop" class="hidden h-4 w-4 text-rose-200" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" rx="2.5" />
             </svg>
             <span id="panel-play-stop-label">Spill favoritt</span>

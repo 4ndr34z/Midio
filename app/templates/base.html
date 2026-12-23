@@ -66,7 +66,7 @@
     id="playback-loading-pill"
     role="status"
     aria-live="polite"
-    class="pointer-events-none fixed left-1/2 z-[75] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/50 bg-zinc-950/92 px-3.5 py-1.5 text-xs font-extrabold text-amber-100 shadow-[0_10px_28px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+    class="pointer-events-none fixed left-1/2 z-[75] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/50 bg-zinc-950/95 px-4 py-2 text-xs font-extrabold text-amber-100 shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-xl"
   >
     <svg class="h-3.5 w-3.5 shrink-0 animate-spin text-amber-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3"></circle>
@@ -75,12 +75,12 @@
     <span id="playback-loading-label">Starter...</span>
   </div>
 
-  <!-- Flytende Glass Toast-tilbakemelding -->
+  <!-- Flytende Glass Toast-tilbakemelding (sentrert under topplinjen så den aldri dekker knapper eller sprenger mobilbredden) -->
   <div
     id="toast-banner"
     role="status"
     aria-live="polite"
-    class="pointer-events-none fixed right-4 top-4 z-[70] hidden max-w-sm rounded-2xl border border-amber-400/40 bg-zinc-900/90 px-4 py-3 text-sm font-semibold text-zinc-50 shadow-2xl backdrop-blur-xl"
+    class="pointer-events-none fixed left-1/2 z-[75] hidden w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-zinc-50 shadow-[0_16px_40px_rgba(0,0,0,0.68)] backdrop-blur-2xl sm:max-w-md sm:text-sm"
   ></div>
 
   <script src="{{ url_for('static', filename='js/i18n.js', v=ui_build_id|default('live')) }}" defer></script>
