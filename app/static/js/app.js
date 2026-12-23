@@ -5100,7 +5100,7 @@
     qpBtn?.setAttribute("aria-expanded", "false");
     if (moodBtn) {
       moodBtn.className =
-        "relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-300/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 sm:h-9 sm:w-9 xl:w-auto xl:px-3";
+        "relative hidden h-9 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3 text-[11px] font-extrabold text-zinc-100 transition hover:border-amber-300/50 hover:bg-white/[0.14] focus:outline-none focus:ring-2 focus:ring-amber-400 xl:inline-flex";
     }
     if (sndBtn) {
       sndBtn.className =
@@ -10108,14 +10108,30 @@
 
   function getMoodDisplayLabel(moodId) {
     const map = {
-      fireplace: tx("Peiskveld", "Fireside"),
-      rain_calm: tx("Regn & Ro", "Rain & Calm"),
+      fireplace: tx("Lun peis", "Fireside"),
+      rain_calm: tx("Kystregn", "Coastal Rain"),
       night_forest: tx("Nattskog", "Night Forest"),
       vinyl_lounge: tx("Vinyl & Lounge", "Vinyl & Lounge"),
-      album_glow: tx("Albumglød", "Album Glow"),
-      party_pulse: tx("Fest & Energi", "Party & Pulse"),
+      album_glow: tx("Følg musikken", "Follow Music"),
+      party_pulse: tx("Fest & Rytme", "Party & Rhythm"),
     };
     return map[moodId] || tx("Stemning", "Mood");
+  }
+
+  function resolveEffectiveMoodId(atm) {
+    const rawMood = String(atm?.active_mood || atm?.config?.active_mood || "off");
+    if (rawMood && rawMood !== "off") return rawMood;
+    const ss = atm?.soundscape || {};
+    if (ss.active && ss.mode && ss.mode !== "off") {
+      const ssMap = {
+        fireplace: "fireplace",
+        coastal_rain: "rain_calm",
+        night_forest: "night_forest",
+        vinyl_warmth: "vinyl_lounge",
+      };
+      return ssMap[ss.mode] || "off";
+    }
+    return "off";
   }
 
   function syncHaProfileSecurityLink(rawUrl) {
@@ -10138,23 +10154,21 @@
     ["atm-dot-0", "atm-dot-1", "atm-dot-2"].forEach((id, idx) => {
       document.getElementById(id)?.setAttribute("fill", pal[idx] || "#f59e0b");
     });
-    ["mood-dot-0", "mood-dot-1", "mood-dot-2"].forEach((id, idx) => {
-      document.getElementById(id)?.setAttribute("fill", pal[idx] || "#f59e0b");
-    });
-    ["mood-album-sw-0", "mood-album-sw-1", "mood-album-sw-2"].forEach((id, idx) => {
+    ["mood-album-sw-0", "mood-album-sw-1"].forEach((id, idx) => {
       const el = document.getElementById(id);
-      if (el) el.style.backgroundColor = pal[idx] || "#f59e0b";
+      if (el) el.style.backgroundColor = pal[idx === 0 ? 0 : 2] || "#f59e0b";
     });
 
     const ss = atm.soundscape || {};
     const curMode = ss.mode || "off";
     const ssActive = Boolean(ss.active && curMode !== "off");
-    const activeMood = String(atm.active_mood || atm.config?.active_mood || "off");
+    const activeMood = resolveEffectiveMoodId(atm);
     const anyMoodActive = activeMood !== "off" || ssActive;
 
     const sndDot = document.getElementById("sound-active-dot");
     if (sndDot) {
-      sndDot.classList.toggle("hidden", !ssActive);
+      sndDot.classList.toggle("hidden", !anyMoodActive);
+      sndDot.style.backgroundColor = pal[0] || "#34d399";
     }
     const moodDot = document.getElementById("mood-active-dot");
     if (moodDot) {
@@ -10172,8 +10186,8 @@
       const isAct = mid === activeMood;
       card.setAttribute("aria-pressed", isAct ? "true" : "false");
       card.className = isAct
-        ? "mood-preset-card group flex flex-col items-start rounded-2xl border-2 border-amber-400 bg-amber-500/20 p-3 text-left shadow-lg transition"
-        : "mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]";
+        ? "mood-preset-card group flex flex-col items-start rounded-2xl border-2 border-amber-400 bg-amber-500/20 p-2.5 text-left shadow-lg transition"
+        : "mood-preset-card group flex flex-col items-start rounded-2xl border border-white/10 bg-white/[0.04] p-2.5 text-left transition hover:border-amber-400/50 hover:bg-white/[0.08]";
     });
 
     document.querySelectorAll(".ss-mode-btn").forEach((btn) => {
@@ -10271,14 +10285,23 @@
         if (masterCb && document.activeElement !== masterCb) masterCb.checked = lightsOn;
         const parts = [];
         if (haPaired && haSelectedIds.length > 0) {
-          parts.push(tx(`${haSelectedIds.length} HA-lys`, `${haSelectedIds.length} HA lights`));
+          const allHaLights = Array.isArray(ha.lights) ? ha.lights : [];
+          const pickedNames = haSelectedIds.map((eid) => {
+            const hit = allHaLights.find((x) => x.entity_id === eid);
+            return hit?.name || eid.replace(/^light\./, "");
+          });
+          if (pickedNames.length <= 2) {
+            parts.push(pickedNames.join(", "));
+          } else {
+            parts.push(`${pickedNames.slice(0, 2).join(", ")} +${pickedNames.length - 2}`);
+          }
         }
-        if (huePaired) {
+        if (huePaired && hue.enabled) {
           parts.push(hue.group_name ? `Hue (${hue.group_name})` : "Hue");
         }
         if (cfg.wled_enabled) parts.push("WLED");
-        if (statusTxt) statusTxt.textContent = `${tx("Romlys", "Room lights")}: ${parts.join(" + ")}`;
-        setupBtn.textContent = tx("Velg lys →", "Edit lights →");
+        if (statusTxt) statusTxt.textContent = `${tx("Lys", "Lights")}: ${parts.join(" + ")}`;
+        setupBtn.textContent = tx("Endre lys →", "Edit lights →");
       } else {
         setupBtn.textContent = tx("💡 Koble til lys →", "💡 Connect lights →");
       }
@@ -12738,7 +12761,7 @@
     document.querySelectorAll(".mood-preset-card").forEach((card) => {
       card.addEventListener("click", () => {
         const mid = card.getAttribute("data-mood-id") || "off";
-        const curMood = String(latestAtmosphereState?.active_mood || latestAtmosphereState?.config?.active_mood || "off");
+        const curMood = resolveEffectiveMoodId(latestAtmosphereState);
         activateRoomMood(curMood === mid ? "off" : mid);
       });
     });
@@ -15534,12 +15557,21 @@
     });
     document.getElementById("toggle-mood-popover-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      togglePopover("mood-popover");
+      const sndPop = document.getElementById("sound-popover");
+      const isOpenOnAtm = sndPop && !sndPop.classList.contains("hidden") && activeSoundPopoverTab === "atm";
+      if (isOpenOnAtm) {
+        closeAllPopovers();
+      } else {
+        switchSoundPopoverTab("atm");
+        if (sndPop?.classList.contains("hidden")) {
+          togglePopover("sound-popover");
+        }
+      }
     });
     document.getElementById("toggle-sound-popover-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const wasClosed = document.getElementById("sound-popover")?.classList.contains("hidden");
-      if (wasClosed && lastKnownStatus?.atmosphere?.soundscape?.active && !lastKnownStatus?.playing) {
+      if (wasClosed && resolveEffectiveMoodId(lastKnownStatus?.atmosphere) !== "off") {
         switchSoundPopoverTab("atm");
       }
       togglePopover("sound-popover");

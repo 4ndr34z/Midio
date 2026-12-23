@@ -7469,6 +7469,17 @@ class MidioStateEngine:
                 mode=str(req["mode"]) if req.get("mode") is not None else None,
                 volume_pct=int(req["volume_pct"]) if req.get("volume_pct") is not None else None,
             )
+            if req.get("mode") is not None:
+                ss_to_mood = {
+                    "off": "off",
+                    "fireplace": "fireplace",
+                    "coastal_rain": "rain_calm",
+                    "night_forest": "night_forest",
+                    "vinyl_warmth": "vinyl_lounge",
+                }
+                mapped_mood = ss_to_mood.get(str(req.get("mode") or "off").strip().lower())
+                if mapped_mood is not None:
+                    self.atmosphere.configure({"active_mood": mapped_mood})
             self.atmosphere._hue_wake_event.set()
             now_active = bool(ss_st.get("active"))
             with self._lock:

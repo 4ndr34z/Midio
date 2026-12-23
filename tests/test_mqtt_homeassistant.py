@@ -291,12 +291,25 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                 )
                 self.assertFalse(atm.status()["ha"]["paired"])
 
-                # 2. Admin-tilkobling henter og klassifiserer farge vs fargetemperatur vs dimbar
+                # 2. Admin-tilkobling henter og klassifiserer farge vs RGBW (uten transition) vs fargetemperatur
                 fake_states = [
                     {
                         "entity_id": "light.stue_farge",
                         "state": "on",
-                        "attributes": {"friendly_name": "Stue Farge", "supported_color_modes": ["rgb", "color_temp"]},
+                        "attributes": {
+                            "friendly_name": "Stue Farge",
+                            "supported_color_modes": ["rgb", "color_temp"],
+                            "supported_features": 32,
+                        },
+                    },
+                    {
+                        "entity_id": "light.stue_juletrelys",
+                        "state": "on",
+                        "attributes": {
+                            "friendly_name": "Juletrelys",
+                            "supported_color_modes": ["rgbw"],
+                            "supported_features": 4,
+                        },
                     },
                     {
                         "entity_id": "light.kjokken_hvit",
@@ -319,23 +332,27 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                     res = atm.connect_and_fetch_ha_lights(
                         ha_url="http://192.168.16.170",
                         ha_token=fake_tok,
-                        ha_entity_ids=["light.stue_farge", "light.kjokken_hvit", "switch.evil_ignored"],
+                        ha_entity_ids=["light.stue_farge", "light.stue_juletrelys", "light.kjokken_hvit", "switch.evil_ignored"],
                         ha_enabled=True,
                     )
                     self.assertTrue(res["ok"])
-                    self.assertEqual(len(res["lights"]), 2)
+                    self.assertEqual(len(res["lights"]), 3)
                     st = atm.status()
                     self.assertNotIn("ha_token", st["config"])
-                    self.assertEqual(st["ha"]["entity_ids"], ["light.stue_farge", "light.kjokken_hvit"])
+                    self.assertEqual(st["ha"]["entity_ids"], ["light.stue_farge", "light.stue_juletrelys", "light.kjokken_hvit"])
 
-                    # 3. Peiskveld-stemning skal låse peispaletten selv mens musikk spiller, og sende RGB til fargelampe og Kelvin til hvitlampe
+                    # 3. Peiskveld-stemning skal låse peispaletten selv mens musikk spiller, og sende rgbw_color (w=0, null transition) til Juletrelys
                     atm.configure({"active_mood": "fireplace", "ha_brightness_pct": 48})
                     self.assertEqual(atm.status()["primary_hex"], MOOD_PRESETS["fireplace"]["palette"][0])
                     sent_calls.clear()
                     atm.test_ha_lights()
-                    self.assertGreaterEqual(len(sent_calls), 2)
-                    by_eid = {c["payload"]["entity_id"]: c["payload"] for c in sent_calls[-2:]}
+                    self.assertGreaterEqual(len(sent_calls), 3)
+                    by_eid = {c["payload"]["entity_id"]: c["payload"] for c in sent_calls[-3:]}
                     self.assertIn("rgb_color", by_eid["light.stue_farge"])
+                    self.assertIn("transition", by_eid["light.stue_farge"])
+                    self.assertIn("rgbw_color", by_eid["light.stue_juletrelys"])
+                    self.assertEqual(by_eid["light.stue_juletrelys"]["rgbw_color"][3], 0)
+                    self.assertNotIn("transition", by_eid["light.stue_juletrelys"])
                     self.assertIn("color_temp_kelvin", by_eid["light.kjokken_hvit"])
 
                     # 4. Bytte av ha_url uten nytt token skal nullstille lagret token (0 % token-lekkasje)

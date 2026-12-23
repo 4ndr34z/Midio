@@ -115,7 +115,7 @@ MOOD_PRESETS: dict[str, dict[str, Any]] = {
         "loudness": True,
         "brightness_pct": 62,
         "bass_reactive": False,
-        "follow_album": True,
+        "follow_album": False,
         "palette": ("#d97706", "#f59e0b", "#b45309"),
     },
     "album_glow": {
@@ -916,7 +916,8 @@ class AtmosphereEngine:
         self._hue_discovered: list[dict[str, str]] = []
         self._hue_last_error = ""
         self._ha_lights: list[dict[str, Any]] = []
-        self._ha_light_caps: dict[str, str] = {}  # entity_id -> "rgb" | "ct" | "bri" | "onoff"
+        self._ha_light_caps: dict[str, str] = {}  # entity_id -> "rgb" | "rgbw" | "rgbww" | "ct" | "bri" | "onoff"
+        self._ha_light_trans: dict[str, bool] = {}  # entity_id -> støtter LightEntityFeature.TRANSITION (bit 32)
         self._ha_last_error = ""
         self._palette: tuple[str, str, str] = DEFAULT_PALETTE
         self._last_art_key = ""
@@ -1081,7 +1082,7 @@ class AtmosphereEngine:
         return pal
 
     def _effective_active_palette_locked(self) -> tuple[tuple[str, str, str], bool, str]:
-        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på valgt Stemning, musikk eller Nordisk Lydlandskap."""
+        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på valgt Stemning, Nordisk Lydlandskap eller musikk."""
         playing = bool(self._is_playing_cb()) if self._is_playing_cb else False
         ss_mode = str(self.soundscape.status().get("mode") or "off")
         mood_id = str(self._cfg.get("active_mood") or "off")
@@ -1095,12 +1096,11 @@ class AtmosphereEngine:
                 return (self._palette, True, "media")
             return (tuple(mood_def["palette"]), True, mood_id)
 
-        if ss_mode in SOUNDSCAPE_PALETTES and not playing:
+        # Hvis et lydlandskap (Lun peis / Kystregn / Nattskog / Rilleglød) står på, skal stemningsfargen alltid gjelde!
+        if ss_mode in SOUNDSCAPE_PALETTES:
             return (SOUNDSCAPE_PALETTES[ss_mode], True, ss_mode)
         if playing:
             return (self._palette, True, "media")
-        if ss_mode in SOUNDSCAPE_PALETTES:
-            return (SOUNDSCAPE_PALETTES[ss_mode], True, ss_mode)
         return (self._palette, False, "idle")
 
     def status(self) -> dict[str, Any]:
@@ -1433,9 +1433,9 @@ class AtmosphereEngine:
         if not isinstance(states_raw, list):
             raise ConnectionError("Uventet svar fra Home Assistant /api/states.")
 
-        color_modes_rgb = {"rgb", "rgbw", "rgbww", "hs", "xy"}
         lights: list[dict[str, Any]] = []
         caps: dict[str, str] = {}
+        trans_map: dict[str, bool] = {}
 
         for item in states_raw:
             if not isinstance(item, dict):
@@ -1450,14 +1450,23 @@ class AtmosphereEngine:
                 for m in (attrs.get("supported_color_modes") or [])
                 if isinstance(m, str)
             }
-            if sup_modes & color_modes_rgb:
+            if sup_modes & {"rgb", "hs", "xy"}:
                 cap = "rgb"
+            elif "rgbw" in sup_modes:
+                cap = "rgbw"
+            elif "rgbww" in sup_modes:
+                cap = "rgbww"
             elif "color_temp" in sup_modes:
                 cap = "ct"
             elif "brightness" in sup_modes:
                 cap = "bri"
             else:
                 cap = "onoff"
+            try:
+                sup_feat = int(attrs.get("supported_features") or 0)
+            except (TypeError, ValueError):
+                sup_feat = 0
+            trans_map[eid] = bool(sup_feat & 32)  # LightEntityFeature.TRANSITION
             is_grp = isinstance(attrs.get("entity_id"), list) and len(attrs.get("entity_id") or []) > 1
             fname = str(attrs.get("friendly_name") or eid.replace("light.", "").replace("_", " ").title())[:64]
             caps[eid] = cap
@@ -1465,7 +1474,8 @@ class AtmosphereEngine:
                 {
                     "entity_id": eid,
                     "name": fname,
-                    "cap": cap,
+                    "cap": ("rgb" if cap in ("rgb", "rgbw", "rgbww") else cap),
+                    "raw_cap": cap,
                     "state": st_val,
                     "is_group": is_grp,
                 }
@@ -1483,6 +1493,7 @@ class AtmosphereEngine:
         with self._lock:
             self._ha_lights = lights
             self._ha_light_caps = caps
+            self._ha_light_trans = trans_map
             self._ha_last_error = ""
             if lights and not self._cfg.get("ha_enabled"):
                 self._cfg["ha_enabled"] = True
@@ -1497,6 +1508,7 @@ class AtmosphereEngine:
             self._cfg["ha_entity_ids"] = []
             self._ha_lights = []
             self._ha_light_caps = {}
+            self._ha_light_trans = {}
             self._ha_last_error = ""
             self._save_cfg_locked()
         return {"ok": True, "atmosphere": self.status()}
@@ -1515,6 +1527,7 @@ class AtmosphereEngine:
         clamped_pct = max(5, min(100, int(bri_pct)))
         with self._lock:
             caps = dict(self._ha_light_caps)
+            trans_map = dict(self._ha_light_trans)
 
         for idx, eid in enumerate(entity_ids[:16]):
             if not _HA_LIGHT_ENTITY_RE.match(eid):
@@ -1522,19 +1535,26 @@ class AtmosphereEngine:
             hx = palette[idx % len(palette)]
             r, g, b = _hex_to_rgb(hx)
             cap = caps.get(eid, "rgb")
+            allow_trans = trans_map.get(eid, False)
             svc_body: dict[str, Any] = {"entity_id": eid}
             if cap == "rgb":
                 svc_body["rgb_color"] = [r, g, b]
                 svc_body["brightness_pct"] = clamped_pct
-                svc_body["transition"] = round(transition_s, 1)
+            elif cap == "rgbw":
+                # Sett hvit-kanalen til 0 så RGBW-lys (f.eks. Twinkly) gir dype, mettede stemningsfarger!
+                svc_body["rgbw_color"] = [r, g, b, 0]
+                svc_body["brightness_pct"] = clamped_pct
+            elif cap == "rgbww":
+                svc_body["rgbww_color"] = [r, g, b, 0, 0]
+                svc_body["brightness_pct"] = clamped_pct
             elif cap == "ct":
                 svc_body["color_temp_kelvin"] = _rgb_to_kelvin(r, g, b)
                 svc_body["brightness_pct"] = clamped_pct
-                svc_body["transition"] = round(transition_s, 1)
             elif cap == "bri":
                 svc_body["brightness_pct"] = clamped_pct
+            if allow_trans and cap != "onoff" and transition_s > 0:
                 svc_body["transition"] = round(transition_s, 1)
-            _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.2)
+            _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.5)
 
     def test_ha_lights(self) -> dict[str, Any]:
         with self._lock:
