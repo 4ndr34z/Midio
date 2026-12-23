@@ -402,6 +402,16 @@ EOF
 fi
 
 systemctl daemon-reload
+if [[ -d /etc/NetworkManager ]]; then
+  mkdir -p /etc/NetworkManager/conf.d
+  printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*\n" >/etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf
+  if command -v nmcli >/dev/null 2>&1; then
+    if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "netplan-eth0"; then
+      nmcli connection modify "netplan-eth0" connection.interface-name eth0 2>/dev/null || true
+    fi
+    nmcli general reload 2>/dev/null || true
+  fi
+fi
 systemctl restart midio-hostd.service || rollback_on_failure "midio-hostd startet ikke etter kodeoppdatering"
 
 # --- 4. Bygg og start Docker-containere (midio-web & midio-nginx) ---

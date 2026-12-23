@@ -41,11 +41,18 @@ chmod +x "${MIDIO_ROOT}/hostd/hooks/"*.py 2>/dev/null || true
 python3 "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" --mode=firstboot --title="${DISPLAY_NAME}" 2>/dev/null || true
 bash "${MIDIO_ROOT}/deploy/pi/hw_check.sh" --apply-tuning "${MIDIO_ROOT}/.env"
 
-# Aktiver SSH umiddelbart og skru av Wi-Fi strømsparing så Pi-en aldri mister Wi-Fi
+# Aktiver SSH umiddelbart, skru av Wi-Fi strømsparing og hindre at NetworkManager/netplan-eth0 kaprer Docker veth*-porter
 systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
 if [[ -d /etc/NetworkManager ]]; then
   mkdir -p /etc/NetworkManager/conf.d
   printf "[connection]\nwifi.powersave = 2\n" >/etc/NetworkManager/conf.d/99-midio-wifi-powersave-off.conf
+  printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*\n" >/etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf
+  if command -v nmcli >/dev/null 2>&1; then
+    if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "netplan-eth0"; then
+      nmcli connection modify "netplan-eth0" connection.interface-name eth0 2>/dev/null || true
+    fi
+    nmcli general reload 2>/dev/null || true
+  fi
 fi
 
 # Sikre at Docker-nettverk alltid bruker 172.24.0.0/14 og aldri kolliderer med 192.168.x.0/24 LAN

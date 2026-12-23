@@ -37,6 +37,18 @@ PY
     echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
 
+    # Hindre at NetworkManager / Trixie netplan-eth0 kaprer Docker veth*-porter når eth0 ikke er tilkoblet
+    if [[ -d /etc/NetworkManager ]]; then
+      sudo mkdir -p /etc/NetworkManager/conf.d
+      printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*\n" | sudo tee /etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf >/dev/null
+      if command -v nmcli >/dev/null 2>&1; then
+        if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "netplan-eth0"; then
+          sudo nmcli connection modify "netplan-eth0" connection.interface-name eth0 2>/dev/null || true
+        fi
+        sudo nmcli general reload 2>/dev/null || true
+      fi
+    fi
+
     echo "==> Sikrer v2 + TV/Video/WebRTC/Hotspot/HUD maskinvarepakker (ffmpeg, fonter, HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, Hotspot, yt-dlp)..."
     if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null 2>&1 || ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
