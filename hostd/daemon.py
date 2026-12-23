@@ -398,6 +398,21 @@ class MidioStateEngine:
                 return
             if self.airplay_sender.is_available():
                 self.airplay_sender.restore_saved_speaker_volumes(only_selected=False, seed_missing=True)
+                if not self.backend.is_simulator and self.airplay_sender.is_player_healthy() and self.airplay_sender.has_selected_remote_speakers():
+                    with self._lock:
+                        if not self.playing and self.source == "idle":
+                            self.playing = True
+                            self.source = "radio"
+                            self.using_airplay_sender = True
+                            if not self.current_station and self.stations_by_slug:
+                                favs = sorted(
+                                    [s for s in self.stations_by_slug.values() if s.get("is_favorite")],
+                                    key=lambda x: int(x.get("favorite_order", 100)),
+                                )
+                                self.current_station = dict(favs[0] if favs else next(iter(self.stations_by_slug.values())))
+                                self.active_stream_url = str(self.current_station.get("stream_url") or "")
+                                self.track_artist = str(self.current_station.get("name") or "Nettradio")
+                                self.track_title = str(self.current_station.get("subtitle") or "Spiller via AirPlay 2")
                 if self.airplay_sender.has_local_sync_output():
                     self._active_engine_targets()
                 with self._lock:
@@ -3798,13 +3813,18 @@ class MidioStateEngine:
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
                 tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
+                smart_light_on = playing_now and self._is_smart_light_music_reactive()
                 need_meter_tap = playing_now and (
                     tv_viz_on
-                    or self._is_smart_light_music_reactive()
+                    or smart_light_on
                     or self.audio_meter.is_wanted(tv_viz_active=tv_viz_on)
                 )
                 cap_sink = self._resolve_audio_meter_target_sink() if need_meter_tap else ""
-                self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on, capture_target=cap_sink)
+                self.audio_meter.set_playback_state(
+                    playing_now,
+                    tv_viz_active=(tv_viz_on or smart_light_on),
+                    capture_target=cap_sink,
+                )
                 if tv_viz_on:
                     with self.video._lock:
                         self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
@@ -3861,10 +3881,19 @@ class MidioStateEngine:
         return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
 
     def _get_live_audio_lead_sec(self) -> float:
-        """Hvor mange sekunder midio_input_bus ligger foran AirPlay 2-høyttalerne ved innkommende AirPlay/BT-bro (låsefri)."""
-        if not self.playing or not self.inbound_airplay_bridge_active or self.using_local_backend:
+        """Hvor mange sekunder VU-tappet PipeWire-buss ligger foran de faktiske AirPlay 2-høyttalerne (låsefri)."""
+        if not self.playing:
             return 0.0
         if getattr(self.backend, "_use_owntone_sync_bus", False):
+            try:
+                sync_cfg = self.backend.get_audio_sync_config()
+                off_ms = int(sync_cfg.get("owntone_offset_ms", 0))
+                if off_ms < 0:
+                    return round(max(0.0, min(1.8, (-off_ms - 45) / 1000.0)), 3)
+            except Exception:
+                pass
+            return 0.0
+        if not self.inbound_airplay_bridge_active or self.using_local_backend:
             return 0.0
         try:
             sync_cfg = self.backend.get_audio_sync_config()

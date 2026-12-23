@@ -467,8 +467,140 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                     self.assertEqual(sent[0]["entity_id"], "light.apekatt")
                     self.assertEqual(sent[0]["transition"], 0)
                     self.assertNotIn("brightness_pct", sent[0])
+
+                    # 3. brightness_only=True samler både ct- og bri-hvitlamper i ÉN felles batch med transition=0 på taktslag
+                    atm._ha_lights.append({"entity_id": "light.bulldog", "state": "on"})
+                    atm._ha_light_caps["light.bulldog"] = "bri"
+                    atm._ha_light_trans["light.bulldog"] = True
+                    sent.clear()
+                    atm._push_palette_to_ha(
+                        "http://192.168.16.170",
+                        fake_tok,
+                        ["light.stalampe_1", "light.stalampe_2", "light.bulldog", "light.stuelys_2"],
+                        ("#f59e0b", "#f59e0b", "#f59e0b"),
+                        82,
+                        transition_s=0.0,
+                        brightness_only=True,
+                    )
+                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(sent[0]["entity_id"], ["light.stalampe_1", "light.stalampe_2", "light.bulldog"])
+                    self.assertEqual(sent[0]["brightness_pct"], 82)
+                    self.assertEqual(sent[0]["transition"], 0)
+                    self.assertNotIn("color_temp_kelvin", sent[0])
             finally:
                 atm.shutdown()
+
+    def test_beat_synced_color_and_white_light_modes_no_random_timer(self) -> None:
+        pal = ("#ea580c", "#f59e0b", "#d97706")
+        # Monokrom oransjepalett utvides automatisk med harmoniske kontrastfarger så taktslag synes tydelig
+        ring = AtmosphereEngine._build_musical_color_ring(pal, "album_glow")
+        self.assertGreaterEqual(len(ring), 4)
+
+        state: dict = {}
+        quiet_ana = {"bass": 0.12, "mid": 0.15, "high": 0.10, "level": 0.13, "beat_flash": 0.0, "beat_hit": False, "beat_count": 5}
+
+        # 1. Initielt hvilenivå (color=pulse, white=calm): setter startfarge og demper hvite lys én gang
+        c0, w0 = AtmosphereEngine._compute_rhythm_actions(
+            src_mode="album_glow",
+            pal=pal,
+            ana=quiet_ana,
+            playing_now=True,
+            now=100.0,
+            color_mode="pulse",
+            white_mode="calm",
+            base_bri_pct=75,
+            state=state,
+        )
+        self.assertIsNotNone(c0)
+        self.assertIsNotNone(w0)
+
+        # 2. 10 sekunder uten taktslag -> NULL tilfeldige fargebytter!
+        for dt_s in (1.2, 2.5, 3.8, 6.0, 9.5):
+            c_idle, w_idle = AtmosphereEngine._compute_rhythm_actions(
+                src_mode="album_glow",
+                pal=pal,
+                ana=quiet_ana,
+                playing_now=True,
+                now=100.0 + dt_s,
+                color_mode="pulse",
+                white_mode="calm",
+                base_bri_pct=75,
+                state=state,
+            )
+            self.assertIsNone(c_idle)
+            self.assertIsNone(w_idle)
+
+        # 3. Faktisk taktslag (beat_count øker til 6) -> Fargelys smeller opp i Peak med transition=0, mens hvite i 'calm' holder roen
+        beat_ana = {"bass": 0.85, "mid": 0.60, "high": 0.40, "level": 0.72, "beat_flash": 0.85, "beat_hit": False, "beat_count": 6}
+        c_peak, w_calm = AtmosphereEngine._compute_rhythm_actions(
+            src_mode="album_glow",
+            pal=pal,
+            ana=beat_ana,
+            playing_now=True,
+            now=110.0,
+            color_mode="pulse",
+            white_mode="calm",
+            base_bri_pct=75,
+            state=state,
+        )
+        self.assertIsNotNone(c_peak)
+        self.assertIsNone(w_calm)
+        assert c_peak is not None
+        self.assertEqual(c_peak["transition_s"], 0.0)
+        self.assertGreaterEqual(c_peak["bri_pct"], 70)
+        self.assertFalse(c_peak["brightness_only"])
+
+        # 4. 0.20s etter slaget -> Fargelys faller ned til Dip (brightness_only=True) så blinket blir tydelig
+        after_ana = {"bass": 0.25, "mid": 0.20, "high": 0.15, "level": 0.22, "beat_flash": 0.25, "beat_hit": False, "beat_count": 6}
+        c_dip, _ = AtmosphereEngine._compute_rhythm_actions(
+            src_mode="album_glow",
+            pal=pal,
+            ana=after_ana,
+            playing_now=True,
+            now=110.21,
+            color_mode="pulse",
+            white_mode="calm",
+            base_bri_pct=75,
+            state=state,
+        )
+        self.assertIsNotNone(c_dip)
+        assert c_dip is not None
+        self.assertTrue(c_dip["brightness_only"])
+        self.assertLessEqual(c_dip["bri_pct"], 28)
+
+        # 5. Slå på white_mode='pulse' -> Hvite lys blinker også med Peak + Dip i takt med musikken!
+        beat2_ana = {"bass": 0.90, "mid": 0.65, "high": 0.45, "level": 0.78, "beat_flash": 1.0, "beat_hit": True, "beat_count": 7}
+        _c_p2, w_peak = AtmosphereEngine._compute_rhythm_actions(
+            src_mode="album_glow",
+            pal=pal,
+            ana=beat2_ana,
+            playing_now=True,
+            now=111.0,
+            color_mode="pulse",
+            white_mode="pulse",
+            base_bri_pct=75,
+            state=state,
+        )
+        self.assertIsNotNone(w_peak)
+        assert w_peak is not None
+        self.assertEqual(w_peak["transition_s"], 0.0)
+        self.assertGreaterEqual(w_peak["bri_pct"], 60)
+
+        _c_d2, w_dip = AtmosphereEngine._compute_rhythm_actions(
+            src_mode="album_glow",
+            pal=pal,
+            ana=after_ana,
+            playing_now=True,
+            now=111.22,
+            color_mode="pulse",
+            white_mode="pulse",
+            base_bri_pct=75,
+            state=state,
+        )
+        self.assertIsNotNone(w_dip)
+        assert w_dip is not None
+        self.assertTrue(w_dip["brightness_only"])
+        self.assertLessEqual(w_dip["bri_pct"], 24)
 
 
 if __name__ == "__main__":

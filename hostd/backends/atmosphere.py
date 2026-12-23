@@ -1248,6 +1248,8 @@ class AtmosphereEngine:
         self._twinkly_wake_event = threading.Event()
         self._cfg: dict[str, Any] = {
             "active_mood": "off",
+            "color_lights_mode": "pulse",  # "pulse" (blink i takt) | "calm" (rolig glød)
+            "white_lights_mode": "calm",   # "calm" (rolig dempet) | "pulse" (blink i takt)
             "ui_glow_enabled": True,
             "wled_enabled": False,
             "wled_host": "",
@@ -1379,6 +1381,14 @@ class AtmosphereEngine:
         if "active_mood" in raw:
             m_key = MOOD_LABEL_TO_ID.get(str(raw.get("active_mood") or "off").strip().lower(), "off")
             self._cfg["active_mood"] = m_key
+        if "color_lights_mode" in raw:
+            c_mode = str(raw.get("color_lights_mode") or "pulse").strip().lower()
+            if c_mode in {"pulse", "calm"}:
+                self._cfg["color_lights_mode"] = c_mode
+        if "white_lights_mode" in raw:
+            w_mode = str(raw.get("white_lights_mode") or "calm").strip().lower()
+            if w_mode in {"calm", "pulse"}:
+                self._cfg["white_lights_mode"] = w_mode
         if "ha_enabled" in raw:
             self._cfg["ha_enabled"] = bool(raw["ha_enabled"])
         if "ha_brightness_pct" in raw and raw["ha_brightness_pct"] is not None:
@@ -1704,6 +1714,9 @@ class AtmosphereEngine:
         palette: tuple[str, str, str],
         bri_254: int,
         transition_ds: int = 8,
+        *,
+        only_kind: str = "all",  # "all" | "color" | "white"
+        brightness_only: bool = False,
     ) -> None:
         """Fordeler de 3 harmoniske palettfargene på lysene i valgt Hue-rom (eller gruppe-kall for store rom)."""
         if not _HUE_APP_KEY_RE.match(app_key) or not _HUE_ID_RE.match(group_id):
@@ -1714,6 +1727,29 @@ class AtmosphereEngine:
             caps = dict(self._hue_light_caps)
 
         light_ids = list(grp.get("lights") or []) if grp else []
+        if only_kind in {"color", "white"} and light_ids:
+            filtered = [
+                lid
+                for lid in light_ids
+                if (caps.get(lid, "xy") == "xy") == (only_kind == "color")
+            ]
+            if not filtered:
+                return
+            for idx, lid in enumerate(filtered[:10]):
+                hx = palette[idx % len(palette)]
+                r, g, b = _hex_to_rgb(hx)
+                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+                cap = caps.get(lid, "xy")
+                state_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+                if not brightness_only:
+                    if cap == "xy":
+                        cx, cy = _rgb_to_hue_xy(vr, vg, vb)
+                        state_body["xy"] = [cx, cy]
+                    elif cap == "ct":
+                        state_body["ct"] = _rgb_to_hue_ct(r, g, b)
+                _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
+            return
+
         # Hvis rommet har 1-6 lys, gi hver lampe sin nyanse fra 3-fargepaletten (ekte Ambilight/rom-harmoni!)
         if 1 <= len(light_ids) <= 6 and group_id != "0":
             for idx, lid in enumerate(light_ids):
@@ -1721,18 +1757,21 @@ class AtmosphereEngine:
                 r, g, b = _hex_to_rgb(hx)
                 vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
                 cap = caps.get(lid, "xy")
-                state_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
-                if cap == "xy":
-                    cx, cy = _rgb_to_hue_xy(vr, vg, vb)
-                    state_body["xy"] = [cx, cy]
-                elif cap == "ct":
-                    state_body["ct"] = _rgb_to_hue_ct(r, g, b)
+                state_body = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+                if not brightness_only:
+                    if cap == "xy":
+                        cx, cy = _rgb_to_hue_xy(vr, vg, vb)
+                        state_body["xy"] = [cx, cy]
+                    elif cap == "ct":
+                        state_body["ct"] = _rgb_to_hue_ct(r, g, b)
                 _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
         else:
-            r, g, b = _hex_to_rgb(palette[0])
-            vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
-            cx, cy = _rgb_to_hue_xy(vr, vg, vb)
-            action_body = {"on": True, "bri": bri_clamped, "xy": [cx, cy], "transitiontime": transition_ds}
+            action_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+            if not brightness_only:
+                r, g, b = _hex_to_rgb(palette[0])
+                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+                cx, cy = _rgb_to_hue_xy(vr, vg, vb)
+                action_body["xy"] = [cx, cy]
             _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/groups/{group_id}/action", payload=action_body, timeout=2.0)
 
     def test_hue_lights(self) -> dict[str, Any]:
@@ -1894,6 +1933,7 @@ class AtmosphereEngine:
         transition_s: float = 1.1,
         *,
         include_brightness: bool = True,
+        brightness_only: bool = False,
         skip_unavailable: bool = True,
     ) -> None:
         if not ha_url or not ha_token or not entity_ids:
@@ -1923,7 +1963,10 @@ class AtmosphereEngine:
             cap = caps.get(eid, "rgb")
             allow_trans = trans_map.get(eid, False)
             params: dict[str, Any] = {}
-            if cap == "rgb":
+            if brightness_only:
+                if cap != "onoff":
+                    params["brightness_pct"] = clamped_pct
+            elif cap == "rgb":
                 params["rgb_color"] = [vr, vg, vb]
                 if include_brightness:
                     params["brightness_pct"] = clamped_pct
@@ -2322,6 +2365,206 @@ class AtmosphereEngine:
                 except OSError:
                     pass
 
+    @staticmethod
+    def _build_musical_color_ring(pal: tuple[str, str, str], src_mode: str) -> list[str]:
+        """Bygger en distinkt, harmonisk fargering for taktslag slik at hvert slag gir tydelig fargeutslag (null tilfeldig flimring)."""
+        if src_mode == "party_pulse":
+            raw_candidates = [
+                pal[0],
+                PARTY_PULSE_COLORS[0],
+                PARTY_PULSE_COLORS[3],
+                pal[1],
+                PARTY_PULSE_COLORS[4],
+                PARTY_PULSE_COLORS[2],
+                pal[2],
+                PARTY_PULSE_COLORS[1],
+                PARTY_PULSE_COLORS[5],
+            ]
+        else:
+            raw_candidates = [pal[0], pal[1], pal[2]]
+            # Hvis cover-/stasjonsfargene ligger svært tett på fargehjulet (f.eks. tre oransjetoner uten låtcover),
+            # legg til to harmoniske kontrastfarger (triadisk/komplementær) så taktslagene blir levende og tydelige.
+            hues: list[float] = []
+            for hx in raw_candidates:
+                r, g, b = _hex_to_rgb(hx)
+                h, _s, _v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                hues.append(h)
+            max_dist = 0.0
+            for i in range(len(hues)):
+                for j in range(i + 1, len(hues)):
+                    d = abs(hues[i] - hues[j])
+                    max_dist = max(max_dist, min(d, 1.0 - d))
+            if max_dist < 0.16:
+                base_h = hues[0] if hues else 0.10
+                for shift in (0.28, 0.54, 0.80):
+                    cr, cg, cb = colorsys.hsv_to_rgb((base_h + shift) % 1.0, 0.96, 0.98)
+                    raw_candidates.append(_rgb_to_hex(int(round(cr * 255)), int(round(cg * 255)), int(round(cb * 255))))
+
+        ring: list[str] = []
+        for cand in raw_candidates:
+            if not cand:
+                continue
+            if ring:
+                r1, g1, b1 = _hex_to_rgb(ring[-1])
+                r2, g2, b2 = _hex_to_rgb(cand)
+                h1, _s1, _v1 = colorsys.rgb_to_hsv(r1 / 255.0, g1 / 255.0, b1 / 255.0)
+                h2, _s2, _v2 = colorsys.rgb_to_hsv(r2 / 255.0, g2 / 255.0, b2 / 255.0)
+                hd = abs(h1 - h2)
+                if min(hd, 1.0 - hd) < 0.06 and len(raw_candidates) > 3:
+                    continue
+            if cand not in ring:
+                ring.append(cand)
+        return ring if ring else list(PARTY_PULSE_COLORS)
+
+    @classmethod
+    def _compute_rhythm_actions(
+        cls,
+        *,
+        src_mode: str,
+        pal: tuple[str, str, str],
+        ana: dict[str, Any],
+        playing_now: bool,
+        now: float,
+        color_mode: str,
+        white_mode: str,
+        base_bri_pct: int,
+        state: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Beregner taktsynkronisert lyspuls (Peak på slag + markant Dip mellom slag) for fargelys og hvite lys."""
+        beat_count = int(ana.get("beat_count", 0))
+        beat_flash = float(ana.get("beat_flash", 0.0))
+        bass = float(ana.get("bass", 0.0))
+        prev_bc = int(state.get("last_beat_count", -1))
+
+        if prev_bc < 0:
+            state["last_beat_count"] = beat_count
+            has_new_beat = bool(playing_now and ana.get("beat_hit"))
+        else:
+            has_new_beat = bool(
+                playing_now
+                and ((beat_count > prev_bc and beat_flash >= 0.30) or bool(ana.get("beat_hit")))
+            )
+            state["last_beat_count"] = beat_count
+
+        color_action: dict[str, Any] | None = None
+        white_action: dict[str, Any] | None = None
+
+        # 1. Fargelys (RGB / RGBW / RGBWW / Hue xy)
+        if color_mode == "calm":
+            calm_c_sig = f"calm:{src_mode}:{pal[0]}:{pal[1]}:{pal[2]}:{base_bri_pct}"
+            if state.get("last_color_pal_sig") != calm_c_sig:
+                state["last_color_pal_sig"] = calm_c_sig
+                state["color_in_peak"] = False
+                color_action = {
+                    "palette": pal,
+                    "bri_pct": base_bri_pct,
+                    "transition_s": 0.9,
+                    "brightness_only": False,
+                    "include_brightness": True,
+                }
+        else:
+            ring = cls._build_musical_color_ring(pal, src_mode)
+            nr = max(1, len(ring))
+            dip_pct = max(8, min(42, int(round(base_bri_pct * (0.20 if src_mode == "party_pulse" else 0.30)))))
+            peak_scale = (0.95 + 0.10 * bass) if src_mode == "party_pulse" else (0.88 + 0.12 * bass)
+            peak_pct = min(100, max(dip_pct + 18, int(round(base_bri_pct * peak_scale))))
+            last_cb_ts = float(state.get("last_color_beat_ts", 0.0))
+            in_peak = bool(state.get("color_in_peak", False))
+            pulse_sig = f"pulse:{src_mode}:{pal[0]}:{pal[1]}:{pal[2]}:{base_bri_pct}:{playing_now}"
+
+            if has_new_beat and (now - last_cb_ts) >= 0.34:
+                c_idx = (int(state.get("color_idx", 0)) + 1) % nr
+                state["color_idx"] = c_idx
+                state["color_in_peak"] = True
+                state["last_color_beat_ts"] = now
+                state["last_color_pal_sig"] = pulse_sig
+                beat_pal = (ring[c_idx % nr], ring[(c_idx + 1) % nr], ring[(c_idx + 2) % nr])
+                color_action = {
+                    "palette": beat_pal,
+                    "bri_pct": peak_pct,
+                    "transition_s": 0.0,
+                    "brightness_only": False,
+                    "include_brightness": True,
+                }
+            elif in_peak and (now - last_cb_ts) >= 0.18:
+                c_idx = int(state.get("color_idx", 0)) % nr
+                state["color_in_peak"] = False
+                beat_pal = (ring[c_idx % nr], ring[(c_idx + 1) % nr], ring[(c_idx + 2) % nr])
+                color_action = {
+                    "palette": beat_pal,
+                    "bri_pct": dip_pct,
+                    "transition_s": 0.0,
+                    "brightness_only": True,
+                    "include_brightness": True,
+                }
+            elif not in_peak and state.get("last_color_pal_sig") != pulse_sig:
+                c_idx = int(state.get("color_idx", 0)) % nr
+                state["last_color_pal_sig"] = pulse_sig
+                beat_pal = (ring[c_idx % nr], ring[(c_idx + 1) % nr], ring[(c_idx + 2) % nr])
+                rest_pct = dip_pct if playing_now else base_bri_pct
+                color_action = {
+                    "palette": beat_pal,
+                    "bri_pct": rest_pct,
+                    "transition_s": 0.35,
+                    "brightness_only": False,
+                    "include_brightness": True,
+                }
+
+        # 2. Hvite lys (fargetemperatur ct / dimbare bri)
+        ambient_pal = ("#ea580c", "#ea580c", "#ea580c") if src_mode == "party_pulse" else ("#f59e0b", "#f59e0b", "#f59e0b")
+        if white_mode == "pulse":
+            w_dip = max(8, min(34, int(round(base_bri_pct * (0.18 if src_mode == "party_pulse" else 0.26)))))
+            w_peak = min(100, max(w_dip + 22, int(round(base_bri_pct * (0.95 if src_mode == "party_pulse" else 0.86)))))
+            last_wb_ts = float(state.get("last_white_beat_ts", 0.0))
+            w_in_peak = bool(state.get("white_in_peak", False))
+            init_sig = f"pulse_init:{src_mode}:{base_bri_pct}:{playing_now}"
+            already_init = state.get("last_white_sig") == init_sig
+
+            if has_new_beat and (now - last_wb_ts) >= 0.42:
+                state["white_in_peak"] = True
+                state["last_white_beat_ts"] = now
+                state["last_white_sig"] = init_sig
+                white_action = {
+                    "palette": ambient_pal,
+                    "bri_pct": w_peak,
+                    "transition_s": 0.0,
+                    "brightness_only": already_init,
+                }
+            elif w_in_peak and (now - last_wb_ts) >= 0.20:
+                state["white_in_peak"] = False
+                white_action = {
+                    "palette": ambient_pal,
+                    "bri_pct": w_dip,
+                    "transition_s": 0.0,
+                    "brightness_only": True,
+                }
+            elif not w_in_peak and not already_init:
+                state["last_white_sig"] = init_sig
+                white_action = {
+                    "palette": ambient_pal,
+                    "bri_pct": (w_dip if playing_now else base_bri_pct),
+                    "transition_s": 0.35,
+                    "brightness_only": False,
+                }
+        else:
+            ambient_pct = (
+                max(12, min(38, int(round(base_bri_pct * 0.26))))
+                if src_mode == "party_pulse"
+                else max(18, min(58, int(round(base_bri_pct * 0.52))))
+            )
+            calm_w_sig = f"calm:{src_mode}:{ambient_pct}"
+            if state.get("last_white_sig") != calm_w_sig:
+                state["last_white_sig"] = calm_w_sig
+                state["white_in_peak"] = False
+                white_action = {
+                    "palette": ambient_pal,
+                    "bri_pct": ambient_pct,
+                    "transition_s": 0.9,
+                    "brightness_only": False,
+                }
+
+        return color_action, white_action
+
     def _hue_loop(self) -> None:
         last_sent_sig = ""
         last_sent_bri = -100
@@ -2329,14 +2572,11 @@ class AtmosphereEngine:
         last_ha_sig = ""
         last_ha_bri = -100
         last_ha_ts = 0.0
-        last_ha_white_sig = ""
-        last_ha_color_bri_mode = ""
         ember_phase = 0.0
-        party_idx = 0
-        last_party_step_ts = 0.0
-        album_idx = 0
-        last_album_step_ts = 0.0
         last_src_mode = ""
+        ha_rhythm_state: dict[str, Any] = {}
+        hue_rhythm_state: dict[str, Any] = {}
+        last_eids_key = ""
         wait_sec = 0.85
 
         while not self._stop_event.is_set():
@@ -2362,91 +2602,165 @@ class AtmosphereEngine:
                 ha_eids = list(self._cfg.get("ha_entity_ids") or [])
                 ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or bri_pct or 65)
                 bass_on = bool(self._cfg.get("wled_bass_reactive"))
+                color_mode = str(self._cfg.get("color_lights_mode") or "pulse")
+                white_mode = str(self._cfg.get("white_lights_mode") or "calm")
                 pal, should_drive, src_mode = self._effective_active_palette_locked()
                 need_groups = hue_en and not self._hue_groups
                 need_ha_caps = ha_en and not self._ha_light_caps
                 twinkly_active_eids = set(self._twinkly_active_eids)
 
-            mode_just_changed = src_mode != last_src_mode
+            eids_key = f"{gid}:{','.join(ha_eids)}:{','.join(sorted(twinkly_active_eids))}"
+            mode_just_changed = (src_mode != last_src_mode) or (eids_key != last_eids_key)
             if mode_just_changed:
                 last_src_mode = src_mode
-                last_party_step_ts = 0.0
-                last_album_step_ts = 0.0
-                last_ha_white_sig = ""
-                last_ha_color_bri_mode = ""
-                if src_mode == "party_pulse":
-                    party_idx = (party_idx + 1) % max(1, len(PARTY_PULSE_COLORS))
+                last_eids_key = eids_key
+                ha_rhythm_state.clear()
+                hue_rhythm_state.clear()
+                last_sent_sig = ""
+                last_ha_sig = ""
 
-            wait_sec = 0.12 if src_mode == "party_pulse" else (0.45 if src_mode == "album_glow" else 0.85)
+            playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
+            is_rhythm_mood = src_mode in {"party_pulse", "album_glow"}
+            wait_sec = 0.055 if (is_rhythm_mood and playing_now and (color_mode == "pulse" or white_mode == "pulse")) else 0.75
 
             if (not hue_en and not ha_en) or not should_drive or self.is_simulator:
                 last_sent_sig = ""
                 last_ha_sig = ""
-                last_ha_white_sig = ""
+                ha_rhythm_state.clear()
+                hue_rhythm_state.clear()
                 continue
 
-            playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
             now = time.monotonic()
             lead_sec = self._get_audio_lead_sec()
-            # Kompenser ~200 ms Zigbee-ventetid når lyden har AirPlay 2-buffer, så fargepæren skifter eksakt på slaget!
-            zigbee_delay = max(0.0, lead_sec - 0.20)
+            # Kompenser ~160 ms Zigbee/HTTP-ventetid når lyden har AirPlay 2 / Midio Synk-forsprang, så lampene blinker eksakt på slaget!
+            zigbee_delay = max(0.0, lead_sec - 0.16)
+
+            if is_rhythm_mood:
+                ana = self._sample_music_state(now, delay_sec=zigbee_delay)
+
+                if hue_en:
+                    if need_groups:
+                        try:
+                            self._fetch_hue_groups_and_caps(ip, key)
+                            with self._lock:
+                                gid = str(self._cfg.get("hue_group_id") or "0")
+                        except Exception as exc:
+                            with self._lock:
+                                self._hue_last_error = str(exc)
+                            hue_en = False
+                    if hue_en:
+                        hue_c_act, hue_w_act = self._compute_rhythm_actions(
+                            src_mode=src_mode,
+                            pal=pal,
+                            ana=ana,
+                            playing_now=playing_now,
+                            now=now,
+                            color_mode=color_mode,
+                            white_mode=white_mode,
+                            base_bri_pct=bri_pct,
+                            state=hue_rhythm_state,
+                        )
+                        try:
+                            if hue_c_act is not None:
+                                c_bri_254 = max(8, min(254, int(round((int(hue_c_act["bri_pct"]) / 100.0) * 254))))
+                                c_tds = max(0, int(round(float(hue_c_act["transition_s"]) * 10)))
+                                self._push_palette_to_hue(
+                                    ip,
+                                    key,
+                                    gid,
+                                    hue_c_act["palette"],
+                                    c_bri_254,
+                                    transition_ds=c_tds,
+                                    only_kind="color",
+                                    brightness_only=bool(hue_c_act["brightness_only"]),
+                                )
+                            if hue_w_act is not None:
+                                w_bri_254 = max(8, min(254, int(round((int(hue_w_act["bri_pct"]) / 100.0) * 254))))
+                                w_tds = max(0, int(round(float(hue_w_act["transition_s"]) * 10)))
+                                self._push_palette_to_hue(
+                                    ip,
+                                    key,
+                                    gid,
+                                    hue_w_act["palette"],
+                                    w_bri_254,
+                                    transition_ds=w_tds,
+                                    only_kind="white",
+                                    brightness_only=bool(hue_w_act["brightness_only"]),
+                                )
+                            if hue_c_act is not None or hue_w_act is not None:
+                                with self._lock:
+                                    self._hue_last_error = ""
+                        except Exception as exc:
+                            with self._lock:
+                                self._hue_last_error = str(exc)
+
+                if ha_en:
+                    if need_ha_caps:
+                        try:
+                            self.refresh_ha_lights()
+                        except Exception as exc:
+                            with self._lock:
+                                self._ha_last_error = str(exc)
+                            ha_en = False
+                    if ha_en:
+                        rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
+                        if rest_ha_eids:
+                            with self._lock:
+                                caps_now = dict(self._ha_light_caps)
+                            color_eids = [e for e in rest_ha_eids if caps_now.get(e, "rgb") in {"rgb", "rgbw", "rgbww"}]
+                            white_eids = [e for e in rest_ha_eids if e not in color_eids]
+                            ha_c_act, ha_w_act = self._compute_rhythm_actions(
+                                src_mode=src_mode,
+                                pal=pal,
+                                ana=ana,
+                                playing_now=playing_now,
+                                now=now,
+                                color_mode=color_mode,
+                                white_mode=white_mode,
+                                base_bri_pct=ha_bri_pct,
+                                state=ha_rhythm_state,
+                            )
+                            if white_eids and ha_w_act is not None:
+                                try:
+                                    self._push_palette_to_ha(
+                                        ha_url,
+                                        ha_tok,
+                                        white_eids,
+                                        ha_w_act["palette"],
+                                        int(ha_w_act["bri_pct"]),
+                                        transition_s=float(ha_w_act["transition_s"]),
+                                        brightness_only=bool(ha_w_act["brightness_only"]),
+                                    )
+                                except Exception as exc:
+                                    with self._lock:
+                                        self._ha_last_error = str(exc)
+                            if color_eids and ha_c_act is not None:
+                                try:
+                                    self._push_palette_to_ha(
+                                        ha_url,
+                                        ha_tok,
+                                        color_eids,
+                                        ha_c_act["palette"],
+                                        int(ha_c_act["bri_pct"]),
+                                        transition_s=float(ha_c_act["transition_s"]),
+                                        include_brightness=bool(ha_c_act["include_brightness"]),
+                                        brightness_only=bool(ha_c_act["brightness_only"]),
+                                    )
+                                    with self._lock:
+                                        self._ha_last_error = ""
+                                except Exception as exc:
+                                    with self._lock:
+                                        self._ha_last_error = str(exc)
+                continue
+
+            # Ikke-rytmiske stemninger (Peiskveld, Kystregn, Nattskog, Vinyl & Lounge, osv.)
             bass_factor = 1.0
             ember_wave = 1.0
             target_pal = pal
             transition_ds = 9
-
-            if src_mode == "party_pulse":
-                ana = self._sample_music_state(now, delay_sec=zigbee_delay)
-                beat_hit = playing_now and bool(ana.get("beat_hit")) and (now - last_party_step_ts) >= 0.78
-                fallback_step = (now - last_party_step_ts) >= 2.20
-                ring: list[str] = []
-                for cand in (
-                    pal[0],
-                    PARTY_PULSE_COLORS[0],
-                    PARTY_PULSE_COLORS[3],
-                    pal[1],
-                    PARTY_PULSE_COLORS[4],
-                    PARTY_PULSE_COLORS[2],
-                    pal[2],
-                    PARTY_PULSE_COLORS[1],
-                    PARTY_PULSE_COLORS[5],
-                ):
-                    if cand and cand not in ring:
-                        ring.append(cand)
-                if not ring:
-                    ring = list(PARTY_PULSE_COLORS)
-                if beat_hit or fallback_step or last_party_step_ts == 0.0:
-                    if last_party_step_ts > 0.0:
-                        party_idx = (party_idx + 1) % len(ring)
-                    last_party_step_ts = now
-                nr = len(ring)
-                target_pal = (ring[party_idx % nr], ring[(party_idx + 1) % nr], ring[(party_idx + 2) % nr])
-                # Hold stabil lysstyrke på fargepærer i Fest & Rytme og skift kun farge med transition=0 på slaget!
-                bass_factor = 1.0
-                transition_ds = 0
-            elif src_mode == "album_glow":
-                ana = self._sample_music_state(now, delay_sec=zigbee_delay)
-                bass = float(ana.get("bass", 0.0))
-                mid = float(ana.get("mid", 0.0))
-                high = float(ana.get("high", 0.0))
-                if playing_now:
-                    if (now - last_album_step_ts) >= 3.4 or last_album_step_ts == 0.0:
-                        if last_album_step_ts > 0.0:
-                            if high > bass * 1.15 and high > 0.28:
-                                album_idx = 2
-                            elif mid > bass * 1.05 and mid > 0.28:
-                                album_idx = 1
-                            else:
-                                album_idx = (album_idx + 1) % 3
-                        last_album_step_ts = now
-                    target_pal = (pal[album_idx % 3], pal[(album_idx + 1) % 3], pal[(album_idx + 2) % 3])
-                else:
-                    target_pal = pal
-                bass_factor = 1.0
-                transition_ds = 5
-            elif src_mode == "media" and bass_on:
-                bass, _mid, _high = self._sample_live_audio_bands()
-                bass_factor = 0.85 + bass * 0.25
+            if src_mode == "media" and bass_on:
+                bass_v, _mid_v, _high_v = self._sample_live_audio_bands()
+                bass_factor = 0.85 + bass_v * 0.25
                 transition_ds = 5
             elif src_mode == "fireplace":
                 ember_phase += 0.7
@@ -2456,8 +2770,8 @@ class AtmosphereEngine:
                 transition_ds = 10
 
             dyn_scale = bass_factor * ember_wave
-            min_hue_interval = 0.75 if src_mode == "party_pulse" else 0.85
-            min_ha_interval = 0.75 if src_mode == "party_pulse" else 1.1
+            min_hue_interval = 0.85
+            min_ha_interval = 1.1
 
             if hue_en:
                 if need_groups:
@@ -2476,7 +2790,7 @@ class AtmosphereEngine:
                     sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                     bri_delta = abs(target_bri - last_sent_bri)
                     should_send = (
-                        (sig != last_sent_sig and (mode_just_changed or (now - last_sent_ts) >= (0.72 if src_mode == "party_pulse" else 0.0)))
+                        sig != last_sent_sig
                         or (bri_delta >= 14 and (now - last_sent_ts) >= min_hue_interval)
                         or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
                     )
@@ -2503,68 +2817,7 @@ class AtmosphereEngine:
 
                 if ha_en:
                     rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
-                    if not rest_ha_eids:
-                        last_ha_sig = ""
-                        last_ha_white_sig = ""
-                    elif src_mode in {"party_pulse", "album_glow"}:
-                        with self._lock:
-                            caps_now = dict(self._ha_light_caps)
-                        color_eids = [e for e in rest_ha_eids if caps_now.get(e, "rgb") in {"rgb", "rgbw", "rgbww"}]
-                        white_eids = [e for e in rest_ha_eids if e not in color_eids]
-
-                        # 1. Hvite tak-/stålamper (ct/bri): Dimmes rolig ÉN gang i samlet kall til lun bakgrunnsbelysning (null treg utakt-pumping!)
-                        if white_eids:
-                            ambient_pct = (
-                                max(12, min(36, int(round(ha_bri_pct * 0.26))))
-                                if src_mode == "party_pulse"
-                                else max(18, min(55, int(round(ha_bri_pct * 0.52))))
-                            )
-                            ambient_pal = ("#ea580c", "#ea580c", "#ea580c") if src_mode == "party_pulse" else ("#f59e0b", "#f59e0b", "#f59e0b")
-                            white_sig = f"{src_mode}:{ambient_pct}:{','.join(white_eids)}"
-                            if white_sig != last_ha_white_sig:
-                                try:
-                                    self._push_palette_to_ha(
-                                        ha_url,
-                                        ha_tok,
-                                        white_eids,
-                                        ambient_pal,
-                                        ambient_pct,
-                                        transition_s=0.9,
-                                    )
-                                    last_ha_white_sig = white_sig
-                                except Exception as exc:
-                                    with self._lock:
-                                        self._ha_last_error = str(exc)
-
-                        # 2. RGB-fargelamper (f.eks. Apekatt): Kontant fargeskift på taktslag (transition=0 i Fest & Rytme) uten treg lysstyrkerampe!
-                        if color_eids:
-                            color_bri_key = f"{src_mode}:{ha_bri_pct}:{','.join(color_eids)}"
-                            need_color_bri = color_bri_key != last_ha_color_bri_mode
-                            ha_sig = f"{','.join(color_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
-                            should_send_color = need_color_bri or (
-                                ha_sig != last_ha_sig
-                                and (mode_just_changed or (now - last_ha_ts) >= (0.75 if src_mode == "party_pulse" else 0.0))
-                            )
-                            if should_send_color:
-                                try:
-                                    self._push_palette_to_ha(
-                                        ha_url,
-                                        ha_tok,
-                                        color_eids,
-                                        target_pal,
-                                        ha_bri_pct,
-                                        transition_s=(0.0 if src_mode == "party_pulse" else 0.5),
-                                        include_brightness=need_color_bri,
-                                    )
-                                    last_ha_sig = ha_sig
-                                    last_ha_color_bri_mode = color_bri_key
-                                    last_ha_ts = now
-                                    with self._lock:
-                                        self._ha_last_error = ""
-                                except Exception as exc:
-                                    with self._lock:
-                                        self._ha_last_error = str(exc)
-                    else:
+                    if rest_ha_eids:
                         target_ha_pct = max(5, min(100, int(round(ha_bri_pct * dyn_scale))))
                         ha_sig = f"{','.join(rest_ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                         ha_delta = abs(target_ha_pct - last_ha_bri)
@@ -2605,33 +2858,54 @@ class AtmosphereEngine:
                     port = int(self._cfg["wled_port"])
                     n_leds = int(self._cfg["wled_led_count"])
                     bass_on = bool(self._cfg["wled_bass_reactive"])
-                    pal, should_drive, _src_mode = self._effective_active_palette_locked()
+                    color_mode = str(self._cfg.get("color_lights_mode") or "pulse")
+                    pal, should_drive, src_mode = self._effective_active_palette_locked()
 
                 if not en or not should_drive or self.is_simulator:
                     self._stop_event.wait(1.5)
                     continue
 
-                tr, tg, tb = _hex_to_rgb(pal[0])
-                smooth_r = smooth_r * 0.84 + tr * 0.16
-                smooth_g = smooth_g * 0.84 + tg * 0.16
-                smooth_b = smooth_b * 0.84 + tb * 0.16
-
-                bass = float(self._get_bass_energy_cb()) if (bass_on and self._get_bass_energy_cb) else 0.0
-                b_scale = 0.68 + min(0.52, max(0.0, bass) * 0.55) if bass_on else 0.90
-
-                pkt = build_wled_drgb_packet(
-                    (int(smooth_r), int(smooth_g), int(smooth_b)),
-                    _hex_to_rgb(pal[1]),
-                    _hex_to_rgb(pal[2]),
-                    led_count=n_leds,
-                    brightness_scale=b_scale,
-                    timeout_sec=3,
-                )
+                now = time.monotonic()
+                playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
+                if playing_now and (bass_on or src_mode in {"album_glow", "party_pulse"}) and color_mode == "pulse":
+                    ana = self._sample_music_state(now, delay_sec=self._get_audio_lead_sec())
+                    ring = self._build_musical_color_ring(pal, src_mode)
+                    b_cnt = int(ana.get("beat_count", 0))
+                    b_flash = float(ana.get("beat_flash", 0.0))
+                    bass_e = float(ana.get("bass", 0.0))
+                    nr = max(1, len(ring))
+                    c0 = _hex_to_rgb(ring[b_cnt % nr])
+                    c1 = _hex_to_rgb(ring[(b_cnt + 1) % nr])
+                    c2 = _hex_to_rgb(ring[(b_cnt + 2) % nr])
+                    b_scale = max(0.16, min(1.30, 0.24 + 0.72 * b_flash + 0.34 * bass_e))
+                    pkt = build_wled_drgb_packet(
+                        c0,
+                        c1,
+                        c2,
+                        led_count=n_leds,
+                        brightness_scale=b_scale,
+                        timeout_sec=3,
+                    )
+                else:
+                    tr, tg, tb = _hex_to_rgb(pal[0])
+                    smooth_r = smooth_r * 0.84 + tr * 0.16
+                    smooth_g = smooth_g * 0.84 + tg * 0.16
+                    smooth_b = smooth_b * 0.84 + tb * 0.16
+                    bass = float(self._get_bass_energy_cb()) if (bass_on and self._get_bass_energy_cb) else 0.0
+                    b_scale = 0.68 + min(0.52, max(0.0, bass) * 0.55) if bass_on else 0.90
+                    pkt = build_wled_drgb_packet(
+                        (int(smooth_r), int(smooth_g), int(smooth_b)),
+                        _hex_to_rgb(pal[1]),
+                        _hex_to_rgb(pal[2]),
+                        led_count=n_leds,
+                        brightness_scale=b_scale,
+                        timeout_sec=3,
+                    )
                 try:
                     sock.sendto(pkt, (host, port))
                 except OSError:
                     pass
-                self._stop_event.wait(0.06)  # ~16 FPS jevn WLED-strøm
+                self._stop_event.wait(0.05)  # 20 FPS jevn WLED-strøm
         finally:
             if sock is not None:
                 try:

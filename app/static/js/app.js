@@ -10439,6 +10439,22 @@
     if (moodSsLbl && ss.volume_pct != null) moodSsLbl.textContent = `${ss.volume_pct}%`;
 
     const cfg = atm.config || {};
+    const colorLightsMode = cfg.color_lights_mode === "calm" ? "calm" : "pulse";
+    const whiteLightsMode = cfg.white_lights_mode === "pulse" ? "pulse" : "calm";
+    document.querySelectorAll("[data-color-lights-mode]").forEach((btn) => {
+      const isAct = btn.getAttribute("data-color-lights-mode") === colorLightsMode;
+      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+      btn.className = isAct
+        ? "rounded-lg bg-amber-500 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-950 shadow transition"
+        : "rounded-lg px-2.5 py-1 text-[10.5px] font-bold text-zinc-300 transition hover:text-white";
+    });
+    document.querySelectorAll("[data-white-lights-mode]").forEach((btn) => {
+      const isAct = btn.getAttribute("data-white-lights-mode") === whiteLightsMode;
+      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+      btn.className = isAct
+        ? "rounded-lg bg-amber-500 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-950 shadow transition"
+        : "rounded-lg px-2.5 py-1 text-[10.5px] font-bold text-zinc-300 transition hover:text-white";
+    });
     const wEn = document.getElementById("atm-wled-enable-cb");
     const wHost = document.getElementById("atm-wled-host-input");
     const wLeds = document.getElementById("atm-wled-leds-input");
@@ -13082,6 +13098,40 @@
       } catch (err) {
         showToast(err.message, true);
       }
+    });
+
+    document.querySelectorAll("[data-color-lights-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.getAttribute("data-color-lights-mode") === "calm" ? "calm" : "pulse";
+        try {
+          const res = await apiRequest("/api/player/atmosphere/config", "POST", { color_lights_mode: mode });
+          if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+          showToast(
+            mode === "pulse"
+              ? tx("🌈 Fargelys blinker nå i takt med musikken!", "🌈 Color lights now blink to the beat!")
+              : tx("✨ Fargelys satt til rolig glød.", "✨ Color lights set to calm glow.")
+          );
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-white-lights-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.getAttribute("data-white-lights-mode") === "pulse" ? "pulse" : "calm";
+        try {
+          const res = await apiRequest("/api/player/atmosphere/config", "POST", { white_lights_mode: mode });
+          if (res.atmosphere) renderAtmosphereView(res.atmosphere);
+          showToast(
+            mode === "pulse"
+              ? tx("⚡ Hvite lys blinker nå i takt med musikken!", "⚡ White lights now blink to the beat!")
+              : tx("🌙 Hvite lys satt til rolig dempet.", "🌙 White lights set to calm dimmed.")
+          );
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
     });
 
     document.getElementById("mood-open-lights-setup-btn")?.addEventListener("click", async () => {
