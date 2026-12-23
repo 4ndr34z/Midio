@@ -270,6 +270,7 @@ class MidioStateEngine:
             is_simulator=self.backend.is_simulator,
             get_bass_energy_cb=self._get_live_bass_energy,
             get_audio_bands_cb=self._get_live_audio_bands,
+            get_audio_frame_cb=self._get_live_audio_frame,
             is_playing_cb=lambda: bool(self.playing),
         )
         self.follow_me = FollowMeProximityCoordinator(
@@ -3765,6 +3766,14 @@ class MidioStateEngine:
             return False
         return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
 
+    def _get_live_audio_frame(self) -> dict[str, Any]:
+        with self._lock:
+            is_play = bool(self.playing)
+        if not is_play:
+            return {"active": False, "seq": 0, "spectrum": []}
+        light_active = self._is_smart_light_music_reactive()
+        return self.audio_meter.get_snapshot(mark_subscriber=light_active)
+
     def _get_live_audio_bands(self) -> tuple[float, float, float]:
         with self._lock:
             is_play = bool(self.playing)
@@ -6138,6 +6147,18 @@ class MidioStateEngine:
 
         self._refresh_atmosphere_palette()
         atm_st = self.atmosphere.configure(atm_updates)
+        if mood_id in {"album_glow", "party_pulse"}:
+            with self._lock:
+                playing_now = bool(self.playing)
+            if playing_now:
+                cap_sink = self._resolve_audio_meter_target_sink()
+                np_viz_cur = self.video.tv_widgets.get_now_playing_viz()
+                self.audio_meter.get_snapshot(mark_subscriber=True)
+                self.audio_meter.set_playback_state(
+                    True,
+                    tv_viz_active=(np_viz_cur in {"vu", "spectrum", "spectrum3d"}),
+                    capture_target=cap_sink,
+                )
 
         now_active = bool(ss_st.get("active"))
         with self._lock:

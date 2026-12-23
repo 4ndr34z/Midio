@@ -16,8 +16,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from hostd.backends.atmosphere import (
+    AdaptiveMusicAnalyzer,
     AtmosphereEngine,
     MOOD_PRESETS,
+    PARTY_PULSE_COLORS,
+    TwinklyRealtimeSession,
     _normalize_private_ha_url,
 )
 from hostd.backends.mqtt_bridge import (
@@ -328,7 +331,10 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                         return []
                     return {}
 
-                with mock.patch("hostd.backends.atmosphere._ha_api_request", side_effect=_fake_ha_req):
+                with (
+                    mock.patch("hostd.backends.atmosphere._ha_api_request", side_effect=_fake_ha_req),
+                    mock.patch("hostd.backends.atmosphere.discover_local_twinkly_devices", return_value=[]),
+                ):
                     res = atm.connect_and_fetch_ha_lights(
                         ha_url="http://192.168.16.170",
                         ha_token=fake_tok,
@@ -372,6 +378,41 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                     self.assertFalse(atm.status()["ha"]["paired"])
             finally:
                 atm.shutdown()
+
+    def test_adaptive_music_analyzer_and_twinkly_rt_frame_security(self) -> None:
+        # 1. SSRF-vern: TwinklyRealtimeSession skal avvise ikke-private og loopback IP-er
+        with self.assertRaises(ValueError):
+            TwinklyRealtimeSession({"ip": "127.0.0.1", "number_of_led": 250, "bytes_per_led": 4})
+        with self.assertRaises(ValueError):
+            TwinklyRealtimeSession({"ip": "8.8.8.8", "number_of_led": 250, "bytes_per_led": 4})
+
+        # 2. Adaptiv AGC skal gi tydelig utslag og tromme-deteksjon på komprimert radiosignal (0.38 dal -> 0.59 slag)
+        ana = AdaptiveMusicAnalyzer()
+        for idx in range(12):
+            val = 0.38 if idx % 2 == 0 else 0.40
+            st_low = ana.update({"seq": idx + 1, "spectrum": [val] * 24, "peak_l_db": -3.8}, 10.0 + idx * 0.05)
+        st_valley = ana.update({"seq": 20, "spectrum": [0.375] * 24, "peak_l_db": -4.4}, 11.0)
+        self.assertLess(st_valley["bass"], 0.25)
+
+        st_kick = ana.update({"seq": 21, "spectrum": [0.59] * 4 + [0.54] * 9 + [0.35] * 11, "peak_l_db": 2.9}, 11.35)
+        self.assertTrue(st_kick["beat_hit"])
+        self.assertGreater(st_kick["bass"], 0.80)
+        self.assertEqual(st_kick["beat_flash"], 1.0)
+
+        # 3. Twinkly 250-LED RGBW-ramme skal alltid ha W=0 (byte 0 per LED) og løfte VU-søylen opp langs treet ved slag
+        sess = TwinklyRealtimeSession({"ip": "192.168.16.53", "device_name": "Juletrelys", "number_of_led": 250, "bytes_per_led": 4})
+        pal = ("#f50a0a", "#f5820a", "#f50aac")
+        quiet_frame = AtmosphereEngine._render_twinkly_frame(sess, "album_glow", pal, st_valley, list(PARTY_PULSE_COLORS), 1)
+        loud_frame = AtmosphereEngine._render_twinkly_frame(sess, "album_glow", pal, st_kick, list(PARTY_PULSE_COLORS), 2)
+        self.assertEqual(len(quiet_frame), 1000)
+        self.assertEqual(len(loud_frame), 1000)
+        # Hvit-kanalen (hver 4. byte ved indeks 0, 4, 8, ...) skal ALLTID være 0!
+        self.assertTrue(all(quiet_frame[i] == 0 for i in range(0, 1000, 4)))
+        self.assertTrue(all(loud_frame[i] == 0 for i in range(0, 1000, 4)))
+        # Toppen av treet (siste 40 LEDs) skal være nesten mørk i dalen og lyse kraftig opp på slaget
+        top_quiet_sum = sum(quiet_frame[840:])
+        top_loud_sum = sum(loud_frame[840:])
+        self.assertGreater(top_loud_sum, top_quiet_sum * 5)
 
 
 if __name__ == "__main__":

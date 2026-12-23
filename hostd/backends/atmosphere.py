@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import array
+import base64
 import colorsys
 import ipaddress
 import json
@@ -244,6 +245,313 @@ def _accent_to_musical_palette(hx: str) -> tuple[str, str, str]:
         cr, cg, cb = colorsys.hsv_to_rgb((h + shift) % 1.0, 0.96, 0.96)
         shades.append(_rgb_to_hex(int(round(cr * 255)), int(round(cg * 255)), int(round(cb * 255))))
     return (shades[0], shades[1], shades[2])
+
+
+class AdaptiveMusicAnalyzer:
+    """20 Hz adaptiv auto-gain (AGC) og tromme-/vokaldetektor som trekker ut ekte dynamikk selv fra komprimert radio."""
+
+    def __init__(self) -> None:
+        self._b_floor = 0.02
+        self._b_ceil = 0.12
+        self._m_floor = 0.02
+        self._m_ceil = 0.12
+        self._h_floor = 0.01
+        self._h_ceil = 0.08
+        self._prev_bass = 0.0
+        self._prev_mid = 0.0
+        self._prev_pk_db = -45.0
+        self._last_beat_ts = 0.0
+        self._last_seq = -1
+        self.bass = 0.0
+        self.mid = 0.0
+        self.high = 0.0
+        self.level = 0.0
+        self.peak_hold = 0.12
+        self.beat_flash = 0.0
+        self.beat_hit = False
+        self.beat_count = 0
+        self.wave_pos = 2.0
+
+    @staticmethod
+    def _agc_step(val: float, floor: float, ceil: float, min_span: float) -> tuple[float, float, float]:
+        if val < floor:
+            floor = floor * 0.65 + val * 0.35
+        else:
+            floor += (val - floor) * 0.022
+        if val > ceil:
+            ceil = ceil * 0.30 + val * 0.70
+        else:
+            ceil -= max(0.0, (ceil - floor)) * 0.014
+        span = max(min_span, ceil - floor)
+        norm = max(0.0, min(1.0, (val - floor) / span))
+        return norm, floor, ceil
+
+    def update(self, snap: dict[str, Any], now: float) -> dict[str, Any]:
+        spec = snap.get("spectrum")
+        if not isinstance(spec, list) or len(spec) < 4:
+            self.bass *= 0.80
+            self.mid *= 0.80
+            self.high *= 0.80
+            self.level *= 0.80
+            self.peak_hold = max(self.level, self.peak_hold - 0.025)
+            self.beat_flash *= 0.72
+            self.beat_hit = False
+            self.wave_pos = min(2.0, self.wave_pos + 0.14)
+            return self.state_dict()
+
+        n = len(spec)
+        b_end = min(4, n)
+        m_end = min(13, n)
+        # Ekspander logaritmisk 48 dB-spekter tilbake til lineær akustisk energi så komprimert radio får full kontrast
+        b_lin = (sum(max(0.0, float(x)) for x in spec[:b_end]) / max(1, b_end)) ** 3.8
+        m_lin = (sum(max(0.0, float(x)) for x in spec[b_end:m_end]) / max(1, m_end - b_end)) ** 3.6 if n > b_end else b_lin * 0.7
+        h_lin = (sum(max(0.0, float(x)) for x in spec[m_end:]) / max(1, n - m_end)) ** 3.2 if n > m_end else m_lin * 0.5
+
+        nb, self._b_floor, self._b_ceil = self._agc_step(b_lin, self._b_floor, self._b_ceil, 0.016)
+        nm, self._m_floor, self._m_ceil = self._agc_step(m_lin, self._m_floor, self._m_ceil, 0.016)
+        nh, self._h_floor, self._h_ceil = self._agc_step(h_lin, self._h_floor, self._h_ceil, 0.010)
+
+        pk_l = float(snap.get("peak_l_db") if snap.get("peak_l_db") is not None else -20.0)
+        pk_r = float(snap.get("peak_r_db") if snap.get("peak_r_db") is not None else pk_l)
+        pk_db = 0.5 * (pk_l + pk_r)
+        seq = int(snap.get("seq") or 0)
+        is_new_frame = (seq != self._last_seq) or (seq == 0)
+        self._last_seq = seq
+
+        bass_flux = max(0.0, nb - self._prev_bass) if is_new_frame else 0.0
+        mid_flux = max(0.0, nm - self._prev_mid) if is_new_frame else 0.0
+        pk_jump = max(0.0, pk_db - self._prev_pk_db) if is_new_frame else 0.0
+        if is_new_frame:
+            self._prev_bass = nb
+            self._prev_mid = nm
+            self._prev_pk_db = pk_db
+
+        # Raskt anslag (attack) og markant fall (release) så pauser mellom slag og stavelser synes tydelig
+        self.bass = nb if nb > self.bass else (self.bass * 0.58 + nb * 0.42)
+        self.mid = nm if nm > self.mid else (self.mid * 0.60 + nm * 0.40)
+        self.high = nh if nh > self.high else (self.high * 0.55 + nh * 0.45)
+
+        raw_lvl = 0.52 * self.bass + 0.35 * self.mid + 0.13 * self.high
+        self.level = raw_lvl if raw_lvl > self.level else (self.level * 0.62 + raw_lvl * 0.38)
+        self.peak_hold = max(self.level, self.peak_hold - 0.022)
+
+        hit = bool(
+            is_new_frame
+            and (now - self._last_beat_ts) >= 0.24
+            and (
+                (bass_flux >= 0.24 and nb >= 0.48)
+                or (pk_jump >= 1.10 and (nb >= 0.40 or nm >= 0.52))
+                or (mid_flux >= 0.32 and nm >= 0.60 and (now - self._last_beat_ts) >= 0.36)
+            )
+        )
+        self.beat_hit = hit
+        if hit:
+            self._last_beat_ts = now
+            self.beat_flash = 1.0
+            self.beat_count += 1
+            self.wave_pos = 0.0
+        else:
+            self.beat_flash *= 0.70
+            self.wave_pos = min(2.0, self.wave_pos + 0.13)
+        return self.state_dict()
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "bass": self.bass,
+            "mid": self.mid,
+            "high": self.high,
+            "level": self.level,
+            "peak_hold": self.peak_hold,
+            "beat_flash": self.beat_flash,
+            "beat_hit": self.beat_hit,
+            "beat_count": self.beat_count,
+            "wave_pos": self.wave_pos,
+        }
+
+
+def discover_local_twinkly_devices(timeout: float = 0.65) -> list[dict[str, Any]]:
+    """Oppdager lokale Twinkly-kontrollere via UDP 5555 og verifiserer /xled/v1/gestalt med strengt LAN-IP-vern."""
+    found_ips: list[str] = []
+    sock: socket.socket | None = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(max(0.2, min(1.5, timeout)))
+        sock.sendto(b"\x01discover", ("255.255.255.255", 5555))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(max(0.05, rem))
+            try:
+                _data, addr = sock.recvfrom(512)
+            except OSError:
+                break
+            cand_ip = str(addr[0] or "").strip()
+            try:
+                clean_ip = _validate_private_lan_ip(cand_ip, label="Twinkly-adresse")
+            except ValueError:
+                continue
+            if clean_ip and clean_ip not in found_ips:
+                found_ips.append(clean_ip)
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    devices: list[dict[str, Any]] = []
+    for ip in found_ips[:8]:
+        try:
+            req = urllib.request.Request(f"http://{ip}/xled/v1/gestalt", method="GET")
+            with opener.open(req, timeout=1.8) as resp:
+                gest = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if not isinstance(gest, dict) or gest.get("product_name") != "Twinkly":
+                continue
+            n_leds = max(1, min(2000, int(gest.get("number_of_led") or 100)))
+            bpl = 4 if (int(gest.get("bytes_per_led") or 3) == 4 or str(gest.get("led_profile") or "").upper() == "RGBW") else 3
+            devices.append(
+                {
+                    "ip": ip,
+                    "device_name": str(gest.get("device_name") or "Twinkly").strip(),
+                    "number_of_led": n_leds,
+                    "bytes_per_led": bpl,
+                    "led_profile": "RGBW" if bpl == 4 else "RGB",
+                }
+            )
+        except Exception:
+            continue
+    return devices
+
+
+class TwinklyRealtimeSession:
+    """Direkte 20 FPS UDP (port 7777 v3) musikk- og rytmemotor for 2D/3D-kartlagte Twinkly-lys (0 ms HTTP-etterslep)."""
+
+    def __init__(self, dev: dict[str, Any]) -> None:
+        self.ip = _validate_private_lan_ip(str(dev["ip"]), label="Twinkly-adresse")
+        self.device_name = str(dev.get("device_name") or "Twinkly")
+        self.num_leds = max(1, min(2000, int(dev.get("number_of_led") or 250)))
+        self.bytes_per_led = 4 if int(dev.get("bytes_per_led") or 3) == 4 else 3
+        self.tok_str = ""
+        self.tok_bytes = b""
+        self.coords: list[tuple[float, float]] = [(0.5, i / max(1, self.num_leds - 1)) for i in range(self.num_leds)]
+        self._layout_loaded = False
+        self._last_verify_ts = 0.0
+        self._last_bri_pct = -1
+        self._active_rt = False
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
+
+    def _xled_json(self, method: str, path: str, payload: dict[str, Any] | None = None, auth: bool = True, timeout: float = 1.8) -> dict[str, Any]:
+        headers = {"Accept": "application/json"}
+        raw_body = None
+        if payload is not None:
+            raw_body = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if auth and self.tok_str:
+            headers["X-Auth-Token"] = self.tok_str
+        req = urllib.request.Request(f"http://{self.ip}{path}", data=raw_body, headers=headers, method=method)
+        with self._opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    def login_and_enter_rt(self, bri_pct: int) -> bool:
+        chal = base64.b64encode(os.urandom(32)).decode("ascii")
+        res = self._xled_json("POST", "/xled/v1/login", {"challenge": chal}, auth=False)
+        tok = str(res.get("authentication_token") or "")
+        tok_b = base64.b64decode(tok)
+        if len(tok_b) != 8:
+            return False
+        self.tok_str = tok
+        self.tok_bytes = tok_b
+        self._xled_json("POST", "/xled/v1/verify", {"challenge-response": res.get("challenge-response", "")}, auth=True)
+        if not self._layout_loaded:
+            self._load_layout()
+        clamped_bri = max(10, min(100, int(bri_pct)))
+        try:
+            self._xled_json("POST", "/xled/v1/led/out/brightness", {"mode": "enabled", "type": "A", "value": clamped_bri}, auth=True)
+            self._last_bri_pct = clamped_bri
+        except Exception:
+            pass
+        self._xled_json("POST", "/xled/v1/led/mode", {"mode": "rt"}, auth=True)
+        self._active_rt = True
+        self._last_verify_ts = time.monotonic()
+        return True
+
+    def _load_layout(self) -> None:
+        try:
+            lay = self._xled_json("GET", "/xled/v1/led/layout/full", auth=True, timeout=2.0)
+            raw_c = lay.get("coordinates")
+            if isinstance(raw_c, list) and len(raw_c) >= self.num_leds:
+                xs = [float(c.get("x", 0.5)) for c in raw_c[: self.num_leds]]
+                ys = [float(c.get("y", 0.5)) for c in raw_c[: self.num_leds]]
+                min_x, max_x = min(xs), max(xs)
+                min_y, max_y = min(ys), max(ys)
+                span_x = max(0.01, max_x - min_x)
+                span_y = max(0.01, max_y - min_y)
+                if (max_y - min_y) > 0.05:
+                    self.coords = [
+                        ((xs[i] - min_x) / span_x, (ys[i] - min_y) / span_y)
+                        for i in range(self.num_leds)
+                    ]
+        except Exception:
+            pass
+        self._layout_loaded = True
+
+    def ensure_rt_alive(self, bri_pct: int, now: float) -> bool:
+        if not self._active_rt or not self.tok_bytes:
+            return self.login_and_enter_rt(bri_pct)
+        clamped_bri = max(10, min(100, int(bri_pct)))
+        if abs(clamped_bri - self._last_bri_pct) >= 4:
+            try:
+                self._xled_json("POST", "/xled/v1/led/out/brightness", {"mode": "enabled", "type": "A", "value": clamped_bri}, auth=True, timeout=1.2)
+                self._last_bri_pct = clamped_bri
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:
+                    return self.login_and_enter_rt(clamped_bri)
+            except Exception:
+                pass
+        if (now - self._last_verify_ts) >= 4.5:
+            self._last_verify_ts = now
+            try:
+                st = self._xled_json("GET", "/xled/v1/led/mode", auth=True, timeout=1.2)
+                if str(st.get("mode") or "") != "rt":
+                    self._xled_json("POST", "/xled/v1/led/mode", {"mode": "rt"}, auth=True, timeout=1.2)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:
+                    # Home Assistant sin 30s bakgrunnssjekk fornyet token – logg inn sømløst på 20 ms
+                    return self.login_and_enter_rt(clamped_bri)
+            except Exception:
+                pass
+        return True
+
+    def send_frame(self, sock: socket.socket, frame_bytes: bytes) -> None:
+        if not self.tok_bytes:
+            return
+        # Max 900 bytes LED-data per UDP v3-fragment (225 RGBW LEDs eller 300 RGB LEDs)
+        chunk_sz = 900
+        frag_idx = 0
+        for off in range(0, len(frame_bytes), chunk_sz):
+            hdr = b"\x03" + self.tok_bytes + b"\x00\x00" + bytes([frag_idx])
+            sock.sendto(hdr + frame_bytes[off : off + chunk_sz], (self.ip, 7777))
+            frag_idx += 1
+
+    def exit_rt(self) -> None:
+        if not self._active_rt:
+            return
+        self._active_rt = False
+        try:
+            if not self.tok_str:
+                chal = base64.b64encode(os.urandom(32)).decode("ascii")
+                res = self._xled_json("POST", "/xled/v1/login", {"challenge": chal}, auth=False, timeout=1.5)
+                self.tok_str = str(res.get("authentication_token") or "")
+                self._xled_json("POST", "/xled/v1/verify", {"challenge-response": res.get("challenge-response", "")}, auth=True, timeout=1.5)
+            self._xled_json("POST", "/xled/v1/led/mode", {"mode": "color"}, auth=True, timeout=1.5)
+        except Exception:
+            pass
 
 
 def extract_cover_palette(image_path: str | Path | None) -> tuple[str, str, str]:
@@ -919,6 +1227,7 @@ class AtmosphereEngine:
         is_simulator: bool = False,
         get_bass_energy_cb: Callable[[], float] | None = None,
         get_audio_bands_cb: Callable[[], tuple[float, float, float]] | None = None,
+        get_audio_frame_cb: Callable[[], dict[str, Any]] | None = None,
         is_playing_cb: Callable[[], bool] | None = None,
     ) -> None:
         self.state_dir = state_dir
@@ -926,11 +1235,13 @@ class AtmosphereEngine:
         self.is_simulator = is_simulator
         self._get_bass_energy_cb = get_bass_energy_cb
         self._get_audio_bands_cb = get_audio_bands_cb
+        self._get_audio_frame_cb = get_audio_frame_cb
         self._is_playing_cb = is_playing_cb
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._hue_wake_event = threading.Event()
+        self._twinkly_wake_event = threading.Event()
         self._cfg: dict[str, Any] = {
             "active_mood": "off",
             "ui_glow_enabled": True,
@@ -964,6 +1275,10 @@ class AtmosphereEngine:
         self._palette: tuple[str, str, str] = DEFAULT_PALETTE
         self._last_art_key = ""
         self._bass_energy = 0.0
+        self._music_analyzer = AdaptiveMusicAnalyzer()
+        self._twinkly_active_eids: set[str] = set()
+        self._twinkly_discovered: list[dict[str, Any]] = []
+        self._twinkly_last_disc_ts = 0.0
         self.soundscape = NordicSoundscapeEngine(is_simulator=is_simulator)
 
         self._load()
@@ -971,6 +1286,8 @@ class AtmosphereEngine:
         self._wled_thread.start()
         self._hue_thread = threading.Thread(target=self._hue_loop, name="midio-hue-sync", daemon=True)
         self._hue_thread.start()
+        self._twinkly_thread = threading.Thread(target=self._twinkly_rt_loop, name="midio-twinkly-rt", daemon=True)
+        self._twinkly_thread.start()
         if self._cfg.get("hue_bridge_ip") and self._cfg.get("hue_app_key") and not self.is_simulator:
             threading.Thread(target=self._quiet_boot_refresh_hue, name="midio-hue-init", daemon=True).start()
         if self._cfg.get("ha_url") and self._cfg.get("ha_token") and not self.is_simulator:
@@ -1094,6 +1411,7 @@ class AtmosphereEngine:
         with self._lock:
             self._apply_cfg_locked(safe_raw)
             self._save_cfg_locked()
+        self._twinkly_wake_event.set()
         self._hue_wake_event.set()
         return self.status()
 
@@ -1640,6 +1958,298 @@ class AtmosphereEngine:
                 pass
         return (0.0, 0.0, 0.0)
 
+    def _sample_music_state(self, now: float) -> dict[str, Any]:
+        if self._get_audio_frame_cb:
+            try:
+                snap = self._get_audio_frame_cb()
+                if isinstance(snap, dict):
+                    return self._music_analyzer.update(snap, now)
+            except Exception:
+                pass
+        b, m, h = self._sample_live_audio_bands()
+        synth_snap = {"seq": int(now * 20), "spectrum": [b] * 4 + [m] * 9 + [h] * 11, "peak_l_db": -12.0 + b * 14.0}
+        return self._music_analyzer.update(synth_snap, now)
+
+    def _match_twinkly_targets(self, ha_eids: list[str], now: float) -> dict[str, dict[str, Any]]:
+        """Knytter valgte Home Assistant RGBW/RGB-lys til eventuelle lokale Twinkly-kontrollere på samme LAN."""
+        if not ha_eids:
+            return {}
+        if not self._twinkly_discovered or (now - self._twinkly_last_disc_ts) >= 60.0:
+            self._twinkly_discovered = discover_local_twinkly_devices(timeout=0.65)
+            self._twinkly_last_disc_ts = now
+        if not self._twinkly_discovered:
+            return {}
+
+        with self._lock:
+            ha_meta = {str(item.get("entity_id") or ""): item for item in self._ha_lights if isinstance(item, dict)}
+
+        matched: dict[str, dict[str, Any]] = {}
+        used_ips: set[str] = set()
+        for eid in ha_eids:
+            meta = ha_meta.get(eid) or {}
+            fname = str(meta.get("name") or "").strip().lower()
+            eid_tail = eid.split(".", 1)[-1].replace("_", " ").lower()
+            for dev in self._twinkly_discovered:
+                ip = str(dev.get("ip") or "")
+                dname = str(dev.get("device_name") or "").strip().lower()
+                if not ip or ip in used_ips:
+                    continue
+                if dname and (fname == dname or dname in fname or dname in eid_tail):
+                    matched[eid] = dev
+                    used_ips.add(ip)
+                    break
+
+        # Fallback: hvis kun 1 Twinkly finnes på LAN og brukeren har valgt et RGBW-lys (som Twinkly eksponerer i HA)
+        if not matched and len(self._twinkly_discovered) == 1:
+            dev0 = self._twinkly_discovered[0]
+            for eid in ha_eids:
+                meta = ha_meta.get(eid) or {}
+                if str(meta.get("raw_cap") or "") == "rgbw":
+                    matched[eid] = dev0
+                    break
+        return matched
+
+    @staticmethod
+    def _render_twinkly_frame(
+        sess: TwinklyRealtimeSession,
+        src_mode: str,
+        pal: tuple[str, str, str],
+        ana: dict[str, Any],
+        party_ring: list[str],
+        frame_no: int,
+    ) -> bytes:
+        n = sess.num_leds
+        bpl = sess.bytes_per_led
+        buf = bytearray(n * bpl)
+        coords = sess.coords
+        bass = float(ana.get("bass", 0.0))
+        mid = float(ana.get("mid", 0.0))
+        high = float(ana.get("high", 0.0))
+        lvl = float(ana.get("level", 0.0))
+        pk_h = float(ana.get("peak_hold", 0.12))
+        b_flash = float(ana.get("beat_flash", 0.0))
+        b_cnt = int(ana.get("beat_count", 0))
+        wave = float(ana.get("wave_pos", 2.0))
+
+        if src_mode == "party_pulse":
+            nr = max(1, len(party_ring))
+            c0 = _vivid_smart_light_rgb(*_hex_to_rgb(party_ring[b_cnt % nr]))
+            c1 = _vivid_smart_light_rgb(*_hex_to_rgb(party_ring[(b_cnt + 2) % nr]))
+            c2 = _vivid_smart_light_rgb(*_hex_to_rgb(party_ring[(b_cnt + 4) % nr]))
+            pat = b_cnt % 4
+            bar_lim = 0.12 + 0.88 * min(1.0, lvl * 1.15 + b_flash * 0.35)
+            for i in range(n):
+                xn, yn = coords[i]
+                if pat == 0:
+                    dist = abs(yn - wave)
+                elif pat == 1:
+                    dist = abs(math.hypot(xn - 0.5, yn - 0.45) * 1.45 - wave)
+                elif pat == 2:
+                    dist = abs(xn - wave)
+                else:
+                    dist = abs((1.0 - xn) - wave)
+                shock = max(0.0, 1.0 - (dist / 0.22)) if wave <= 1.35 else 0.0
+                body = (0.88 * b_flash + 0.52 * bass) * (1.0 if yn <= bar_lim else 0.18)
+                sparkle = 0.96 if (high > 0.48 and ((i * 73 + b_cnt * 19 + (frame_no >> 1) * 7) % 29 == 0)) else 0.0
+                lit = max(0.03, min(1.0, max(body, shock * 0.96, sparkle)))
+                if sparkle > 0.5:
+                    cr, cg, cb = c2
+                elif shock > body:
+                    cr, cg, cb = c1
+                else:
+                    cr, cg, cb = c0
+                off = i * bpl
+                if bpl == 4:
+                    buf[off] = 0
+                    buf[off + 1] = int(cr * lit)
+                    buf[off + 2] = int(cg * lit)
+                    buf[off + 3] = int(cb * lit)
+                else:
+                    buf[off] = int(cr * lit)
+                    buf[off + 1] = int(cg * lit)
+                    buf[off + 2] = int(cb * lit)
+            return bytes(buf)
+
+        # Følg musikken (album_glow): Levende 3-bånds VU-søyle opp langs treet (bass nederst, vokal i midten, diskant i toppen)
+        c0 = _vivid_smart_light_rgb(*_hex_to_rgb(pal[0]))
+        c1 = _vivid_smart_light_rgb(*_hex_to_rgb(pal[1]))
+        c2 = _vivid_smart_light_rgb(*_hex_to_rgb(pal[2]))
+        bar_h = 0.07 + 0.93 * min(1.0, lvl * 1.12 + b_flash * 0.22)
+        crest_h = max(bar_h, min(1.0, 0.07 + 0.93 * pk_h * 1.08))
+
+        for i in range(n):
+            _xn, yn = coords[i]
+            if yn < 0.36:
+                t = yn / 0.36
+                cr = int(c0[0] * (1.0 - t) + c1[0] * t)
+                cg = int(c0[1] * (1.0 - t) + c1[1] * t)
+                cb = int(c0[2] * (1.0 - t) + c1[2] * t)
+                band_e = bass
+            elif yn < 0.72:
+                t = (yn - 0.36) / 0.36
+                cr = int(c1[0] * (1.0 - t) + c2[0] * t)
+                cg = int(c1[1] * (1.0 - t) + c2[1] * t)
+                cb = int(c1[2] * (1.0 - t) + c2[2] * t)
+                band_e = mid
+            else:
+                cr, cg, cb = c2
+                band_e = high
+
+            if yn <= bar_h:
+                lit = min(1.0, 0.36 + 0.64 * band_e + b_flash * 0.24)
+            elif abs(yn - crest_h) <= 0.048:
+                cr, cg, cb = c2
+                lit = 0.86
+            else:
+                lit = 0.02
+
+            if wave <= 1.15 and abs(yn - wave) < 0.09:
+                lit = min(1.0, lit + 0.45 * (1.0 - abs(yn - wave) / 0.09))
+            if high > 0.55 and yn > 0.55 and ((i * 53 + (frame_no >> 1) * 11) % 37 == 0):
+                cr, cg, cb = c2
+                lit = max(lit, 0.92)
+
+            off = i * bpl
+            if bpl == 4:
+                buf[off] = 0
+                buf[off + 1] = int(cr * lit)
+                buf[off + 2] = int(cg * lit)
+                buf[off + 3] = int(cb * lit)
+            else:
+                buf[off] = int(cr * lit)
+                buf[off + 1] = int(cg * lit)
+                buf[off + 2] = int(cb * lit)
+        return bytes(buf)
+
+    def _twinkly_rt_loop(self) -> None:
+        """Strømmer 20 FPS sanntids musikk- og rytmelys over UDP 7777 direkte til Twinkly når Følg musikken / Fest & Rytme spiller."""
+        sessions: dict[str, TwinklyRealtimeSession] = {}
+        udp_sock: socket.socket | None = None
+        frame_no = 0
+        try:
+            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            while not self._stop_event.is_set():
+                with self._lock:
+                    ha_en = bool(
+                        self._cfg.get("ha_enabled")
+                        and self._cfg.get("ha_url")
+                        and self._cfg.get("ha_token")
+                        and self._cfg.get("ha_entity_ids")
+                    )
+                    ha_eids = list(self._cfg.get("ha_entity_ids") or [])
+                    ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or 72)
+                    pal, should_drive, src_mode = self._effective_active_palette_locked()
+                    need_ha_caps = ha_en and not self._ha_light_caps
+
+                playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
+                want_rt = bool(
+                    not self.is_simulator
+                    and ha_en
+                    and should_drive
+                    and playing_now
+                    and src_mode in {"album_glow", "party_pulse"}
+                )
+
+                if not want_rt:
+                    if sessions:
+                        for sess in sessions.values():
+                            sess.exit_rt()
+                        sessions.clear()
+                        with self._lock:
+                            self._twinkly_active_eids.clear()
+                        self._hue_wake_event.set()
+                    self._twinkly_wake_event.wait(0.6)
+                    self._twinkly_wake_event.clear()
+                    continue
+
+                if need_ha_caps:
+                    try:
+                        self.refresh_ha_lights()
+                    except Exception:
+                        pass
+
+                now = time.monotonic()
+                targets = self._match_twinkly_targets(ha_eids, now)
+                if not targets:
+                    with self._lock:
+                        self._twinkly_active_eids.clear()
+                    self._twinkly_wake_event.wait(2.0)
+                    self._twinkly_wake_event.clear()
+                    continue
+
+                # Rydd bort økter for lys som ble fravalgt
+                for old_eid in list(sessions.keys()):
+                    if old_eid not in targets:
+                        sessions[old_eid].exit_rt()
+                        del sessions[old_eid]
+
+                active_now: set[str] = set()
+                for eid, dev in targets.items():
+                    sess = sessions.get(eid)
+                    if sess is None or sess.ip != dev.get("ip"):
+                        if sess is not None:
+                            sess.exit_rt()
+                        sess = TwinklyRealtimeSession(dev)
+                        sessions[eid] = sess
+                    try:
+                        if sess.ensure_rt_alive(ha_bri_pct, now):
+                            active_now.add(eid)
+                    except Exception:
+                        pass
+
+                with self._lock:
+                    self._twinkly_active_eids = set(active_now)
+
+                if not active_now:
+                    self._twinkly_wake_event.wait(1.5)
+                    self._twinkly_wake_event.clear()
+                    continue
+
+                ana = self._sample_music_state(now)
+                party_ring: list[str] = []
+                for cand in (
+                    pal[0],
+                    PARTY_PULSE_COLORS[0],
+                    PARTY_PULSE_COLORS[3],
+                    pal[1],
+                    PARTY_PULSE_COLORS[4],
+                    PARTY_PULSE_COLORS[2],
+                    pal[2],
+                    PARTY_PULSE_COLORS[1],
+                    PARTY_PULSE_COLORS[5],
+                ):
+                    if cand and cand not in party_ring:
+                        party_ring.append(cand)
+                if not party_ring:
+                    party_ring = list(PARTY_PULSE_COLORS)
+
+                frame_no += 1
+                for eid in active_now:
+                    sess = sessions.get(eid)
+                    if sess is None:
+                        continue
+                    try:
+                        raw_frame = self._render_twinkly_frame(sess, src_mode, pal, ana, party_ring, frame_no)
+                        sess.send_frame(udp_sock, raw_frame)
+                    except OSError:
+                        pass
+
+                elapsed = time.monotonic() - now
+                self._stop_event.wait(max(0.012, 0.050 - elapsed))
+        finally:
+            for sess in sessions.values():
+                try:
+                    sess.exit_rt()
+                except Exception:
+                    pass
+            with self._lock:
+                self._twinkly_active_eids.clear()
+            if udp_sock is not None:
+                try:
+                    udp_sock.close()
+                except OSError:
+                    pass
+
     def _hue_loop(self) -> None:
         last_sent_sig = ""
         last_sent_bri = -100
@@ -1682,6 +2292,7 @@ class AtmosphereEngine:
                 pal, should_drive, src_mode = self._effective_active_palette_locked()
                 need_groups = hue_en and not self._hue_groups
                 need_ha_caps = ha_en and not self._ha_light_caps
+                twinkly_active_eids = set(self._twinkly_active_eids)
 
             mode_just_changed = src_mode != last_src_mode
             if mode_just_changed:
@@ -1707,13 +2318,10 @@ class AtmosphereEngine:
             transition_ds = 9
 
             if src_mode == "party_pulse":
-                bass, mid, _high = self._sample_live_audio_bands()
-                ema_bass = ema_bass * 0.70 + bass * 0.30
-                beat_jump = bass - ema_bass
-                beat_hit = playing_now and (
-                    (beat_jump >= 0.055 and (now - last_party_step_ts) >= 0.52)
-                    or (bass >= 0.42 and (now - last_party_step_ts) >= 0.90)
-                )
+                ana = self._sample_music_state(now) if not twinkly_active_eids else self._music_analyzer.state_dict()
+                bass = float(ana.get("bass", 0.0))
+                b_flash = float(ana.get("beat_flash", 0.0))
+                beat_hit = playing_now and bool(ana.get("beat_hit")) and (now - last_party_step_ts) >= 0.45
                 fallback_step = (now - last_party_step_ts) >= 1.75
                 ring: list[str] = []
                 for cand in (
@@ -1738,30 +2346,32 @@ class AtmosphereEngine:
                 nr = len(ring)
                 target_pal = (ring[party_idx % nr], ring[(party_idx + 1) % nr], ring[(party_idx + 2) % nr])
                 if playing_now:
-                    energy_boost = max(bass, mid * 0.75)
-                    bass_factor = 0.56 + min(0.52, energy_boost * 0.70 + (0.20 if beat_hit else 0.0))
+                    bass_factor = 0.20 + min(0.88, max(bass * 0.85, b_flash * 0.95))
                 else:
                     bass_factor = 0.88
-                transition_ds = 3
+                transition_ds = 2
             elif src_mode == "album_glow":
-                bass, mid, high = self._sample_live_audio_bands()
-                energy = bass * 0.52 + mid * 0.34 + high * 0.14
+                ana = self._sample_music_state(now) if not twinkly_active_eids else self._music_analyzer.state_dict()
+                bass = float(ana.get("bass", 0.0))
+                mid = float(ana.get("mid", 0.0))
+                high = float(ana.get("high", 0.0))
+                lvl = float(ana.get("level", 0.0))
                 if playing_now:
-                    if (now - last_album_step_ts) >= 4.2 or last_album_step_ts == 0.0:
+                    if (now - last_album_step_ts) >= 3.2 or last_album_step_ts == 0.0:
                         if last_album_step_ts > 0.0:
-                            if high > bass * 1.15 and high > 0.18:
+                            if high > bass * 1.15 and high > 0.25:
                                 album_idx = 2
-                            elif mid > bass * 1.05 and mid > 0.18:
+                            elif mid > bass * 1.05 and mid > 0.25:
                                 album_idx = 1
                             else:
                                 album_idx = (album_idx + 1) % 3
                         last_album_step_ts = now
                     target_pal = (pal[album_idx % 3], pal[(album_idx + 1) % 3], pal[(album_idx + 2) % 3])
-                    bass_factor = 0.72 + min(0.36, energy * 0.52)
+                    bass_factor = 0.26 + min(0.82, lvl * 0.88)
                 else:
                     target_pal = pal
                     bass_factor = 0.88
-                transition_ds = 8
+                transition_ds = 5
             elif src_mode == "media" and bass_on:
                 bass, _mid, _high = self._sample_live_audio_bands()
                 bass_factor = 0.82 + bass * 0.36
@@ -1820,32 +2430,36 @@ class AtmosphereEngine:
                         ha_en = False
 
                 if ha_en:
-                    target_ha_pct = max(5, min(100, int(round(ha_bri_pct * dyn_scale))))
-                    ha_sig = f"{','.join(ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
-                    ha_delta = abs(target_ha_pct - last_ha_bri)
-                    should_send_ha = (
-                        (ha_sig != last_ha_sig and (mode_just_changed or (now - last_ha_ts) >= (0.48 if src_mode == "party_pulse" else 0.0)))
-                        or (ha_delta >= (5 if src_mode == "party_pulse" else 6) and (now - last_ha_ts) >= min_ha_interval)
-                        or (src_mode == "fireplace" and (now - last_ha_ts) >= 2.5 and ha_delta >= 3)
-                    )
-                    if should_send_ha:
-                        try:
-                            self._push_palette_to_ha(
-                                ha_url,
-                                ha_tok,
-                                ha_eids,
-                                target_pal,
-                                target_ha_pct,
-                                transition_s=round(transition_ds / 10.0, 1),
-                            )
-                            last_ha_sig = ha_sig
-                            last_ha_bri = target_ha_pct
-                            last_ha_ts = now
-                            with self._lock:
-                                self._ha_last_error = ""
-                        except Exception as exc:
-                            with self._lock:
-                                self._ha_last_error = str(exc)
+                    rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
+                    if not rest_ha_eids:
+                        last_ha_sig = ""
+                    else:
+                        target_ha_pct = max(5, min(100, int(round(ha_bri_pct * dyn_scale))))
+                        ha_sig = f"{','.join(rest_ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
+                        ha_delta = abs(target_ha_pct - last_ha_bri)
+                        should_send_ha = (
+                            (ha_sig != last_ha_sig and (mode_just_changed or (now - last_ha_ts) >= (0.48 if src_mode == "party_pulse" else 0.0)))
+                            or (ha_delta >= (5 if src_mode == "party_pulse" else 6) and (now - last_ha_ts) >= min_ha_interval)
+                            or (src_mode == "fireplace" and (now - last_ha_ts) >= 2.5 and ha_delta >= 3)
+                        )
+                        if should_send_ha:
+                            try:
+                                self._push_palette_to_ha(
+                                    ha_url,
+                                    ha_tok,
+                                    rest_ha_eids,
+                                    target_pal,
+                                    target_ha_pct,
+                                    transition_s=round(transition_ds / 10.0, 1),
+                                )
+                                last_ha_sig = ha_sig
+                                last_ha_bri = target_ha_pct
+                                last_ha_ts = now
+                                with self._lock:
+                                    self._ha_last_error = ""
+                            except Exception as exc:
+                                with self._lock:
+                                    self._ha_last_error = str(exc)
 
     def _wled_loop(self) -> None:
         sock: socket.socket | None = None
@@ -1895,5 +2509,6 @@ class AtmosphereEngine:
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self._twinkly_wake_event.set()
         self._hue_wake_event.set()
         self.soundscape.shutdown()
