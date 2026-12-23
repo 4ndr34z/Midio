@@ -855,7 +855,7 @@ class OwnToneMultiroomController:
     def ensure_bridge_pipe_uri(self) -> str:
         """Oppretter (om nødvendig) og slår opp OwnTone library-URI for sanntids PCM-bro (midio_live_bridge)."""
         if self._is_sim:
-            return "sim:pipe:bridge"
+            return "library:track:2"
 
         try:
             self.bridge_fifo_path.parent.mkdir(parents=True, exist_ok=True)

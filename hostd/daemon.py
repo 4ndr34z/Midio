@@ -1916,6 +1916,11 @@ class MidioStateEngine:
         want_local = (not want_airplay) or has_local_extra
         return want_airplay, want_local
 
+    @staticmethod
+    def _is_owntone_native_uri(uri: str) -> bool:
+        """OwnTone /api/queue/items/add godtar KUN library:* og spotify:* (aldri rå http://, https:// eller file://)."""
+        return str(uri or "").strip().startswith(("library:", "spotify:"))
+
     def _start_internal_playback_io_locked(
         self,
         ap_target: str,
@@ -1927,11 +1932,12 @@ class MidioStateEngine:
         start_sec: int = 0,
         active_src: str = "radio",
     ) -> tuple[bool, bool]:
-        """Starter intern avspilling. Når både AirPlay 2 og HDMI/BT er aktive brukes én felles PCM-klokke (midio_input_bus)."""
+        """Starter intern avspilling. Alle http(s)://- og file://-strømmer dekodes via mpv -> midio_live_bridge -> OwnTone."""
         self._last_play_start_ts = time.time()
         enforce_saved = active_src != "alarm"
-        # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth), ELLER direkte lokal fil før OwnTone har indeksert URI:
-        if want_airplay and loc_target and (want_local or ap_target.startswith("file://")):
+        is_owntone_native = self._is_owntone_native_uri(ap_target)
+        # Synkron multi-rom (AirPlay 2 + HDMI TV / Bluetooth), ELLER enhver ikke-library URI (nettradio, podkast, NAS HTTP, lokal fil):
+        if want_airplay and loc_target and (want_local or not is_owntone_native):
             ok_loc = self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=start_sec)
             pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
             ok_bridge = False
@@ -1943,6 +1949,8 @@ class MidioStateEngine:
                 )
                 if not ok_bridge:
                     self.backend.stop_inbound_pipe_feeder()
+            if not (ok_loc and ok_bridge) and ok_loc and not want_local:
+                self.backend.stop_radio()
             return (ok_loc and ok_bridge), ok_bridge
 
         # Kun AirPlay 2 ELLER kun lokal HDMI/Bluetooth
@@ -2079,12 +2087,13 @@ class MidioStateEngine:
 
         ap_target = lib_uri if active_src in {"library", "nas"} else url
         loc_target = (lib_path or url) if active_src in {"library", "nas"} else url
-        want_unified_bridge = bool(want_airplay and want_local and loc_target)
+        is_owntone_native = self._is_owntone_native_uri(ap_target)
+        want_unified_bridge = bool(want_airplay and loc_target and (want_local or not is_owntone_native))
 
         with self._playback_io_lock:
             if want_unified_bridge:
                 feeder_alive = self.backend.is_inbound_pipe_feeder_active()
-                if not was_local:
+                if not (was_local or was_bridge):
                     self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=pos)
                 else:
                     self.backend.mpv.set_volume(100, False)
@@ -2100,18 +2109,18 @@ class MidioStateEngine:
                 with self._lock:
                     self.inbound_airplay_bridge_active = ok_bridge
                     self.using_airplay_sender = ok_bridge
-                    self.using_local_backend = True
+                    self.using_local_backend = want_local
                     self._bump_rev_locked()
                 return
 
-            # Ikke lenger samkjørt bro-modus (enten kun AirPlay 2 ELLER kun lokal HDMI/BT)
+            # Ikke lenger samkjørt bro-modus (enten kun AirPlay 2 med library:* URI ELLER kun lokal HDMI/BT)
             if was_bridge:
                 self.backend.stop_inbound_pipe_feeder()
                 if not want_airplay:
                     self.airplay_sender.stop()
 
             ok_ap = True
-            if want_airplay and (not was_airplay or was_bridge) and ap_target:
+            if want_airplay and (not was_airplay or was_bridge) and ap_target and is_owntone_native:
                 ok_ap = self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
                 if ok_ap and pos > 5 and active_src in {"podcast", "library", "nas"}:
                     self.airplay_sender.seek_relative(pos)
@@ -2124,11 +2133,11 @@ class MidioStateEngine:
             elif not want_airplay and was_airplay:
                 self.airplay_sender.stop()
 
-            if want_local and not was_local and loc_target:
+            if want_local and not (was_local or was_bridge) and loc_target:
                 self.backend.play_stream(loc_target, volume=vol, muted=muted, loop=False, start_sec=pos)
-            elif want_local and was_local and was_bridge:
+            elif want_local and (was_local or was_bridge):
                 self.backend.set_master_volume(vol, muted)
-            elif not want_local and was_local:
+            elif not want_local and (was_local or was_bridge):
                 self.backend.stop_radio()
 
             with self._lock:
@@ -2188,7 +2197,10 @@ class MidioStateEngine:
                 active_src="radio",
             )
         with self._lock:
-            self.inbound_airplay_bridge_active = bridge_on
+            self.inbound_airplay_bridge_active = bridge_on if ok else False
+            if not ok and self.source == "radio":
+                self.playing = False
+                self.source = "idle"
             self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
 
@@ -2248,7 +2260,11 @@ class MidioStateEngine:
                 active_src="podcast",
             )
         with self._lock:
-            self.inbound_airplay_bridge_active = bridge_on
+            self.inbound_airplay_bridge_active = bridge_on if ok else False
+            if not ok and self.source == "podcast":
+                self.playing = False
+                self.source = "idle"
+            self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
 
     def _resolve_library_track_artwork(self, local_path: str) -> str:
@@ -2333,7 +2349,11 @@ class MidioStateEngine:
                 active_src="library",
             )
         with self._lock:
-            self.inbound_airplay_bridge_active = bridge_on
+            self.inbound_airplay_bridge_active = bridge_on if ok else False
+            if not ok and self.source == "library":
+                self.playing = False
+                self.source = "idle"
+            self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
 
     def seek_media(self, delta_sec: int) -> dict[str, Any]:
@@ -2345,7 +2365,7 @@ class MidioStateEngine:
             return self.seek_audiobook_absolute(max(0, cur_pos_now + clamped))
         with self._lock:
             use_multi = self.using_airplay_sender and not self.inbound_airplay_bridge_active
-            use_loc = self.using_local_backend
+            use_loc = self.using_local_backend or self.inbound_airplay_bridge_active
             self.media_position_sec = max(0, self.media_position_sec + clamped)
             self._media_pos_float = float(self.media_position_sec)
             self._media_pos_sampled_ts = time.time()
@@ -2422,6 +2442,26 @@ class MidioStateEngine:
             return cand
         return Path(__file__).resolve().parent / "hooks" / "manage_audiobook_nas.py"
 
+    @staticmethod
+    def _read_proc_mount_info(mount_point: Path) -> dict[str, Any]:
+        """Leser monteringsstatus direkte fra /proc/mounts på <0.1 ms uten sudo eller subprosesser."""
+        target = str(mount_point)
+        try:
+            lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
+                return {
+                    "ok": True,
+                    "mounted": True,
+                    "source": parts[0].replace("\\040", " "),
+                    "target": target,
+                    "fstype": parts[2],
+                }
+        return {"ok": True, "mounted": False, "source": "", "target": target, "fstype": ""}
+
     def get_music_smb_status(self) -> dict[str, Any]:
         if self.backend.is_simulator:
             has_files = self._music_smb_root.is_dir() and any(self._music_smb_root.iterdir())
@@ -2433,29 +2473,7 @@ class MidioStateEngine:
                 "source": (self._sim_music_smb_source or "simulator://smb/music") if mounted else "",
                 "fstype": "sim" if mounted else "",
             }
-        hook = self._nas_hook_path()
-        if not hook.is_file():
-            return {"ok": False, "mounted": False, "target": str(self._music_smb_root), "error": "SMB-hook mangler."}
-        try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "status", "--target", "music"],
-                capture_output=True,
-                text=True,
-                timeout=6.0,
-                check=False,
-            )
-            data = json.loads((res.stdout or "{}").strip() or "{}")
-            if isinstance(data, dict) and "mounted" in data:
-                return data
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-        return {
-            "ok": True,
-            "mounted": os.path.ismount(self._music_smb_root),
-            "target": str(self._music_smb_root),
-            "source": "",
-            "fstype": "",
-        }
+        return self._read_proc_mount_info(self._music_smb_root)
 
     def mount_music_smb(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.backend.is_simulator:
@@ -4157,7 +4175,13 @@ class MidioStateEngine:
             # Offline-sikring etter 10 sekunder hvis radiostrømmen feiler (både lokalt og på AirPlay 2)
             if not checked_fallback and elapsed >= 10.0:
                 checked_fallback = True
-                stream_ok = self.airplay_sender.is_player_healthy() if (use_ap and not use_loc) else self.backend.is_stream_healthy()
+                with self._lock:
+                    bridge_now = bool(self.inbound_airplay_bridge_active)
+                stream_ok = (
+                    self.airplay_sender.is_player_healthy()
+                    if (use_ap and not (use_loc or bridge_now))
+                    else self.backend.is_stream_healthy()
+                )
                 if not stream_ok:
                     logger.warning("Radiostrøm svarte ikke innen 10s under alarm – bytter til lokal vekketone!")
                     with self._lock:
@@ -4704,7 +4728,7 @@ class MidioStateEngine:
         with self._lock:
             cur_src = self.source
             is_playing = self.playing
-            use_loc = self.using_local_backend
+            use_loc = self.using_local_backend or self.inbound_airplay_bridge_active
             since_start = time.time() - self._last_play_start_ts
 
         if is_playing and cur_src == "dab_fm":
@@ -4869,18 +4893,46 @@ class MidioStateEngine:
     def _invalidate_aux_cache(self) -> None:
         self._aux_cache_ts = 0.0
 
-    def _get_cached_aux_status(self) -> dict[str, Any]:
-        now = time.monotonic()
-        if self._aux_cache_data and (now - self._aux_cache_ts) < 4.0:
-            return self._aux_cache_data
-        fresh = {
+    def _collect_aux_status_now(self) -> dict[str, Any]:
+        return {
             "tv": self.video.status(),
             "audio_outputs": self.backend.list_audio_outputs(),
             "bluetooth": self.backend.bluetooth_status(),
         }
-        self._aux_cache_data = fresh
-        self._aux_cache_ts = now
-        return fresh
+
+    def _get_cached_aux_status(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self._aux_cache_data and (now - self._aux_cache_ts) < 6.0:
+            return self._aux_cache_data
+        if not hasattr(self, "_aux_refresh_lock"):
+            self._aux_refresh_lock = threading.Lock()
+            self._aux_refresh_inflight = False
+        # Når vi allerede har et gyldig cache-bilde, oppdater i bakgrunnen slik at get_status() ALDRI blokkerer hostd.sock!
+        if self._aux_cache_data:
+            if not self._aux_refresh_inflight:
+                self._aux_refresh_inflight = True
+
+                def _bg_refresh() -> None:
+                    try:
+                        with self._aux_refresh_lock:
+                            fresh_bg = self._collect_aux_status_now()
+                            self._aux_cache_data = fresh_bg
+                            self._aux_cache_ts = time.monotonic()
+                    except Exception:
+                        pass
+                    finally:
+                        self._aux_refresh_inflight = False
+
+                threading.Thread(target=_bg_refresh, name="aux-status-refresh", daemon=True).start()
+            return self._aux_cache_data
+
+        with self._aux_refresh_lock:
+            if self._aux_cache_data and (time.monotonic() - self._aux_cache_ts) < 6.0:
+                return self._aux_cache_data
+            fresh = self._collect_aux_status_now()
+            self._aux_cache_data = fresh
+            self._aux_cache_ts = time.monotonic()
+            return fresh
 
     def get_status(self) -> dict[str, Any]:
         speakers = self.list_all_speakers()
@@ -5343,7 +5395,11 @@ class MidioStateEngine:
                 active_src="nas",
             )
         with self._lock:
-            self.inbound_airplay_bridge_active = bridge_on
+            self.inbound_airplay_bridge_active = bridge_on if ok else False
+            if not ok and self.source == "nas":
+                self.playing = False
+                self.source = "idle"
+            self._bump_rev_locked()
         return {"ok": ok, "status": self.get_status()}
 
     def _on_cd_inserted(self, disc: dict[str, Any], action: str) -> None:
@@ -6477,33 +6533,21 @@ class MidioStateEngine:
                     if isinstance(self.current_station, dict):
                         orig_station_url = str(self.current_station.get("stream_url") or "")
 
-                # Rute A: AirPlay 2 / OwnTone-modus (uten aktiv live PCM-bro) -> strøm 16-bit WAV direkte til OwnTone (100 % fullskala 0 dBFS!)
+                # Sikre at AirPlay 2-høyttalere også hører Intercom via midio_live_bridge når systemet er i hvile eller spiller library:*
+                temp_intercom_bridge = False
                 if want_airplay and not was_bridge and not is_muted:
-                    wav_url = self.sync_cal_server.start_intercom(full_pcm)
-                    with self._playback_io_lock:
-                        if self.airplay_sender.play_stream(wav_url, volume=cur_vol):
+                    pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
+                    if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
+                        if self.airplay_sender.play_stream(pipe_uri, volume=cur_vol):
+                            temp_intercom_bridge = True
                             direct_owntone_wav = True
+                        else:
+                            self.backend.stop_inbound_pipe_feeder()
 
-                if direct_owntone_wav:
-                    boosted_speakers = self._boost_speakers_for_intercom(min_vol=target_ann_vol)
-                    t_start = time.monotonic()
-                    saw_playing = False
-                    max_wait = max(4.5, audio_dur_sec + 3.6)
-                    while (time.monotonic() - t_start) < max_wait:
-                        code_p, p_data = self.airplay_sender._api("/api/player", timeout=1.2)
-                        st_p = str((p_data or {}).get("state") or "") if (code_p == 200 and isinstance(p_data, dict)) else ""
-                        if st_p == "play":
-                            saw_playing = True
-                        elif saw_playing and st_p in {"stop", "pause"}:
-                            break
-                        elif not saw_playing and (time.monotonic() - t_start) > 2.4 and st_p == "stop":
-                            break
-                        time.sleep(0.18)
-                    time.sleep(0.25)
-                elif not is_muted:
-                    # Rute B: Lokal HDMI/BT eller aktiv PCM-bro (CD, Spotify, AirPlay-inn, Bluetooth) -> bruk pw-cat med Notification/1.0 unity!
+                if not is_muted:
+                    # Spill krystallklar PCM til midio_input_bus (som rutes til både HDMI/BT og ev. aktiv/midlertidig AirPlay 2-bro!)
                     if was_playing:
-                        if was_local:
+                        if was_local or was_bridge:
                             self.backend.mpv.set_volume(15, False)
                             ducked_mpv = True
                         if was_cd:
@@ -6539,8 +6583,10 @@ class MidioStateEngine:
                             timeout=26.0,
                             check=False,
                         )
-                    if was_bridge and want_airplay:
-                        time.sleep(2.1)
+                    if (was_bridge or temp_intercom_bridge) and want_airplay:
+                        time.sleep(2.2)
+                    if temp_intercom_bridge:
+                        self.backend.stop_inbound_pipe_feeder()
             except Exception as exc:
                 logger.warning("Intercom-avspilling feilet: %s", exc)
             finally:
@@ -6593,7 +6639,7 @@ class MidioStateEngine:
                         want_ap_after, _ = self._active_engine_targets()
                         with self._lock:
                             ap_restored = bool(self.using_airplay_sender or self.inbound_airplay_bridge_active)
-                        if want_ap_after and not ap_restored and resume_target:
+                        if want_ap_after and not ap_restored and resume_target and self._is_owntone_native_uri(resume_target):
                             ok_res = self.airplay_sender.play_stream(
                                 resume_target,
                                 volume=(0 if resume_muted else resume_vol),

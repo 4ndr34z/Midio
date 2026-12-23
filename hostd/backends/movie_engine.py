@@ -757,20 +757,21 @@ class MovieEngine:
                 "target": str(self.nas_root),
                 "fstype": "cifs" if self._sim_nas_mounted else "",
             }
-        hook = self._nas_hook_path()
+        target = str(self.nas_root)
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "status", "--target", "movies"],
-                capture_output=True,
-                text=True,
-                timeout=5.0,
-                check=False,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                return json.loads(res.stdout.strip())
-        except (OSError, subprocess.SubprocessError, ValueError):
+            for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = ln.split()
+                if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
+                    return {
+                        "ok": True,
+                        "mounted": True,
+                        "source": parts[0].replace("\\040", " "),
+                        "target": target,
+                        "fstype": parts[2],
+                    }
+        except OSError:
             pass
-        return {"ok": True, "mounted": False, "source": "", "target": str(self.nas_root), "fstype": ""}
+        return {"ok": True, "mounted": False, "source": "", "target": target, "fstype": ""}
 
     def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.is_simulator:

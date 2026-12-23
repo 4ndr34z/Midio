@@ -510,7 +510,7 @@ def player_sleep():
     # Automatisk «Før sovetimer»-bokmerke når brukeren aktiverer sovetimer midt i en lydbok
     if mode == "end_of_chapter" or minutes > 0:
         try:
-            st_resp = hostd_rpc({"cmd": "status"}, timeout=2.5)
+            st_resp = hostd_rpc({"cmd": "status"}, timeout=6.0)
             cur_st = st_resp.get("status") or {}
             cur_ab = cur_st.get("audiobook") if (cur_st.get("source") == "audiobook" and cur_st.get("playing")) else None
             if isinstance(cur_ab, dict) and cur_ab.get("book_uid"):
@@ -1728,7 +1728,7 @@ def player_fleet_hello():
     if not _is_lan_caller_ip(request.remote_addr or ""):
         return jsonify({"ok": False, "error": "Kun tilgjengelig på lokalnettet."}), 403
 
-    st_resp = hostd_rpc({"cmd": "status"}, timeout=2.5)
+    st_resp = hostd_rpc({"cmd": "status"}, timeout=6.0)
     st = st_resp.get("status", {}) if st_resp.get("ok") else {}
     id_info = st.get("device_identity") or {}
     host_short = str(id_info.get("hostname") or socket.gethostname().split(".")[0].strip().lower() or "midio")

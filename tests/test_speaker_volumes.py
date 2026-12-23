@@ -250,6 +250,81 @@ class SpeakerVolumePersistenceTests(unittest.TestCase):
                 self.assertEqual(kj_restarted["volume"], 34)
             finally:
                 eng2._stop_event.set()
+                eng2.movies.close()
+
+    def test_owntone_never_receives_raw_https_url_for_radio_podcast_or_nas(self) -> None:
+        """Regresjonstest: OwnTone /api/queue/items/add avviser rå http(s):// med HTTP 500 Invalid uri."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            eng = MidioStateEngine(run_dir=base / "run", state_dir=base / "state", env_mode="dev")
+            try:
+                eng.update_airplay_speaker("sim_kjokken_hp", selected=True, volume=39)
+                orig_play = eng.airplay_sender.play_stream
+                seen_uris: list[str] = []
+
+                def _strict_owntone_play(stream_url: str, *args, **kwargs) -> bool:
+                    seen_uris.append(stream_url)
+                    if not str(stream_url).startswith(("library:", "spotify:")):
+                        return False  # Eksakt oppførsel fra OwnTone 29.4 (HTTP 500 Invalid uri)
+                    return orig_play(stream_url, *args, **kwargs)
+
+                eng.airplay_sender.play_stream = _strict_owntone_play  # type: ignore[method-assign]
+
+                # 1) Radio med kun AirPlay 2 (eller Midio Synk aktiv, der want_local=False) skal starte via library:track:2
+                res_radio = eng.play_station(
+                    {
+                        "id": 1,
+                        "slug": "nrk_p1",
+                        "name": "NRK P1",
+                        "stream_url": "https://cdn0-47115-liveicecast0.dna.contentdelivery.net/p1_mp3_h",
+                    }
+                )
+                self.assertTrue(res_radio["ok"])
+                self.assertTrue(eng.playing)
+                self.assertTrue(eng.inbound_airplay_bridge_active)
+                self.assertEqual(seen_uris[-1], "library:track:2")
+
+                # 2) Podkast + spoling skal også gå via mpv -> library:track:2
+                res_pod = eng.play_podcast_episode(
+                    {
+                        "episode_uid": "ep_1",
+                        "feed_title": "Hele historien",
+                        "title": "Del 1",
+                        "audio_url": "https://podkast.nrk.no/fil/test.mp3",
+                        "start_sec": 120,
+                        "duration_sec": 1800,
+                    }
+                )
+                self.assertTrue(res_pod["ok"])
+                self.assertEqual(seen_uris[-1], "library:track:2")
+                seek_res = eng.seek_media(30)
+                self.assertTrue(seek_res["ok"])
+
+                # 3) NAS HTTP-spor skal også rutes via library:track:2
+                res_nas = eng.play_nas_track(
+                    {
+                        "title": "Flåklypa Tema",
+                        "artist": "Bent Fabricius-Bjerre",
+                        "stream_url": "http://192.168.16.10:4533/rest/stream?id=99",
+                    }
+                )
+                self.assertTrue(res_nas["ok"])
+                self.assertEqual(seen_uris[-1], "library:track:2")
+
+                # 4) Lokalt FLAC-bibliotek med ekte library:track:* skal sendes direkte til OwnTone uten bro
+                res_lib = eng.play_library_track(
+                    {
+                        "uri": "library:track:5",
+                        "path": "/var/lib/midio/owntone-media/test.flac",
+                        "title": "The Mighty Quinn",
+                    }
+                )
+                self.assertTrue(res_lib["ok"])
+                self.assertFalse(eng.inbound_airplay_bridge_active)
+                self.assertEqual(seen_uris[-1], "library:track:5")
+            finally:
+                eng._stop_event.set()
+                eng.movies.close()
 
 
 if __name__ == "__main__":

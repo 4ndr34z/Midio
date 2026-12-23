@@ -861,23 +861,21 @@ class AudiobookEngine:
                 "source": getattr(self, "_sim_nas_source", "simulator://nas/audiobooks") if mounted else "",
                 "fstype": "sim" if mounted else "",
             }
-        hook = self._hook_path()
-        if not hook.is_file():
-            return {"ok": False, "mounted": False, "target": str(self.nas_root), "error": "NAS-hook mangler."}
+        target = str(self.nas_root)
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "status", "--target", "audiobooks"],
-                capture_output=True,
-                text=True,
-                timeout=6.0,
-                check=False,
-            )
-            data = json.loads((res.stdout or "{}").strip() or "{}")
-            if isinstance(data, dict) and "mounted" in data:
-                return data
-        except (OSError, ValueError, subprocess.SubprocessError):
+            for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = ln.split()
+                if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
+                    return {
+                        "ok": True,
+                        "mounted": True,
+                        "source": parts[0].replace("\\040", " "),
+                        "target": target,
+                        "fstype": parts[2],
+                    }
+        except OSError:
             pass
-        return {"ok": True, "mounted": os.path.ismount(self.nas_root), "target": str(self.nas_root), "source": "", "fstype": ""}
+        return {"ok": True, "mounted": False, "target": target, "source": "", "fstype": ""}
 
     def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.is_simulator:
