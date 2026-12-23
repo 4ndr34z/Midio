@@ -3095,12 +3095,13 @@ class LinuxPiBackend:
                 outbound_macs = set(self._bt_speakers.keys())
 
             is_active = False
+            active_tp = ""
             for tp in transport_paths:
                 m_dev = re.search(r"/dev_([0-9A-Fa-f_]{17})(?:/|$)", tp)
                 if m_dev:
                     tp_mac = m_dev.group(1).replace("_", ":").upper()
                     if tp_mac in outbound_macs:
-                        # Dette er vår egen utgående lydstrøm til en Bluetooth-høyttaler – ikke en innkommende telefon!
+                        # Dette er vår egen utgående lydstrøm til en Bluetooth-høyttaler – ikke en innkommende telefon/TV!
                         continue
                 state_out = self._run_capture([
                     "busctl", "--system", "get-property", "org.bluez", tp,
@@ -3108,9 +3109,31 @@ class LinuxPiBackend:
                 ])
                 if '"active"' in state_out:
                     is_active = True
+                    active_tp = tp
                     break
 
             if is_active:
+                if not self._bt_streaming_active and active_tp:
+                    # Løft ny innkommende Bluetooth-kilde (f.eks. TCL Google TV / Android) opp fra BlueZ sin
+                    # standard 50 % (Volume=64 -> PipeWire kubisk 0.128 = -18 dB demping!) til 100 % unity-gain.
+                    self._run_quiet([
+                        "busctl", "--system", "set-property", "org.bluez", active_tp,
+                        "org.bluez.MediaTransport1", "Volume", "q", "127",
+                    ])
+                    try:
+                        pw_raw = self._run_capture(["pw-dump"])
+                        if pw_raw:
+                            for obj in json.loads(pw_raw):
+                                props = (obj.get("info") or {}).get("props") or {}
+                                if str(props.get("node.name") or "").startswith("bluez_input."):
+                                    nid = obj.get("id")
+                                    if nid is not None:
+                                        self._run_quiet([
+                                            "pw-cli", "set-param", str(nid), "Props",
+                                            "{ volume: 1.0, channelVolumes: [ 1.0, 1.0 ], mute: false }",
+                                        ])
+                    except Exception:
+                        pass
                 title, artist, album = "", "", ""
                 for pp in player_paths:
                     track_out = self._run_capture([
