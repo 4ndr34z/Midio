@@ -352,8 +352,20 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
                     self.assertIn("transition", by_eid["light.stue_farge"])
                     self.assertIn("rgbw_color", by_eid["light.stue_juletrelys"])
                     self.assertEqual(by_eid["light.stue_juletrelys"]["rgbw_color"][3], 0)
+                    self.assertEqual(min(by_eid["light.stue_juletrelys"]["rgbw_color"][:3]), 0)
                     self.assertNotIn("transition", by_eid["light.stue_juletrelys"])
                     self.assertIn("color_temp_kelvin", by_eid["light.kjokken_hvit"])
+
+                    # 3b. Følg musikken (album_glow) med pastellrød (#ef4444) skal fjerne alt hvitstikk (min(R,G,B)==0, W==0)
+                    atm.update_artwork(None, fallback_accent="#ef4444")
+                    atm.configure({"active_mood": "album_glow", "ha_brightness_pct": 72})
+                    sent_calls.clear()
+                    atm.test_ha_lights()
+                    by_eid_ag = {c["payload"]["entity_id"]: c["payload"] for c in sent_calls[-3:]}
+                    jule_rgbw = by_eid_ag["light.stue_juletrelys"]["rgbw_color"]
+                    self.assertEqual(jule_rgbw[3], 0)
+                    self.assertEqual(min(jule_rgbw[:3]), 0)
+                    self.assertGreater(jule_rgbw[0], 220)
 
                     # 4. Bytte av ha_url uten nytt token skal nullstille lagret token (0 % token-lekkasje)
                     atm.configure({"ha_url": "http://192.168.16.250"}, allow_ha_credentials=True)

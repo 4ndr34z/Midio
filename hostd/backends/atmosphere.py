@@ -140,7 +140,7 @@ MOOD_PRESETS: dict[str, dict[str, Any]] = {
         "brightness_pct": 92,
         "bass_reactive": True,
         "follow_album": True,
-        "palette": ("#ec4899", "#f59e0b", "#38bdf8"),
+        "palette": ("#ff0055", "#8b5cf6", "#00b4ff"),
     },
 }
 
@@ -192,6 +192,16 @@ def _rgb_to_hue_ct(r: int, g: int, b: int) -> int:
     return max(153, min(500, ct))
 
 
+PARTY_PULSE_COLORS: tuple[str, ...] = (
+    "#ff0055",
+    "#ff6b00",
+    "#00e676",
+    "#00b4ff",
+    "#8b5cf6",
+    "#ffbe00",
+)
+
+
 def _rgb_to_hex(r: int, g: int, b: int) -> str:
     return f"#{max(0, min(255, int(r))):02x}{max(0, min(255, int(g))):02x}{max(0, min(255, int(b))):02x}"
 
@@ -204,6 +214,36 @@ def _hex_to_rgb(hx: str) -> tuple[int, int, int]:
         return (int(clean[0:2], 16), int(clean[2:4], 16), int(clean[4:6], 16))
     except ValueError:
         return (245, 158, 11)
+
+
+def _vivid_smart_light_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
+    """Konverterer UI/cover sRGB til dyp, mettet LED-farge uten hvitstikk (min(R,G,B)=0 for RGB/RGBW-lys som Twinkly)."""
+    rf = max(0.0, min(1.0, int(r) / 255.0))
+    gf = max(0.0, min(1.0, int(g) / 255.0))
+    bf = max(0.0, min(1.0, int(b) / 255.0))
+    h, s, v = colorsys.rgb_to_hsv(rf, gf, bf)
+    if s < 0.14 or v < 0.05:
+        # Unngå kaldt hvitt på grå/svart-hvite cover – bruk lun gyllen ravglød
+        return (255, 110, 0)
+    vr, vg, vb = colorsys.hsv_to_rgb(h, 1.0, 1.0)
+    return (
+        max(0, min(255, int(round((vr ** 1.85) * 255)))),
+        max(0, min(255, int(round((vg ** 1.85) * 255)))),
+        max(0, min(255, int(round((vb ** 1.85) * 255)))),
+    )
+
+
+def _accent_to_musical_palette(hx: str) -> tuple[str, str, str]:
+    """Bygger 3 mettede, harmoniske musikkfarger ut fra en enkelt stasjonsfarge når låtcover ikke finnes."""
+    r, g, b = _hex_to_rgb(hx)
+    h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    if s < 0.14 or v < 0.08:
+        return ("#ea580c", "#f59e0b", "#d97706")
+    shades: list[str] = []
+    for shift in (0.0, 0.085, -0.115):
+        cr, cg, cb = colorsys.hsv_to_rgb((h + shift) % 1.0, 0.96, 0.96)
+        shades.append(_rgb_to_hex(int(round(cr * 255)), int(round(cg * 255)), int(round(cb * 255))))
+    return (shades[0], shades[1], shades[2])
 
 
 def extract_cover_palette(image_path: str | Path | None) -> tuple[str, str, str]:
@@ -878,12 +918,14 @@ class AtmosphereEngine:
         state_dir: Path,
         is_simulator: bool = False,
         get_bass_energy_cb: Callable[[], float] | None = None,
+        get_audio_bands_cb: Callable[[], tuple[float, float, float]] | None = None,
         is_playing_cb: Callable[[], bool] | None = None,
     ) -> None:
         self.state_dir = state_dir
         self.config_path = self.state_dir / "atmosphere_config.json"
         self.is_simulator = is_simulator
         self._get_bass_energy_cb = get_bass_energy_cb
+        self._get_audio_bands_cb = get_audio_bands_cb
         self._is_playing_cb = is_playing_cb
 
         self._lock = threading.RLock()
@@ -1068,10 +1110,13 @@ class AtmosphereEngine:
             if art_key == self._last_art_key:
                 return self._palette
 
-        if clean_path and Path(clean_path).is_file():
+        has_valid_accent = bool(fallback_accent and fallback_accent.startswith("#") and len(fallback_accent) == 7)
+        if clean_path and Path(clean_path).is_file() and not clean_path.lower().endswith(".svg"):
             pal = extract_cover_palette(clean_path)
-        elif fallback_accent and fallback_accent.startswith("#") and len(fallback_accent) == 7:
-            pal = (fallback_accent, DEFAULT_PALETTE[1], DEFAULT_PALETTE[2])
+            if pal == DEFAULT_PALETTE and has_valid_accent:
+                pal = _accent_to_musical_palette(fallback_accent)
+        elif has_valid_accent:
+            pal = _accent_to_musical_palette(fallback_accent)
         else:
             pal = DEFAULT_PALETTE
 
@@ -1093,7 +1138,7 @@ class AtmosphereEngine:
                 src_tag = "fireplace" if mood_id == "fireplace" else mood_id
                 return (tuple(mood_def["palette"]), True, src_tag)
             if playing:
-                return (self._palette, True, "media")
+                return (self._palette, True, mood_id)
             return (tuple(mood_def["palette"]), True, mood_id)
 
         # Hvis et lydlandskap (Lun peis / Kystregn / Nattskog / Rilleglød) står på, skal stemningsfargen alltid gjelde!
@@ -1350,17 +1395,19 @@ class AtmosphereEngine:
             for idx, lid in enumerate(light_ids):
                 hx = palette[idx % len(palette)]
                 r, g, b = _hex_to_rgb(hx)
+                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
                 cap = caps.get(lid, "xy")
                 state_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
                 if cap == "xy":
-                    cx, cy = _rgb_to_hue_xy(r, g, b)
+                    cx, cy = _rgb_to_hue_xy(vr, vg, vb)
                     state_body["xy"] = [cx, cy]
                 elif cap == "ct":
                     state_body["ct"] = _rgb_to_hue_ct(r, g, b)
                 _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
         else:
             r, g, b = _hex_to_rgb(palette[0])
-            cx, cy = _rgb_to_hue_xy(r, g, b)
+            vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+            cx, cy = _rgb_to_hue_xy(vr, vg, vb)
             action_body = {"on": True, "bri": bri_clamped, "xy": [cx, cy], "transitiontime": transition_ds}
             _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/groups/{group_id}/action", payload=action_body, timeout=2.0)
 
@@ -1534,18 +1581,19 @@ class AtmosphereEngine:
                 continue
             hx = palette[idx % len(palette)]
             r, g, b = _hex_to_rgb(hx)
+            vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
             cap = caps.get(eid, "rgb")
             allow_trans = trans_map.get(eid, False)
             svc_body: dict[str, Any] = {"entity_id": eid}
             if cap == "rgb":
-                svc_body["rgb_color"] = [r, g, b]
+                svc_body["rgb_color"] = [vr, vg, vb]
                 svc_body["brightness_pct"] = clamped_pct
             elif cap == "rgbw":
-                # Sett hvit-kanalen til 0 så RGBW-lys (f.eks. Twinkly) gir dype, mettede stemningsfarger!
-                svc_body["rgbw_color"] = [r, g, b, 0]
+                # Sett hvit-kanalen til 0 og bruk 100 % mettet RGB så RGBW-lys (f.eks. Twinkly) aldri vaskes ut til hvitt!
+                svc_body["rgbw_color"] = [vr, vg, vb, 0]
                 svc_body["brightness_pct"] = clamped_pct
             elif cap == "rgbww":
-                svc_body["rgbww_color"] = [r, g, b, 0, 0]
+                svc_body["rgbww_color"] = [vr, vg, vb, 0, 0]
                 svc_body["brightness_pct"] = clamped_pct
             elif cap == "ct":
                 svc_body["color_temp_kelvin"] = _rgb_to_kelvin(r, g, b)
@@ -1573,6 +1621,25 @@ class AtmosphereEngine:
             self._push_palette_to_ha(url, tok, eids, pal, bri_pct, transition_s=0.8)
         return {"ok": True, "atmosphere": self.status()}
 
+    def _sample_live_audio_bands(self) -> tuple[float, float, float]:
+        if self._get_audio_bands_cb:
+            try:
+                b_raw, m_raw, h_raw = self._get_audio_bands_cb()
+                return (
+                    max(0.0, min(1.0, float(b_raw))),
+                    max(0.0, min(1.0, float(m_raw))),
+                    max(0.0, min(1.0, float(h_raw))),
+                )
+            except Exception:
+                pass
+        if self._get_bass_energy_cb:
+            try:
+                b_val = max(0.0, min(1.0, float(self._get_bass_energy_cb())))
+                return (b_val, b_val * 0.75, b_val * 0.45)
+            except Exception:
+                pass
+        return (0.0, 0.0, 0.0)
+
     def _hue_loop(self) -> None:
         last_sent_sig = ""
         last_sent_bri = -100
@@ -1581,9 +1648,16 @@ class AtmosphereEngine:
         last_ha_bri = -100
         last_ha_ts = 0.0
         ember_phase = 0.0
+        ema_bass = 0.0
+        party_idx = 0
+        last_party_step_ts = 0.0
+        album_idx = 0
+        last_album_step_ts = 0.0
+        last_src_mode = ""
+        wait_sec = 0.85
 
         while not self._stop_event.is_set():
-            self._hue_wake_event.wait(0.85)
+            self._hue_wake_event.wait(wait_sec)
             self._hue_wake_event.clear()
             if self._stop_event.is_set():
                 break
@@ -1609,19 +1683,88 @@ class AtmosphereEngine:
                 need_groups = hue_en and not self._hue_groups
                 need_ha_caps = ha_en and not self._ha_light_caps
 
+            mode_just_changed = src_mode != last_src_mode
+            if mode_just_changed:
+                last_src_mode = src_mode
+                last_party_step_ts = 0.0
+                last_album_step_ts = 0.0
+                if src_mode == "party_pulse":
+                    # Start på en frisk festfarge med én gang brukeren trykker Fest & Rytme
+                    party_idx = (party_idx + 1) % max(1, len(PARTY_PULSE_COLORS))
+
+            wait_sec = 0.42 if src_mode == "party_pulse" else (0.68 if src_mode == "album_glow" else 0.85)
+
             if (not hue_en and not ha_en) or not should_drive or self.is_simulator:
                 last_sent_sig = ""
                 last_ha_sig = ""
                 continue
 
+            playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
+            now = time.monotonic()
             bass_factor = 1.0
             ember_wave = 1.0
             target_pal = pal
             transition_ds = 9
 
-            if src_mode == "media" and bass_on and self._get_bass_energy_cb:
-                bass = max(0.0, min(1.0, float(self._get_bass_energy_cb())))
-                bass_factor = 0.84 + bass * 0.34
+            if src_mode == "party_pulse":
+                bass, mid, _high = self._sample_live_audio_bands()
+                ema_bass = ema_bass * 0.70 + bass * 0.30
+                beat_jump = bass - ema_bass
+                beat_hit = playing_now and (
+                    (beat_jump >= 0.055 and (now - last_party_step_ts) >= 0.52)
+                    or (bass >= 0.42 and (now - last_party_step_ts) >= 0.90)
+                )
+                fallback_step = (now - last_party_step_ts) >= 1.75
+                ring: list[str] = []
+                for cand in (
+                    pal[0],
+                    PARTY_PULSE_COLORS[0],
+                    PARTY_PULSE_COLORS[3],
+                    pal[1],
+                    PARTY_PULSE_COLORS[4],
+                    PARTY_PULSE_COLORS[2],
+                    pal[2],
+                    PARTY_PULSE_COLORS[1],
+                    PARTY_PULSE_COLORS[5],
+                ):
+                    if cand and cand not in ring:
+                        ring.append(cand)
+                if not ring:
+                    ring = list(PARTY_PULSE_COLORS)
+                if beat_hit or fallback_step or last_party_step_ts == 0.0:
+                    if last_party_step_ts > 0.0:
+                        party_idx = (party_idx + 1) % len(ring)
+                    last_party_step_ts = now
+                nr = len(ring)
+                target_pal = (ring[party_idx % nr], ring[(party_idx + 1) % nr], ring[(party_idx + 2) % nr])
+                if playing_now:
+                    energy_boost = max(bass, mid * 0.75)
+                    bass_factor = 0.56 + min(0.52, energy_boost * 0.70 + (0.20 if beat_hit else 0.0))
+                else:
+                    bass_factor = 0.88
+                transition_ds = 3
+            elif src_mode == "album_glow":
+                bass, mid, high = self._sample_live_audio_bands()
+                energy = bass * 0.52 + mid * 0.34 + high * 0.14
+                if playing_now:
+                    if (now - last_album_step_ts) >= 4.2 or last_album_step_ts == 0.0:
+                        if last_album_step_ts > 0.0:
+                            if high > bass * 1.15 and high > 0.18:
+                                album_idx = 2
+                            elif mid > bass * 1.05 and mid > 0.18:
+                                album_idx = 1
+                            else:
+                                album_idx = (album_idx + 1) % 3
+                        last_album_step_ts = now
+                    target_pal = (pal[album_idx % 3], pal[(album_idx + 1) % 3], pal[(album_idx + 2) % 3])
+                    bass_factor = 0.72 + min(0.36, energy * 0.52)
+                else:
+                    target_pal = pal
+                    bass_factor = 0.88
+                transition_ds = 8
+            elif src_mode == "media" and bass_on:
+                bass, _mid, _high = self._sample_live_audio_bands()
+                bass_factor = 0.82 + bass * 0.36
                 transition_ds = 5
             elif src_mode == "fireplace":
                 ember_phase += 0.7
@@ -1631,7 +1774,8 @@ class AtmosphereEngine:
                 transition_ds = 10
 
             dyn_scale = bass_factor * ember_wave
-            now = time.monotonic()
+            min_hue_interval = 0.52 if src_mode == "party_pulse" else 0.85
+            min_ha_interval = 0.55 if src_mode == "party_pulse" else 1.1
 
             if hue_en:
                 if need_groups:
@@ -1650,8 +1794,8 @@ class AtmosphereEngine:
                     sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                     bri_delta = abs(target_bri - last_sent_bri)
                     should_send = (
-                        sig != last_sent_sig
-                        or (bri_delta >= 12 and (now - last_sent_ts) >= 0.85)
+                        (sig != last_sent_sig and (mode_just_changed or (now - last_sent_ts) >= (0.45 if src_mode == "party_pulse" else 0.0)))
+                        or (bri_delta >= 12 and (now - last_sent_ts) >= min_hue_interval)
                         or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
                     )
                     if should_send:
@@ -1680,8 +1824,8 @@ class AtmosphereEngine:
                     ha_sig = f"{','.join(ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                     ha_delta = abs(target_ha_pct - last_ha_bri)
                     should_send_ha = (
-                        ha_sig != last_ha_sig
-                        or (ha_delta >= 6 and (now - last_ha_ts) >= 1.1)
+                        (ha_sig != last_ha_sig and (mode_just_changed or (now - last_ha_ts) >= (0.48 if src_mode == "party_pulse" else 0.0)))
+                        or (ha_delta >= (5 if src_mode == "party_pulse" else 6) and (now - last_ha_ts) >= min_ha_interval)
                         or (src_mode == "fireplace" and (now - last_ha_ts) >= 2.5 and ha_delta >= 3)
                     )
                     if should_send_ha:

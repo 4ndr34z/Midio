@@ -269,6 +269,7 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             get_bass_energy_cb=self._get_live_bass_energy,
+            get_audio_bands_cb=self._get_live_audio_bands,
             is_playing_cb=lambda: bool(self.playing),
         )
         self.follow_me = FollowMeProximityCoordinator(
@@ -2874,8 +2875,10 @@ class MidioStateEngine:
                     self._live_display_meta = enriched
                     changed = True
 
-            if changed and hasattr(self, "video"):
-                self.video.notify_media_state_changed()
+            if changed:
+                self._refresh_atmosphere_palette()
+                if hasattr(self, "video"):
+                    self.video.notify_media_state_changed()
 
     def _get_now_playing_display(self) -> dict[str, Any]:
         """Returnerer komplett «Spiller nå»-datagrunnlag (inkl. albumbilde og kanallogo) for HDMI-skjermen."""
@@ -3746,37 +3749,72 @@ class MidioStateEngine:
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
 
-    def _get_live_bass_energy(self) -> float:
+    def _is_smart_light_music_reactive(self) -> bool:
+        cfg_atm = self.atmosphere._cfg
+        any_light = bool(
+            (cfg_atm.get("wled_enabled") and cfg_atm.get("wled_host"))
+            or (cfg_atm.get("hue_enabled") and cfg_atm.get("hue_app_key"))
+            or (
+                cfg_atm.get("ha_enabled")
+                and cfg_atm.get("ha_url")
+                and cfg_atm.get("ha_token")
+                and cfg_atm.get("ha_entity_ids")
+            )
+        )
+        if not any_light:
+            return False
+        return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
+
+    def _get_live_audio_bands(self) -> tuple[float, float, float]:
         with self._lock:
             is_play = bool(self.playing)
         if not is_play:
-            return 0.0
-        cfg_atm = self.atmosphere._cfg
-        light_bass_active = bool(
-            (
-                (cfg_atm.get("wled_enabled") and cfg_atm.get("wled_host"))
-                or (cfg_atm.get("hue_enabled") and cfg_atm.get("hue_app_key"))
-            )
-            and cfg_atm.get("wled_bass_reactive")
-        )
-        snap = self.audio_meter.get_snapshot(mark_subscriber=light_bass_active)
+            return (0.0, 0.0, 0.0)
+        light_active = self._is_smart_light_music_reactive()
+        snap = self.audio_meter.get_snapshot(mark_subscriber=light_active)
         spec = snap.get("spectrum")
+        if isinstance(spec, list) and len(spec) >= 12:
+            n = len(spec)
+            b_end = min(5, n)
+            m_end = min(14, n)
+            bass = sum(float(x) for x in spec[:b_end]) / max(1, b_end)
+            mid = sum(float(x) for x in spec[b_end:m_end]) / max(1, m_end - b_end)
+            high = sum(float(x) for x in spec[m_end:]) / max(1, n - m_end) if n > m_end else mid * 0.5
+            return (
+                round(max(0.0, min(1.0, bass)), 3),
+                round(max(0.0, min(1.0, mid)), 3),
+                round(max(0.0, min(1.0, high)), 3),
+            )
         if isinstance(spec, list) and len(spec) >= 4:
-            return round(max(0.0, min(1.0, sum(float(x) for x in spec[:4]) / 4.0)), 3)
-        return 0.0
+            bass = round(max(0.0, min(1.0, sum(float(x) for x in spec[:4]) / 4.0)), 3)
+            return (bass, round(bass * 0.75, 3), round(bass * 0.45, 3))
+        return (0.0, 0.0, 0.0)
+
+    def _get_live_bass_energy(self) -> float:
+        return self._get_live_audio_bands()[0]
 
     def _refresh_atmosphere_palette(self) -> None:
         with self._lock:
             art_f = str(self.artwork_file or "")
             acc = str((self.current_station or {}).get("accent_color") or "")
+            identity = self._media_identity_key_locked()
+            alarm_fb = bool(self.alarm_fallback_active)
+        live_art = ""
+        if not alarm_fb:
+            with self._live_meta_lock:
+                if self._live_display_meta.get("identity") == identity:
+                    live_art = str(self._live_display_meta.get("artwork_path") or "")
         art_path = ""
-        if art_f:
-            if Path(art_f).is_file():
-                art_path = art_f
-            else:
-                res = resolve_live_art_file(art_f)
-                if res:
-                    art_path = str(res)
+        for candidate in (art_f, live_art):
+            if not candidate:
+                continue
+            if Path(candidate).is_file():
+                art_path = candidate
+                break
+            res = resolve_live_art_file(candidate)
+            if res:
+                art_path = str(res)
+                break
         self.atmosphere.update_artwork(art_path or None, fallback_accent=acc)
 
     def _set_web_banner(self, message: str, title: str = "KUNNGJØRING", duration_sec: float = 14.0) -> None:
