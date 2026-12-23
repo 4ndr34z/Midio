@@ -694,6 +694,7 @@
       }
       const err = new Error(trB(data.error || `${tx("Feilkode", "Error code")} ${resp.status}`));
       err.status = resp.status;
+      err.serverData = data;
       err.retryAfterSec = Number(data.retry_after_sec || 0);
       throw err;
     }
@@ -2643,7 +2644,13 @@
       if (data && data.status) {
         handleIncomingServerStatus(data.status);
       }
-    } catch (_err) {
+    } catch (err) {
+      if (err && err.status === 200 && err.serverData && err.serverData.status) {
+        consecutiveStatusFailures = 0;
+        if (abState.offlineOnTheGo) setOfflineOnTheGo(false);
+        renderStatus(err.serverData.status);
+        return;
+      }
       consecutiveStatusFailures += 1;
       if (consecutiveStatusFailures >= 2 || (force && !lastHomeServerStatus)) {
         setOfflineOnTheGo(true);
@@ -13210,6 +13217,10 @@
         switchMainView("audiobooks");
       }
     } else if (!isOff && wasOff) {
+      if (initialOfflineAutoSwitched && activeMainView === "audiobooks" && !window.MidioOfflineAb?.isActive()) {
+        initialOfflineAutoSwitched = false;
+        switchMainView("listen");
+      }
       connectRealtimeSSE();
       if (window.MidioOfflineAb) {
         window.MidioOfflineAb.syncPendingWithServer(abState.profileSlug).then((res) => {

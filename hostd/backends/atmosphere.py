@@ -1242,6 +1242,7 @@ class AtmosphereEngine:
         self._is_playing_cb = is_playing_cb
 
         self._lock = threading.RLock()
+        self._music_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._hue_wake_event = threading.Event()
         self._twinkly_wake_event = threading.Event()
@@ -2005,23 +2006,30 @@ class AtmosphereEngine:
         return 0.0
 
     def _sample_music_state(self, now: float, delay_sec: float = 0.0) -> dict[str, Any]:
-        with self._lock:
-            if (now - self._last_music_sample_ts) >= 0.025 or not self._music_history:
-                fresh: dict[str, Any] | None = None
-                if self._get_audio_frame_cb:
-                    try:
-                        snap = self._get_audio_frame_cb()
-                        if isinstance(snap, dict):
-                            fresh = self._music_analyzer.update(snap, now)
-                    except Exception:
-                        fresh = None
-                if fresh is None:
-                    b, m, h = self._sample_live_audio_bands()
-                    synth_snap = {"seq": int(now * 20), "spectrum": [b] * 4 + [m] * 9 + [h] * 11, "peak_l_db": -12.0 + b * 14.0}
-                    fresh = self._music_analyzer.update(synth_snap, now)
+        # KРИTISK: Kall ALDRI eksterne daemon-callbacks mens self._lock eller self._music_lock holdes (unngår AB-BA vranglås)!
+        with self._music_lock:
+            need_sample = (now - self._last_music_sample_ts) >= 0.025 or not self._music_history
+
+        snap: dict[str, Any] | None = None
+        if need_sample:
+            if self._get_audio_frame_cb:
+                try:
+                    cand = self._get_audio_frame_cb()
+                    if isinstance(cand, dict):
+                        snap = cand
+                except Exception:
+                    snap = None
+            if snap is None:
+                b, m, h = self._sample_live_audio_bands()
+                snap = {"seq": int(now * 20), "spectrum": [b] * 4 + [m] * 9 + [h] * 11, "peak_l_db": -12.0 + b * 14.0}
+
+        with self._music_lock:
+            if snap is not None and ((now - self._last_music_sample_ts) >= 0.020 or not self._music_history):
+                fresh = self._music_analyzer.update(snap, now)
                 self._music_history.append((now, dict(fresh)))
                 self._last_music_sample_ts = now
-
+            if not self._music_history:
+                return self._music_analyzer.state_dict()
             if delay_sec <= 0.035 or len(self._music_history) <= 1:
                 return dict(self._music_history[-1][1])
             target_ts = now - delay_sec

@@ -3768,12 +3768,8 @@ class MidioStateEngine:
         return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
 
     def _get_live_audio_lead_sec(self) -> float:
-        """Hvor mange sekunder midio_input_bus ligger foran AirPlay 2-høyttalerne ved innkommende AirPlay/BT-bro."""
-        with self._lock:
-            is_play = bool(self.playing)
-            bridge_on = bool(self.inbound_airplay_bridge_active)
-            use_loc = bool(self.using_local_backend)
-        if not is_play or not bridge_on or use_loc:
+        """Hvor mange sekunder midio_input_bus ligger foran AirPlay 2-høyttalerne ved innkommende AirPlay/BT-bro (låsefri)."""
+        if not self.playing or not self.inbound_airplay_bridge_active or self.using_local_backend:
             return 0.0
         if getattr(self.backend, "_use_owntone_sync_bus", False):
             return 0.0
@@ -3785,17 +3781,13 @@ class MidioStateEngine:
             return 1.8
 
     def _get_live_audio_frame(self) -> dict[str, Any]:
-        with self._lock:
-            is_play = bool(self.playing)
-        if not is_play:
+        if not self.playing:
             return {"active": False, "seq": 0, "spectrum": []}
         light_active = self._is_smart_light_music_reactive()
         return self.audio_meter.get_snapshot(mark_subscriber=light_active)
 
     def _get_live_audio_bands(self) -> tuple[float, float, float]:
-        with self._lock:
-            is_play = bool(self.playing)
-        if not is_play:
+        if not self.playing:
             return (0.0, 0.0, 0.0)
         light_active = self._is_smart_light_music_reactive()
         snap = self.audio_meter.get_snapshot(mark_subscriber=light_active)
@@ -4344,6 +4336,7 @@ class MidioStateEngine:
         speakers = self.list_all_speakers()
         has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth", "HDMI TV"} for sp in speakers)
         aux = self._get_cached_aux_status()
+        atm_st = self.atmosphere.status()
         with self._lock:
             return {
                 "state_rev": self.state_rev,
@@ -4398,7 +4391,7 @@ class MidioStateEngine:
                 "rtlsdr": self.rtlsdr.status(),
                 "squeezelite": self.squeezelite.status(),
                 "jukebox": self.jukebox_status(),
-                "atmosphere": self.atmosphere.status(),
+                "atmosphere": atm_st,
                 "follow_me": self.follow_me.status(),
                 "announcement_banner": self._get_active_web_banner_locked(),
                 "track_elapsed_sec": self._current_lyrics_elapsed_sec_locked(),
