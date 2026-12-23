@@ -164,19 +164,26 @@ EOF
     sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
 
     sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
     sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
 
+    PW_CFG_CHANGED=0
     sudo mkdir -p /etc/wireplumber/wireplumber.conf.d
-    sudo tee /etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf >/dev/null <<'WPEOF'
+    sudo tee /tmp/50-midio-headless-bluetooth.conf >/dev/null <<'WPEOF'
 wireplumber.profiles = {
   main = {
     monitor.bluez.seat-monitoring = disabled
   }
 }
 WPEOF
+    if ! sudo cmp -s /tmp/50-midio-headless-bluetooth.conf /etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf; then
+      sudo mv -f /tmp/50-midio-headless-bluetooth.conf /etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf
+      PW_CFG_CHANGED=1
+    else
+      sudo rm -f /tmp/50-midio-headless-bluetooth.conf
+    fi
     if [[ -f /etc/bluetooth/main.conf ]]; then
       sudo sed -i "s/^#\?Class *=.*/Class = 0x200414/" /etc/bluetooth/main.conf
       sudo sed -i "s/^#\?JustWorksRepairing *=.*/JustWorksRepairing = always/" /etc/bluetooth/main.conf
@@ -185,9 +192,8 @@ WPEOF
     fi
     sudo /usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
     sudo systemctl enable --now bluetooth.service 2>/dev/null || true
-    sudo systemctl restart bluetooth.service 2>/dev/null || true
     sudo mkdir -p /etc/pipewire/pipewire-pulse.conf.d
-    sudo tee /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf >/dev/null <<'PWE'
+    sudo tee /tmp/50-midio-local-tcp.conf >/dev/null <<'PWE'
 pulse.properties = {
     server.address = [
         "unix:native"
@@ -209,7 +215,20 @@ pulse.rules = [
     }
 ]
 PWE
-    XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
+    if ! sudo cmp -s /tmp/50-midio-local-tcp.conf /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf; then
+      sudo mv -f /tmp/50-midio-local-tcp.conf /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf
+      PW_CFG_CHANGED=1
+    else
+      sudo rm -f /tmp/50-midio-local-tcp.conf
+    fi
+    if [[ "${PW_CFG_CHANGED}" -eq 1 ]]; then
+      XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
+      sleep 0.8
+      # shairport-sync (audio_pa) mister pa_context hvis pipewire-pulse restartes – koble alltid til på nytt!
+      sudo systemctl try-restart shairport-sync.service midio-librespot.service midio-dlna.service midio-uxplay.service 2>/dev/null || true
+    elif systemctl is-active --quiet shairport-sync.service && ! XDG_RUNTIME_DIR="/run/user/${PI_ID}" wpctl status 2>/dev/null | grep -q "Shairport Sync"; then
+      sudo systemctl restart shairport-sync.service 2>/dev/null || true
+    fi
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."

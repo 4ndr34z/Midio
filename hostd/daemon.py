@@ -3926,9 +3926,46 @@ class MidioStateEngine:
         ss_active = bool(self.atmosphere.soundscape.status().get("active"))
         with self._lock:
             bridge_on = self.inbound_airplay_bridge_active
-            is_active = (self.playing and self.source != "idle") or ss_active
+            cur_src = self.source
+            is_playing = self.playing
+            is_active = (is_playing and cur_src != "idle") or ss_active
         if is_active and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
             self._reconcile_live_output_engines()
+
+        # Selvreparasjon: hvis pipewire-pulse noen gang har blitt restartet mister shairport-sync (audio_pa)
+        # sin faste pa_context og forsvinner fra wpctl status selv om systemd-tjenesten kjører.
+        if not self.backend.is_simulator and shutil.which("wpctl"):
+            now = time.monotonic()
+            last_heal = getattr(self, "_last_shairport_heal_ts", 0.0)
+            if (now - last_heal) >= 30.0:
+                try:
+                    sp_act = subprocess.run(
+                        ["systemctl", "is-active", "--quiet", "shairport-sync.service"],
+                        timeout=1.5,
+                        check=False,
+                    )
+                    if sp_act.returncode == 0:
+                        uid = os.getuid()
+                        env = dict(os.environ)
+                        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+                        wp = subprocess.run(
+                            ["wpctl", "status"],
+                            capture_output=True,
+                            text=True,
+                            timeout=2.0,
+                            env=env,
+                            check=False,
+                        )
+                        if wp.returncode == 0 and "PipeWire" in wp.stdout and "Shairport Sync" not in wp.stdout:
+                            self._last_shairport_heal_ts = now
+                            logger.warning("shairport-sync mangler PipeWire-tilkobling – restarter shairport-sync.service automatisk.")
+                            subprocess.run(
+                                ["sudo", "-n", "/usr/bin/systemctl", "restart", "shairport-sync.service"],
+                                timeout=4.0,
+                                check=False,
+                            )
+                except Exception:
+                    pass
 
     def _tick_nightly_auto_update(self) -> None:
         if not self.updater.auto_update_enabled or self.backend.is_simulator:
