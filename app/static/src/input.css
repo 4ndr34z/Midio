@@ -2259,11 +2259,22 @@ html:not([data-theme]) #top-dynamic-island {
     0 0 0 1.5px rgba(255, 255, 255, 0.26);
 }
 
+.spatial-fav-item.station-active-ring {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.spatial-fav-item.station-active-ring .spatial-cover-tile,
 .spatial-cover-tile.station-active-ring,
 .spatial-cover-tile.is-playing {
   box-shadow:
     0 0 0 2px #fbbf24,
     0 18px 38px -10px rgba(245, 158, 11, 0.42) !important;
+}
+
+.spatial-dock .main-view-tab > span {
+  white-space: nowrap;
 }
 
 /* --- TEMA 1: NORDIC EDITORIAL (Bang & Olufsen venstreskinne & arkitektonisk ro) --- */

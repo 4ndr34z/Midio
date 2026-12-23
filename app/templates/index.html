@@ -1036,9 +1036,9 @@
             </div>
           </section>
 
-          <!-- 2. FAVORITTER & PODKAST: Rene kvadratiske coverbilder (stacket på mobil, side-om-side på iPad/desktop som i theme-spatial.jpg) -->
+          <!-- 2. FAVORITTER & PODKAST: 100 % rene kvadratiske coverikoner uten tekst oppå bildet, med rolig Apple Music-etikett under -->
           <div class="grid grid-cols-1 gap-6 md:grid-cols-12">
-            <!-- Venstre (6/12 på iPad/desktop): Favoritter som rene album-/kanalcovere -->
+            <!-- Venstre (6/12 på iPad/desktop): Favoritter -->
             <section data-home-module="favorites" aria-labelledby="spatial-fav-heading" class="md:col-span-6">
               <div class="mb-3 flex items-center justify-between px-0.5">
                 <h2 id="spatial-fav-heading" class="text-sm font-extrabold tracking-tight text-white/95">Favoritter</h2>
@@ -1052,7 +1052,7 @@
                   data-station-name="{{ st.name }}"
                   data-category="{{ st.category }}"
                   data-nrk-channel="{{ st.nrk_channel_id or '' }}"
-                  class="station-card spatial-cover-tile group w-[27.5vw] min-w-[5.75rem] max-w-[7.6rem] shrink-0 snap-start md:w-auto md:max-w-none"
+                  class="station-card spatial-fav-item group w-[27.5vw] min-w-[5.75rem] max-w-[7.6rem] shrink-0 snap-start md:w-auto md:max-w-none"
                 >
                   <button
                     type="button"
@@ -1060,23 +1060,23 @@
                     data-slug="{{ st.slug }}"
                     title="{{ st.name }} – {{ st.subtitle or st.region }}"
                     aria-label="{{ st.name }}"
-                    class="relative block h-full w-full text-left focus:outline-none"
+                    class="block w-full text-left focus:outline-none"
                   >
-                    <img
-                      src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-                      alt="{{ st.name }}"
-                      loading="lazy"
-                      class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                    />
-                    <span class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2.5 pb-2 pt-6">
-                      <span class="block truncate text-[11px] font-extrabold text-white drop-shadow">{{ st.name }}</span>
-                      <span class="nrk-card-program hidden truncate text-[10px] font-semibold text-amber-300"></span>
+                    <span class="spatial-cover-tile relative block w-full">
+                      <img
+                        src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
+                        alt="{{ st.name }}"
+                        loading="lazy"
+                        class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      />
+                      <span data-playing-dot="{{ st.slug }}" class="eq-playing absolute right-2 top-2 hidden h-5 items-end gap-0.5 rounded-full bg-black/65 px-1.5 py-1 backdrop-blur-md">
+                        <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400"></span>
+                        <span class="eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"></span>
+                        <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-400"></span>
+                      </span>
                     </span>
-                    <span data-playing-dot="{{ st.slug }}" class="eq-playing absolute right-2 top-2 hidden h-5 items-end gap-0.5 rounded-full bg-black/65 px-1.5 py-1 backdrop-blur-md">
-                      <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400"></span>
-                      <span class="eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"></span>
-                      <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-400"></span>
-                    </span>
+                    <span class="mt-1.5 block truncate px-0.5 text-[11px] font-semibold text-white/90 group-hover:text-white">{{ st.name }}</span>
+                    <span class="nrk-card-program hidden truncate px-0.5 text-[10px] font-medium text-amber-300/90"></span>
                   </button>
                 </div>
                 {% else %}
@@ -1085,7 +1085,7 @@
               </div>
             </section>
 
-            <!-- Høyre (6/12 på iPad/desktop): Podkast som rene kvadratiske covere -->
+            <!-- Høyre (6/12 på iPad/desktop): Podkast -->
             <section data-home-module="podcasts" aria-labelledby="spatial-pod-heading" class="md:col-span-6">
               <div class="mb-3 flex items-center justify-between px-0.5">
                 <h2 id="spatial-pod-heading" class="text-sm font-extrabold tracking-tight text-white/95" data-i18n="nav_podcasts">{{ t.nav_podcasts }}</h2>
@@ -1098,18 +1098,18 @@
                   data-spatial-podcast-id="{{ pf.id }}"
                   title="{{ pf.title }} – {{ pf.author }}"
                   aria-label="{{ pf.title }}"
-                  class="spatial-cover-tile group w-[27.5vw] min-w-[5.75rem] max-w-[7.6rem] shrink-0 snap-start text-left focus:outline-none md:w-auto md:max-w-none"
+                  class="group w-[27.5vw] min-w-[5.75rem] max-w-[7.6rem] shrink-0 snap-start text-left focus:outline-none md:w-auto md:max-w-none"
                 >
-                  <img
-                    src="{{ url_for('web.serve_logo', filename=pf.logo_filename) }}"
-                    alt="{{ pf.title }}"
-                    loading="lazy"
-                    class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                  />
-                  <p class="sr-only">{{ pf.title }}</p>
-                  <span class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2.5 pb-2 pt-6">
-                    <span class="block truncate text-[11px] font-extrabold text-white drop-shadow">{{ pf.title }}</span>
+                  <span class="spatial-cover-tile relative block w-full">
+                    <img
+                      src="{{ url_for('web.serve_logo', filename=pf.logo_filename) }}"
+                      alt="{{ pf.title }}"
+                      loading="lazy"
+                      class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                    />
                   </span>
+                  <p class="sr-only">{{ pf.title }}</p>
+                  <span class="mt-1.5 block truncate px-0.5 text-[11px] font-semibold text-white/90 group-hover:text-white">{{ pf.title }}</span>
                 </button>
                 {% else %}
                 <button
