@@ -866,6 +866,10 @@
       if (window.MidioI18n.checkBuildId(status.ui_build_id)) return;
     }
     lastKnownStatus = status;
+    const micModalEl = document.getElementById("mic-sync-modal");
+    if (micModalEl && !micModalEl.classList.contains("hidden") && !micSyncRunning) {
+      refreshMicSyncModalState();
+    }
     if (status.tv_now_playing_viz) {
       syncTvVizUiState(String(status.tv_now_playing_viz));
     }
@@ -5521,10 +5525,21 @@
 
   function getActiveSyncPathFlags() {
     const speakers = Array.isArray(lastKnownStatus?.airplay_speakers) ? lastKnownStatus.airplay_speakers : [];
-    const hasAirplay = speakers.some((s) => s && s.selected && s.type === "AirPlay 2");
+    const selectedAirplay = speakers.filter((s) => s && s.selected && s.type === "AirPlay 2");
+    const hasAirplay = selectedAirplay.length > 0;
     const hasHdmi = speakers.some((s) => s && s.selected && s.id === "local_hdmi");
     const hasBt = speakers.some((s) => s && s.selected && s.type === "Bluetooth");
-    return { hasAirplay, hasHdmi, hasBt };
+    const hasLocalHdmiOption = speakers.some((s) => s && s.id === "local_hdmi");
+    const selectedTotal = speakers.filter((s) => s && s.selected).length;
+    return {
+      hasAirplay,
+      hasHdmi,
+      hasBt,
+      airplayCount: selectedAirplay.length,
+      airplayNames: selectedAirplay.map((s) => String(s.name || "").trim()).filter(Boolean),
+      hasLocalHdmiOption,
+      selectedTotal,
+    };
   }
 
   function updateMicSyncTargetButtons() {
@@ -5584,25 +5599,18 @@
     detailEl.textContent = detail;
   }
 
-  function openMicSyncModal() {
-    bindMicSyncControls();
-    const modal = document.getElementById("mic-sync-modal");
-    if (!modal) return;
-    const popover = document.getElementById("speakers-popover");
-    if (popover) popover.classList.add("hidden");
-
+  function refreshMicSyncModalState() {
     const httpsWarn = document.getElementById("mic-sync-https-warn");
     const httpsLink = document.getElementById("mic-sync-https-link");
+    const prereqBox = document.getElementById("mic-sync-prereq-box");
+    const prereqTitle = document.getElementById("mic-sync-prereq-title");
+    const prereqBody = document.getElementById("mic-sync-prereq-body");
+    const tvBtNote = document.getElementById("mic-sync-tv-bt-note");
+    const enableHdmiBtn = document.getElementById("mic-sync-enable-hdmi-btn");
     const targetBox = document.getElementById("mic-sync-target-box");
     const pairDesc = document.getElementById("mic-sync-pair-desc");
     const startBtn = document.getElementById("mic-sync-start-btn");
-    const progBox = document.getElementById("mic-sync-progress-box");
-    const resBox = document.getElementById("mic-sync-result-box");
     const instrBox = document.getElementById("mic-sync-instructions");
-
-    if (progBox && !micSyncRunning) progBox.classList.add("hidden");
-    if (resBox && !micSyncRunning) resBox.classList.add("hidden");
-    if (instrBox) instrBox.classList.remove("hidden");
 
     const hasMicApi = Boolean(
       window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function"
@@ -5613,8 +5621,17 @@
       httpsLink.href = `https://${window.location.hostname}${port}${window.location.pathname}${window.location.search}`;
     }
 
-    const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
+    const {
+      hasAirplay,
+      hasHdmi,
+      hasBt,
+      airplayCount,
+      airplayNames,
+      hasLocalHdmiOption,
+    } = getActiveSyncPathFlags();
     const activeCount = Number(hasAirplay) + Number(hasHdmi) + Number(hasBt);
+    const isInboundBluetooth = String(lastKnownStatus?.source || "") === "bluetooth";
+
     if (targetBox) {
       targetBox.classList.toggle("hidden", !(hasAirplay && hasHdmi && hasBt));
     }
@@ -5622,12 +5639,71 @@
     else if (hasAirplay && hasBt && !hasHdmi) micSyncSelectedTarget = "bt";
     updateMicSyncTargetButtons();
 
+    if (prereqBox) {
+      if (activeCount < 2 && !micSyncRunning) {
+        prereqBox.classList.remove("hidden");
+        if (hasAirplay && airplayCount >= 2) {
+          const namesTxt = airplayNames.slice(0, 4).join(", ");
+          if (prereqTitle) {
+            prereqTitle.textContent = tx(
+              `AirPlay 2 (${airplayCount} rom) er allerede klokkesynkronisert`,
+              `AirPlay 2 (${airplayCount} rooms) are already clock-synced`
+            );
+          }
+          if (prereqBody) {
+            prereqBody.textContent = tx(
+              `Høyttalerne dine (${namesTxt}) synkroniseres automatisk på millisekundet via AirPlay 2-protokollen. Mikrofonsynk trengs kun når du spiller på Midios lokale TV (HDMI) eller en Bluetooth-høyttaler samtidig med AirPlay 2.`,
+              `Your speakers (${namesTxt}) sync automatically via the AirPlay 2 clock. Microphone sync is only needed when playing on Midio's local TV (HDMI) or an outgoing Bluetooth speaker together with AirPlay 2.`
+            );
+          }
+        } else if (hasAirplay) {
+          if (prereqTitle) {
+            prereqTitle.textContent = tx(
+              "Kun én AirPlay 2-høyttaler er aktiv",
+              "Only one AirPlay 2 speaker is active"
+            );
+          }
+          if (prereqBody) {
+            prereqBody.textContent = tx(
+              "Slå på Midios lokale TV (HDMI) eller en Bluetooth-høyttaler samtidig med AirPlay 2 for å kalibrere lydsynk mellom dem.",
+              "Enable Midio's local TV (HDMI) or a Bluetooth speaker together with AirPlay 2 to calibrate sync between them."
+            );
+          }
+        } else {
+          if (prereqTitle) {
+            prereqTitle.textContent = tx(
+              "Velg minst to ulike høyttalerutganger først",
+              "Select at least two speaker outputs first"
+            );
+          }
+          if (prereqBody) {
+            prereqBody.textContent = tx(
+              "Mikrofonsynk måler og utligner tidsavviket mellom TV (HDMI), AirPlay 2 og utgående Bluetooth-høyttaler når minst to av disse spiller samtidig.",
+              "Microphone sync measures and aligns timing between TV (HDMI), AirPlay 2, and outgoing Bluetooth speakers when at least two are active together."
+            );
+          }
+        }
+        if (tvBtNote) tvBtNote.classList.toggle("hidden", !isInboundBluetooth || !hasAirplay);
+        if (enableHdmiBtn) enableHdmiBtn.classList.toggle("hidden", !(hasAirplay && !hasHdmi && hasLocalHdmiOption));
+        if (instrBox) instrBox.classList.add("hidden");
+      } else {
+        prereqBox.classList.add("hidden");
+        if (instrBox && !micSyncRunning) instrBox.classList.remove("hidden");
+      }
+    }
+
     if (pairDesc) {
       if (activeCount < 2) {
-        pairDesc.textContent = tx(
-          "Velg minst to høyttalere (f.eks. TV HDMI + AirPlay 2) først.",
-          "Select at least two speakers (e.g. TV HDMI + AirPlay 2) first."
-        );
+        pairDesc.textContent =
+          hasAirplay && airplayCount >= 2
+            ? tx(
+                "Kun AirPlay 2 er valgt – slå på TV (HDMI) eller Bluetooth-høyttaler for hybrid-synk.",
+                "Only AirPlay 2 selected – enable TV (HDMI) or Bluetooth speaker for hybrid sync."
+              )
+            : tx(
+                "Velg f.eks. TV (HDMI) + AirPlay 2 for å starte målingen.",
+                "Select e.g. TV (HDMI) + AirPlay 2 to start measuring."
+              );
       } else if (hasAirplay && hasHdmi && hasBt) {
         pairDesc.textContent = tx(
           "Velg TV (HDMI) eller Bluetooth for å kalibrere mot AirPlay 2.",
@@ -5652,8 +5728,28 @@
     }
 
     if (startBtn && !micSyncRunning) {
-      startBtn.disabled = !hasMicApi || activeCount < 2;
+      // Ikke sett HTML disabled når modalen er inaktiv — da skjer det ingenting ved trykk!
+      // Vis heller visuelt dempet knapp som gir umiddelbar og tydelig tilbakemelding ved trykk.
+      const ready = hasMicApi && activeCount >= 2;
+      startBtn.disabled = false;
+      startBtn.setAttribute("aria-disabled", ready ? "false" : "true");
+      startBtn.classList.toggle("opacity-50", !ready);
     }
+  }
+
+  function openMicSyncModal() {
+    bindMicSyncControls();
+    const modal = document.getElementById("mic-sync-modal");
+    if (!modal) return;
+    const popover = document.getElementById("speakers-popover");
+    if (popover) popover.classList.add("hidden");
+
+    const progBox = document.getElementById("mic-sync-progress-box");
+    const resBox = document.getElementById("mic-sync-result-box");
+    if (progBox && !micSyncRunning) progBox.classList.add("hidden");
+    if (resBox && !micSyncRunning) resBox.classList.add("hidden");
+
+    refreshMicSyncModalState();
 
     modal.classList.remove("hidden");
     modal.classList.add("flex");
@@ -5693,6 +5789,56 @@
 
   async function runMicSyncCalibration() {
     if (micSyncRunning) return;
+
+    const hasMicApi = Boolean(
+      window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function"
+    );
+    if (!hasMicApi) {
+      const httpsLink = document.getElementById("mic-sync-https-link");
+      const httpsWarn = document.getElementById("mic-sync-https-warn");
+      if (httpsWarn) {
+        httpsWarn.classList.remove("hidden");
+        httpsWarn.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      showToast(
+        tx(
+          "Mikrofontilgang krever sikker tilkobling (HTTPS). Åpner HTTPS-adresse...",
+          "Microphone access requires HTTPS. Opening HTTPS address..."
+        ),
+        true
+      );
+      if (httpsLink && httpsLink.href && !httpsLink.href.endsWith("#")) {
+        setTimeout(() => {
+          window.location.href = httpsLink.href;
+        }, 650);
+      }
+      return;
+    }
+
+    const { hasAirplay, hasHdmi, hasBt, airplayCount } = getActiveSyncPathFlags();
+    const activeCount = Number(hasAirplay) + Number(hasHdmi) + Number(hasBt);
+    if (activeCount < 2) {
+      refreshMicSyncModalState();
+      const prereqBox = document.getElementById("mic-sync-prereq-box");
+      if (prereqBox) {
+        prereqBox.classList.remove("hidden");
+        prereqBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      showToast(
+        hasAirplay && airplayCount >= 2
+          ? tx(
+              "AirPlay 2-høyttalerne dine er allerede synkronisert! Slå på TV (HDMI) eller en Bluetooth-høyttaler hvis du vil kalibrere dem mot AirPlay 2.",
+              "Your AirPlay 2 speakers are already synced! Enable TV (HDMI) or a Bluetooth speaker to calibrate against AirPlay 2."
+            )
+          : tx(
+              "Slå på minst to ulike høyttalertyper (f.eks. TV HDMI + AirPlay 2) først.",
+              "Enable at least two speaker output types (e.g. TV HDMI + AirPlay 2) first."
+            ),
+        true
+      );
+      return;
+    }
+
     if (!window.MidioMicSync) {
       showToast(tx("Mikrofonsynk-modul er ikke lastet.", "Mic sync module failed to load."), true);
       return;
@@ -6028,14 +6174,7 @@
         setMicSyncLevel(sessionPeakLevel, { finalPeak: true });
       }
       if (startBtn) {
-        const { hasAirplay, hasHdmi, hasBt } = getActiveSyncPathFlags();
-        const canRun = Boolean(
-          window.isSecureContext &&
-            navigator.mediaDevices &&
-            typeof navigator.mediaDevices.getUserMedia === "function" &&
-            Number(hasAirplay) + Number(hasHdmi) + Number(hasBt) >= 2
-        );
-        startBtn.disabled = !canRun;
+        refreshMicSyncModalState();
       }
       if (cancelBtn) cancelBtn.textContent = tx("Lukk", "Close");
     }
@@ -6053,6 +6192,8 @@
     const cancelBtn = document.getElementById("mic-sync-cancel-btn");
     const startBtn = document.getElementById("mic-sync-start-btn");
     const gainRange = document.getElementById("mic-sync-gain-range");
+    const enableHdmiBtn = document.getElementById("mic-sync-enable-hdmi-btn");
+    const chooseSpeakersBtn = document.getElementById("mic-sync-open-speakers-btn");
 
     applyMicSyncGain(loadMicSyncGain(), false);
     if (gainRange) {
@@ -6066,6 +6207,44 @@
     if (closeBtn) closeBtn.addEventListener("click", abortAndCloseMicSyncModal);
     if (cancelBtn) cancelBtn.addEventListener("click", abortAndCloseMicSyncModal);
     if (startBtn) startBtn.addEventListener("click", runMicSyncCalibration);
+
+    if (enableHdmiBtn) {
+      enableHdmiBtn.addEventListener("click", async () => {
+        enableHdmiBtn.disabled = true;
+        try {
+          const res = await apiRequest("/api/player/speakers", "POST", {
+            speaker_id: "local_hdmi",
+            selected: true,
+          });
+          lastSpeakersSignature = "";
+          lastThemeRoomsSignature = "";
+          if (res?.status) renderStatus(res.status);
+          refreshMicSyncModalState();
+          showToast(
+            tx(
+              "TV (HDMI) aktivert sammen med AirPlay 2 – klar til mikrofonsynk!",
+              "TV (HDMI) enabled with AirPlay 2 – ready for mic sync!"
+            )
+          );
+        } catch (err) {
+          showToast(err?.message || tx("Kunne ikke aktivere TV (HDMI).", "Could not enable TV (HDMI)."), true);
+        } finally {
+          enableHdmiBtn.disabled = false;
+        }
+      });
+    }
+
+    if (chooseSpeakersBtn) {
+      chooseSpeakersBtn.addEventListener("click", async () => {
+        await abortAndCloseMicSyncModal();
+        const adminModal = document.getElementById("admin-modal");
+        if (adminModal && !adminModal.classList.contains("hidden")) {
+          adminModal.classList.add("hidden");
+          adminModal.classList.remove("flex");
+        }
+        togglePopover("speakers-popover");
+      });
+    }
 
     modal.addEventListener("click", (ev) => {
       if (ev.target === modal && !micSyncRunning) {
