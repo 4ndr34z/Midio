@@ -1488,6 +1488,20 @@
       }
     }
     renderTvMovieRemote(status.tv_movie || null);
+    if (status.dvd) {
+      const prevHadDvd = Boolean(movieState.dvd?.disc_present);
+      movieState.dvd = status.dvd;
+      if (status.dvd_rip) {
+        movieState.dvdRip = status.dvd_rip;
+      }
+      renderDvdCards(movieState.dvd, movieState.dvdRip);
+      if (Boolean(status.dvd.disc_present) !== prevHadDvd) {
+        renderMoviesCatalog();
+      }
+      if (movieState.dvdRip?.active) {
+        ensureDvdRipPoller();
+      }
+    }
 
     // Bluetooth-hurtigindikator nederst i Spiller-cockpit
     if (status.bluetooth) {
@@ -9735,12 +9749,22 @@
       "USB power warning: The CD drive draws more spin-up current than the Pi USB port supplies (over-current / USB reset). Connect via a powered USB hub or 5V Y-cable, then click 'Read CD'."
     );
 
-    // 0. Oppdater Spatial «Lytt nå» CD-kortet med plateinfo / «Fortsett Spor X»
+    // 0. Oppdater Spatial «Lytt nå» Optisk kort (CD-spiller / DVD-spiller)
+    const spCdHeading = document.getElementById("spatial-cd-heading");
     const spCdSub = document.getElementById("spatial-cd-sub");
     const spCdPlayBtn = document.getElementById("spatial-cd-play-btn");
     const spCdDiscSvg = document.getElementById("spatial-cd-disc-svg");
+    const dvdSnap = movieState.dvd;
+    const hasDvdDisc = Boolean(!hasDisc && dvdSnap?.disc_present && dvdSnap?.disc);
+    const dvdProbing = Boolean(!hasDisc && dvdSnap?.probing);
+    const dvdActiveNow = Boolean(hasDvdDisc && (dvdSnap?.playing_tv || dvdSnap?.streaming_browser));
     if (spCdDiscSvg) {
-      spCdDiscSvg.classList.toggle("cd-disc-spinning", Boolean(usbCd.playing));
+      spCdDiscSvg.classList.toggle("cd-disc-spinning", Boolean(usbCd.playing || dvdActiveNow || dvdProbing));
+    }
+    if (spCdHeading) {
+      spCdHeading.textContent = (hasDvdDisc || dvdProbing)
+        ? tx("DVD-spiller", "DVD Player")
+        : tx("CD-spiller", "CD Player");
     }
     if (spCdSub) {
       if (hasDisc) {
@@ -9753,25 +9777,35 @@
         } else {
           spCdSub.textContent = `${d.artist ? d.artist + " – " : ""}${d.album || "Lyd-CD"}`;
         }
+      } else if (hasDvdDisc) {
+        const dvdTitleTxt = dvdSnap.disc.title || "DVD-Film";
+        spCdSub.textContent = dvdSnap.playing_tv
+          ? `${tx("Spiller på TV", "Playing on TV")} • ${dvdTitleTxt}`
+          : `${dvdTitleTxt} • ${tx("Klar til avspilling", "Ready to play")}`;
+      } else if (dvdProbing) {
+        spCdSub.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
       } else if (usbCd.probing) {
         spCdSub.textContent = tx("Leser CD-plate...", "Reading disc...");
-      } else if (hasDrive) {
-        spCdSub.textContent = tx("Klar – sett inn lyd-CD", "Ready – insert audio CD");
+      } else if (hasDrive || dvdSnap?.drive_present) {
+        spCdSub.textContent = tx("Klar – sett inn CD eller DVD", "Ready – insert CD or DVD");
       } else {
         spCdSub.textContent = tx("Red Book 16-bit • Kilder", "Red Book 16-bit • Sources");
       }
     }
     if (spCdPlayBtn) {
       const hasResume = Boolean(hasDisc && usbCd.resume && Number(usbCd.resume.track_num) >= 1 && !usbCd.playing);
+      const canPlayOptical = Boolean(hasDisc || hasDvdDisc);
+      spCdPlayBtn.dataset.discKind = hasDvdDisc ? "dvd" : "cd";
       spCdPlayBtn.dataset.hasResume = hasResume ? "1" : "0";
-      spCdPlayBtn.dataset.hasDisc = hasDisc ? "1" : "0";
-      spCdPlayBtn.classList.toggle("hidden", !hasDisc);
-      spCdPlayBtn.classList.toggle("flex", hasDisc);
+      spCdPlayBtn.dataset.hasDisc = canPlayOptical ? "1" : "0";
+      spCdPlayBtn.title = hasDvdDisc ? tx("Spill DVD på TV", "Play DVD on TV") : tx("Spill CD", "Play CD");
+      spCdPlayBtn.classList.toggle("hidden", !canPlayOptical);
+      spCdPlayBtn.classList.toggle("flex", canPlayOptical);
     }
     const spCdChevron = document.getElementById("spatial-cd-chevron");
     if (spCdChevron) {
-      spCdChevron.classList.toggle("hidden", hasDisc);
-      spCdChevron.classList.toggle("flex", !hasDisc);
+      spCdChevron.classList.toggle("hidden", Boolean(hasDisc || hasDvdDisc));
+      spCdChevron.classList.toggle("flex", !(hasDisc || hasDvdDisc));
     }
 
     // 1. Automatisk hurtigkort på hovedskjermen så snart et USB CD-drev står tilkoblet
@@ -9793,6 +9827,10 @@
           if (hasDisc) {
             const d = usbCd.disc;
             stEl.textContent = `${d.artist || "Lyd-CD"} – ${d.album || "Lyd-CD"} (${d.track_count || 0} ${tx("spor", "tracks")})`;
+          } else if (hasDvdDisc) {
+            stEl.textContent = `${tx("DVD-film i spilleren", "DVD movie in drive")}: ${dvdSnap.disc.title || "DVD-Video"} – ${tx("åpne TV-fanen for å spille av", "open the TV tab to play")}`;
+          } else if (dvdProbing) {
+            stEl.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
           } else if (usbCd.probing) {
             stEl.textContent = tx("Leser CD-plate...", "Reading audio CD...");
           } else {
@@ -11128,6 +11166,11 @@
     const cdPlayBtn = document.getElementById("spatial-cd-play-btn");
     cdPlayBtn?.addEventListener("click", async (ev) => {
       ev.stopPropagation();
+      if (cdPlayBtn.dataset.discKind === "dvd" || (!lastUsbCdStateCache?.disc_present && movieState.dvd?.disc_present)) {
+        const mainT = Number(movieState.dvd?.disc?.main_title_num || 1);
+        playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainT });
+        return;
+      }
       const useResume = cdPlayBtn.dataset.hasResume === "1";
       try {
         const payload = useResume ? { resume: true } : { track_num: 1 };
@@ -11140,6 +11183,11 @@
       }
     });
     const openCdPane = () => {
+      if (!lastUsbCdStateCache?.disc_present && (movieState.dvd?.disc_present || movieState.dvd?.probing)) {
+        switchMainView("tv");
+        switchTvSubtab("movies");
+        return;
+      }
       switchMainView("library");
       switchLibrarySubtab("cd");
     };
@@ -12324,9 +12372,13 @@
     if (nDur) nDur.textContent = hasTimeline ? fmtMmSs(durSec) : (anyAudio ? (st.codec || "PCM").toUpperCase() : "0:00");
     if (nCdSub) {
       const cdDisc = status.usb_cd?.disc;
+      const dvdDisc = (status.dvd || movieState.dvd)?.disc;
+      const hasDvdNow = Boolean((status.dvd || movieState.dvd)?.disc_present && dvdDisc);
       nCdSub.textContent = status.usb_cd?.disc_present && cdDisc
         ? `${cdDisc.artist || "Lyd-CD"} – ${cdDisc.album || ""}`
-        : tx("Optisk drivverk • Klar", "Optical drive • Ready");
+        : hasDvdNow
+          ? `DVD • ${dvdDisc.title || "DVD-Video"}`
+          : tx("Optisk drivverk • Klar", "Optical drive • Ready");
     }
     document.getElementById("nordic-play-icon")?.classList.toggle("hidden", anyAudio);
     document.getElementById("nordic-stop-icon")?.classList.toggle("hidden", !anyAudio);
@@ -16449,37 +16501,55 @@
 
   function renderDvdCards(dvd, rip) {
     const hasDisc = Boolean(dvd && dvd.disc_present && dvd.disc);
+    const isProbing = Boolean(dvd && dvd.probing && !hasDisc);
     const ripActive = Boolean(rip && rip.active);
 
-    // 1. Hurtigkort på forsiden («Hjem»)
+    // 1. Hurtigkort på forsiden («Hjem») – vises automatisk ved innsatt DVD eller under lesing
     const homeBanner = document.getElementById("dvd-home-banner");
     if (homeBanner) {
-      homeBanner.classList.toggle("hidden", !hasDisc);
-      if (hasDisc) {
-        const ht = document.getElementById("dvd-home-title");
+      homeBanner.classList.toggle("hidden", !hasDisc && !isProbing);
+      const hb = document.getElementById("dvd-home-badge");
+      const ht = document.getElementById("dvd-home-title");
+      const ha = document.getElementById("dvd-home-actions");
+      if (isProbing) {
+        if (hb) hb.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
+        if (ht) ht.textContent = tx("Klargjør DVD-Video...", "Preparing DVD-Video...");
+        ha?.classList.add("hidden");
+      } else if (hasDisc) {
+        if (hb) hb.textContent = tx("DVD-film i spilleren", "DVD movie in drive");
         if (ht) ht.textContent = dvd.disc.title || "DVD-Video";
+        ha?.classList.remove("hidden");
       }
       syncContinueMediaVisibility();
+    }
+
+    if (lastUsbCdStateCache) {
+      renderUsbCdView(lastUsbCdStateCache);
     }
 
     // 2. DVD-ROM-kort i TV & Film
     const card = document.getElementById("movies-dvd-card");
     if (!card) return;
-    card.classList.toggle("hidden", !hasDisc && !ripActive);
-    if (!hasDisc && !ripActive) return;
+    card.classList.toggle("hidden", !hasDisc && !isProbing && !ripActive);
+    if (!hasDisc && !isProbing && !ripActive) return;
 
     const cssBadge = document.getElementById("movies-dvd-css-badge");
     if (cssBadge && dvd) {
-      cssBadge.textContent = dvd.libdvdcss_ready
-        ? tx("Kryptert DVD klar", "Encrypted DVD ready")
-        : tx("Hjemme-DVD klar", "Standard DVD ready");
+      cssBadge.textContent = isProbing
+        ? tx("Leser plate...", "Reading disc...")
+        : dvd.libdvdcss_ready
+          ? tx("Kryptert DVD klar", "Encrypted DVD ready")
+          : tx("Hjemme-DVD klar", "Standard DVD ready");
     }
 
     const titleEl = document.getElementById("movies-dvd-title");
     const metaEl = document.getElementById("movies-dvd-meta");
     const sel = document.getElementById("movies-dvd-title-select");
 
-    if (hasDisc) {
+    if (isProbing) {
+      if (titleEl) titleEl.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
+      if (metaEl) metaEl.textContent = tx("Analyserer titler, lydspor og undertekster på platen...", "Analyzing titles, audio tracks and subtitles on disc...");
+    } else if (hasDisc) {
       if (titleEl) titleEl.textContent = dvd.disc.title || "DVD-Film";
       const mins = Math.max(1, Math.round((Number(dvd.disc.main_duration_sec) || 0) / 60));
       const tCount = Array.isArray(dvd.disc.titles) ? dvd.disc.titles.length : 1;
@@ -16511,7 +16581,7 @@
         const bar = document.getElementById("movies-dvd-rip-bar");
         if (lbl) lbl.textContent = `Lagrer ${rip.output_name || "DVD.mkv"} til biblioteket...`;
         if (pctEl) pctEl.textContent = `${pct} %`;
-        if (bar) bar.style.width = `${pct}%`;
+        if (bar && "value" in bar) bar.value = pct;
       }
     }
   }
@@ -17837,6 +17907,11 @@
     const cdConnected = Boolean(
       st.usb_cd?.drive_present ||
       st.usb_cd?.disc_present ||
+      st.dvd?.drive_present ||
+      st.dvd?.disc_present ||
+      st.dvd?.probing ||
+      movieState.dvd?.drive_present ||
+      movieState.dvd?.disc_present ||
       lastUsbCdStateCache?.drive_present ||
       lastUsbCdStateCache?.disc_present ||
       curSrc === "cd"

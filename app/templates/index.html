@@ -602,14 +602,14 @@
               <div class="flex min-w-0 items-center gap-3">
                 <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-lg">💿</div>
                 <div class="min-w-0">
-                  <p class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">DVD-film i spilleren</p>
+                  <p id="dvd-home-badge" class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">DVD-film i spilleren</p>
                   <p id="dvd-home-title" class="truncate text-sm font-black text-white">DVD-Video</p>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
+              <div id="dvd-home-actions" class="flex flex-wrap items-center gap-2">
                 <button type="button" id="dvd-home-play-tv-btn" class="rounded-full bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">▶ Spill på TV</button>
                 <button type="button" id="dvd-home-play-web-btn" class="rounded-full border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/15">📱 Se her</button>
-                <button type="button" id="dvd-home-open-tab-btn" class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-300 hover:text-white">Kino &amp; TV &rarr;</button>
+                <button type="button" id="dvd-home-open-tab-btn" class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-bold text-zinc-300 hover:text-white">TV &rarr;</button>
               </div>
             </div>
           </div>
@@ -842,7 +842,7 @@
                 </div>
                 <div class="flex items-end justify-between gap-2">
                   <div class="min-w-0">
-                    <h3 class="truncate text-sm font-extrabold tracking-tight text-white">CD-spiller</h3>
+                    <h3 id="spatial-cd-heading" class="truncate text-sm font-extrabold tracking-tight text-white">CD-spiller</h3>
                     <p id="spatial-cd-sub" class="mt-0.5 truncate text-[11px] font-medium text-white/65">Klar for lyd-CD</p>
                   </div>
                   <button
@@ -2778,9 +2778,7 @@
                     <button type="button" id="movies-dvd-rip-cancel-btn" class="rounded-lg border border-rose-400/35 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/30">Avbryt</button>
                   </div>
                 </div>
-                <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
-                  <div id="movies-dvd-rip-bar" class="h-full rounded-full bg-gradient-to-r from-sky-400 to-amber-400 transition-all" style="width: 2%"></div>
-                </div>
+                <progress id="movies-dvd-rip-bar" max="100" value="2" class="spatial-progress mt-2 h-2 w-full"></progress>
               </div>
             </div>
 

@@ -5026,9 +5026,9 @@ def player_play_movie_on_tv():
     pin = str(body.get("pin") or "").strip()[:8]
 
     if not is_adm:
-        locked, wait_sec = get_room_pin_lockout(ip)
-        if locked:
-            return jsonify({"ok": False, "error": f"For mange feil PIN-forsøk. Vent {format_wait_duration_nb(wait_sec)}."}), 429
+        locked_resp = _room_pin_lockout_response(ip)
+        if locked_resp is not None:
+            return locked_resp
 
     with get_db_conn() as conn:
         prof = resolve_profile(conn, body.get("profile") or body.get("profile_slug"))
@@ -5048,10 +5048,16 @@ def player_play_movie_on_tv():
             "pin": pin,
             "admin_bypass": is_adm,
         },
-        timeout=12.0,
+        timeout=25.0,
     )
     if not resp.get("ok"):
-        return jsonify(resp), (403 if resp.get("error_code") == "invalid_room_pin" else 400)
+        if resp.get("error_code") == "invalid_room_pin":
+            return _record_room_pin_failure(
+                ip,
+                bool(pin),
+                str(resp.get("error") or "Krever gyldig 4-sifret Rom-PIN i Møteromsmodus."),
+            )
+        return jsonify(resp), 400
     return jsonify(resp)
 
 

@@ -1919,10 +1919,11 @@ class UsbCdController:
 
                 if drive_exists and not hw_io_busy and (not play_busy or force_reprobe) and not stalled and (not was_disc or force_reprobe):
                     t0 = time.monotonic()
-                    toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=9.0)
+                    toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=14.0)
                     dt_probe = time.monotonic() - t0
-                    # Merk: Åpen skuff gir toc=None på <0.1s og er IKKE USB-brownout!
-                    usb_brownout = toc is None and (timed_out or dt_probe >= 8.5)
+                    # Merk: Dobbeltlags DVD-Video kan bruke 8–12 s på laserfokus før ioctl returnerer CDS_DATA_1 (toc=None, timed_out=False).
+                    # Kun faktisk frosset kjerne-ioctl (timed_out=True) skal behandles som USB-bro-lås / brownout!
+                    usb_brownout = toc is None and timed_out
 
                     if usb_brownout and toc is None:
                         self._try_auto_vbus_recover()

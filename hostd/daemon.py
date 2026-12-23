@@ -308,9 +308,10 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             is_cd_busy_cb=lambda: bool((self.playing and self.source == "cd") or self.usb_cd._rip_state.get("active")),
+            on_state_change_cb=self._on_cd_state_changed,
         )
         self.usb_cd._is_busy_cb = lambda: bool(
-            (self.playing and self.source == "cd") or self.movies.is_dvd_drive_busy()
+            (self.playing and self.source == "cd") or self.movies.is_optical_dvd_active()
         )
         self._active_tv_movie: dict[str, Any] | None = None
         self._last_tv_movie_save_mono = 0.0
@@ -3337,7 +3338,8 @@ class MidioStateEngine:
             disc = dvd_st.get("disc") or {}
             dvd_title_num = max(1, int(req.get("dvd_title") or disc.get("main_title_num") or 1))
             dvd_device = self.movies.dvd_device
-            target = f"dvd://{dvd_title_num}"
+            # mpv stream_dvdnav bruker 0-indeksert tittelnummer (dvd://0 == lsdvd Title 1)
+            target = f"dvd://{max(0, dvd_title_num - 1)}"
             title = str(disc.get("title") or f"DVD Tittel {dvd_title_num}")
             subtitle = f"DVD-ROM • Tittel {dvd_title_num}"
             dur_sec = int(disc.get("main_duration_sec") or 0)
@@ -3370,7 +3372,7 @@ class MidioStateEngine:
 
             if mov.get("is_dvd_folder") or src_path.suffix.lower() == ".iso":
                 dvd_device = str(src_path)
-                target = "dvd://1"
+                target = "dvd://"
             else:
                 target = str(src_path)
 
@@ -4983,6 +4985,8 @@ class MidioStateEngine:
                 },
                 "tv": aux["tv"],
                 "tv_movie": dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None,
+                "dvd": self.movies.get_dvd_status(),
+                "dvd_rip": self.movies.get_dvd_rip_status(),
                 "hardware_knob": self.hw_controls.status(),
                 "audio_outputs": aux["audio_outputs"],
                 "bluetooth": aux["bluetooth"],

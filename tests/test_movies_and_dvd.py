@@ -379,6 +379,44 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
             saved_prog = daemon_engine.movies.get_profile_progress("felles").get(uid)
             self.assertIsNotNone(saved_prog)
             self.assertEqual(saved_prog["position_sec"], 30)
+
+            # Status-endepunktet skal eksponere live DVD-tilstand direkte (slik at forsiden oppdateres uten manuell skann)
+            st_now = daemon_engine.get_status()
+            self.assertIn("dvd", st_now)
+            self.assertIn("dvd_rip", st_now)
+
+            # DVD-avspilling på HDMI-TV: lsdvd Tittel 1 skal sendes som 0-indeksert dvd://0 til mpv stream_dvdnav
+            daemon_engine.movies._dvd_disc = {
+                "raw_label": "TERMINATOR_3",
+                "title": "Terminator 3",
+                "main_title_num": 1,
+                "main_duration_sec": 6280,
+                "titles": [{"title_num": 1, "duration_sec": 6280, "chapters": 33, "label": "Tittel 1"}],
+                "audio_tracks": [{"idx": 0, "mpv_aid": 1, "codec": "ac3", "lang": "eng", "label": "Engelsk"}],
+                "subtitle_tracks": [{"key": "bmp_11", "mpv_sid": 12, "lang": "nor", "label": "Norsk (DVD)", "is_bitmap": True}],
+            }
+            self.assertTrue(daemon_engine.movies.is_optical_dvd_active())
+            captured_targets: list[str] = []
+            orig_play_target = daemon_engine.video.play_movie_target
+
+            def _spy_play_target(target: str, **kwargs):
+                captured_targets.append(target)
+                return orig_play_target(target, **kwargs)
+
+            daemon_engine.video.play_movie_target = _spy_play_target  # type: ignore[method-assign]
+            dvd_play_res = daemon_engine.handle_rpc(
+                {
+                    "cmd": "movies_play_tv",
+                    "kind": "dvd",
+                    "dvd_title": 1,
+                    "sub_key": "bmp_11",
+                    "profile_slug": "felles",
+                    "admin_bypass": False,
+                }
+            )
+            self.assertTrue(dvd_play_res["ok"])
+            self.assertEqual(captured_targets, ["dvd://0"])
+            self.assertEqual(daemon_engine.get_status()["tv_movie"]["title"], "Terminator 3")
         finally:
             daemon_engine.movies.close()
 

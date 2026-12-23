@@ -526,6 +526,7 @@ class MovieEngine:
         enable_stream_server: bool = True,
         enable_dvd_poller: bool = True,
         is_cd_busy_cb: Callable[[], bool] | None = None,
+        on_state_change_cb: Callable[[], None] | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
@@ -542,6 +543,7 @@ class MovieEngine:
         self.dvd_device = dvd_device
         self.is_simulator = is_simulator
         self._is_cd_busy_cb = is_cd_busy_cb
+        self._on_state_change_cb = on_state_change_cb
 
         self.local_root.mkdir(parents=True, exist_ok=True)
         self.nas_root.mkdir(parents=True, exist_ok=True)
@@ -577,6 +579,7 @@ class MovieEngine:
         # Fysisk DVD-ROM og ripper-tilstand
         self._dvd_lock = threading.Lock()
         self._dvd_drive_present = False
+        self._dvd_probing = False
         self._dvd_disc: dict[str, Any] | None = None
         self._dvd_playing_tv = False
         self._dvd_active_streams = 0
@@ -1600,19 +1603,41 @@ class MovieEngine:
     # -------------------------------------------------------------------------
     # Fysisk USB DVD-ROM (/dev/sr0) & 1-klikks DVD -> .mkv Ripper
     # -------------------------------------------------------------------------
+    def _notify_state_changed(self) -> None:
+        if self._on_state_change_cb is not None:
+            try:
+                self._on_state_change_cb()
+            except Exception:
+                pass
+
     def is_dvd_drive_busy(self) -> bool:
         with self._dvd_lock:
             return bool(self._dvd_playing_tv or self._dvd_active_streams > 0 or self._rip_state.get("active"))
 
+    def is_optical_dvd_active(self) -> bool:
+        """Sann når en DVD-plate leses, står klar i skuffen, spilles av eller rippes (hindrer at UsbCd spinner opp platen)."""
+        with self._dvd_lock:
+            return bool(
+                self._dvd_playing_tv
+                or self._dvd_active_streams > 0
+                or self._rip_state.get("active")
+                or self._dvd_probing
+                or self._dvd_disc is not None
+            )
+
     def set_dvd_tv_playing(self, active: bool) -> None:
         with self._dvd_lock:
+            changed = self._dvd_playing_tv != bool(active)
             self._dvd_playing_tv = bool(active)
+        if changed:
+            self._notify_state_changed()
 
     def get_dvd_status(self) -> dict[str, Any]:
         with self._dvd_lock:
             return {
                 "drive_present": self._dvd_drive_present,
                 "device": self.dvd_device,
+                "probing": self._dvd_probing,
                 "disc_present": self._dvd_disc is not None,
                 "disc": dict(self._dvd_disc) if self._dvd_disc else None,
                 "playing_tv": self._dvd_playing_tv,
@@ -1633,7 +1658,7 @@ class MovieEngine:
 
     def _dvd_poll_loop(self) -> None:
         last_sig = ""
-        while not self._stop_ev.wait(3.0):
+        while not self._stop_ev.wait(1.8):
             if self.is_dvd_drive_busy():
                 continue
             if self._is_cd_busy_cb and self._is_cd_busy_cb():
@@ -1641,38 +1666,67 @@ class MovieEngine:
 
             dev_path = Path(self.dvd_device)
             if not dev_path.exists():
+                changed = False
                 with self._dvd_lock:
+                    if self._dvd_drive_present or self._dvd_disc is not None or self._dvd_probing:
+                        changed = True
                     self._dvd_drive_present = False
+                    self._dvd_probing = False
                     self._dvd_disc = None
                 last_sig = ""
+                if changed:
+                    self._notify_state_changed()
                 continue
 
             drive_st, disc_st = self._query_optical_ioctl(dev_path)
+            drv_changed = False
             with self._dvd_lock:
-                self._dvd_drive_present = True
+                if not self._dvd_drive_present:
+                    self._dvd_drive_present = True
+                    drv_changed = True
 
             if drive_st != _CDS_DISC_OK:
+                cleared = False
                 with self._dvd_lock:
+                    if self._dvd_disc is not None or self._dvd_probing:
+                        cleared = True
+                    self._dvd_probing = False
                     self._dvd_disc = None
                 last_sig = ""
+                if drv_changed or cleared:
+                    self._notify_state_changed()
                 continue
 
             # Lyd-CD og Mixed-CD eies 100 % av UsbCdController
             if disc_st in {_CDS_AUDIO, _CDS_MIXED}:
+                cleared = False
                 with self._dvd_lock:
+                    if self._dvd_disc is not None or self._dvd_probing:
+                        cleared = True
+                    self._dvd_probing = False
                     self._dvd_disc = None
                 last_sig = "audio_cd"
+                if drv_changed or cleared:
+                    self._notify_state_changed()
                 continue
 
             vol_label = self._read_iso_volume_label(dev_path)
             cur_sig = f"data:{disc_st}:{vol_label}"
             if cur_sig == last_sig and self._dvd_disc is not None:
+                if drv_changed:
+                    self._notify_state_changed()
                 continue
+
+            with self._dvd_lock:
+                self._dvd_probing = True
+            self._notify_state_changed()
 
             probed = self.probe_dvd_source(dev_path, fallback_label=vol_label)
             last_sig = cur_sig
             with self._dvd_lock:
+                self._dvd_probing = False
                 self._dvd_disc = probed
+            self._notify_state_changed()
 
     @staticmethod
     def _query_optical_ioctl(dev_path: Path) -> tuple[int, int]:
@@ -1917,21 +1971,27 @@ class MovieEngine:
             return {"ok": False, "error": "Stopp DVD-avspilling eller ripping før platen løses ut."}
         if self.is_simulator:
             with self._dvd_lock:
+                self._dvd_probing = False
                 self._dvd_disc = None
+            self._notify_state_changed()
             return {"ok": True}
         eject_bin = shutil.which("eject")
         if eject_bin:
             res = subprocess.run([eject_bin, self.dvd_device], capture_output=True, text=True, timeout=8.0, check=False)
             if res.returncode == 0:
                 with self._dvd_lock:
+                    self._dvd_probing = False
                     self._dvd_disc = None
+                self._notify_state_changed()
                 return {"ok": True}
         fd = -1
         try:
             fd = os.open(self.dvd_device, os.O_RDONLY | os.O_NONBLOCK)
             fcntl.ioctl(fd, _CDROMEJECT, 0)
             with self._dvd_lock:
+                self._dvd_probing = False
                 self._dvd_disc = None
+            self._notify_state_changed()
             return {"ok": True}
         except OSError as exc:
             return {"ok": False, "error": f"Kunne ikke løse ut DVD-platen: {exc}"}

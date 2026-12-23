@@ -1826,7 +1826,6 @@ class VideoController:
             self._ipc_cmd(["set_property", "start", "none"])
 
         res = self._ipc_cmd(["loadfile", target, "replace"])
-        self._ipc_cmd(["set_property", "start", "none"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
         self._ipc_cmd(["set_property", "audio-delay", a_delay])
