@@ -4865,7 +4865,7 @@ class MidioStateEngine:
         with self._lock:
             is_radio = self.playing and self.source in {"radio", "alarm"} and not self.alarm_fallback_active
             url = self.active_stream_url if is_radio else ""
-            use_loc = self.using_local_backend
+            use_loc = self.using_local_backend or self.inbound_airplay_bridge_active
 
         if not is_radio or not url:
             self.icy_watcher.set_target("")

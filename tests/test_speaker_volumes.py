@@ -326,6 +326,43 @@ class SpeakerVolumePersistenceTests(unittest.TestCase):
                 eng._stop_event.set()
                 eng.movies.close()
 
+    def test_mute_then_play_then_unmute_never_jumps_speaker_volume(self) -> None:
+        """Regresjonstest: Demp -> start/bytt kanal -> opphev demping skal ALDRI legge +master_vol oppå høyttalervolum."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            eng = MidioStateEngine(run_dir=base / "run", state_dir=base / "state", env_mode="dev")
+            try:
+                eng.set_volume(volume=55, muted=False)
+                eng.update_airplay_speaker("sim_kjokken_hp", selected=True, volume=39)
+                eng.update_airplay_speaker("sim_lampe", selected=True, volume=32)
+
+                # 1) Bruker demper lyden før eller under kanalbytte
+                eng.set_volume(muted=True)
+                kj_muted = next(s for s in eng.airplay_sender.list_speakers() if s["id"] == "sim_kjokken_hp")
+                self.assertEqual(kj_muted["volume"], 0)
+
+                # 2) Bruker starter radio mens lyden er dempet (play_stream kalles med volume=0)
+                res_play = eng.play_station(
+                    {
+                        "id": 1,
+                        "slug": "nrk_p1",
+                        "name": "NRK P1",
+                        "stream_url": "https://lyd.nrk.no/nrk_radio_p1_ostlandssendingen_aac_h",
+                    }
+                )
+                self.assertTrue(res_play["ok"])
+
+                # 3) Bruker opphever demping – Kjøkken skal tilbake til nøyaktig 39 % og Lampehøytaler til 32 % (ALDRI 39 + 55 = 94 %!)
+                eng.set_volume(muted=False)
+                speakers_after = {s["id"]: s["volume"] for s in eng.airplay_sender.list_speakers()}
+                self.assertEqual(speakers_after["sim_kjokken_hp"], 39)
+                self.assertEqual(speakers_after["sim_lampe"], 32)
+                self.assertEqual(eng.airplay_sender.get_saved_speaker_volume("sim_kjokken_hp"), 39)
+                self.assertEqual(eng.airplay_sender.get_saved_speaker_volume("sim_lampe"), 32)
+            finally:
+                eng._stop_event.set()
+                eng.movies.close()
+
 
 if __name__ == "__main__":
     unittest.main()

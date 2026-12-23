@@ -1188,11 +1188,17 @@ class NordicSoundscapeEngine:
         except Exception as exc:
             logger.debug("Soundscape-strøm avsluttet: %s", exc)
         finally:
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
+            if proc is not None:
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
             with self._lock:
                 if self._proc is proc:
                     self._proc = None
@@ -1202,13 +1208,19 @@ class NordicSoundscapeEngine:
         with self._lock:
             proc = self._proc
             self._proc = None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except Exception:
+        if proc is not None:
+            if proc.poll() is None:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
                 except OSError:
                     pass
 

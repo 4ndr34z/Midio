@@ -944,7 +944,17 @@ class OwnToneMultiroomController:
 
         if muted:
             if not self._pre_mute_volumes:
-                self._pre_mute_volumes = {sp["id"]: int(sp["volume"]) for sp in selected_ap}
+                snap: dict[str, int] = {}
+                for sp in selected_ap:
+                    cur_v = int(sp["volume"])
+                    if cur_v > 0:
+                        snap[sp["id"]] = cur_v
+                    else:
+                        saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+                        if saved_v is not None and saved_v > 0:
+                            snap[sp["id"]] = saved_v
+                if snap:
+                    self._pre_mute_volumes = snap
             for sp in selected_ap:
                 _put_sp_vol(sp["id"], 0)
             if sync_oid:
@@ -954,7 +964,9 @@ class OwnToneMultiroomController:
                     payload={"volume": 0},
                     timeout=2.0,
                 )
-            if scale_ratio is None:
+            # VIKTIG: Når play_stream(..., volume=0) kaller set_master_volume(0, muted=True, persist_speakers=False),
+            # må _last_master_volume ALDRI nullstilles til 0 – ellers gir Unmute delta = +vol (f.eks. 39% + 55% = 94%)!
+            if scale_ratio is None and vol > 0:
                 self._last_master_volume = vol
             return
 

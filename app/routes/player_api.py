@@ -4831,7 +4831,17 @@ def player_movie_poster(movie_uid: str):
 
     poster_path = resolve_web_poster_file(movie_uid)
     if poster_path is not None:
-        resp = send_file(poster_path, mimetype="image/jpeg", conditional=True)
+        mime = "image/jpeg"
+        try:
+            with poster_path.open("rb") as fh:
+                hdr = fh.read(12)
+            if hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+                mime = "image/png"
+            elif hdr[:4] == b"RIFF" and hdr[8:12] == b"WEBP":
+                mime = "image/webp"
+        except OSError:
+            pass
+        resp = send_file(poster_path, mimetype=mime, conditional=True)
         resp.headers["Cache-Control"] = "private, max-age=3600"
         return resp
 
