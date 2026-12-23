@@ -3220,10 +3220,14 @@ class LinuxPiBackend:
                                     except (ValueError, IndexError):
                                         pass
                                 if code in {"minm", "asar", "asal", "PICT", "snua"}:
-                                    self.on_external_metadata("airplay", dict(current))
+                                    try:
+                                        self.on_external_metadata("airplay", dict(current))
+                                    except Exception as exc:
+                                        logger.warning("AirPlay metadata-callback feilet: %s", exc)
                             buf = ""
-            except OSError:
-                time.sleep(2.0)
+            except Exception as exc:
+                logger.debug("shairport-meta lesefeil: %s", exc)
+                time.sleep(1.5)
 
     @staticmethod
     def _run_quiet(cmd: list[str], timeout: float = 4.0) -> bool:

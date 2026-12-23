@@ -127,6 +127,16 @@ class MidioStateEngine:
         self.stations_by_slug: dict[str, dict[str, Any]] = {}
         self.alarms: list[dict[str, Any]] = []
         self._fired_alarms: dict[int, str] = {}
+        self._fleet_last_pushed_sig = ""
+        self._fleet_peer_meta_active_until = 0.0
+        self._live_meta_lock = threading.Lock()
+        self._live_meta_event = threading.Event()
+        self._live_display_meta: dict[str, str] = {}
+        self.track_started_ts = time.time()
+        self._last_timed_track_sig = ""
+        self.lyrics_offset_sec = 0.0
+        self._last_user_activity_mono = time.monotonic()
+        self._cec_auto_standby_sent = False
         self._load_cached_schedules()
 
         if env_mode == "dev":
@@ -3390,6 +3400,8 @@ class MidioStateEngine:
                     self._bump_rev_locked()
                 else:
                     if meta.get("title"):
+                        if meta["title"] != self.track_title:
+                            self.track_started_ts = time.time()
                         self.track_title = meta["title"]
                     if meta.get("artist"):
                         self.track_artist = meta["artist"]
@@ -3398,6 +3410,18 @@ class MidioStateEngine:
                     if "artwork" in meta and meta.get("artwork") is not None:
                         self.artwork_file = meta.get("artwork", "")
                     self._bump_rev_locked()
+
+        self._live_meta_event.set()
+        if hasattr(self, "atmosphere"):
+            try:
+                self._refresh_atmosphere_palette()
+            except Exception:
+                pass
+        if hasattr(self, "video"):
+            try:
+                self.video.notify_media_state_changed()
+            except Exception:
+                pass
 
         if need_reconcile:
             threading.Thread(
