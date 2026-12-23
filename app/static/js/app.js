@@ -3082,6 +3082,10 @@
     document.querySelectorAll(".main-view-tab").forEach((tab) => {
       const v = tab.getAttribute("data-main-view");
       const active = v === viewName;
+      if (tab.classList.contains("roon-nav-link")) {
+        tab.classList.toggle("is-active", active);
+        return;
+      }
       tab.className = active
         ? "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full bg-white/15 px-2 py-1.5 text-[11px] font-extrabold text-white shadow transition sm:px-2.5"
         : "main-view-tab flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-semibold text-zinc-400 transition hover:text-white sm:px-2.5";
@@ -8672,32 +8676,142 @@
     ctx.fillText("-1.0s", brx + 8, bry + 18);
   }
 
+  function drawCircularRackVuDial(ctx, cx, cy, r, vuDb, pkDb) {
+    ctx.save();
+
+    // Ytre maskinert mørk metallkrage (som i theme-hifi.jpg)
+    const bezelGrad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    bezelGrad.addColorStop(0, "#3a404d");
+    bezelGrad.addColorStop(0.5, "#151820");
+    bezelGrad.addColorStop(1, "#06070a");
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = bezelGrad;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#040507";
+    ctx.stroke();
+
+    // Indre opplyst krem/rav-skive
+    const innerR = r - 11;
+    const lamp = ctx.createRadialGradient(cx, cy - innerR * 0.18, innerR * 0.12, cx, cy, innerR);
+    lamp.addColorStop(0, "#fffbeb");
+    lamp.addColorStop(0.58, "#fde68a");
+    lamp.addColorStop(1, "#d97706");
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+    ctx.fillStyle = lamp;
+    ctx.fill();
+    ctx.clip();
+
+    // Skala-bue og nåle-anker nede i skiven
+    const pivotY = cy + innerR * 0.72;
+    const scaleR = innerR * 1.05;
+
+    ctx.beginPath();
+    ctx.arc(cx, pivotY, scaleR, fsVuDbToRad(-42), fsVuDbToRad(0));
+    ctx.strokeStyle = "#292524";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, pivotY, scaleR, fsVuDbToRad(0), fsVuDbToRad(3.2));
+    ctx.strokeStyle = "#dc2626";
+    ctx.lineWidth = 4.6;
+    ctx.stroke();
+
+    const ticks = [[-20, "20"], [-10, "10"], [-5, "5"], [-3, "3"], [0, "0"], [3, "+3"]];
+    ctx.font = "bold 10.5px monospace";
+    ctx.textAlign = "center";
+    ticks.forEach(([dbVal, txt]) => {
+      const a = fsVuDbToRad(dbVal);
+      const col = dbVal > 0 ? "#dc2626" : "#292524";
+      ctx.beginPath();
+      ctx.moveTo(cx + (scaleR - 11) * Math.cos(a), pivotY + (scaleR - 11) * Math.sin(a));
+      ctx.lineTo(cx + (scaleR + 1.5) * Math.cos(a), pivotY + (scaleR + 1.5) * Math.sin(a));
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.fillText(txt, cx + (scaleR - 22) * Math.cos(a), pivotY + (scaleR - 22) * Math.sin(a) + 3.5);
+    });
+
+    ctx.fillStyle = "#292524";
+    ctx.font = "900 18px Georgia, serif";
+    ctx.fillText("VU", cx, cy + innerR * 0.14);
+
+    // Peak LED
+    ctx.beginPath();
+    ctx.arc(cx + innerR * 0.52, cy + innerR * 0.12, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = pkDb >= -0.4 ? "#ef4444" : "rgba(69, 26, 26, 0.45)";
+    ctx.fill();
+
+    // Ballistisk nål
+    const na = fsVuDbToRad(vuDb);
+    const nr = scaleR * 0.98;
+    ctx.beginPath();
+    ctx.moveTo(cx + 2, pivotY + 2);
+    ctx.lineTo(cx + 2 + nr * Math.cos(na), pivotY + 2 + nr * Math.sin(na));
+    ctx.strokeStyle = "rgba(0,0,0,0.20)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, pivotY);
+    ctx.lineTo(cx + nr * Math.cos(na), pivotY + nr * Math.sin(na));
+    ctx.strokeStyle = "#1c1917";
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    // Mørk metallkappe i bunnen av den runde VU-måleren (som i theme-hifi.jpg)
+    ctx.fillStyle = "#14161d";
+    ctx.fillRect(cx - innerR, cy + innerR * 0.42, innerR * 2, innerR * 0.65);
+    ctx.beginPath();
+    ctx.moveTo(cx - innerR, cy + innerR * 0.42);
+    ctx.lineTo(cx + innerR, cy + innerR * 0.42);
+    ctx.strokeStyle = "#2d3340";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   function drawHifiRackVuMeters() {
     const rackCv = document.getElementById("hifi-rack-vu-canvas");
-    if (!rackCv) return;
-    const rctx = rackCv.getContext("2d");
-    if (!rctx) return;
-    const rw = rackCv.width;
-    const rh = rackCv.height;
-    rctx.clearRect(0, 0, rw, rh);
-    rctx.fillStyle = "#06080b";
-    rctx.fillRect(0, 0, rw, rh);
-    const meterW = Math.floor((rw - 36) / 2);
-    const meterH = rh - 20;
-    drawFsAnalogVuDial(rctx, 12, 10, meterW, meterH, "LEFT CH", fsVizAnimVuL, fsVizPeakL);
-    drawFsAnalogVuDial(rctx, 24 + meterW, 10, meterW, meterH, "RIGHT CH", fsVizAnimVuR, fsVizPeakR);
+    if (rackCv) {
+      const rctx = rackCv.getContext("2d");
+      if (rctx) {
+        const rw = rackCv.width;
+        const rh = rackCv.height;
+        rctx.clearRect(0, 0, rw, rh);
+        const radius = Math.min(Math.floor(rh * 0.46), Math.floor(rw * 0.23));
+        drawCircularRackVuDial(rctx, Math.floor(rw * 0.26), Math.floor(rh * 0.5), radius, fsVizAnimVuL, fsVizPeakL);
+        drawCircularRackVuDial(rctx, Math.floor(rw * 0.74), Math.floor(rh * 0.5), radius, fsVizAnimVuR, fsVizPeakR);
+      }
+    }
+
+    const extraCv = document.getElementById("extra-vu-canvas");
+    if (extraCv && !extraCv.closest(".home-module-card")?.classList.contains("hidden")) {
+      const ectx = extraCv.getContext("2d");
+      if (ectx) {
+        const ew = extraCv.width;
+        const eh = extraCv.height;
+        ectx.clearRect(0, 0, ew, eh);
+        const radius = Math.min(Math.floor(eh * 0.45), Math.floor(ew * 0.22));
+        drawCircularRackVuDial(ectx, Math.floor(ew * 0.27), Math.floor(eh * 0.5), radius, fsVizAnimVuL, fsVizPeakL);
+        drawCircularRackVuDial(ectx, Math.floor(ew * 0.73), Math.floor(eh * 0.5), radius, fsVizAnimVuR, fsVizPeakR);
+      }
+    }
   }
 
   function isHomeVuModuleVisible() {
     const listenView = document.getElementById("view-listen");
+    if (!listenView || listenView.classList.contains("hidden")) return false;
+    if (document.documentElement.dataset.theme === "hifi") return true;
     const vuMod = document.querySelector('[data-home-module="vu_meter"]');
-    return Boolean(
-      listenView &&
-      !listenView.classList.contains("hidden") &&
-      vuMod &&
-      !vuMod.classList.contains("hidden") &&
-      document.getElementById("hifi-rack-vu-canvas")
-    );
+    return Boolean(vuMod && !vuMod.classList.contains("hidden"));
   }
 
   function renderFsVizFrame() {
@@ -11063,9 +11177,39 @@
       switchMainView("library");
       switchLibrarySubtab("dab");
     });
+    document.getElementById("spatial-dab-play-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      switchMainView("library");
+      switchLibrarySubtab("dab");
+    });
     document.getElementById("spatial-card-flac")?.addEventListener("click", () => {
       switchMainView("library");
       switchLibrarySubtab("local");
+    });
+    document.getElementById("spatial-flac-play-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      switchMainView("library");
+      switchLibrarySubtab("local");
+    });
+    document.getElementById("spatial-card-radio")?.addEventListener("click", () => {
+      switchMainView("radio");
+    });
+    document.getElementById("spatial-radio-play-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePlayOrFirstFavorite();
+    });
+    document.getElementById("spatial-card-audiobooks")?.addEventListener("click", () => {
+      switchMainView("audiobooks");
+    });
+    document.getElementById("spatial-ab-play-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const resumeBtn = document.getElementById("listen-ab-resume-btn");
+      const abCard = document.getElementById("listen-continue-audiobook");
+      if (resumeBtn && abCard && !abCard.classList.contains("hidden")) {
+        resumeBtn.click();
+      } else {
+        switchMainView("audiobooks");
+      }
     });
 
     // 4. Forrige / Neste på flytende spillerpille (CD-spor, lokalt biblioteksutvalg eller -15s / +30s spoling)
@@ -11404,15 +11548,35 @@
       });
     });
 
-    // Tema 1: Nordic Editorial
+    // Tema 1: Nordic Editorial (inkl. venstreskinne-innstillinger og toppknapper)
     document.getElementById("nordic-play-btn")?.addEventListener("click", togglePlayOrFirstFavorite);
+    document.getElementById("nordic-seek-back-btn")?.addEventListener("click", () => seekMedia(-15));
     document.getElementById("nordic-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
     document.getElementById("nordic-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
     document.getElementById("nordic-fs-btn")?.addEventListener("click", () => {
       document.getElementById("open-fullscreen-player-btn")?.click();
     });
+    document.getElementById("nordic-top-intercom-btn")?.addEventListener("click", () => {
+      document.getElementById("open-intercom-modal-btn")?.click();
+    });
+    document.getElementById("nordic-top-history-btn")?.addEventListener("click", () => {
+      document.getElementById("open-history-modal-btn")?.click();
+    });
+    document.getElementById("nordic-rail-settings-btn")?.addEventListener("click", () => {
+      document.getElementById("open-admin-btn")?.click();
+    });
 
-    // Tema 2 (Standard): Spatial Glass «Spiller nå & Romvolum»-cockpit
+    // Tema 2 (Standard): Spatial Glass Flytende Mini-spiller + valgfri cockpit
+    document.getElementById("spatial-mini-open-fs")?.addEventListener("click", () => {
+      document.getElementById("open-fullscreen-player-btn")?.click();
+    });
+    document.getElementById("spatial-mini-rooms-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("speakers-popover");
+    });
+    document.getElementById("spatial-mini-play-btn")?.addEventListener("click", togglePlayOrFirstFavorite);
+    document.getElementById("spatial-mini-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
+
     document.getElementById("spatial-hero-play-btn")?.addEventListener("click", togglePlayOrFirstFavorite);
     document.getElementById("spatial-hero-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
     document.getElementById("spatial-hero-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
@@ -11439,10 +11603,13 @@
       const sVal = document.getElementById("spatial-hero-vol-val");
       if (sSlider) sSlider.value = String(v);
       if (sVal) sVal.textContent = `${v}%`;
+      const roonVol = document.getElementById("roon-bar-vol");
+      if (roonVol && document.activeElement !== roonVol) roonVol.value = String(v);
       const mainSlider = document.getElementById("volume-slider");
       if (mainSlider) mainSlider.value = String(v);
       const mainVal = document.getElementById("volume-value");
       if (mainVal) mainVal.textContent = `${v} %`;
+      syncHifiRotaryKnobVisual(v, false);
       if (spatialVolTimer) clearTimeout(spatialVolTimer);
       spatialVolTimer = setTimeout(() => {
         apiRequest("/api/player/volume", "POST", { volume: v, muted: false })
@@ -11467,29 +11634,68 @@
       document.getElementById("btn-mute-toggle")?.click();
     });
 
-    // Tema 3: Hi-Fi Studio Rack fysiske kildebrytere, Master Attenuator & Intercom
+    // Tema 3: Hi-Fi Studio Rack fysiske kildebrytere, Interaktivt Dreiehjul, Loudness & Intercom
     document.querySelectorAll("[data-hifi-src]").forEach((btn) => {
       btn.addEventListener("click", () => {
         handleThemeSourcePick(btn.getAttribute("data-hifi-src") || "radio");
       });
     });
-    let hifiVolTimer = null;
+
+    const rotaryKnob = document.getElementById("hifi-rotary-knob");
+    if (rotaryKnob) {
+      let knobDragStartY = 0;
+      let knobDragStartVol = 55;
+      let knobDragging = false;
+
+      rotaryKnob.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        knobDragging = true;
+        knobDragStartY = ev.clientY;
+        knobDragStartVol = Number(document.getElementById("hifi-master-slider")?.value ?? currentVolume ?? 55);
+        try {
+          rotaryKnob.setPointerCapture(ev.pointerId);
+        } catch (_e) {}
+      });
+      rotaryKnob.addEventListener("pointermove", (ev) => {
+        if (!knobDragging) return;
+        const deltaY = knobDragStartY - ev.clientY;
+        const nextVol = Math.max(0, Math.min(100, Math.round(knobDragStartVol + deltaY * 0.65)));
+        applySpatialHeroVolume(nextVol);
+      });
+      const stopKnobDrag = () => {
+        knobDragging = false;
+      };
+      rotaryKnob.addEventListener("pointerup", stopKnobDrag);
+      rotaryKnob.addEventListener("pointercancel", stopKnobDrag);
+      rotaryKnob.addEventListener(
+        "wheel",
+        (ev) => {
+          ev.preventDefault();
+          const cur = Number(document.getElementById("hifi-master-slider")?.value ?? currentVolume ?? 55);
+          applySpatialHeroVolume(cur + (ev.deltaY < 0 ? 3 : -3));
+        },
+        { passive: false }
+      );
+      rotaryKnob.addEventListener("keydown", (ev) => {
+        const cur = Number(document.getElementById("hifi-master-slider")?.value ?? currentVolume ?? 55);
+        if (ev.key === "ArrowUp" || ev.key === "ArrowRight") {
+          ev.preventDefault();
+          applySpatialHeroVolume(cur + 3);
+        } else if (ev.key === "ArrowDown" || ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          applySpatialHeroVolume(cur - 3);
+        }
+      });
+    }
+
     document.getElementById("hifi-master-slider")?.addEventListener("input", (ev) => {
-      const v = Math.max(0, Math.min(100, Math.round(Number(ev.target.value))));
-      const dbStr = v <= 0 ? "-∞ dB" : `${((v - 100) * 0.4).toFixed(0)} dB`;
-      const dbEl = document.getElementById("hifi-master-db");
-      if (dbEl) dbEl.textContent = `${v}% / ${dbStr}`;
-      const mainSlider = document.getElementById("volume-slider");
-      if (mainSlider) mainSlider.value = String(v);
-      const mainVal = document.getElementById("volume-value");
-      if (mainVal) mainVal.textContent = `${v} %`;
-      if (hifiVolTimer) clearTimeout(hifiVolTimer);
-      hifiVolTimer = setTimeout(() => {
-        apiRequest("/api/player/volume", "POST", { volume: v, muted: false }).catch(() => {});
-      }, 90);
+      applySpatialHeroVolume(ev.target.value);
     });
     document.getElementById("hifi-mute-btn")?.addEventListener("click", () => {
       document.getElementById("btn-mute-toggle")?.click();
+    });
+    document.getElementById("hifi-loudness-btn")?.addEventListener("click", () => {
+      document.getElementById("loudness-toggle-btn")?.click();
     });
     document.getElementById("hifi-dsp-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -11508,7 +11714,8 @@
       document.getElementById("open-intercom-modal-btn")?.click();
     });
 
-    // Tema 4: Roon Editorial Magazine
+    // Tema 4: Roon Editorial Magazine + Mørk Obsidianspiller nederst
+    document.getElementById("roon-masthead-search-btn")?.addEventListener("click", openGlobalSearch);
     document.getElementById("roon-play-btn")?.addEventListener("click", togglePlayOrFirstFavorite);
     document.getElementById("roon-fs-btn")?.addEventListener("click", () => {
       document.getElementById("open-fullscreen-player-btn")?.click();
@@ -11516,8 +11723,27 @@
     document.getElementById("roon-history-btn")?.addEventListener("click", () => {
       document.getElementById("open-history-modal-btn")?.click();
     });
+    document.getElementById("roon-open-full-history-btn")?.addEventListener("click", () => {
+      document.getElementById("open-history-modal-btn")?.click();
+    });
+    document.getElementById("roon-bar-open-fs")?.addEventListener("click", () => {
+      document.getElementById("open-fullscreen-player-btn")?.click();
+    });
+    document.getElementById("roon-bar-fs-btn")?.addEventListener("click", () => {
+      document.getElementById("open-fullscreen-player-btn")?.click();
+    });
+    document.getElementById("roon-bar-play")?.addEventListener("click", togglePlayOrFirstFavorite);
+    document.getElementById("roon-bar-prev")?.addEventListener("click", () => stepOrSeekFromPill(-1));
+    document.getElementById("roon-bar-next")?.addEventListener("click", () => stepOrSeekFromPill(1));
+    document.getElementById("roon-bar-rooms-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("speakers-popover");
+    });
+    document.getElementById("roon-bar-vol")?.addEventListener("input", (ev) => {
+      applySpatialHeroVolume(ev.target.value);
+    });
 
-    // Tema 5: Familie Bento-Hub
+    // Tema 5: Familie Bento-Hub + ekstra intercom-knapp
     document.getElementById("bento-play-btn")?.addEventListener("click", togglePlayOrFirstFavorite);
     document.getElementById("bento-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
     document.getElementById("bento-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
@@ -11534,6 +11760,13 @@
     });
     document.getElementById("bento-open-intercom-btn")?.addEventListener("click", () => {
       document.getElementById("open-intercom-modal-btn")?.click();
+    });
+    document.getElementById("extra-open-intercom-btn")?.addEventListener("click", () => {
+      document.getElementById("open-intercom-modal-btn")?.click();
+    });
+    document.getElementById("bento-tv-evening-btn")?.addEventListener("click", () => {
+      switchMainView("tv");
+      switchTvSubtab("hud");
     });
     document.querySelectorAll("[data-bento-intercom]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -11555,7 +11788,7 @@
 
     applyUiTheme(document.documentElement.dataset.theme || "spatial", false);
     updateBentoClock();
-    setInterval(updateBentoClock, 10000);
+    setInterval(updateBentoClock, 1000);
 
     document.addEventListener("keydown", (ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
@@ -11630,6 +11863,101 @@
     });
   }
 
+  let lastRoonShelvesFetchTs = 0;
+
+  function syncHifiRotaryKnobVisual(volNum, muted) {
+    const v = Math.max(0, Math.min(100, Math.round(Number(volNum ?? 55))));
+    const deg = (-135 + (v / 100) * 270).toFixed(1);
+    const rotor = document.getElementById("hifi-knob-rotor");
+    if (rotor) {
+      rotor.setAttribute("transform", `rotate(${deg} 100 90)`);
+    }
+    const knobSvg = document.getElementById("hifi-rotary-knob");
+    if (knobSvg) {
+      knobSvg.setAttribute("aria-valuenow", String(v));
+    }
+    const hifiSlider = document.getElementById("hifi-master-slider");
+    if (hifiSlider && document.activeElement !== hifiSlider) {
+      hifiSlider.value = String(v);
+    }
+    const hifiDb = document.getElementById("hifi-master-db");
+    if (hifiDb) {
+      const dbStr = muted || v <= 0 ? "-∞ dB" : `${((v - 100) * 0.4).toFixed(0)} dB`;
+      hifiDb.textContent = muted ? "MUTE / -∞ dB" : `${v}% / ${dbStr}`;
+    }
+  }
+
+  async function refreshRoonEditorialShelves(force = false) {
+    if (document.documentElement.dataset.theme !== "roon") return;
+    if (!force && Date.now() - lastRoonShelvesFetchTs < 22000) return;
+    lastRoonShelvesFetchTs = Date.now();
+
+    try {
+      const histRes = await apiRequest("/api/player/history").catch(() => null);
+      const items = Array.isArray(histRes?.history)
+        ? histRes.history
+        : (Array.isArray(histRes?.items) ? histRes.items : []);
+      const row = document.getElementById("roon-recent-history-row");
+      if (row && items.length > 0) {
+        clearChildren(row);
+        items.slice(0, 5).forEach((it) => {
+          const card = el(
+            "button",
+            "flex items-center gap-2.5 rounded-xl border border-stone-200/90 bg-white p-2.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-stone-400"
+          );
+          card.type = "button";
+          const img = document.createElement("img");
+          img.src = it.artwork_url || "/static/icons/icon-192.png?v=7.9";
+          img.alt = it.title || "Låt";
+          img.loading = "lazy";
+          img.className = "h-9 w-9 shrink-0 rounded-lg bg-stone-900 object-cover";
+          const meta = el("div", "min-w-0 flex-1");
+          meta.appendChild(el("p", "truncate text-xs font-extrabold text-stone-900", it.title || tx("Ukjent tittel", "Unknown title")));
+          const subParts = [it.artist, it.station_name || it.station_or_album, it.time_str].filter(Boolean);
+          meta.appendChild(el("p", "truncate text-[10px] text-stone-500", subParts.join(" • ") || "Midio Live"));
+          card.appendChild(img);
+          card.appendChild(meta);
+          card.addEventListener("click", () => {
+            document.getElementById("open-history-modal-btn")?.click();
+          });
+          row.appendChild(card);
+        });
+      }
+    } catch (_e) {}
+
+    // Oppdater CD / Musikkarkiv-sporrad i Roon hvis CD står i spilleren
+    const strip = document.getElementById("roon-tracks-strip");
+    const heading = document.getElementById("roon-tracks-heading");
+    const disc = lastUsbCdStateCache?.disc;
+    if (strip && lastUsbCdStateCache?.disc_present && Array.isArray(disc?.tracks) && disc.tracks.length > 0) {
+      if (heading) {
+        heading.textContent = `CD-spiller (${[disc.artist, disc.album].filter(Boolean).join(" – ") || "Audio CD"})`;
+      }
+      clearChildren(strip);
+      disc.tracks.slice(0, 4).forEach((tr) => {
+        const isCur = lastKnownStatus?.source === "cd" && Number(lastUsbCdStateCache.current_track) === Number(tr.number);
+        const btn = el(
+          "button",
+          isCur
+            ? "flex items-center justify-between gap-2 rounded-xl border border-stone-900 bg-[#faf8f4] px-3.5 py-2.5 text-left text-xs font-extrabold text-stone-900 shadow-sm"
+            : "flex items-center justify-between gap-2 rounded-xl border border-stone-200/90 bg-white px-3.5 py-2.5 text-left text-xs font-bold text-stone-800 shadow-sm hover:border-stone-400"
+        );
+        btn.type = "button";
+        const left = el("span", "truncate");
+        left.appendChild(el("span", "mr-2 font-mono text-stone-400", String(tr.number).padStart(2, "0")));
+        left.appendChild(document.createTextNode(`${tr.title || "Spor " + tr.number}${tr.duration_str ? " — " + tr.duration_str : ""}`));
+        btn.appendChild(left);
+        btn.appendChild(el("span", "shrink-0 text-stone-600", isCur ? "✦" : "▶"));
+        btn.addEventListener("click", async () => {
+          const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.number }).catch(() => null);
+          if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+          if (res?.status) renderStatus(res.status);
+        });
+        strip.appendChild(btn);
+      });
+    }
+  }
+
   function applyUiTheme(themeId, persist = true) {
     const id = Object.prototype.hasOwnProperty.call(UI_THEMES_META, themeId) ? themeId : "spatial";
     document.documentElement.dataset.theme = id;
@@ -11649,83 +11977,138 @@
       lastThemeRoomsSignature = "";
       if (isHomeVuModuleVisible()) drawHifiRackVuMeters();
       updateBentoClock();
+      if (id === "bento") fetchFamilyHubWidgetsIfNeeded(false);
+      if (id === "roon") refreshRoonEditorialShelves(true);
       if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
       if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
     } catch (_e) {}
   }
 
   function updateBentoClock() {
-    const clockEl = document.getElementById("bento-clock");
-    const dateEl = document.getElementById("bento-date");
-    if (!clockEl && !dateEl) return;
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
-    if (clockEl) clockEl.textContent = `${hh}:${mm}`;
-    if (dateEl) {
-      const isEnLang = Boolean(window.MidioI18n && window.MidioI18n.isEn());
-      const locale = isEnLang ? "en-GB" : "nb-NO";
-      try {
-        const formatted = now.toLocaleDateString(locale, {
-          weekday: "short",
-          day: "numeric",
-          month: "short",
-        });
-        dateEl.textContent = formatted;
-      } catch (_e) {
-        dateEl.textContent = tx("I dag", "Today");
-      }
+    const ss = String(now.getSeconds()).padStart(2, "0");
+
+    const hifiClock = document.getElementById("hifi-top-clock");
+    if (hifiClock) hifiClock.textContent = `${hh}:${mm}:${ss}`;
+
+    ["bento-clock", "bento-top-clock"].forEach((cid) => {
+      const elClock = document.getElementById(cid);
+      if (elClock) elClock.textContent = `${hh}:${mm}`;
+    });
+
+    const isEnLang = Boolean(window.MidioI18n && window.MidioI18n.isEn());
+    const locale = isEnLang ? "en-GB" : "nb-NO";
+    let formattedDate = tx("I dag", "Today");
+    try {
+      formattedDate = now.toLocaleDateString(locale, {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    } catch (_e) {}
+    ["bento-date", "bento-top-date"].forEach((did) => {
+      const elDate = document.getElementById(did);
+      if (elDate) elDate.textContent = formattedDate;
+    });
+  }
+
+  function updateBentoTemperatureCurve(baseTempC, hourlyList) {
+    const linePath = document.getElementById("bento-temp-curve-line");
+    const areaPath = document.getElementById("bento-temp-curve-area");
+    if (!linePath || !areaPath) return;
+
+    let temps = [];
+    if (Array.isArray(hourlyList) && hourlyList.length >= 4) {
+      temps = hourlyList.slice(0, 6).map((h) => Number(h.temp_c ?? h.temp ?? baseTempC ?? 6));
+    } else {
+      const t0 = Number.isFinite(Number(baseTempC)) ? Number(baseTempC) : 6;
+      temps = [t0 + 0.6, t0 + 1.8, t0 + 1.1, t0 - 0.8, t0 - 1.9, t0 - 1.1];
+    }
+    while (temps.length < 6) temps.push(temps[temps.length - 1] ?? 6);
+
+    const minT = Math.min(...temps) - 1.2;
+    const maxT = Math.max(...temps) + 1.2;
+    const span = Math.max(2.5, maxT - minT);
+    const xs = [4, 54, 104, 154, 204, 256];
+    const ys = temps.map((t) => Math.round(62 - ((t - minT) / span) * 48));
+
+    let d = `M ${xs[0]} ${ys[0]}`;
+    for (let i = 0; i < xs.length - 1; i++) {
+      const cx1 = Math.round((xs[i] + xs[i + 1]) / 2);
+      d += ` C ${cx1} ${ys[i]}, ${cx1} ${ys[i + 1]}, ${xs[i + 1]} ${ys[i + 1]}`;
+    }
+    linePath.setAttribute("d", d);
+    areaPath.setAttribute("d", `${d} L 256 74 L 4 74 Z`);
+  }
+
+  function renderCalendarRowsInto(container, c, darkBentoStyle) {
+    if (!container) return;
+    const upcoming = Array.isArray(c?.upcoming) ? c.upcoming : [];
+    clearChildren(container);
+    if (upcoming.length > 0) {
+      upcoming.slice(0, 4).forEach((ev, idx) => {
+        const row = el(
+          "div",
+          darkBentoStyle
+            ? "flex items-center gap-3 rounded-xl border border-slate-700/60 bg-[#141c2b] px-3 py-2.5"
+            : "glass-inset flex items-center gap-2.5 rounded-xl px-3 py-2.5"
+        );
+        const badgeCls = ev.busy || idx === 1
+          ? "shrink-0 rounded-full bg-amber-400 px-2.5 py-0.5 font-mono text-[10.5px] font-black text-zinc-950"
+          : "shrink-0 rounded-full bg-emerald-400/25 border border-emerald-400/40 px-2.5 py-0.5 font-mono text-[10.5px] font-extrabold text-emerald-200";
+        const when = `${ev.day_label || ""} ${ev.time_label || ""}`.trim() || tx("I dag", "Today");
+        row.appendChild(el("span", badgeCls, when));
+        row.appendChild(el("span", "truncate text-xs font-extrabold text-white", ev.summary || tx("Avtale", "Appointment")));
+        container.appendChild(row);
+      });
+    } else {
+      const emptyCard = el(
+        "div",
+        darkBentoStyle
+          ? "rounded-xl border border-slate-700/60 bg-[#141c2b] px-3.5 py-2.5"
+          : "glass-inset rounded-xl px-3.5 py-2.5"
+      );
+      const fallbackTxt =
+        c && (c.headline || c.status_label)
+          ? `${trB(c.status_label || "")}${c.headline ? " · " + c.headline : ""}`.trim()
+          : tx("Ingen kommende avtaler registrert i dag", "No upcoming appointments today");
+      emptyCard.appendChild(el("p", "truncate text-xs font-bold text-slate-300", fallbackTxt));
+      container.appendChild(emptyCard);
     }
   }
 
   function syncBentoWidgetsFromSummary(widgets) {
     if (!widgets || typeof widgets !== "object") return;
     latestBentoWidgetsCache = widgets;
-    const tempEl = document.getElementById("bento-weather-temp");
-    const wEl = document.getElementById("bento-weather-pill");
-    const calList = document.getElementById("bento-cal-list");
     const w = widgets.weather;
     const c = widgets.calendar;
-    if (w && w.place != null && w.temp_c != null) {
-      if (tempEl) tempEl.textContent = `${Number(w.temp_c).toFixed(0)}°C`;
-      if (wEl) {
-        const sumPart = w.summary ? ` · ${trB(w.summary)}` : "";
-        wEl.textContent = `${w.place}${sumPart}`;
-      }
-    } else {
-      if (tempEl) tempEl.textContent = "--°C";
-      if (wEl) wEl.textContent = tx("Yr Vær", "Yr Weather");
+
+    const famHeading = document.getElementById("bento-family-heading");
+    if (famHeading) {
+      famHeading.textContent = w?.place
+        ? `${tx("Familiekalender & Yr", "Family Calendar & Yr")} ${w.place}`
+        : tx("Familiekalender & Yr", "Family Calendar & Yr");
     }
 
-    if (calList) {
-      const upcoming = Array.isArray(c?.upcoming) ? c.upcoming : [];
-      clearChildren(calList);
-      if (upcoming.length > 0) {
-        upcoming.slice(0, 4).forEach((ev, idx) => {
-          const row = el(
-            "div",
-            "glass-inset flex items-center gap-2.5 rounded-xl px-3 py-2.5"
-          );
-          const badgeCls = ev.busy || idx === 1
-            ? "shrink-0 rounded-full bg-amber-500 px-2.5 py-0.5 font-mono text-[11px] font-black text-zinc-950"
-            : (ev.is_today
-              ? "shrink-0 rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-200"
-              : "shrink-0 rounded-full bg-white/[0.08] px-2.5 py-0.5 font-mono text-[10px] font-bold text-zinc-200");
-          const when = `${ev.day_label || ""} ${ev.time_label || ""}`.trim() || tx("I dag", "Today");
-          row.appendChild(el("span", badgeCls, when));
-          row.appendChild(el("span", "truncate text-xs font-extrabold text-white", ev.summary || tx("Avtale", "Appointment")));
-          calList.appendChild(row);
-        });
-      } else {
-        const emptyCard = el("div", "glass-inset rounded-xl px-3.5 py-2.5");
-        const fallbackTxt =
-          c && (c.headline || c.status_label)
-            ? `${trB(c.status_label || "")}${c.headline ? " · " + c.headline : ""}`.trim()
-            : tx("Ingen kommende avtaler registrert i dag", "No upcoming appointments today");
-        emptyCard.appendChild(el("p", "truncate text-xs font-bold text-zinc-300", fallbackTxt));
-        calList.appendChild(emptyCard);
-      }
-    }
+    const tempStr = w && w.temp_c != null ? `${Number(w.temp_c).toFixed(0)}°C` : "--°C";
+    const placeStr = w && w.place != null
+      ? `${w.place}${w.summary ? " · " + trB(w.summary) : ""}`
+      : tx("Yr Vær", "Yr Weather");
+
+    ["bento-weather-temp", "extra-weather-temp"].forEach((id) => {
+      const n = document.getElementById(id);
+      if (n) n.textContent = tempStr;
+    });
+    ["bento-weather-pill", "extra-weather-pill"].forEach((id) => {
+      const n = document.getElementById(id);
+      if (n) n.textContent = placeStr;
+    });
+
+    updateBentoTemperatureCurve(w?.temp_c, w?.hourly || w?.forecast);
+    renderCalendarRowsInto(document.getElementById("bento-cal-list"), c, true);
+    renderCalendarRowsInto(document.getElementById("extra-cal-list"), c, false);
   }
 
   async function toggleSpeakerFromThemeCard(sp, dName) {
@@ -11825,15 +12208,58 @@
       elBtn.classList.toggle("is-playing", isCur);
     });
 
-    // Coverbilder i Spatial, Nordic, Roon og Bento
-    ["spatial-hero-cover", "spatial-hero-backdrop", "nordic-cover-img", "roon-cover-img", "bento-cover-img"].forEach((imgId) => {
+    // Coverbilder i Spatial (inkl. flytende mini-spiller), Nordic, Roon (inkl. obsidianspiller) og Bento
+    [
+      "spatial-hero-cover",
+      "spatial-hero-backdrop",
+      "spatial-mini-cover",
+      "nordic-cover-img",
+      "roon-cover-img",
+      "roon-bar-cover",
+      "bento-cover-img",
+    ].forEach((imgId) => {
       const im = document.getElementById(imgId);
       if (im && im.getAttribute("src") !== artSrc) {
         im.setAttribute("src", artSrc);
       }
     });
 
-    // 0. Spatial Glass (Standard) «Spiller nå & Volum/Rom»-cockpit
+    const activeSpkList = Array.isArray(status.airplay_speakers)
+      ? status.airplay_speakers.filter((s) => s.selected)
+      : [];
+    const activeRoomSummary =
+      activeSpkList.length > 1
+        ? `${trB(activeSpkList[0].name || "Rom")} +${activeSpkList.length - 1}`
+        : activeSpkList.length === 1
+          ? `${trB(activeSpkList[0].name || "Rom")} • ${activeSpkList[0].volume ?? 45}%`
+          : `${tx("Lokal Hi-Fi", "Local Hi-Fi")} • ${Number(status.volume ?? 55)}%`;
+
+    const posSec = Number(status.position_sec ?? tr.position_sec ?? 0);
+    const durSec = Number(status.duration_sec ?? tr.duration_sec ?? 0);
+    const hasTimeline = anyAudio && durSec > 1;
+    const fmtMmSs = (sec) => {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const m = Math.floor(s / 60);
+      const r = String(s % 60).padStart(2, "0");
+      return `${m}:${r}`;
+    };
+    const pctVal = hasTimeline ? Math.min(100, Math.max(0, (posSec / durSec) * 100)) : (anyAudio ? 100 : 0);
+
+    // 0A. Spatial Glass Flytende Mini-spiller rett over dokken (som i theme-spatial.jpg)
+    const miniTitle = document.getElementById("spatial-mini-title");
+    const miniRooms = document.getElementById("spatial-mini-rooms-label");
+    if (miniTitle) {
+      miniTitle.textContent = anyAudio && subText && subText !== titleText
+        ? `${titleText} – ${subText}`
+        : titleText;
+    }
+    if (miniRooms) {
+      miniRooms.textContent = activeRoomSummary;
+    }
+    document.getElementById("spatial-mini-play-icon")?.classList.toggle("hidden", anyAudio);
+    document.getElementById("spatial-mini-pause-icon")?.classList.toggle("hidden", !anyAudio);
+
+    // 0. Spatial Glass valgfri «Spiller nå & Volum/Rom»-cockpit
     const spTitle = document.getElementById("spatial-hero-title");
     const spSub = document.getElementById("spatial-hero-sub");
     const spBadge = document.getElementById("spatial-hero-badge");
@@ -11878,11 +12304,14 @@
     document.getElementById("spatial-mute-off")?.classList.toggle("hidden", spMuted);
     document.getElementById("spatial-mute-on")?.classList.toggle("hidden", !spMuted);
 
-    // 1. Nordic Editorial live-felter
+    // 1. Nordic Editorial live-felter + fremdriftslinje
     const nTitle = document.getElementById("nordic-track-title");
     const nSub = document.getElementById("nordic-track-sub");
     const nCodec = document.getElementById("nordic-codec-pill");
     const nCdSub = document.getElementById("nordic-cd-sub");
+    const nProg = document.getElementById("nordic-progress-bar");
+    const nPos = document.getElementById("nordic-pos-lbl");
+    const nDur = document.getElementById("nordic-dur-lbl");
     if (nTitle) nTitle.textContent = titleText;
     if (nSub) nSub.textContent = subText;
     if (nCodec) {
@@ -11890,6 +12319,9 @@
         ? (st.codec ? `${String(st.codec).toUpperCase()}${st.bitrate ? " • " + st.bitrate + "K" : ""}` : "16-BIT PCM")
         : "STANDBY";
     }
+    if (nProg) nProg.value = pctVal;
+    if (nPos) nPos.textContent = hasTimeline ? fmtMmSs(posSec) : (anyAudio ? "LIVE" : "0:00");
+    if (nDur) nDur.textContent = hasTimeline ? fmtMmSs(durSec) : (anyAudio ? (st.codec || "PCM").toUpperCase() : "0:00");
     if (nCdSub) {
       const cdDisc = status.usb_cd?.disc;
       nCdSub.textContent = status.usb_cd?.disc_present && cdDisc
@@ -11899,28 +12331,36 @@
     document.getElementById("nordic-play-icon")?.classList.toggle("hidden", anyAudio);
     document.getElementById("nordic-stop-icon")?.classList.toggle("hidden", !anyAudio);
 
-    // 3. Hi-Fi Studio Rack VFD-skjerm, opplyste maskinvaretaster & Master Attenuator
+    // 3. Hi-Fi Studio Rack VFD-skjerm, opplyste maskinvaretaster, Dreiehjul & Matrisekonsoll
     const vfdTop = document.getElementById("hifi-vfd-top");
     const vfdTitle = document.getElementById("hifi-vfd-title");
     const readoutEl = document.getElementById("hifi-rack-readout");
+    const hifiStreamTop = document.getElementById("hifi-top-stream-state");
+    if (hifiStreamTop) {
+      hifiStreamTop.textContent = anyAudio ? "STREAMING" : "STANDBY";
+      hifiStreamTop.className = anyAudio
+        ? "hidden rounded border border-emerald-500/40 bg-[#07110d] px-2 py-1 text-emerald-300 sm:inline-block"
+        : "hidden rounded border border-zinc-700/80 bg-[#07090d] px-2 py-1 text-amber-300 sm:inline-block";
+    }
     if (vfdTop) {
       vfdTop.textContent = anyAudio
         ? `NOW PLAYING: ${(subText || src).toUpperCase()}`
         : "NOW PLAYING: STANDBY • SELECT SOURCE KEY";
     }
     if (vfdTitle) {
-      vfdTitle.textContent = anyAudio ? titleText.toUpperCase() : "00. KLAR TIL AVSPILLING";
+      const timeSuffix = hasTimeline ? ` • ${fmtMmSs(posSec)} / ${fmtMmSs(durSec)}` : "";
+      vfdTitle.textContent = anyAudio ? `${titleText.toUpperCase()}${timeSuffix}` : "00. KLAR TIL AVSPILLING";
     }
     if (readoutEl) {
       if (!anyAudio) {
-        readoutEl.textContent = "STANDBY • PCM 44.1 KHZ / 16-BIT / STEREO";
+        readoutEl.textContent = "44.1 KHZ / 16-BIT / 1411 KBPS • FLAC LOSSLESS";
       } else if (ssOnlyActive) {
         readoutEl.textContent = "NORDIC SOUNDSCAPE • 24 KHZ / 16-BIT DSP";
       } else if (src === "cd") {
-        readoutEl.textContent = "CDDA 44.1 KHZ / 16-BIT / 1411 KBPS • OPTISK";
+        readoutEl.textContent = "44.1 KHZ / 16-BIT / 1411 KBPS • CDDA OPTISK";
       } else if (src === "library" || src === "nas") {
         const codec = String(st.codec || tr.codec || "FLAC").toUpperCase();
-        readoutEl.textContent = `${codec} LOSSLESS • HI-RES PCM • STEREO`;
+        readoutEl.textContent = `44.1 KHZ / 16-BIT • ${codec} LOSSLESS`;
       } else if (src === "radio") {
         const codec = String(st.codec || "AAC").toUpperCase();
         const br = st.bitrate ? `${st.bitrate} KBPS` : "LIVE";
@@ -11951,27 +12391,70 @@
       webrtc: "tv",
       miracast: "tv",
     };
-    const activeHifiKey = playing ? (hifiSrcMap[src] || "radio") : "";
+    const activeHifiKey = playing ? (hifiSrcMap[src] || "radio") : "radio";
     document.querySelectorAll("[data-hifi-src]").forEach((btn) => {
       btn.classList.toggle("is-lit", btn.getAttribute("data-hifi-src") === activeHifiKey);
     });
     const volNum = Number(status.volume ?? 55);
     const muted = Boolean(status.muted);
-    const hifiDb = document.getElementById("hifi-master-db");
-    const hifiSlider = document.getElementById("hifi-master-slider");
-    const hifiMuteBtn = document.getElementById("hifi-mute-btn");
-    if (hifiDb) {
-      const dbStr = muted || volNum <= 0 ? "-∞ dB" : `${((volNum - 100) * 0.4).toFixed(0)} dB`;
-      hifiDb.textContent = muted ? `MUTE / -∞ dB` : `${volNum}% / ${dbStr}`;
-    }
-    if (hifiSlider && document.activeElement !== hifiSlider) {
-      hifiSlider.value = String(volNum);
-    }
-    if (hifiMuteBtn) {
-      hifiMuteBtn.classList.toggle("is-lit", muted);
+    syncHifiRotaryKnobVisual(volNum, muted);
+    document.getElementById("hifi-mute-btn")?.classList.toggle("is-lit", muted);
+    const loudnessActive = document.getElementById("loudness-toggle-btn")?.getAttribute("aria-pressed") === "true";
+    document.getElementById("hifi-loudness-btn")?.classList.toggle("is-lit", loudnessActive);
+
+    // Oppdater Hi-Fi spormatrise med faktiske CD-spor når en lyd-CD står i spilleren
+    const matrixBody = document.getElementById("hifi-track-matrix-body");
+    const matrixHead = document.getElementById("hifi-console-heading");
+    const cdTracks = status.usb_cd?.disc_present && Array.isArray(status.usb_cd?.disc?.tracks)
+      ? status.usb_cd.disc.tracks
+      : null;
+    if (matrixBody && cdTracks && cdTracks.length > 0) {
+      const cdSig = `cd:${status.usb_cd.disc?.album || ""}:${status.usb_cd.current_track || 0}:${src}:${playing}`;
+      if (matrixBody.dataset.matrixSig !== cdSig) {
+        matrixBody.dataset.matrixSig = cdSig;
+        if (!matrixBody.dataset.radioHtmlSaved) {
+          matrixBody.dataset.radioHtmlSaved = "1";
+          matrixBody._savedRadioNodes = Array.from(matrixBody.childNodes).map((n) => n.cloneNode(true));
+        }
+        const d = status.usb_cd.disc || {};
+        if (matrixHead) {
+          matrixHead.textContent = `ALBUM: ${(d.album || "AUDIO CD").toUpperCase()} — ${(d.artist || "OPTICAL").toUpperCase()} | 16-BIT PCM`;
+        }
+        clearChildren(matrixBody);
+        cdTracks.forEach((tItem) => {
+          const isCurTrk = playing && src === "cd" && Number(status.usb_cd.current_track) === Number(tItem.number);
+          const rowBtn = el(
+            "button",
+            `hifi-console-row grid w-full grid-cols-12 items-center px-3 py-2.5 text-left font-mono text-xs transition hover:bg-white/[0.05]${isCurTrk ? " is-playing" : ""}`
+          );
+          rowBtn.type = "button";
+          rowBtn.appendChild(el("span", "col-span-1 text-[11px] text-zinc-500", String(tItem.number).padStart(2, "0")));
+          rowBtn.appendChild(el("span", "col-span-5 truncate font-bold text-zinc-100 sm:col-span-4", tItem.title || `Track ${tItem.number}`));
+          rowBtn.appendChild(el("span", "col-span-3 hidden truncate text-[11px] text-zinc-400 sm:block", d.artist || "Audio CD"));
+          rowBtn.appendChild(el("span", "col-span-3 text-right text-[11px] text-zinc-300 sm:col-span-2", "1411 kbps"));
+          rowBtn.appendChild(
+            el(
+              "span",
+              "col-span-3 flex items-center justify-end gap-1.5 text-right text-[10px] font-bold text-emerald-400 sm:col-span-2",
+              isCurTrk ? "PLAYING 🔊" : `${tItem.duration_str || ""} ▶`
+            )
+          );
+          rowBtn.addEventListener("click", async () => {
+            const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tItem.number }).catch(() => null);
+            if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+            if (res?.status) renderStatus(res.status);
+          });
+          matrixBody.appendChild(rowBtn);
+        });
+      }
+    } else if (matrixBody && matrixBody.dataset.matrixSig?.startsWith("cd:") && matrixBody._savedRadioNodes) {
+      matrixBody.dataset.matrixSig = "radio";
+      if (matrixHead) matrixHead.textContent = "DIRECT PRESET & FLAC ARCHIVE";
+      clearChildren(matrixBody);
+      matrixBody._savedRadioNodes.forEach((n) => matrixBody.appendChild(n.cloneNode(true)));
     }
 
-    // 4. Roon Editorial Magazine live-oppslag
+    // 4. Roon Editorial Magazine live-oppslag + TEKST / LIVE + Mørk Obsidianspiller nederst
     const rEyebrow = document.getElementById("roon-eyebrow");
     const rTitle = document.getElementById("roon-track-title");
     const rArtist = document.getElementById("roon-track-artist");
@@ -11984,32 +12467,95 @@
     if (rTitle) rTitle.textContent = titleText;
     if (rArtist) rArtist.textContent = subText;
     if (rSrc) rSrc.textContent = playing ? src.toUpperCase() : tx("Klar", "Ready");
+    const liveTech = playing ? (document.getElementById("stream-tech-badge")?.textContent || "").trim() : "";
     if (rQual) {
-      const liveTech = playing ? (document.getElementById("stream-tech-badge")?.textContent || "").trim() : "";
-      rQual.textContent = liveTech || "44.1 kHz • Lossless";
+      rQual.textContent = liveTech || "16-bit / 44.1 kHz";
     }
-    const activeRoomsCount = Array.isArray(status.airplay_speakers)
-      ? status.airplay_speakers.filter((s) => s.selected).length
-      : 0;
+    const activeRoomsCount = activeSpkList.length;
     if (rRooms) {
       rRooms.textContent = activeRoomsCount > 0
-        ? `${activeRoomsCount} ${tx("aktive rom", "active rooms")} →`
+        ? `${activeRoomSummary} →`
         : tx("Velg rom →", "Select rooms →");
     }
     if (rPlayLbl) {
-      rPlayLbl.textContent = anyAudio ? tx("■ Stopp avspilling", "■ Stop playback") : tx("▶ Spill favoritt", "▶ Play favorite");
+      rPlayLbl.textContent = anyAudio ? tx("■ Stopp", "■ Stop") : tx("▶ Spill", "▶ Play");
     }
     if (rNote) {
       if (playing && tr.album) {
-        rNote.textContent = `${titleText} — ${subText} (${tr.album}). Strømmes i Hi-Fi-kvalitet til valgte soner.`;
+        rNote.textContent = `${titleText} — ${subText} (${tr.album}). Strømmes tapsfritt i valgte soner med direkte lydbehandling.`;
       } else if (playing) {
-        rNote.textContent = `${titleText} · ${subText}. Trykk «Fullskjerm & Tekst» for sanntids sangtekster, analoge VU-metere eller 3D-spektrum.`;
+        rNote.textContent = `${titleText} · ${subText}. Trykk på omslaget for fullskjerms sangtekster, analoge VU-metere eller 3D-spektrum.`;
       } else {
         rNote.textContent = tx(
           "Midio strømmer tapsfri lyd til AirPlay 2, HDMI og lokale Hi-Fi-utganger med synkroniserte sangtekster og direkte programoversikt.",
           "Midio streams lossless audio to AirPlay 2, HDMI and local Hi-Fi outputs with synced lyrics and live program guide."
         );
       }
+    }
+
+    // Roon høyre «TEKST / LIVE»-boks (synkronisert sangtekst eller live kanalinfo)
+    const rLyricsBox = document.getElementById("roon-lyrics-live-box");
+    if (rLyricsBox) {
+      const lyrLines = Array.isArray(liveLyricsState?.lines) ? liveLyricsState.lines : [];
+      if (anyAudio && lyrLines.length > 0) {
+        const curIdx = Math.max(0, Number(liveLyricsState.activeIdx ?? 0));
+        const startIdx = Math.max(0, Math.min(curIdx - 2, Math.max(0, lyrLines.length - 5)));
+        const slice = lyrLines.slice(startIdx, startIdx + 5);
+        const lyrSig = `lyr:${startIdx}:${curIdx}:${slice.map((l) => l.text).join("|")}`;
+        if (rLyricsBox.dataset.lyrSig !== lyrSig) {
+          rLyricsBox.dataset.lyrSig = lyrSig;
+          clearChildren(rLyricsBox);
+          slice.forEach((ln, i) => {
+            const isActiveLine = startIdx + i === curIdx;
+            rLyricsBox.appendChild(
+              el(
+                "p",
+                isActiveLine ? "font-extrabold text-stone-900" : "text-stone-600",
+                isActiveLine ? `✦ ${ln.text}` : ln.text
+              )
+            );
+          });
+        }
+      } else {
+        const fallbackSig = `info:${anyAudio}:${titleText}:${subText}:${activeRoomSummary}`;
+        if (rLyricsBox.dataset.lyrSig !== fallbackSig) {
+          rLyricsBox.dataset.lyrSig = fallbackSig;
+          clearChildren(rLyricsBox);
+          if (anyAudio) {
+            rLyricsBox.appendChild(el("p", "text-stone-500", `${tx("Aktiv kilde", "Active source")}: ${src.toUpperCase()}`));
+            rLyricsBox.appendChild(el("p", "font-extrabold text-stone-900", `✦ ${titleText}`));
+            if (subText) rLyricsBox.appendChild(el("p", "text-stone-700", subText));
+            rLyricsBox.appendChild(el("p", "text-stone-500", `${tx("Soner", "Zones")}: ${activeRoomSummary}`));
+          } else {
+            rLyricsBox.appendChild(el("p", "text-stone-600", tx("Velg en kanal eller plate for å se direkte sangtekst og programdetaljer.", "Choose a station or disc to view live lyrics and program details.")));
+            rLyricsBox.appendChild(el("p", "font-extrabold text-stone-900", `✦ ${tx("Tapsfri multirom-strømming står klar", "Lossless multi-room streaming ready")}`));
+            rLyricsBox.appendChild(el("p", "text-stone-500", `${tx("Soner", "Zones")}: ${activeRoomSummary}`));
+          }
+        }
+      }
+    }
+
+    // Roon Mørk Obsidianspiller nederst
+    const rbTitle = document.getElementById("roon-bar-title");
+    const rbSub = document.getElementById("roon-bar-sub");
+    const rbBadge = document.getElementById("roon-bar-badge");
+    const rbPos = document.getElementById("roon-bar-pos");
+    const rbDur = document.getElementById("roon-bar-dur");
+    const rbProg = document.getElementById("roon-bar-progress");
+    const rbVol = document.getElementById("roon-bar-vol");
+    const rbTech = document.getElementById("roon-bar-tech");
+    if (rbTitle) rbTitle.textContent = titleText;
+    if (rbSub) rbSub.textContent = subText;
+    if (rbBadge) rbBadge.textContent = playing && st.codec ? String(st.codec).toUpperCase() : "Lossless";
+    document.getElementById("roon-bar-play-icon")?.classList.toggle("hidden", anyAudio);
+    document.getElementById("roon-bar-pause-icon")?.classList.toggle("hidden", !anyAudio);
+    if (rbPos) rbPos.textContent = hasTimeline ? fmtMmSs(posSec) : (anyAudio ? "LIVE" : "0:00");
+    if (rbDur) rbDur.textContent = hasTimeline ? fmtMmSs(durSec) : (anyAudio ? "STREAM" : "0:00");
+    if (rbProg) rbProg.value = pctVal;
+    if (rbVol && document.activeElement !== rbVol) rbVol.value = String(volNum);
+    if (rbTech) rbTech.textContent = liveTech || "PCM 16/44.1";
+    if (document.documentElement.dataset.theme === "roon") {
+      refreshRoonEditorialShelves(false);
     }
 
     // 5. Familie Bento-Hub «Spiller nå»
@@ -12031,7 +12577,7 @@
       btn.classList.toggle("is-active", sel);
     });
 
-    // Felles rom-miksere for Nordic (#nordic-rooms-list), Hi-Fi Rack (#hifi-zone-mixer) og Bento (#bento-rooms-strip)
+    // Felles rom-miksere for Nordic (#nordic-rooms-list), Hi-Fi Rack vertikale studio-fadere (#hifi-zone-mixer) og Bento (#bento-rooms-strip)
     if (Array.isArray(status.airplay_speakers) && Date.now() >= speakerSliderBusyUntil) {
       const speakers = status.airplay_speakers;
       const sig = speakers
@@ -12040,7 +12586,7 @@
       if (sig !== lastThemeRoomsSignature) {
         lastThemeRoomsSignature = sig;
 
-        // A) Nordic Rom & Volum
+        // A) Nordic Rom & Volum (høyttalerikon + romnavn + % til høyre + varmbronse horisontal slider)
         const nordicWrap = document.getElementById("nordic-rooms-list");
         if (nordicWrap) {
           clearChildren(nordicWrap);
@@ -12050,76 +12596,92 @@
             const card = el(
               "div",
               active
-                ? "rounded-lg border border-[#d4a359]/45 bg-[#d4a359]/[0.07] px-3 py-2.5"
-                : "rounded-lg border border-white/[0.07] bg-black/30 px-3 py-2"
+                ? "rounded-lg border border-white/[0.08] bg-[#161920] px-3 py-2.5"
+                : "rounded-lg border border-white/[0.05] bg-black/25 px-3 py-2"
             );
             const top = el("div", "flex items-center justify-between gap-2");
-            const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-2.5 text-left");
+            const toggleBtn = el("button", "flex min-w-0 flex-1 items-center gap-2 text-left");
             toggleBtn.type = "button";
-            const dot = el(
-              "span",
-              active ? "h-2.5 w-2.5 shrink-0 rounded-full bg-[#d4a359]" : "h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-600"
-            );
-            toggleBtn.appendChild(dot);
+            toggleBtn.appendChild(createSpeakerIconSvg(active, active ? "h-3.5 w-3.5 shrink-0 text-[#e3b973]" : "h-3.5 w-3.5 shrink-0 text-zinc-500"));
             toggleBtn.appendChild(el("span", "truncate text-xs font-bold text-white", dName));
             toggleBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, dName));
-            const valLbl = el("span", "shrink-0 font-mono text-xs font-bold text-zinc-400", active ? `${sp.volume ?? 45}%` : tx("Av", "Off"));
+            const valLbl = el("span", "shrink-0 font-mono text-[11px] font-bold text-zinc-400", active ? `${sp.volume ?? 45}%` : tx("Av", "Off"));
             top.appendChild(toggleBtn);
             top.appendChild(valLbl);
             card.appendChild(top);
-            if (active) {
-              const sWrap = el("div", "mt-2");
-              sWrap.appendChild(buildThemeSpeakerSlider(sp, valLbl));
-              card.appendChild(sWrap);
-            }
+            const sWrap = el("div", "mt-1.5");
+            sWrap.appendChild(buildThemeSpeakerSlider(sp, valLbl));
+            card.appendChild(sWrap);
             nordicWrap.appendChild(card);
           });
         }
 
-        // B) Hi-Fi Studio Rack Multi-Room Zone Mixer
+        // B) Hi-Fi Studio Rack Multi-Room Zone Mixer (4 vertikale studio-mikserkanaler side-om-side som i theme-hifi.jpg!)
         const hifiWrap = document.getElementById("hifi-zone-mixer");
         if (hifiWrap) {
           clearChildren(hifiWrap);
-          speakers.forEach((sp) => {
+          const sortedForMixer = speakers
+            .slice()
+            .sort((a, b) => Number(Boolean(b.selected)) - Number(Boolean(a.selected)))
+            .slice(0, 6);
+          sortedForMixer.forEach((sp, chIdx) => {
             const active = Boolean(sp.selected);
-            const dName = trB(sp.name || sp.id).toUpperCase();
-            const row = el(
+            const rawName = trB(sp.name || sp.id);
+            const dName = rawName.toUpperCase();
+            const strip = el(
               "div",
-              active
-                ? "rounded border border-emerald-400/35 bg-[#080d0b] px-2.5 py-2 font-mono"
-                : "rounded border border-white/10 bg-[#080a0e] px-2.5 py-2 font-mono"
+              "flex min-w-[4.15rem] flex-1 flex-col items-center justify-between rounded-sm border border-white/[0.08] bg-[#090b10] px-1.5 py-2 font-mono"
             );
-            const top = el("div", "flex items-center justify-between gap-2");
-            const nameBtn = el("button", "flex min-w-0 flex-1 items-center gap-2 text-left");
-            nameBtn.type = "button";
-            nameBtn.appendChild(
-              el(
-                "span",
-                active
-                  ? "h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
-                  : "h-2 w-2 shrink-0 rounded-full bg-zinc-700"
-              )
-            );
-            nameBtn.appendChild(el("span", "truncate text-[11px] font-black text-zinc-100", dName));
-            nameBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, trB(sp.name || sp.id)));
-            const badge = el(
+
+            // Topp digital LED-avlesning (34% gul / 82% cyan / MUTE rød)
+            const ledCls = !active
+              ? "w-full rounded-sm border border-rose-500/35 bg-[#16070a] py-0.5 text-center text-[10px] font-black text-rose-400"
+              : chIdx === 3
+                ? "w-full rounded-sm border border-cyan-400/35 bg-[#041217] py-0.5 text-center text-[10px] font-black text-cyan-300"
+                : "w-full rounded-sm border border-amber-400/35 bg-black py-0.5 text-center text-[10px] font-black text-amber-300";
+            const ledBox = el("div", ledCls, active ? `${sp.volume ?? 45}%` : "MUTE");
+            strip.appendChild(ledBox);
+
+            // Vertikal studio-fader med maskinert metallhette
+            const slot = el("div", "hifi-fader-slot my-2");
+            const vFader = document.createElement("input");
+            vFader.type = "range";
+            vFader.min = "0";
+            vFader.max = "100";
+            vFader.value = String(sp.volume ?? 45);
+            vFader.disabled = !active;
+            vFader.setAttribute("aria-label", rawName);
+            vFader.className = active ? "hifi-vertical-fader" : "hifi-vertical-fader opacity-40";
+            let fTimer = null;
+            vFader.addEventListener("input", () => {
+              speakerSliderBusyUntil = Date.now() + 1800;
+              const v = Number(vFader.value);
+              ledBox.textContent = `${v}%`;
+              if (fTimer) clearTimeout(fTimer);
+              fTimer = setTimeout(() => {
+                apiRequest("/api/player/speakers", "POST", {
+                  speaker_id: sp.id,
+                  volume: v,
+                }).catch(() => {});
+              }, 140);
+            });
+            slot.appendChild(vFader);
+            strip.appendChild(slot);
+
+            // Romnavn + ACTIVE / MUTE knapp nederst på kanalen
+            strip.appendChild(el("span", "w-full truncate text-center text-[9px] font-black tracking-tight text-zinc-200", dName));
+            const stateBtn = el(
               "button",
               active
-                ? "shrink-0 rounded border border-amber-400/35 bg-black px-2 py-0.5 text-[11px] font-black text-amber-300"
-                : "shrink-0 rounded border border-white/10 bg-zinc-900 px-2 py-0.5 text-[10px] font-bold text-zinc-400",
-              active ? `${sp.volume ?? 45}%` : "OFF"
+                ? "mt-1 w-full rounded-sm bg-emerald-500/15 py-0.5 text-center text-[8.5px] font-black text-emerald-300 hover:bg-emerald-500/25"
+                : "mt-1 w-full rounded-sm bg-rose-500/15 py-0.5 text-center text-[8.5px] font-black text-rose-400 hover:bg-rose-500/25",
+              active ? "SYNC" : "MUTE"
             );
-            badge.type = "button";
-            badge.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, trB(sp.name || sp.id)));
-            top.appendChild(nameBtn);
-            top.appendChild(badge);
-            row.appendChild(top);
-            if (active) {
-              const faderWrap = el("div", "mt-2");
-              faderWrap.appendChild(buildThemeSpeakerSlider(sp, badge));
-              row.appendChild(faderWrap);
-            }
-            hifiWrap.appendChild(row);
+            stateBtn.type = "button";
+            stateBtn.addEventListener("click", () => toggleSpeakerFromThemeCard(sp, rawName));
+            strip.appendChild(stateBtn);
+
+            hifiWrap.appendChild(strip);
           });
         }
 
@@ -17048,15 +17610,15 @@
   // =========================================================================
   // APPLE HIG MODULÆR STARTSIDE, BUNNMENY-TILPASSER & KONTEKSTSTYRT MASKINVARE
   // =========================================================================
-  const UI_LAYOUT_STORAGE_KEY = "midio_ui_layout_v1";
+  const UI_LAYOUT_STORAGE_KEY = "midio_ui_layout_v2";
   const HOME_MODULES_META = [
-    { id: "now_playing", i18nKey: "mod_now_playing", defaultEnabled: true, defaultSpan: "full" },
+    { id: "now_playing", i18nKey: "mod_now_playing", defaultEnabled: false, defaultSpan: "full" },
     { id: "continue_media", i18nKey: "mod_continue_media", defaultEnabled: true, defaultSpan: "full" },
     { id: "favorites", i18nKey: "mod_favorites", defaultEnabled: true, defaultSpan: "full" },
     { id: "sources", i18nKey: "mod_sources", defaultEnabled: true, defaultSpan: "full" },
     { id: "vu_meter", i18nKey: "mod_vu_meter", defaultEnabled: false, defaultSpan: "full" },
     { id: "mood_lights", i18nKey: "mod_mood_lights", defaultEnabled: false, defaultSpan: "half" },
-    { id: "podcasts", i18nKey: "mod_podcasts", defaultEnabled: false, defaultSpan: "full" },
+    { id: "podcasts", i18nKey: "mod_podcasts", defaultEnabled: true, defaultSpan: "full" },
     { id: "family_hub", i18nKey: "mod_family_hub", defaultEnabled: false, defaultSpan: "half" },
     { id: "intercom", i18nKey: "mod_intercom", defaultEnabled: false, defaultSpan: "half" },
   ];
@@ -17073,13 +17635,13 @@
     calm: {
       version: 1,
       modules: [
-        { id: "now_playing", enabled: true, span: "full" },
+        { id: "now_playing", enabled: false, span: "full" },
         { id: "continue_media", enabled: true, span: "full" },
-        { id: "favorites", enabled: true, span: "full" },
         { id: "sources", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "podcasts", enabled: true, span: "full" },
         { id: "vu_meter", enabled: false, span: "full" },
         { id: "mood_lights", enabled: false, span: "half" },
-        { id: "podcasts", enabled: false, span: "full" },
         { id: "family_hub", enabled: false, span: "half" },
         { id: "intercom", enabled: false, span: "half" },
       ],
@@ -17089,7 +17651,7 @@
     minimal: {
       version: 1,
       modules: [
-        { id: "now_playing", enabled: true, span: "full" },
+        { id: "now_playing", enabled: false, span: "full" },
         { id: "favorites", enabled: true, span: "full" },
         { id: "continue_media", enabled: false, span: "full" },
         { id: "sources", enabled: false, span: "full" },
@@ -17105,14 +17667,14 @@
     family: {
       version: 1,
       modules: [
-        { id: "now_playing", enabled: true, span: "full" },
+        { id: "now_playing", enabled: false, span: "full" },
         { id: "continue_media", enabled: true, span: "full" },
+        { id: "sources", enabled: true, span: "full" },
         { id: "favorites", enabled: true, span: "full" },
+        { id: "podcasts", enabled: true, span: "full" },
         { id: "family_hub", enabled: true, span: "half" },
         { id: "intercom", enabled: true, span: "half" },
-        { id: "sources", enabled: false, span: "full" },
         { id: "mood_lights", enabled: false, span: "half" },
-        { id: "podcasts", enabled: false, span: "full" },
         { id: "vu_meter", enabled: false, span: "full" },
       ],
       dock_tabs: ["listen", "radio", "podcasts", "audiobooks", "library", "tv"],
@@ -17122,12 +17684,12 @@
       version: 1,
       modules: [
         { id: "vu_meter", enabled: true, span: "full" },
-        { id: "now_playing", enabled: true, span: "full" },
+        { id: "now_playing", enabled: false, span: "full" },
         { id: "continue_media", enabled: true, span: "full" },
-        { id: "favorites", enabled: true, span: "full" },
         { id: "sources", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "podcasts", enabled: true, span: "full" },
         { id: "mood_lights", enabled: true, span: "half" },
-        { id: "podcasts", enabled: false, span: "full" },
         { id: "family_hub", enabled: false, span: "half" },
         { id: "intercom", enabled: false, span: "half" },
       ],
@@ -17311,30 +17873,47 @@
     const autoHide = Boolean(layout.auto_hide_disconnected_sources);
     const hw = detectConnectedHardwareSources(status);
 
-    // 1. Startside: kildekort og VU-knapper med data-hw-source
-    document.querySelectorAll('#view-listen [data-hw-source]').forEach((node) => {
+    // 1. Startside: fysiske kildekort på tvers av temaene
+    document.querySelectorAll("#view-listen [data-hw-source]").forEach((node) => {
       const key = node.getAttribute("data-hw-source") || "local";
       if (key === "local") return;
       const shouldHide = autoHide && !hw[key];
       node.classList.toggle("hidden", shouldHide);
     });
 
-    // Skjul kildeseksjonen på startsiden dersom modulen er slått av eller 0 kort er synlige
-    const homeSourcesSec = document.getElementById("home-mod-sources");
-    if (homeSourcesSec) {
-      if (!isHomeModuleEnabled("sources")) {
-        homeSourcesSec.classList.add("hidden");
-      } else {
-        const visibleCards = Array.from(
-          homeSourcesSec.querySelectorAll("#home-sources-cards-grid > [data-hw-source]")
-        ).filter((c) => !c.classList.contains("hidden"));
-        homeSourcesSec.classList.toggle("hidden", visibleCards.length === 0);
-      }
+    // 1B. Spatial Glass 3-korts utstillingsrad («Kilder»): viser alltid nøyaktig 3 taktile glasskort på iPad/desktop
+    const spCd = document.getElementById("spatial-card-cd");
+    const spVinyl = document.getElementById("spatial-card-vinyl");
+    const spDab = document.getElementById("spatial-card-dab");
+    const spFlac = document.getElementById("spatial-card-flac");
+    const spRadio = document.getElementById("spatial-card-radio");
+    const spAb = document.getElementById("spatial-card-audiobooks");
+    if (spFlac && spRadio && spAb) {
+      const physVisibleCount = [spCd, spVinyl, spDab].filter(
+        (c) => c && !c.classList.contains("hidden")
+      ).length;
+      // Når 3 fysiske kort (CD, Vinyl, DAB+) vises, hold det til de 3 ikoniske kortene fra theme-spatial.jpg;
+      // når færre enn 3 fysiske USB-enheter er tilkoblet, fyll opp til 3 kort med Musikkarkiv, Direkteradio og Lydbøker.
+      let slotsLeft = Math.max(0, 3 - physVisibleCount);
+      const showFlac = slotsLeft > 0;
+      if (showFlac) slotsLeft -= 1;
+      const showRadio = slotsLeft > 0;
+      if (showRadio) slotsLeft -= 1;
+      const showAb = slotsLeft > 0;
+
+      spFlac.classList.toggle("hidden", !showFlac);
+      spRadio.classList.toggle("hidden", !showRadio);
+      spAb.classList.toggle("hidden", !showAb);
     }
+
+    const sourcesOn = isHomeModuleEnabled("sources");
+    document.getElementById("home-mod-sources")?.classList.toggle("hidden", !sourcesOn);
+    document.getElementById("nordic-sources-section")?.classList.toggle("hidden", !sourcesOn);
+    document.getElementById("roon-tracks-section")?.classList.toggle("hidden", !sourcesOn);
 
     // 2. Musikk-fanen (#view-library): underfaner for fysiske/eksterne kilder
     let hiddenLibTabsCount = 0;
-    document.querySelectorAll('#view-library .lib-subtab-btn[data-hw-source]').forEach((btn) => {
+    document.querySelectorAll("#view-library .lib-subtab-btn[data-hw-source]").forEach((btn) => {
       const key = btn.getAttribute("data-hw-source") || "local";
       const disconnected = !hw[key];
       if (autoHide && disconnected) {
@@ -17353,8 +17932,7 @@
         : tx("Vis alle kilder", "Show all sources");
     }
 
-    // Hvis brukeren stod på en underfane som nettopp ble skjult, hopp rolig tilbake til Musikkbibliotek
-    const activeSubBtn = document.querySelector('#view-library .lib-subtab-btn.bg-white\\/15');
+    const activeSubBtn = document.querySelector("#view-library .lib-subtab-btn.bg-white\\/15");
     if (activeSubBtn && activeSubBtn.classList.contains("hidden")) {
       switchLibrarySubtab("local");
     }
@@ -17372,18 +17950,23 @@
         sec.setAttribute("data-span", isHalf ? "half" : "full");
         sec.classList.toggle("lg:col-span-6", isHalf);
         sec.classList.toggle("lg:col-span-12", !isHalf);
-        if (mod.id === "continue_media" || mod.id === "sources") {
-          // Styres dynamisk rett under av innholds- og maskinvaresjekk
-        } else {
-          sec.classList.toggle("hidden", !mod.enabled);
-        }
+        sec.classList.toggle("hidden", !mod.enabled);
       });
     }
 
-    // Synkroniser bunnmeny (Dock)
+    // Synkroniser hovedseksjonene Favoritter og Podkast på tvers av alle 5 temaer
+    const favOn = isHomeModuleEnabled("favorites");
+    const podOn = isHomeModuleEnabled("podcasts");
+    document.querySelector('#theme-spatial-stage [data-home-module="favorites"]')?.classList.toggle("hidden", !favOn);
+    document.querySelector('#theme-spatial-stage [data-home-module="podcasts"]')?.classList.toggle("hidden", !podOn);
+    document.getElementById("nordic-favorites-section")?.classList.toggle("hidden", !favOn);
+    document.getElementById("roon-fav-section")?.classList.toggle("hidden", !favOn);
+    document.getElementById("bento-fav-section")?.classList.toggle("hidden", !favOn);
+
+    // Synkroniser bunnmeny / venstreskinne + Roon masthead-faner
     const visibleTabs = new Set(layout.dock_tabs);
     visibleTabs.add("listen");
-    document.querySelectorAll("#spatial-bottom-chrome .main-view-tab[data-main-view]").forEach((btn) => {
+    document.querySelectorAll(".main-view-tab[data-main-view]").forEach((btn) => {
       const vid = btn.getAttribute("data-main-view") || "";
       btn.classList.toggle("hidden", !visibleTabs.has(vid));
     });
@@ -17394,10 +17977,10 @@
     syncContinueMediaVisibility();
     syncHardwareSourceVisibility(lastKnownStatus);
 
-    if (isHomeModuleEnabled("vu_meter")) {
+    if (isHomeVuModuleVisible()) {
       drawHifiRackVuMeters();
     }
-    if (isHomeModuleEnabled("family_hub")) {
+    if (isHomeModuleEnabled("family_hub") || document.documentElement.dataset.theme === "bento") {
       updateBentoClock();
       fetchFamilyHubWidgetsIfNeeded(false);
     }
@@ -17445,9 +18028,10 @@
       homeBriLbl.textContent = `${briVal}%`;
     }
 
-    // 4. Synkroniser Flåte-hurtigknapp inne i Rom & Volum-skuffen
+    // 4. Synkroniser Flåte-hurtigknapp i topplinjen og inne i Rom & Volum-skuffen
     const peerBadge = document.getElementById("fleet-peer-count-badge");
     const peerCount = peerBadge && !peerBadge.classList.contains("hidden") ? Number(peerBadge.textContent || 0) : 0;
+    document.getElementById("fleet-switcher-btn")?.classList.toggle("has-fleet-peers", peerCount > 0);
     const spkFleetBtn = document.getElementById("speakers-open-fleet-shortcut");
     const spkFleetPill = document.getElementById("speakers-fleet-count-pill");
     if (spkFleetBtn) {

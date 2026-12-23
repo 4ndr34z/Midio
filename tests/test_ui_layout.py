@@ -125,6 +125,20 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertIn('id="open-studio-eq-btn"', html)
         self.assertIn('id="back-from-studio-eq-btn"', html)
 
+        # Alle 5 autentiske temascener og signaturkomponenter skal finnes
+        for required_id in (
+            "theme-nordic-deck",
+            "theme-spatial-stage",
+            "theme-hifi-preamp-deck",
+            "theme-roon-deck",
+            "theme-bento-hub-deck",
+            "spatial-floating-miniplayer",
+            "roon-bottom-player-bar",
+            "hifi-rotary-knob",
+            "bento-temp-curve-svg",
+        ):
+            self.assertIn(f'id="{required_id}"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

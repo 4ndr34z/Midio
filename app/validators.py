@@ -160,13 +160,13 @@ ALLOWED_DOCK_TABS: tuple[str, ...] = (
 DEFAULT_UI_LAYOUT: dict[str, Any] = {
     "version": 1,
     "modules": [
-        {"id": "now_playing", "enabled": True, "span": "full"},
+        {"id": "now_playing", "enabled": False, "span": "full"},
         {"id": "continue_media", "enabled": True, "span": "full"},
         {"id": "favorites", "enabled": True, "span": "full"},
         {"id": "sources", "enabled": True, "span": "full"},
         {"id": "vu_meter", "enabled": False, "span": "full"},
         {"id": "mood_lights", "enabled": False, "span": "half"},
-        {"id": "podcasts", "enabled": False, "span": "full"},
+        {"id": "podcasts", "enabled": True, "span": "full"},
         {"id": "family_hub", "enabled": False, "span": "half"},
         {"id": "intercom", "enabled": False, "span": "half"},
     ],

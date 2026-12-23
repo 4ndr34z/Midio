@@ -935,8 +935,8 @@ html[data-theme="roon"] #admin-modal .glass-inset {
   box-shadow: none !important;
 }
 
-/* Roon hvite papirknapper med tynn ramme & mørke espresso-blekk hovedknapper (ekskluderer rene tekstlenker .midio-text-link) */
-html[data-theme="roon"] #midio-top-header-pill button:not(:where([data-jump-view], #open-fullscreen-player-btn, #btn-stop-playback, #quick-prefs-popover *)),
+/* Roon hvite papirknapper med tynn ramme & mørke espresso-blekk hovedknapper (ekskluderer rene tekstlenker .midio-text-link og masthead-lenker) */
+html[data-theme="roon"] #midio-top-header-pill button:not(:where([data-jump-view], .roon-nav-link, #roon-masthead-search-btn, #open-fullscreen-player-btn, #btn-stop-playback, #quick-prefs-popover *)),
 html[data-theme="roon"] #midio-top-header-pill #header-standby-clock-link,
 html[data-theme="roon"] #wall-panel-root > header a:not(:where(#panel-brand-link)),
 html[data-theme="roon"] #wall-panel-root > header button,
@@ -2077,4 +2077,432 @@ html[data-theme="roon"] #audiobook-detail-modal textarea {
   background-color: #ffffff !important;
   color: #171614 !important;
   border-color: #c7bfb0 !important;
+}
+
+/* ==========================================================================
+   AUTENTISK 5-TEMAS SCENEVISNING (Trofast mot hvert enkelt forhåndsbilde)
+   ========================================================================== */
+.theme-stage {
+  display: none;
+}
+
+html[data-theme="nordic"] #theme-nordic-deck {
+  display: grid;
+}
+
+html[data-theme="spatial"] #theme-spatial-stage,
+html:not([data-theme]) #theme-spatial-stage {
+  display: block;
+}
+
+html[data-theme="hifi"] #theme-hifi-preamp-deck {
+  display: block;
+}
+
+html[data-theme="roon"] #theme-roon-deck {
+  display: block;
+}
+
+html[data-theme="bento"] #theme-bento-hub-deck {
+  display: grid;
+}
+
+.only-theme-nordic,
+.only-theme-spatial,
+.only-theme-hifi,
+.only-theme-roon,
+.only-theme-roon-inline,
+.only-theme-bento,
+.roon-masthead-nav,
+.roon-mobile-nav,
+.roon-masthead-search {
+  display: none !important;
+}
+
+html[data-theme="nordic"] .only-theme-nordic {
+  display: inline-flex !important;
+}
+
+html[data-theme="spatial"] .only-theme-spatial,
+html:not([data-theme]) .only-theme-spatial {
+  display: flex !important;
+}
+
+html[data-theme="hifi"] .only-theme-hifi {
+  display: inline-flex !important;
+}
+
+html[data-theme="roon"] .only-theme-roon {
+  display: flex !important;
+}
+
+html[data-theme="roon"] .only-theme-roon-inline {
+  display: inline-flex !important;
+}
+
+html[data-theme="bento"] .only-theme-bento {
+  display: inline-flex !important;
+}
+
+/* Skjul «Klar»-flåtepille når kun 1 boks er på LAN slik at topplinjen er ultraren som i temabildene */
+#fleet-switcher-btn:not(.has-fleet-peers) {
+  display: none !important;
+}
+
+/* --- TEMA 2: SPATIAL GLASS & COVER GLOW (Apple Music / Sonos) --- */
+html[data-theme="spatial"] #midio-page-shell,
+html:not([data-theme]) #midio-page-shell {
+  padding-bottom: 10.25rem;
+}
+
+html[data-theme="spatial"] #midio-top-header-pill,
+html:not([data-theme]) #midio-top-header-pill {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding-left: 0.25rem;
+  padding-right: 0.25rem;
+}
+
+html[data-theme="spatial"] #brand-logo-img,
+html:not([data-theme]) #brand-logo-img {
+  display: none !important;
+}
+
+html[data-theme="spatial"] .spatial-brand-wave,
+html:not([data-theme]) .spatial-brand-wave {
+  display: inline-flex !important;
+}
+
+html[data-theme="spatial"] #midio-top-header-pill #toggle-speakers-popover-btn,
+html:not([data-theme]) #midio-top-header-pill #toggle-speakers-popover-btn {
+  width: 2.25rem !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="spatial"] #midio-top-header-pill #speakers-btn-icon,
+html:not([data-theme]) #midio-top-header-pill #speakers-btn-icon {
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="spatial"] #midio-top-header-pill #speakers-btn-label,
+html[data-theme="spatial"] #midio-top-header-pill #toggle-sound-popover-btn > span[data-i18n],
+html:not([data-theme]) #midio-top-header-pill #speakers-btn-label,
+html:not([data-theme]) #midio-top-header-pill #toggle-sound-popover-btn > span[data-i18n] {
+  display: none !important;
+}
+
+html[data-theme="spatial"] #midio-top-header-pill #toggle-sound-popover-btn,
+html:not([data-theme]) #midio-top-header-pill #toggle-sound-popover-btn {
+  width: 2.25rem !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+html[data-theme="spatial"] #top-dynamic-island,
+html:not([data-theme]) #top-dynamic-island {
+  display: none !important;
+}
+
+.spatial-showcase-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1.6rem;
+  aspect-ratio: 1.24 / 1;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.13), transparent 62%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.11) 0%, rgba(28, 22, 24, 0.56) 100%);
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 20px 44px -16px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s ease;
+}
+
+.spatial-showcase-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.spatial-showcase-card.is-active-source {
+  border-color: rgba(251, 191, 36, 0.62);
+  box-shadow:
+    0 0 0 1px rgba(251, 191, 36, 0.26),
+    0 22px 48px -14px rgba(245, 158, 11, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+.spatial-cover-tile {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 1.15rem;
+  background: rgba(16, 14, 18, 0.72);
+  box-shadow:
+    0 16px 34px -12px rgba(0, 0, 0, 0.68),
+    0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease;
+}
+
+.spatial-cover-tile:hover {
+  transform: translateY(-3px) scale(1.015);
+  box-shadow:
+    0 22px 42px -12px rgba(0, 0, 0, 0.78),
+    0 0 0 1.5px rgba(255, 255, 255, 0.26);
+}
+
+.spatial-cover-tile.station-active-ring,
+.spatial-cover-tile.is-playing {
+  box-shadow:
+    0 0 0 2px #fbbf24,
+    0 18px 38px -10px rgba(245, 158, 11, 0.42) !important;
+}
+
+/* --- TEMA 1: NORDIC EDITORIAL (Bang & Olufsen venstreskinne & arkitektonisk ro) --- */
+html[data-theme="nordic"] #brand-logo-img {
+  display: none !important;
+}
+
+html[data-theme="nordic"] #midio-top-header-pill {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding-left: 0.25rem !important;
+  padding-right: 0.25rem !important;
+  padding-bottom: 0.75rem !important;
+}
+
+@media (min-width: 1024px) {
+  html[data-theme="nordic"] #midio-page-shell {
+    padding-left: 5.75rem !important;
+    padding-bottom: 2.5rem !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome {
+    inset: 0 auto 0 0 !important;
+    width: 4.4rem !important;
+    padding: 0 !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    transform: none !important;
+    height: 100dvh !important;
+    width: 4.4rem !important;
+    max-width: 4.4rem !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 0.55rem !important;
+    padding: 4.5rem 0.55rem 3.75rem !important;
+    border-radius: 0 !important;
+    background: #0a0b0e !important;
+    border: none !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.06) !important;
+    box-shadow: none !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock::before {
+    content: "MIDIO";
+    position: absolute;
+    top: 1.35rem;
+    left: 50%;
+    transform: translateX(-50%) rotate(180deg);
+    writing-mode: vertical-rl;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.28em;
+    color: #a1a1aa;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab {
+    flex: 0 0 auto !important;
+    width: 2.75rem !important;
+    height: 2.75rem !important;
+    padding: 0 !important;
+    border-radius: 0.6rem !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab > span {
+    display: none !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab.bg-white\/15 {
+    background: rgba(212, 163, 89, 0.16) !important;
+    border: 1px solid rgba(212, 163, 89, 0.55) !important;
+  }
+
+  html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock .main-view-tab.bg-white\/15 svg {
+    color: #e6be7a !important;
+  }
+
+  html[data-theme="nordic"] #nordic-rail-settings-btn {
+    position: absolute;
+    bottom: 1.25rem;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+
+/* --- TEMA 3: HI-FI STUDIO RACK (McIntosh/Nagra dreiehjul & vertikale mikser-fadere) --- */
+html[data-theme="hifi"] #brand-logo-img {
+  display: none !important;
+}
+
+html[data-theme="hifi"] #device-title {
+  font-family: Georgia, "Times New Roman", serif !important;
+  letter-spacing: 0.09em !important;
+  text-transform: uppercase !important;
+  color: #e7e5e4 !important;
+}
+
+.hifi-fader-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 7.75rem;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      transparent 0px,
+      transparent 11px,
+      rgba(255, 255, 255, 0.14) 11px,
+      rgba(255, 255, 255, 0.14) 12px
+    );
+}
+
+input[type="range"].hifi-vertical-fader {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 7.25rem;
+  height: 1.75rem;
+  background: transparent;
+  transform: rotate(-90deg);
+  transform-origin: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+input[type="range"].hifi-vertical-fader::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 2px;
+  background: #040507;
+  border: 1px solid #2b313e;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.96);
+}
+
+input[type="range"].hifi-vertical-fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -9px;
+  width: 14px;
+  height: 22px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #e4e4e7 0%, #71717a 42%, #09090b 50%, #f4f4f5 58%, #52525b 100%);
+  border: 1px solid #09090b;
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.92);
+}
+
+input[type="range"].hifi-vertical-fader::-moz-range-track {
+  height: 5px;
+  border-radius: 2px;
+  background: #040507;
+  border: 1px solid #2b313e;
+}
+
+input[type="range"].hifi-vertical-fader::-moz-range-thumb {
+  width: 14px;
+  height: 22px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #e4e4e7 0%, #71717a 42%, #09090b 50%, #f4f4f5 58%, #52525b 100%);
+  border: 1px solid #09090b;
+}
+
+/* --- TEMA 4: ROON EDITORIAL MAGAZINE (Masthead + Mørk Obsidianspiller nederst) --- */
+html[data-theme="roon"] #brand-logo-img,
+html[data-theme="roon"] #top-dynamic-island,
+html[data-theme="roon"] #spatial-bottom-chrome {
+  display: none !important;
+}
+
+html[data-theme="roon"] #midio-page-shell {
+  padding-bottom: 6.5rem !important;
+}
+
+html[data-theme="roon"] #midio-top-header-pill {
+  background: rgba(252, 250, 245, 0.96) !important;
+  border: none !important;
+  border-bottom: 1px solid #dcd5c7 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0.65rem 0.5rem !important;
+}
+
+@media (min-width: 768px) {
+  html[data-theme="roon"] .roon-masthead-search {
+    display: flex !important;
+  }
+  html[data-theme="roon"] #open-global-search-btn {
+    display: none !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  html[data-theme="roon"] .roon-masthead-nav {
+    display: flex !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  html[data-theme="roon"] .roon-mobile-nav {
+    display: flex !important;
+  }
+}
+
+.roon-nav-link {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: #57534e !important;
+  font-weight: 600;
+  padding: 0.25rem 0.55rem;
+  border-radius: 0.45rem !important;
+}
+
+.roon-nav-link:hover,
+.roon-nav-link.is-active {
+  color: #171614 !important;
+  font-weight: 800;
+  background: rgba(23, 22, 20, 0.07) !important;
+}
+
+/* --- TEMA 5: FAMILIE BENTO-HUB (Ren statuslinje med Midio • og klokke) --- */
+html[data-theme="bento"] #brand-logo-img {
+  display: none !important;
+}
+
+html[data-theme="bento"] #midio-top-header-pill {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid rgba(35, 47, 68, 0.85) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding-left: 0.25rem !important;
+  padding-right: 0.25rem !important;
+  padding-bottom: 0.65rem !important;
 }
