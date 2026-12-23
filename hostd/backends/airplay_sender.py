@@ -508,6 +508,12 @@ class OwnToneMultiroomController:
             timeout=6.0,
         )
         if 200 <= code < 300:
+            # OwnTone FIFO-piper (data_kind=pipe) kan bli stående i «pause» etter tidligere EOF ved købytte;
+            # tving alltid player over i «play» dersom playback=start lot den bli i pause!
+            p_code, p_data = self._api("/api/player", timeout=2.0)
+            if p_code == 200 and isinstance(p_data, dict) and p_data.get("state") != "play":
+                self._api("/api/player/play", method="PUT", timeout=2.5)
+
             # Ikke skaler ned individuelle AirPlay 2-høyttalervolumer ved strømstart!
             # Hold kun Midio Synk (FIFO) på 100 % unity-gain (eller 0 hvis dempet).
             is_muted = volume is not None and int(volume) <= 0
@@ -539,6 +545,21 @@ class OwnToneMultiroomController:
                             timeout=2.0,
                         )
         return 200 <= code < 300
+
+    def ensure_playing(self) -> bool:
+        """Sjekker at OwnTone faktisk er i 'play'-tilstand under aktiv bro; vekker den fra 'pause' ved behov."""
+        if self._is_sim:
+            return bool(self._sim_playing_url)
+        code, data = self._api("/api/player", timeout=2.0)
+        if code != 200 or not isinstance(data, dict):
+            return True
+        st = str(data.get("state") or "")
+        if st == "play":
+            return True
+        if st == "pause" and int(data.get("item_id") or 0) > 0:
+            p_code, _ = self._api("/api/player/play", method="PUT", timeout=2.5)
+            return 200 <= p_code < 300
+        return False
 
     def stop(self) -> None:
         if self._is_sim:

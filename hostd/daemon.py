@@ -3939,8 +3939,11 @@ class MidioStateEngine:
             cur_src = self.source
             is_playing = self.playing
             is_active = (is_playing and cur_src != "idle") or ss_active
-        if is_active and bridge_on and not self.backend.is_inbound_pipe_feeder_active():
-            self._reconcile_live_output_engines()
+        if is_active and bridge_on:
+            if not self.backend.is_inbound_pipe_feeder_active():
+                self._reconcile_live_output_engines()
+            elif not self.airplay_sender.ensure_playing():
+                self._reconcile_live_output_engines()
 
         # Selvreparasjon: hvis pipewire-pulse noen gang har blitt restartet mister shairport-sync (audio_pa)
         # sin faste pa_context og forsvinner fra wpctl status selv om systemd-tjenesten kjører.
