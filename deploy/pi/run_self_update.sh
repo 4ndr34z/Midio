@@ -285,6 +285,7 @@ fi
 if ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf' || \
    ! docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '"Propagation":"rslave"' || \
    ! docker inspect midio-owntone --format '{{json .Config.Healthcheck}}' 2>/dev/null | grep -q '3689/api/config'; then
+  docker stop -t 5 midio-owntone 2>/dev/null || true
   docker rm -f midio-owntone 2>/dev/null || true
   docker run -d \
     --name midio-owntone \

@@ -157,7 +157,13 @@ class MidioStateEngine:
         self.airplay_sender = OwnToneMultiroomController(
             env_mode=env_mode,
             own_device_name=self.device_name,
+            state_dir=self.state_dir,
         )
+        saved_master_vol, saved_master_muted = self.airplay_sender.get_saved_master_state()
+        if saved_master_vol is not None:
+            self.volume = saved_master_vol
+            self.pre_fade_volume = saved_master_vol
+            self.muted = saved_master_muted
         self.airplay_sender.sync_master_baseline(self.volume)
         self.backend.set_remote_airplay_active(
             self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()
@@ -386,12 +392,14 @@ class MidioStateEngine:
         ).start()
 
     def _init_sync_bus_worker(self) -> None:
-        """Aktiverer OwnTone Master-synk (FIFO) så snart OwnTone er oppe etter oppstart."""
+        """Aktiverer OwnTone Master-synk (FIFO) og gjenoppretter lagrede høyttalervolumer så snart OwnTone er oppe."""
         for _ in range(25):
             if self._stop_event.is_set():
                 return
-            if self.airplay_sender.is_available() and self.airplay_sender.has_local_sync_output():
-                self._active_engine_targets()
+            if self.airplay_sender.is_available():
+                self.airplay_sender.restore_saved_speaker_volumes(only_selected=False, seed_missing=True)
+                if self.airplay_sender.has_local_sync_output():
+                    self._active_engine_targets()
                 with self._lock:
                     self._bump_rev_locked()
                 return
@@ -1890,13 +1898,18 @@ class MidioStateEngine:
     ) -> tuple[bool, bool]:
         """Starter intern avspilling. Når både AirPlay 2 og HDMI/BT er aktive brukes én felles PCM-klokke (midio_input_bus)."""
         self._last_play_start_ts = time.time()
+        enforce_saved = active_src != "alarm"
         # Synkron multi-rom (AirPlay 2 + HDMI TV og/eller Bluetooth), ELLER direkte lokal fil før OwnTone har indeksert URI:
         if want_airplay and loc_target and (want_local or ap_target.startswith("file://")):
             ok_loc = self.backend.play_stream(loc_target, volume=100, muted=False, loop=False, start_sec=start_sec)
             pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
             ok_bridge = False
             if ok_loc and pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
-                ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
+                ok_bridge = self.airplay_sender.play_stream(
+                    pipe_uri,
+                    volume=(0 if muted else vol),
+                    enforce_saved_volumes=enforce_saved,
+                )
                 if not ok_bridge:
                     self.backend.stop_inbound_pipe_feeder()
             return (ok_loc and ok_bridge), ok_bridge
@@ -1906,7 +1919,11 @@ class MidioStateEngine:
         ok_ap = True
         ok_loc = True
         if want_airplay and ap_target:
-            ok_ap = self.airplay_sender.play_stream(ap_target, volume=(0 if muted else vol))
+            ok_ap = self.airplay_sender.play_stream(
+                ap_target,
+                volume=(0 if muted else vol),
+                enforce_saved_volumes=enforce_saved,
+            )
             if ok_ap and start_sec > 5 and active_src in {"podcast", "library"}:
                 self.airplay_sender.seek_relative(start_sec)
         else:
@@ -3451,9 +3468,14 @@ class MidioStateEngine:
             self.radio_icy_raw = ""
             self.radio_icy_art_url = ""
             self.alarm_fallback_active = False
-            if self.sleep_fade_active:
+            was_sleep_fade = bool(self.sleep_fade_active)
+            if was_sleep_fade:
                 self.volume = self.pre_fade_volume
                 self.sleep_fade_active = False
+            restored_master_vol = int(self.volume)
+
+        if was_sleep_fade:
+            self.airplay_sender.sync_master_baseline(restored_master_vol)
 
         self.icy_watcher.set_target("")
         self.line_in.stop_routing()
@@ -3471,6 +3493,8 @@ class MidioStateEngine:
             self.backend.stop_inbound_pipe_feeder()
             self.backend.stop_radio()
             self.airplay_sender.stop()
+            if was_sleep_fade or prev == "alarm":
+                self.airplay_sender.restore_saved_speaker_volumes(only_selected=False, seed_missing=False)
             self.video.stop()
         self._cancel_sync_cal_resources()
         with self._lock:
@@ -3496,10 +3520,13 @@ class MidioStateEngine:
                     self.pre_fade_volume = self.volume
             if muted is not None:
                 self.muted = bool(muted)
-            vol, is_muted, use_multi = self.volume, self.muted, self.using_airplay_sender
+            vol, is_muted = self.volume, self.muted
+            should_persist = not self.sleep_fade_active and self.source != "alarm"
             self._bump_rev_locked()
 
-        self._apply_live_volume_targets(vol, is_muted)
+        self._apply_live_volume_targets(vol, is_muted, persist_speakers=should_persist)
+        if should_persist:
+            self.airplay_sender.save_master_state(vol, is_muted)
         return {"ok": True, "volume": vol, "muted": is_muted}
 
     def _current_lyrics_elapsed_sec_locked(self, lookahead_sec: float = 0.0) -> float:
@@ -3521,14 +3548,26 @@ class MidioStateEngine:
             raw = max(0.0, raw + lookahead_sec)
         return round(raw, 2)
 
-    def _apply_live_volume_targets(self, vol: int, is_muted: bool) -> None:
+    def _apply_live_volume_targets(
+        self,
+        vol: int,
+        is_muted: bool,
+        *,
+        persist_speakers: bool = True,
+        scale_ratio: float | None = None,
+    ) -> None:
         self.backend.set_master_volume(vol, is_muted)
         self.video.set_volume(vol, is_muted)
         with self._lock:
             use_multi = bool(self.using_airplay_sender)
         if use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()):
-            self.airplay_sender.set_master_volume(vol, is_muted)
-        else:
+            self.airplay_sender.set_master_volume(
+                vol,
+                is_muted,
+                persist_speakers=persist_speakers,
+                scale_ratio=scale_ratio,
+            )
+        elif scale_ratio is None:
             self.airplay_sender.sync_master_baseline(vol)
 
     def set_sleep_timer(self, minutes: int, mode: str = "minutes") -> dict[str, Any]:
@@ -3626,6 +3665,7 @@ class MidioStateEngine:
             self._bump_rev_locked()
 
         self.backend.set_master_volume(start_vol, False)
+        self.airplay_sender.sync_master_baseline(target_vol)
         if force_fallback or not station:
             with self._lock:
                 self.alarm_fallback_active = True
@@ -3636,6 +3676,16 @@ class MidioStateEngine:
             self.backend.play_fallback_alarm(start_vol)
         else:
             st_url = str(station["stream_url"])
+            if want_airplay:
+                self.airplay_sender.restore_saved_speaker_volumes(only_selected=True, seed_missing=True)
+                if fade_sec > 0:
+                    init_ratio = max(0.08, min(1.0, float(start_vol) / float(max(1, target_vol))))
+                    self.airplay_sender.set_master_volume(
+                        start_vol,
+                        False,
+                        persist_speakers=False,
+                        scale_ratio=init_ratio,
+                    )
             with self._playback_io_lock:
                 _, bridge_on = self._start_internal_playback_io_locked(
                     ap_target=st_url,
@@ -3706,16 +3756,18 @@ class MidioStateEngine:
             if fade_sec > 0 and elapsed <= fade_sec:
                 ratio = min(1.0, elapsed / float(steps))
                 new_vol = int(round(start_vol + (target_vol - start_vol) * ratio))
+                sp_ratio = max(0.08, min(1.0, float(new_vol) / float(max(1, target_vol))))
                 with self._lock:
                     if self._fade_generation == generation and self.source == "alarm":
                         self.volume = new_vol
-                self._apply_live_volume_targets(new_vol, False)
+                self._apply_live_volume_targets(new_vol, False, persist_speakers=False, scale_ratio=sp_ratio)
             elif elapsed > max(fade_sec, 11.0):
                 with self._lock:
                     if self._fade_generation == generation and self.source == "alarm":
                         self.volume = target_vol
                         self.track_album = ""
-                self._apply_live_volume_targets(target_vol, False)
+                self._apply_live_volume_targets(target_vol, False, persist_speakers=False, scale_ratio=1.0)
+                self.airplay_sender.sync_master_baseline(target_vol)
                 return
 
     def _background_loop(self) -> None:
@@ -3746,7 +3798,12 @@ class MidioStateEngine:
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
                 tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
-                cap_sink = self._resolve_audio_meter_target_sink() if playing_now else ""
+                need_meter_tap = playing_now and (
+                    tv_viz_on
+                    or self._is_smart_light_music_reactive()
+                    or self.audio_meter.is_wanted(tv_viz_active=tv_viz_on)
+                )
+                cap_sink = self._resolve_audio_meter_target_sink() if need_meter_tap else ""
                 self.audio_meter.set_playback_state(playing_now, tv_viz_active=tv_viz_on, capture_target=cap_sink)
                 if tv_viz_on:
                     with self.video._lock:
@@ -3763,6 +3820,18 @@ class MidioStateEngine:
                         self.mqtt.publish_state(self.get_status())
                 if tick_count % 4 == 0:
                     self._tick_inbound_bridge_watchdog()
+                    with self._lock:
+                        can_learn_vol = (
+                            bool(self.playing)
+                            and bool(self.using_airplay_sender)
+                            and self.source not in {"idle", "alarm", "calibration"}
+                            and not self.sleep_fade_active
+                            and not self._announce_active
+                            and not self.muted
+                            and (time.time() - self._last_play_start_ts) >= 6.0
+                        )
+                    if can_learn_vol:
+                        self.airplay_sender.learn_live_playing_volumes()
                 if tick_count % 8 == 0:
                     self._tick_follow_me_peer_rssi()
                 if tick_count % 30 == 0:
@@ -4222,7 +4291,7 @@ class MidioStateEngine:
                     self._radio_dead_ticks = 0
 
     def _tick_sleep_timer(self) -> None:
-        fade_apply: tuple[int, bool] | None = None
+        fade_apply: tuple[int, bool, float] | None = None
         ss_active = bool(self.atmosphere.soundscape.status().get("active"))
         restore_vol: int | None = None
         with self._lock:
@@ -4243,9 +4312,10 @@ class MidioStateEngine:
                     self.sleep_fade_active = False
                 elif rem <= 25.0:
                     self.sleep_fade_active = True
-                    faded = max(3, int(round(self.pre_fade_volume * (rem / 25.0))))
+                    fade_ratio = max(0.04, min(1.0, rem / 25.0))
+                    faded = max(3, int(round(self.pre_fade_volume * fade_ratio)))
                     self.volume = faded
-                    fade_apply = (faded, self.muted)
+                    fade_apply = (faded, self.muted, fade_ratio)
                 else:
                     return
             else:
@@ -4258,19 +4328,33 @@ class MidioStateEngine:
                     self.sleep_fade_active = False
                 elif rem <= 25.0 and (self.playing or ss_active):
                     self.sleep_fade_active = True
-                    faded = max(3, int(round(self.pre_fade_volume * (rem / 25.0))))
+                    fade_ratio = max(0.04, min(1.0, rem / 25.0))
+                    faded = max(3, int(round(self.pre_fade_volume * fade_ratio)))
                     self.volume = faded
-                    fade_apply = (faded, self.muted)
+                    fade_apply = (faded, self.muted, fade_ratio)
                 else:
                     return
 
         if fade_apply is not None:
-            self._apply_live_volume_targets(fade_apply[0], fade_apply[1])
+            self._apply_live_volume_targets(
+                fade_apply[0],
+                fade_apply[1],
+                persist_speakers=False,
+                scale_ratio=fade_apply[2],
+            )
             return
 
         if restore_vol is not None:
             self.stop_all()
-            self.set_volume(volume=restore_vol)
+            with self._lock:
+                self.volume = max(0, min(100, int(restore_vol)))
+                self.pre_fade_volume = self.volume
+                cur_muted = bool(self.muted)
+                self._bump_rev_locked()
+            self.backend.set_master_volume(self.volume, cur_muted)
+            self.video.set_volume(self.volume, cur_muted)
+            self.airplay_sender.sync_master_baseline(self.volume)
+            self.airplay_sender.restore_saved_speaker_volumes(only_selected=False, seed_missing=False)
 
     def _tick_alarms(self) -> None:
         now = dt.datetime.now()
@@ -5791,7 +5875,7 @@ class MidioStateEngine:
                 elif sid.lower().startswith("bt_"):
                     ok, _ = self.backend.set_bluetooth_speaker_state(sid, volume=target)
                 else:
-                    ok, _ = self.airplay_sender.set_speaker_state(sid, volume=target)
+                    ok, _ = self.airplay_sender.set_speaker_state(sid, volume=target, persist_volume=False)
                 if ok:
                     saved.append((sid, cur_v))
             if not selected:
@@ -5819,7 +5903,7 @@ class MidioStateEngine:
                 elif sid.lower().startswith("bt_"):
                     self.backend.set_bluetooth_speaker_state(sid, volume=orig_v)
                 else:
-                    self.airplay_sender.set_speaker_state(sid, volume=orig_v)
+                    self.airplay_sender.set_speaker_state(sid, volume=orig_v, persist_volume=False)
             except Exception:
                 pass
 

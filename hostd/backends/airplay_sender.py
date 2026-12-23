@@ -136,7 +136,12 @@ def render_owntone_conf(exclude_names: set[str], raop_peers: set[str]) -> str:
 class OwnToneMultiroomController:
     """Styrer ekte synkronisert AirPlay 2 multi-rom-strømming via lokal OwnTone-tjeneste (127.0.0.1:3689)."""
 
-    def __init__(self, env_mode: str, own_device_name: str = "Midio") -> None:
+    def __init__(
+        self,
+        env_mode: str,
+        own_device_name: str = "Midio",
+        state_dir: Path | None = None,
+    ) -> None:
         self.env_mode = env_mode
         self.own_display_name = own_device_name.strip() or "Midio"
         self.own_device_name = self.own_display_name.lower()
@@ -144,7 +149,18 @@ class OwnToneMultiroomController:
         self._is_sim = env_mode == "dev" and os.environ.get("MIDIO_USE_REAL_OWNTONE") != "1"
         self._conf_lock = threading.Lock()
         self._known_raop_peers: set[str] = set()
+        self._known_exclude_names: set[str] = set()
         self._owntone_conf_path = Path(os.environ.get("MIDIO_OWNTONE_CONF", "/var/lib/midio/owntone.conf"))
+        self.state_dir = state_dir if state_dir is not None else Path(os.environ.get("MIDIO_STATE_DIR", "/var/lib/midio"))
+        self._volumes_file = self.state_dir / "speaker_volumes.json"
+        self._vol_lock = threading.RLock()
+        self._saved_by_id: dict[str, int] = {}
+        self._saved_by_name: dict[str, int] = {}
+        self._saved_master_volume: int | None = None
+        self._saved_master_muted: bool = False
+        self._enforce_gen: int = 0
+        self._last_stream_start_ts: float = 0.0
+        self._load_saved_volumes()
 
         # Realistiske simulerte AirPlay 2-rom for lokal PC-testing
         self._sim_speakers: list[dict[str, Any]] = [
@@ -154,13 +170,17 @@ class OwnToneMultiroomController:
             {"id": "sim_trening", "name": "Høytaler - Treningsrommet", "type": "AirPlay 2", "selected": False, "volume": 60, "requires_auth": False},
             {"id": "sim_soundbar", "name": "Soundbar", "type": "AirPlay 2", "selected": False, "volume": 50, "requires_auth": False},
         ]
+        for sp in self._sim_speakers:
+            saved_sim = self.get_saved_speaker_volume(sp["id"], sp["name"])
+            if saved_sim is not None:
+                sp["volume"] = saved_sim
         self._sim_playing_url = ""
         media_dir = Path(os.environ.get("MIDIO_OWNTONE_MEDIA_DIR", "/var/lib/midio/owntone-media"))
         self.media_dir = media_dir
         self.bridge_fifo_path = media_dir / BRIDGE_FIFO_NAME
         self.sync_out_fifo_path = Path(os.environ.get("MIDIO_OWNTONE_SYNC_FIFO", SYNC_OUT_FIFO_HOST_DEFAULT))
         self._bridge_pipe_uri_cache = ""
-        self._last_master_volume: int | None = None
+        self._last_master_volume: int | None = self._saved_master_volume
         self._pre_mute_volumes: dict[str, int] = {}
 
         if not self._is_sim:
@@ -171,6 +191,109 @@ class OwnToneMultiroomController:
                 name="midio-owntone-peer-sync",
                 daemon=True,
             ).start()
+
+    @staticmethod
+    def _norm_speaker_name(name: str) -> str:
+        return " ".join((name or "").strip().lower().split())
+
+    def _load_saved_volumes(self) -> None:
+        if not self._volumes_file.is_file():
+            return
+        try:
+            raw = json.loads(self._volumes_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("Kunne ikke lese %s: %s", self._volumes_file, exc)
+            return
+        if not isinstance(raw, dict):
+            return
+        with self._vol_lock:
+            by_id = raw.get("speakers_by_id")
+            if isinstance(by_id, dict):
+                for k, v in by_id.items():
+                    sid = str(k or "").strip()
+                    if sid and SPEAKER_ID_RE.match(sid):
+                        try:
+                            self._saved_by_id[sid] = max(0, min(100, int(v)))
+                        except (TypeError, ValueError):
+                            pass
+            by_name = raw.get("speakers_by_name")
+            if isinstance(by_name, dict):
+                for k, v in by_name.items():
+                    nm = self._norm_speaker_name(str(k or ""))
+                    if nm:
+                        try:
+                            self._saved_by_name[nm] = max(0, min(100, int(v)))
+                        except (TypeError, ValueError):
+                            pass
+            if raw.get("master_volume") is not None:
+                try:
+                    self._saved_master_volume = max(0, min(100, int(raw["master_volume"])))
+                except (TypeError, ValueError):
+                    pass
+            if "muted" in raw:
+                self._saved_master_muted = bool(raw.get("muted", False))
+
+    def _persist_saved_volumes_locked(self) -> None:
+        payload = {
+            "master_volume": self._saved_master_volume,
+            "muted": bool(self._saved_master_muted),
+            "speakers_by_id": dict(self._saved_by_id),
+            "speakers_by_name": dict(self._saved_by_name),
+            "updated_at": int(time.time()),
+        }
+        try:
+            self._volumes_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._volumes_file.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._volumes_file)
+        except OSError as exc:
+            logger.warning("Kunne ikke lagre %s: %s", self._volumes_file, exc)
+
+    def get_saved_master_state(self) -> tuple[int | None, bool]:
+        with self._vol_lock:
+            return self._saved_master_volume, bool(self._saved_master_muted)
+
+    def save_master_state(self, volume: int, muted: bool) -> None:
+        vol_clamped = max(0, min(100, int(volume)))
+        muted_b = bool(muted)
+        with self._vol_lock:
+            if self._saved_master_volume == vol_clamped and self._saved_master_muted == muted_b:
+                return
+            self._saved_master_volume = vol_clamped
+            self._saved_master_muted = muted_b
+            self._persist_saved_volumes_locked()
+
+    def get_saved_speaker_volume(self, speaker_id: str, name: str = "") -> int | None:
+        sid = (speaker_id or "").strip()
+        nm = self._norm_speaker_name(name)
+        with self._vol_lock:
+            if sid and sid in self._saved_by_id:
+                return self._saved_by_id[sid]
+            if nm and nm in self._saved_by_name:
+                return self._saved_by_name[nm]
+        return None
+
+    def remember_speaker_volume(self, speaker_id: str, volume: int, name: str = "") -> None:
+        sid = (speaker_id or "").strip()
+        nm = self._norm_speaker_name(name)
+        vol_clamped = max(0, min(100, int(volume)))
+        with self._vol_lock:
+            changed = False
+            if sid and SPEAKER_ID_RE.match(sid):
+                if self._saved_by_id.get(sid) != vol_clamped:
+                    self._saved_by_id[sid] = vol_clamped
+                    changed = True
+            if nm:
+                if self._saved_by_name.get(nm) != vol_clamped:
+                    self._saved_by_name[nm] = vol_clamped
+                    changed = True
+            if changed:
+                self._persist_saved_volumes_locked()
+
+    def _bump_enforce_gen(self) -> int:
+        with self._vol_lock:
+            self._enforce_gen += 1
+            return self._enforce_gen
 
     def ensure_sync_out_fifo(self) -> Path:
         """Sikrer at OwnTone sin klokkesynkroniserte PCM-utgangs-FIFO finnes med riktige rettigheter."""
@@ -210,8 +333,9 @@ class OwnToneMultiroomController:
 
         exclude_names, discovered_raop = discover_lan_shairport_and_tv_peers(self.own_display_name)
         with self._conf_lock:
+            merged_exclude = set(self._known_exclude_names) | exclude_names
             merged_raop = set(self._known_raop_peers) | discovered_raop | (extra_raop_names or set())
-            conf_text = render_owntone_conf(exclude_names, merged_raop)
+            conf_text = render_owntone_conf(merged_exclude, merged_raop)
 
             existing = ""
             if self._owntone_conf_path.is_file():
@@ -221,6 +345,7 @@ class OwnToneMultiroomController:
                     existing = ""
 
             if existing == conf_text:
+                self._known_exclude_names = merged_exclude
                 self._known_raop_peers = merged_raop
                 return False
 
@@ -233,6 +358,7 @@ class OwnToneMultiroomController:
                 # Skriv in-place (bevarer fil-inode for aktiv Docker single-file bind-mount!)
                 with open(self._owntone_conf_path, "w", encoding="utf-8") as fh:
                     fh.write(conf_text)
+                self._known_exclude_names = merged_exclude
                 self._known_raop_peers = merged_raop
             except OSError as exc:
                 logger.warning("Kunne ikke skrive %s: %s", self._owntone_conf_path, exc)
@@ -242,16 +368,17 @@ class OwnToneMultiroomController:
             logger.info("Oppdaterte owntone.conf med RAOP-støtte for Midio/ShairportSync-enheter: %s", sorted(merged_raop))
             try:
                 subprocess.run(
-                    ["docker", "restart", "midio-owntone"],
+                    ["docker", "restart", "-t", "5", "midio-owntone"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    timeout=10.0,
+                    timeout=12.0,
                     check=False,
                 )
                 for _ in range(12):
                     time.sleep(0.35)
                     if self.is_available():
+                        self.restore_saved_speaker_volumes(only_selected=False, seed_missing=True)
                         break
                 return True
             except (OSError, subprocess.SubprocessError):
@@ -372,13 +499,37 @@ class OwnToneMultiroomController:
         if cur_sel == want_sel and int(out.get("volume", 100)) == want_vol:
             return True
 
+        pre_ap_vols = {
+            sp["id"]: (int(sp["volume"]), sp["name"])
+            for sp in self.list_speakers()
+            if sp["selected"] and sp["type"] == "AirPlay 2"
+        }
+
         code, _ = self._api(
             f"/api/outputs/{urllib.parse.quote(out_id)}",
             method="PUT",
             payload={"selected": want_sel, "volume": want_vol},
             timeout=3.0,
         )
-        return 200 <= code < 300
+        ok = 200 <= code < 300
+        # Beskytt valgte AirPlay 2-høyttalere mot evt. OwnTone relvol/master-skalering når Midio Synk (100 %) veksles
+        if ok and pre_ap_vols and want_vol > 0:
+            for sp in self.list_speakers():
+                if not (sp["selected"] and sp["type"] == "AirPlay 2"):
+                    continue
+                prev_entry = pre_ap_vols.get(sp["id"])
+                if prev_entry is None:
+                    continue
+                saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+                desired_v = saved_v if (saved_v is not None and saved_v > 0) else prev_entry[0]
+                if desired_v > 0 and int(sp["volume"]) != desired_v:
+                    self._api(
+                        f"/api/outputs/{urllib.parse.quote(sp['id'])}",
+                        method="PUT",
+                        payload={"volume": desired_v},
+                        timeout=2.0,
+                    )
+        return ok
 
     def list_speakers(self) -> list[dict[str, Any]]:
         if self._is_sim:
@@ -426,14 +577,89 @@ class OwnToneMultiroomController:
                 return True
         return False
 
+    def restore_saved_speaker_volumes(
+        self,
+        *,
+        only_selected: bool = True,
+        seed_missing: bool = True,
+    ) -> bool:
+        """Gjenoppretter sist valgte volum på AirPlay 2-høyttalere (beskytter mot OwnTone DB-etterslep og HomePod-hopp)."""
+        speakers = self.list_speakers()
+        if not speakers:
+            return False
+        changed_any = False
+        for sp in speakers:
+            if sp.get("type") != "AirPlay 2":
+                continue
+            sid = str(sp.get("id") or "").strip()
+            nm = str(sp.get("name") or "").strip()
+            cur_v = max(0, min(100, int(sp.get("volume", 50))))
+            saved_v = self.get_saved_speaker_volume(sid, nm)
+            if saved_v is None:
+                if seed_missing and cur_v > 0:
+                    self.remember_speaker_volume(sid, cur_v, nm)
+                continue
+            # Hold både speaker_id og normalisert navn oppdatert dersom AirPlay-ID ble fornyet
+            self.remember_speaker_volume(sid, saved_v, nm)
+            if only_selected and not sp.get("selected"):
+                continue
+            if cur_v == saved_v:
+                continue
+            if self._is_sim:
+                for sim_sp in self._sim_speakers:
+                    if sim_sp["id"] == sid:
+                        sim_sp["volume"] = saved_v
+                        changed_any = True
+                        break
+            else:
+                code, _ = self._api(
+                    f"/api/outputs/{urllib.parse.quote(sid)}",
+                    method="PUT",
+                    payload={"volume": saved_v},
+                    timeout=2.0,
+                )
+                if 200 <= code < 300:
+                    logger.info(
+                        "Gjenopprettet lagret høyttalervolum for '%s' (%s): %d%% -> %d%%",
+                        nm,
+                        sid,
+                        cur_v,
+                        saved_v,
+                    )
+                    changed_any = True
+        return changed_any
+
+    def learn_live_playing_volumes(self) -> None:
+        """Lærer fysiske volumendringer på selve høyttaleren (f.eks. toppflaten på HomePod) under stabil avspilling."""
+        if (time.time() - self._last_stream_start_ts) < 6.0:
+            return
+        if not self.is_player_healthy():
+            return
+        if self._pre_mute_volumes:
+            return
+        for sp in self.list_speakers():
+            if not (sp.get("selected") and sp.get("type") == "AirPlay 2"):
+                continue
+            cur_v = max(0, min(100, int(sp.get("volume", 0))))
+            if cur_v <= 0:
+                continue
+            saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+            if saved_v != cur_v:
+                self.remember_speaker_volume(sp["id"], cur_v, sp["name"])
+
     def set_speaker_state(
         self,
         speaker_id: str,
         selected: bool | None = None,
         volume: int | None = None,
+        *,
+        persist_volume: bool = True,
     ) -> tuple[bool, list[dict[str, Any]]]:
         if not SPEAKER_ID_RE.match(speaker_id or ""):
             return False, self.list_speakers()
+
+        if selected is not None or volume is not None:
+            self._bump_enforce_gen()
 
         if self._is_sim:
             found = False
@@ -442,25 +668,40 @@ class OwnToneMultiroomController:
                     if selected is not None:
                         sp["selected"] = bool(selected)
                     if volume is not None:
-                        sp["volume"] = max(0, min(100, int(volume)))
+                        vol_c = max(0, min(100, int(volume)))
+                        sp["volume"] = vol_c
+                        if persist_volume:
+                            self.remember_speaker_volume(speaker_id, vol_c, sp["name"])
+                    elif selected is True:
+                        saved_v = self.get_saved_speaker_volume(speaker_id, sp["name"])
+                        if saved_v is not None:
+                            sp["volume"] = saved_v
+                        elif persist_volume and int(sp["volume"]) > 0:
+                            self.remember_speaker_volume(speaker_id, int(sp["volume"]), sp["name"])
                     found = True
                     break
             return found, self.list_speakers()
 
+        current_list = self.list_speakers()
+        target_sp = next((sp for sp in current_list if sp["id"] == speaker_id), None)
+        target_name = str(target_sp["name"]) if target_sp else ""
+
         payload: dict[str, Any] = {}
         if selected is not None:
             payload["selected"] = bool(selected)
+        saved_on_select: int | None = None
         if volume is not None:
-            payload["volume"] = max(0, min(100, int(volume)))
-        if not payload:
-            return True, self.list_speakers()
+            vol_c = max(0, min(100, int(volume)))
+            payload["volume"] = vol_c
+            if persist_volume:
+                self.remember_speaker_volume(speaker_id, vol_c, target_name)
+        elif selected is True:
+            saved_on_select = self.get_saved_speaker_volume(speaker_id, target_name)
+            if saved_on_select is not None:
+                payload["volume"] = saved_on_select
 
-        target_name = ""
-        if selected is True:
-            for sp in self.list_speakers():
-                if sp["id"] == speaker_id:
-                    target_name = sp["name"]
-                    break
+        if not payload:
+            return True, current_list
 
         code, _ = self._api(f"/api/outputs/{urllib.parse.quote(speaker_id)}", method="PUT", payload=payload)
         # Selvreparasjon: hvis en nyoppstartet Midio/ShairportSync-boks avviste AirPlay 2 NTP (HTTP 400),
@@ -478,10 +719,17 @@ class OwnToneMultiroomController:
                             payload=payload,
                         )
                         if 200 <= code < 300:
+                            if volume is not None and persist_volume:
+                                self.remember_speaker_volume(match["id"], int(payload["volume"]), match["name"])
                             break
                     time.sleep(0.4)
 
-        return (200 <= code < 300), self.list_speakers()
+        updated_list = self.list_speakers()
+        if (200 <= code < 300) and persist_volume and volume is None and selected is True and saved_on_select is None:
+            hit = next((s for s in updated_list if s["id"] == speaker_id), None)
+            if hit is not None and int(hit["volume"]) > 0:
+                self.remember_speaker_volume(hit["id"], int(hit["volume"]), hit["name"])
+        return (200 <= code < 300), updated_list
 
     def pair_speaker_pin(self, speaker_id: str, pin: str) -> bool:
         if not SPEAKER_ID_RE.match(speaker_id or "") or not PIN_CODE_RE.match(pin or ""):
@@ -496,10 +744,25 @@ class OwnToneMultiroomController:
         )
         return 200 <= code < 300
 
-    def play_stream(self, stream_url: str, volume: int | None = None) -> bool:
+    def play_stream(
+        self,
+        stream_url: str,
+        volume: int | None = None,
+        *,
+        enforce_saved_volumes: bool = True,
+    ) -> bool:
+        self._last_stream_start_ts = time.time()
+        is_muted = volume is not None and int(volume) <= 0
         if self._is_sim:
+            if not is_muted and enforce_saved_volumes:
+                self.restore_saved_speaker_volumes(only_selected=True, seed_missing=True)
             self._sim_playing_url = stream_url
             return True
+
+        # Sett alltid sist valgte volum på valgte AirPlay 2-høyttalere FØR playback=start,
+        # slik at første RTSP SETUP/SET_PARAMETER til HomePod/Sonos bruker lagret volum uten glipp!
+        if not is_muted and enforce_saved_volumes:
+            self.restore_saved_speaker_volumes(only_selected=True, seed_missing=True)
 
         encoded = urllib.parse.quote(stream_url, safe="")
         code, _ = self._api(
@@ -516,15 +779,17 @@ class OwnToneMultiroomController:
 
             # Ikke skaler ned individuelle AirPlay 2-høyttalervolumer ved strømstart!
             # Hold kun Midio Synk (FIFO) på 100 % unity-gain (eller 0 hvis dempet).
-            is_muted = volume is not None and int(volume) <= 0
             if volume is not None and not is_muted:
                 vol_i = max(0, min(100, int(volume)))
-                self._last_master_volume = vol_i
+                if enforce_saved_volumes:
+                    self._last_master_volume = vol_i
                 # Gjenopprett lyd dersom alle valgte AirPlay 2-rom var låst på 0 % (f.eks. etter demping før omstart)
                 selected_ap = [sp for sp in self.list_speakers() if sp["selected"] and sp["type"] == "AirPlay 2"]
                 if selected_ap and all(int(sp["volume"]) <= 0 for sp in selected_ap):
-                    restore_v = min(65, max(20, int(round(vol_i * 0.58))))
+                    default_restore = min(65, max(20, int(round(vol_i * 0.58))))
                     for sp in selected_ap:
+                        saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+                        restore_v = saved_v if (saved_v is not None and saved_v > 0) else default_restore
                         self._api(
                             f"/api/outputs/{urllib.parse.quote(sp['id'])}",
                             method="PUT",
@@ -532,7 +797,7 @@ class OwnToneMultiroomController:
                             timeout=2.0,
                         )
             if is_muted:
-                self.set_master_volume(0, muted=True)
+                self.set_master_volume(0, muted=True, persist_speakers=False)
             else:
                 sync_out = self.get_local_sync_output()
                 if sync_out is not None and sync_out.get("selected") and int(sync_out.get("volume", 100)) != 100:
@@ -544,6 +809,24 @@ class OwnToneMultiroomController:
                             payload={"volume": 100},
                             timeout=2.0,
                         )
+                if enforce_saved_volumes:
+                    self.restore_saved_speaker_volumes(only_selected=True, seed_missing=False)
+                    gen = self._bump_enforce_gen()
+
+                    def _post_start_volume_guard(expected_gen: int) -> None:
+                        for delay_s in (0.65, 1.85):
+                            time.sleep(delay_s)
+                            with self._vol_lock:
+                                if self._enforce_gen != expected_gen:
+                                    return
+                            self.restore_saved_speaker_volumes(only_selected=True, seed_missing=False)
+
+                    threading.Thread(
+                        target=_post_start_volume_guard,
+                        args=(gen,),
+                        name="midio-ap-vol-guard",
+                        daemon=True,
+                    ).start()
         return 200 <= code < 300
 
     def ensure_playing(self) -> bool:
@@ -562,6 +845,7 @@ class OwnToneMultiroomController:
         return False
 
     def stop(self) -> None:
+        self._bump_enforce_gen()
         if self._is_sim:
             self._sim_playing_url = ""
             return
@@ -621,32 +905,48 @@ class OwnToneMultiroomController:
         """Holder master-referansen i synk selv når ingen AirPlay 2-høyttalere er aktive."""
         self._last_master_volume = max(0, min(100, int(volume)))
 
-    def set_master_volume(self, volume: int, muted: bool = False) -> None:
+    def set_master_volume(
+        self,
+        volume: int,
+        muted: bool = False,
+        *,
+        persist_speakers: bool = True,
+        scale_ratio: float | None = None,
+    ) -> None:
         vol = max(0, min(100, int(volume)))
-        if self._is_sim:
-            self._last_master_volume = vol
-            return
+        self._bump_enforce_gen()
 
         # VIKTIG: Ikke bruk PUT /api/player/volume når Midio Synk (FIFO) er på 100 %!
         # OwnTone sin master-volumskalering bruker maks(outputs)=100 som nevner og halverer ellers
         # AirPlay 2-høyttalerne gang på gang ned mot 0–5 %. Juster i stedet valgte AirPlay-rom individuelt.
         selected_ap = [sp for sp in self.list_speakers() if sp["selected"] and sp["type"] == "AirPlay 2"]
         if not selected_ap:
-            self._last_master_volume = vol
+            if scale_ratio is None:
+                self._last_master_volume = vol
             return
-        sync_out = self.get_local_sync_output()
+
+        def _put_sp_vol(sid: str, new_v: int) -> None:
+            if self._is_sim:
+                for sim_sp in self._sim_speakers:
+                    if sim_sp["id"] == sid:
+                        sim_sp["volume"] = new_v
+                        break
+            else:
+                self._api(
+                    f"/api/outputs/{urllib.parse.quote(sid)}",
+                    method="PUT",
+                    payload={"volume": new_v},
+                    timeout=2.0,
+                )
+
+        sync_out = None if self._is_sim else self.get_local_sync_output()
         sync_oid = str(sync_out.get("id") or "").strip() if (sync_out is not None and sync_out.get("selected")) else ""
 
         if muted:
             if not self._pre_mute_volumes:
                 self._pre_mute_volumes = {sp["id"]: int(sp["volume"]) for sp in selected_ap}
             for sp in selected_ap:
-                self._api(
-                    f"/api/outputs/{urllib.parse.quote(sp['id'])}",
-                    method="PUT",
-                    payload={"volume": 0},
-                    timeout=2.0,
-                )
+                _put_sp_vol(sp["id"], 0)
             if sync_oid:
                 self._api(
                     f"/api/outputs/{urllib.parse.quote(sync_oid)}",
@@ -654,21 +954,38 @@ class OwnToneMultiroomController:
                     payload={"volume": 0},
                     timeout=2.0,
                 )
-            self._last_master_volume = vol
+            if scale_ratio is None:
+                self._last_master_volume = vol
+            return
+
+        if scale_ratio is not None:
+            ratio = max(0.0, min(1.0, float(scale_ratio)))
+            for sp in selected_ap:
+                saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+                base_target = saved_v if (saved_v is not None and saved_v > 0) else max(1, int(sp["volume"]))
+                scaled_v = max(1 if ratio > 0.0 else 0, min(100, int(round(base_target * ratio))))
+                if scaled_v != int(sp["volume"]):
+                    _put_sp_vol(sp["id"], scaled_v)
+            if sync_oid and int(sync_out.get("volume", 100)) != 100:
+                self._api(
+                    f"/api/outputs/{urllib.parse.quote(sync_oid)}",
+                    method="PUT",
+                    payload={"volume": 100},
+                    timeout=2.0,
+                )
             return
 
         restored_vols = self._pre_mute_volumes
         self._pre_mute_volumes = {}
         all_zero = bool(selected_ap and vol > 0 and not restored_vols and all(int(sp["volume"]) <= 0 for sp in selected_ap))
         if all_zero:
-            fallback_v = min(65, max(20, int(round(vol * 0.58))))
+            default_fallback = min(65, max(20, int(round(vol * 0.58))))
             for sp in selected_ap:
-                self._api(
-                    f"/api/outputs/{urllib.parse.quote(sp['id'])}",
-                    method="PUT",
-                    payload={"volume": fallback_v},
-                    timeout=2.0,
-                )
+                saved_v = self.get_saved_speaker_volume(sp["id"], sp["name"])
+                restore_v = saved_v if (saved_v is not None and saved_v > 0) else default_fallback
+                _put_sp_vol(sp["id"], restore_v)
+                if persist_speakers and restore_v > 0:
+                    self.remember_speaker_volume(sp["id"], restore_v, sp["name"])
             self._last_master_volume = vol
         else:
             if self._last_master_volume is not None:
@@ -682,12 +999,9 @@ class OwnToneMultiroomController:
                 base_v = restored_vols.get(sp["id"], int(sp["volume"]))
                 new_v = max(0, min(100, base_v + delta))
                 if new_v != int(sp["volume"]):
-                    self._api(
-                        f"/api/outputs/{urllib.parse.quote(sp['id'])}",
-                        method="PUT",
-                        payload={"volume": new_v},
-                        timeout=2.0,
-                    )
+                    _put_sp_vol(sp["id"], new_v)
+                if persist_speakers and (new_v > 0 or delta < 0):
+                    self.remember_speaker_volume(sp["id"], new_v, sp["name"])
 
         if sync_oid and int(sync_out.get("volume", 100)) != 100:
             self._api(

@@ -250,24 +250,65 @@ PWE
       sudo sed -i "s/^airplay \".*\" {/airplay \"${DISP_NAME}\" {/" /var/lib/midio/owntone.conf 2>/dev/null || true
     fi
     sudo chown "${PI_U}:${PI_U}" /var/lib/midio/owntone.conf 2>/dev/null || true
-    sudo docker rm -f midio-owntone 2>/dev/null || true
-    sudo docker run -d \
-      --name midio-owntone \
-      --restart unless-stopped \
-      --network host \
-      --security-opt no-new-privileges:true \
-      --health-cmd "wget -q -O /dev/null http://127.0.0.1:3689/api/config || exit 1" \
-      --health-interval 20s \
-      --health-timeout 4s \
-      --health-retries 3 \
-      --health-start-period 10s \
-      -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
-      -v /var/lib/midio/owntone-cache:/var/cache/owntone \
-      -v /var/lib/midio/owntone-media:/srv/media:ro,rslave \
-      -v /run/dbus:/run/dbus:ro \
-      -v /run/avahi-daemon:/run/avahi-daemon:ro \
-      --entrypoint /usr/sbin/owntone \
-      owntone/owntone:latest -f -c /etc/owntone.conf
+    # Ta vare på aktive AirPlay 2-høyttalervolumer fra kjørende OwnTone før containeren stoppes/erstattes
+    sudo python3 - <<'PY' 2>/dev/null || true
+import json, pathlib, time, urllib.request
+vf = pathlib.Path("/var/lib/midio/speaker_volumes.json")
+try:
+    with urllib.request.urlopen("http://127.0.0.1:3689/api/outputs", timeout=2.0) as resp:
+        outs = json.loads(resp.read().decode("utf-8", errors="replace")).get("outputs") or []
+except Exception:
+    outs = []
+if outs and not vf.is_file():
+    by_id, by_name = {}, {}
+    for o in outs:
+        if not isinstance(o, dict):
+            continue
+        ot = str(o.get("type") or "").strip().lower()
+        if ot in {"fifo", "rcp", "chromecast", "alsa", "pulse", "pulseaudio", "pipewire"}:
+            continue
+        sid = str(o.get("id") or "").strip()
+        nm = " ".join(str(o.get("name") or "").strip().lower().split())
+        vol = max(0, min(100, int(o.get("volume", 50))))
+        if sid:
+            by_id[sid] = vol
+        if nm:
+            by_name[nm] = vol
+    if by_id:
+        vf.write_text(json.dumps({
+            "master_volume": None,
+            "muted": False,
+            "speakers_by_id": by_id,
+            "speakers_by_name": by_name,
+            "updated_at": int(time.time()),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+PY
+    sudo chown "${PI_U}:${PI_U}" /var/lib/midio/speaker_volumes.json 2>/dev/null || true
+    if ! sudo docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '/var/lib/midio/owntone.conf' || \
+       ! sudo docker inspect midio-owntone --format '{{json .Mounts}}' 2>/dev/null | grep -q '"Propagation":"rslave"' || \
+       ! sudo docker inspect midio-owntone --format '{{json .Config.Healthcheck}}' 2>/dev/null | grep -q '3689/api/config'; then
+      sudo docker stop -t 5 midio-owntone 2>/dev/null || true
+      sudo docker rm -f midio-owntone 2>/dev/null || true
+      sudo docker run -d \
+        --name midio-owntone \
+        --restart unless-stopped \
+        --network host \
+        --security-opt no-new-privileges:true \
+        --health-cmd "wget -q -O /dev/null http://127.0.0.1:3689/api/config || exit 1" \
+        --health-interval 20s \
+        --health-timeout 4s \
+        --health-retries 3 \
+        --health-start-period 10s \
+        -v /var/lib/midio/owntone.conf:/etc/owntone.conf:ro \
+        -v /var/lib/midio/owntone-cache:/var/cache/owntone \
+        -v /var/lib/midio/owntone-media:/srv/media:ro,rslave \
+        -v /run/dbus:/run/dbus:ro \
+        -v /run/avahi-daemon:/run/avahi-daemon:ro \
+        --entrypoint /usr/sbin/owntone \
+        owntone/owntone:latest -f -c /etc/owntone.conf
+    elif ! curl -fsS --max-time 2 http://127.0.0.1:3689/api/player 2>/dev/null | grep -q '"state"[[:space:]]*:[[:space:]]*"play"'; then
+      sudo docker restart -t 5 midio-owntone >/dev/null 2>&1 || true
+    fi
 
     echo "==> Restarter midio-hostd og oppdaterer midio-web container..."
     sudo systemctl restart midio-hostd.service
