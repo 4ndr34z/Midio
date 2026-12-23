@@ -10333,6 +10333,10 @@
         ? "sound-tab-btn rounded-xl bg-amber-500 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
         : "sound-tab-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white";
     });
+    const sndPop = document.getElementById("sound-popover");
+    if (sndPop) {
+      sndPop.scrollTop = 0;
+    }
   }
 
   let latestAtmosphereState = null;
@@ -11489,7 +11493,16 @@
     });
     document.getElementById("hifi-dsp-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      togglePopover("sound-popover");
+      const sndPop = document.getElementById("sound-popover");
+      const isOpenOnEq = sndPop && !sndPop.classList.contains("hidden") && activeSoundPopoverTab === "eq";
+      if (isOpenOnEq) {
+        closeAllPopovers();
+      } else {
+        switchSoundPopoverTab("eq");
+        if (sndPop?.classList.contains("hidden")) {
+          togglePopover("sound-popover");
+        }
+      }
     });
     document.getElementById("hifi-intercom-btn")?.addEventListener("click", () => {
       document.getElementById("open-intercom-modal-btn")?.click();
@@ -12915,9 +12928,10 @@
       }
     });
 
-    // 9. Generasjon 9: Vinyl & Kassett-Studio, Levende Atmosfære (med to-faners Lyd & EQ) & Følg meg i huset
-    document.querySelectorAll(".sound-tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
+    // 9. Generasjon 9: Vinyl & Kassett-Studio, Levende Atmosfære (med Studio-EQ undervisning) & Følg meg i huset
+    document.querySelectorAll("[data-sound-tab]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         switchSoundPopoverTab(btn.getAttribute("data-sound-tab") || "eq");
       });
     });
@@ -17999,7 +18013,7 @@
     document.getElementById("toggle-sound-popover-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const wasClosed = document.getElementById("sound-popover")?.classList.contains("hidden");
-      if (wasClosed && resolveEffectiveMoodId(lastKnownStatus?.atmosphere) !== "off") {
+      if (wasClosed) {
         switchSoundPopoverTab("atm");
       }
       togglePopover("sound-popover");

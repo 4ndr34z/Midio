@@ -120,6 +120,11 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         for forbidden_cdn in ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "fonts.googleapis.com", "bootstrap"):
             self.assertNotIn(forbidden_cdn, lower_html)
 
+        app_js = (REPO_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('querySelectorAll("[data-sound-tab]")', app_js)
+        self.assertIn('id="open-studio-eq-btn"', html)
+        self.assertIn('id="back-from-studio-eq-btn"', html)
+
 
 if __name__ == "__main__":
     unittest.main()
