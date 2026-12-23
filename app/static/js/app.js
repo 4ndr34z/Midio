@@ -1513,6 +1513,7 @@
     updateBrowserAudioUi();
     syncEighthGenLiveStatus(status);
     syncThemeLivePanels(status);
+    syncModularHomeFromStatus(status);
     syncBrowserAudioPlayback(status);
   }
 
@@ -3346,17 +3347,9 @@
       if (!wrap) return;
       clearChildren(wrap);
       const videos = data.videos || [];
+      const localSec = document.getElementById("tv-local-videos-section");
+      if (localSec) localSec.classList.toggle("hidden", !videos.length);
       if (!videos.length) {
-        wrap.appendChild(
-          el(
-            "p",
-            "glass-inset rounded-2xl p-4 text-center text-xs text-zinc-400",
-            tx(
-              "Ingen lokale videofiler (.mp4 / .mkv / .mov / .webm) i mediebiblioteket ennå.",
-              "No local video files (.mp4 / .mkv / .mov / .webm) in the media library yet."
-            )
-          )
-        );
         return;
       }
 
@@ -8695,15 +8688,25 @@
     drawFsAnalogVuDial(rctx, 24 + meterW, 10, meterW, meterH, "RIGHT CH", fsVizAnimVuR, fsVizPeakR);
   }
 
+  function isHomeVuModuleVisible() {
+    const listenView = document.getElementById("view-listen");
+    const vuMod = document.querySelector('[data-home-module="vu_meter"]');
+    return Boolean(
+      listenView &&
+      !listenView.classList.contains("hidden") &&
+      vuMod &&
+      !vuMod.classList.contains("hidden") &&
+      document.getElementById("hifi-rack-vu-canvas")
+    );
+  }
+
   function renderFsVizFrame() {
     const modal = document.getElementById("fullscreen-player-modal");
     const cv = document.getElementById("fs-viz-canvas");
     const fsActive = Boolean(
       modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d")
     );
-    const hifiRackActive =
-      document.documentElement.dataset.theme === "hifi" &&
-      Boolean(document.getElementById("hifi-rack-vu-canvas"));
+    const hifiRackActive = isHomeVuModuleVisible();
 
     if (fsActive || hifiRackActive) {
       fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
@@ -8977,9 +8980,7 @@
       fsVizPollTimer = setInterval(async () => {
         const modal = document.getElementById("fullscreen-player-modal");
         const fsActive = Boolean(modal && !modal.classList.contains("hidden") && fsVizMode !== "cover");
-        const hifiRackActive =
-          document.documentElement.dataset.theme === "hifi" &&
-          !document.getElementById("view-listen")?.classList.contains("hidden");
+        const hifiRackActive = isHomeVuModuleVisible();
         if (!fsActive && !hifiRackActive) return;
         if (!lastKnownStatus || !lastKnownStatus.playing) {
           fsVizTargetVuL = -42;
@@ -10320,10 +10321,10 @@
     }
   }
 
-  let activeSoundPopoverTab = "eq";
+  let activeSoundPopoverTab = "atm";
 
   function switchSoundPopoverTab(tabId) {
-    activeSoundPopoverTab = tabId === "atm" ? "atm" : "eq";
+    activeSoundPopoverTab = tabId === "eq" ? "eq" : "atm";
     document.getElementById("sound-pane-eq")?.classList.toggle("hidden", activeSoundPopoverTab !== "eq");
     document.getElementById("sound-pane-atm")?.classList.toggle("hidden", activeSoundPopoverTab !== "atm");
     document.querySelectorAll(".sound-tab-btn").forEach((btn) => {
@@ -11633,11 +11634,9 @@
 
     try {
       lastThemeRoomsSignature = "";
-      if (id === "hifi") drawHifiRackVuMeters();
-      if (id === "bento") {
-        updateBentoClock();
-        if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
-      }
+      if (isHomeVuModuleVisible()) drawHifiRackVuMeters();
+      updateBentoClock();
+      if (latestBentoWidgetsCache) syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
       if (lastKnownStatus) syncThemeLivePanels(lastKnownStatus);
     } catch (_e) {}
   }
@@ -11692,25 +11691,25 @@
         upcoming.slice(0, 4).forEach((ev, idx) => {
           const row = el(
             "div",
-            "flex items-center gap-2.5 rounded-xl border border-slate-700/70 bg-[#141c2b] px-3 py-2.5"
+            "glass-inset flex items-center gap-2.5 rounded-xl px-3 py-2.5"
           );
           const badgeCls = ev.busy || idx === 1
             ? "shrink-0 rounded-full bg-amber-500 px-2.5 py-0.5 font-mono text-[11px] font-black text-zinc-950"
             : (ev.is_today
-              ? "shrink-0 rounded-full bg-emerald-400/25 border border-emerald-400/40 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-200"
-              : "shrink-0 rounded-full bg-slate-700/70 px-2.5 py-0.5 font-mono text-[10px] font-bold text-slate-200");
+              ? "shrink-0 rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-emerald-200"
+              : "shrink-0 rounded-full bg-white/[0.08] px-2.5 py-0.5 font-mono text-[10px] font-bold text-zinc-200");
           const when = `${ev.day_label || ""} ${ev.time_label || ""}`.trim() || tx("I dag", "Today");
           row.appendChild(el("span", badgeCls, when));
           row.appendChild(el("span", "truncate text-xs font-extrabold text-white", ev.summary || tx("Avtale", "Appointment")));
           calList.appendChild(row);
         });
       } else {
-        const emptyCard = el("div", "rounded-xl border border-slate-700/60 bg-[#141c2b] px-3.5 py-2.5");
+        const emptyCard = el("div", "glass-inset rounded-xl px-3.5 py-2.5");
         const fallbackTxt =
           c && (c.headline || c.status_label)
             ? `${trB(c.status_label || "")}${c.headline ? " · " + c.headline : ""}`.trim()
             : tx("Ingen kommende avtaler registrert i dag", "No upcoming appointments today");
-        emptyCard.appendChild(el("p", "truncate text-xs font-bold text-slate-300", fallbackTxt));
+        emptyCard.appendChild(el("p", "truncate text-xs font-bold text-zinc-300", fallbackTxt));
         calList.appendChild(emptyCard);
       }
     }
@@ -13711,9 +13710,11 @@
     const top = abState.continueBooks && abState.continueBooks.length ? abState.continueBooks[0] : null;
     if (!top || !top.book_uid) {
       card.classList.add("hidden");
+      syncContinueMediaVisibility();
       return;
     }
     card.classList.remove("hidden");
+    syncContinueMediaVisibility();
     const cov = document.getElementById("listen-ab-cover");
     if (cov) {
       cov.src = top.cover_url || "/static/icons/icon-512.png?v=7.9";
@@ -15782,15 +15783,20 @@
   }
 
   function switchTvSubtab(subtab) {
-    movieState.subtab = subtab === "cast" ? "cast" : "movies";
-    document.getElementById("tv-subpanel-movies")?.classList.toggle("hidden", movieState.subtab !== "movies");
-    document.getElementById("tv-subpanel-cast")?.classList.toggle("hidden", movieState.subtab !== "cast");
+    const clean = subtab === "cast" || subtab === "hud" ? subtab : "movies";
+    movieState.subtab = clean;
+    document.getElementById("tv-subpanel-movies")?.classList.toggle("hidden", clean !== "movies");
+    document.getElementById("tv-subpanel-cast")?.classList.toggle("hidden", clean !== "cast");
+    document.getElementById("tv-subpanel-hud")?.classList.toggle("hidden", clean !== "hud");
     document.querySelectorAll(".tv-subtab-btn").forEach((btn) => {
-      const act = btn.getAttribute("data-tv-subtab") === movieState.subtab;
+      const act = btn.getAttribute("data-tv-subtab") === clean;
       btn.className = act
         ? "tv-subtab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
         : "tv-subtab-btn rounded-xl px-4 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
     });
+    if (clean === "hud") {
+      fetchFamilyHubWidgetsIfNeeded(false);
+    }
   }
 
   async function loadMoviesOverview(forceRescan = false) {
@@ -15869,7 +15875,7 @@
     const hasDisc = Boolean(dvd && dvd.disc_present && dvd.disc);
     const ripActive = Boolean(rip && rip.active);
 
-    // 1. Hurtigkort på forsiden («Lytt nå»)
+    // 1. Hurtigkort på forsiden («Hjem»)
     const homeBanner = document.getElementById("dvd-home-banner");
     if (homeBanner) {
       homeBanner.classList.toggle("hidden", !hasDisc);
@@ -15877,6 +15883,7 @@
         const ht = document.getElementById("dvd-home-title");
         if (ht) ht.textContent = dvd.disc.title || "DVD-Video";
       }
+      syncContinueMediaVisibility();
     }
 
     // 2. DVD-ROM-kort i TV & Film
@@ -16696,7 +16703,9 @@
     const storageTabBtn = document.querySelector('[data-admin-tab="tab-storage"]');
     if (storageTabBtn) storageTabBtn.click();
     setTimeout(() => {
-      document.getElementById("admin-movie-nas-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const det = document.getElementById("admin-movie-nas-card");
+      if (det && "open" in det) det.open = true;
+      det?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 180);
   }
 
@@ -17018,6 +17027,797 @@
         loadMoviesOverview(true);
       } catch (err) {
         showToast(err.message, true);
+      }
+    });
+  }
+
+  // =========================================================================
+  // APPLE HIG MODULÆR STARTSIDE, BUNNMENY-TILPASSER & KONTEKSTSTYRT MASKINVARE
+  // =========================================================================
+  const UI_LAYOUT_STORAGE_KEY = "midio_ui_layout_v1";
+  const HOME_MODULES_META = [
+    { id: "now_playing", i18nKey: "mod_now_playing", defaultEnabled: true, defaultSpan: "full" },
+    { id: "continue_media", i18nKey: "mod_continue_media", defaultEnabled: true, defaultSpan: "full" },
+    { id: "favorites", i18nKey: "mod_favorites", defaultEnabled: true, defaultSpan: "full" },
+    { id: "sources", i18nKey: "mod_sources", defaultEnabled: true, defaultSpan: "full" },
+    { id: "vu_meter", i18nKey: "mod_vu_meter", defaultEnabled: false, defaultSpan: "full" },
+    { id: "mood_lights", i18nKey: "mod_mood_lights", defaultEnabled: false, defaultSpan: "half" },
+    { id: "podcasts", i18nKey: "mod_podcasts", defaultEnabled: false, defaultSpan: "full" },
+    { id: "family_hub", i18nKey: "mod_family_hub", defaultEnabled: false, defaultSpan: "half" },
+    { id: "intercom", i18nKey: "mod_intercom", defaultEnabled: false, defaultSpan: "half" },
+  ];
+  const DOCK_TABS_META = [
+    { id: "listen", i18nKey: "tab_listen", locked: true },
+    { id: "radio", i18nKey: "tab_radio", locked: false },
+    { id: "podcasts", i18nKey: "tab_podcasts", locked: false },
+    { id: "audiobooks", i18nKey: "tab_audiobooks", locked: false },
+    { id: "library", i18nKey: "tab_sources", locked: false },
+    { id: "tv", i18nKey: "tab_tv", locked: false },
+  ];
+
+  const UI_LAYOUT_PRESETS = {
+    calm: {
+      version: 1,
+      modules: [
+        { id: "now_playing", enabled: true, span: "full" },
+        { id: "continue_media", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "sources", enabled: true, span: "full" },
+        { id: "vu_meter", enabled: false, span: "full" },
+        { id: "mood_lights", enabled: false, span: "half" },
+        { id: "podcasts", enabled: false, span: "full" },
+        { id: "family_hub", enabled: false, span: "half" },
+        { id: "intercom", enabled: false, span: "half" },
+      ],
+      dock_tabs: ["listen", "radio", "podcasts", "audiobooks", "library", "tv"],
+      auto_hide_disconnected_sources: true,
+    },
+    minimal: {
+      version: 1,
+      modules: [
+        { id: "now_playing", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "continue_media", enabled: false, span: "full" },
+        { id: "sources", enabled: false, span: "full" },
+        { id: "vu_meter", enabled: false, span: "full" },
+        { id: "mood_lights", enabled: false, span: "half" },
+        { id: "podcasts", enabled: false, span: "full" },
+        { id: "family_hub", enabled: false, span: "half" },
+        { id: "intercom", enabled: false, span: "half" },
+      ],
+      dock_tabs: ["listen", "radio"],
+      auto_hide_disconnected_sources: true,
+    },
+    family: {
+      version: 1,
+      modules: [
+        { id: "now_playing", enabled: true, span: "full" },
+        { id: "continue_media", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "family_hub", enabled: true, span: "half" },
+        { id: "intercom", enabled: true, span: "half" },
+        { id: "sources", enabled: false, span: "full" },
+        { id: "mood_lights", enabled: false, span: "half" },
+        { id: "podcasts", enabled: false, span: "full" },
+        { id: "vu_meter", enabled: false, span: "full" },
+      ],
+      dock_tabs: ["listen", "radio", "podcasts", "audiobooks", "library", "tv"],
+      auto_hide_disconnected_sources: true,
+    },
+    hifi: {
+      version: 1,
+      modules: [
+        { id: "vu_meter", enabled: true, span: "full" },
+        { id: "now_playing", enabled: true, span: "full" },
+        { id: "continue_media", enabled: true, span: "full" },
+        { id: "favorites", enabled: true, span: "full" },
+        { id: "sources", enabled: true, span: "full" },
+        { id: "mood_lights", enabled: true, span: "half" },
+        { id: "podcasts", enabled: false, span: "full" },
+        { id: "family_hub", enabled: false, span: "half" },
+        { id: "intercom", enabled: false, span: "half" },
+      ],
+      dock_tabs: ["listen", "radio", "podcasts", "audiobooks", "library", "tv"],
+      auto_hide_disconnected_sources: false,
+    },
+  };
+
+  let activeUiLayout = null;
+  let showAllLibrarySourcesOverride = false;
+  let lastFamilyHubWidgetsFetchTs = 0;
+  let draggedModuleId = null;
+
+  function normalizeUiLayoutClient(raw) {
+    const allowedMods = new Map(HOME_MODULES_META.map((m) => [m.id, m]));
+    const allowedTabs = new Set(DOCK_TABS_META.map((d) => d.id));
+    const src = raw && typeof raw === "object" ? raw : {};
+    const outModules = [];
+    const seenMods = new Set();
+
+    if (Array.isArray(src.modules)) {
+      src.modules.forEach((entry) => {
+        if (!entry || typeof entry !== "object") return;
+        const id = String(entry.id || "").trim();
+        const meta = allowedMods.get(id);
+        if (!meta || seenMods.has(id)) return;
+        seenMods.add(id);
+        outModules.push({
+          id,
+          enabled: typeof entry.enabled === "boolean" ? entry.enabled : meta.defaultEnabled,
+          span: entry.span === "half" ? "half" : (entry.span === "full" ? "full" : meta.defaultSpan),
+        });
+      });
+    }
+    HOME_MODULES_META.forEach((meta) => {
+      if (!seenMods.has(meta.id)) {
+        outModules.push({
+          id: meta.id,
+          enabled: meta.defaultEnabled,
+          span: meta.defaultSpan,
+        });
+      }
+    });
+    if (!outModules.some((m) => m.enabled)) {
+      outModules[0].enabled = true;
+    }
+
+    const outTabs = ["listen"];
+    if (Array.isArray(src.dock_tabs)) {
+      src.dock_tabs.forEach((tab) => {
+        const tid = String(tab || "").trim();
+        if (allowedTabs.has(tid) && !outTabs.includes(tid)) {
+          outTabs.push(tid);
+        }
+      });
+    } else {
+      DOCK_TABS_META.forEach((d) => {
+        if (!outTabs.includes(d.id)) outTabs.push(d.id);
+      });
+    }
+
+    return {
+      version: 1,
+      modules: outModules,
+      dock_tabs: outTabs,
+      auto_hide_disconnected_sources:
+        typeof src.auto_hide_disconnected_sources === "boolean"
+          ? src.auto_hide_disconnected_sources
+          : true,
+    };
+  }
+
+  function readHouseholdDefaultLayout() {
+    const shell = document.getElementById("midio-page-shell");
+    const rawAttr = shell?.getAttribute("data-default-ui-layout") || "";
+    if (rawAttr) {
+      try {
+        const parsed = JSON.parse(rawAttr);
+        if (parsed && typeof parsed === "object") {
+          return normalizeUiLayoutClient(parsed);
+        }
+      } catch (_e) {}
+    }
+    return normalizeUiLayoutClient(UI_LAYOUT_PRESETS.calm);
+  }
+
+  function loadInitialUiLayout() {
+    try {
+      const saved = window.localStorage.getItem(UI_LAYOUT_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object") {
+          return normalizeUiLayoutClient(parsed);
+        }
+      }
+    } catch (_e) {}
+    return readHouseholdDefaultLayout();
+  }
+
+  function persistLocalUiLayout(layout) {
+    activeUiLayout = normalizeUiLayoutClient(layout);
+    try {
+      window.localStorage.setItem(UI_LAYOUT_STORAGE_KEY, JSON.stringify(activeUiLayout));
+    } catch (_e) {}
+    applyUiLayoutToDom();
+    renderCustomizeModalControls();
+  }
+
+  function isHomeModuleEnabled(modId) {
+    const layout = activeUiLayout || (activeUiLayout = loadInitialUiLayout());
+    const found = layout.modules.find((m) => m.id === modId);
+    return Boolean(found && found.enabled);
+  }
+
+  function syncContinueMediaVisibility() {
+    const sec = document.getElementById("home-mod-continue-media");
+    if (!sec) return;
+    if (!isHomeModuleEnabled("continue_media")) {
+      sec.classList.add("hidden");
+      return;
+    }
+    const abVis = !document.getElementById("listen-continue-audiobook")?.classList.contains("hidden");
+    const dvdVis = !document.getElementById("dvd-home-banner")?.classList.contains("hidden");
+    const cdVis = !document.getElementById("listen-continue-cd")?.classList.contains("hidden");
+    sec.classList.toggle("hidden", !(abVis || dvdVis || cdVis));
+  }
+
+  async function fetchFamilyHubWidgetsIfNeeded(force = false) {
+    if (!force && Date.now() - lastFamilyHubWidgetsFetchTs < 45000 && latestBentoWidgetsCache) {
+      syncBentoWidgetsFromSummary(latestBentoWidgetsCache);
+      return;
+    }
+    lastFamilyHubWidgetsFetchTs = Date.now();
+    try {
+      const data = await apiRequest("/api/player/tv/widgets");
+      if (data && data.widgets) {
+        renderTvWidgetsSummary(data.widgets);
+      }
+    } catch (_e) {}
+  }
+
+  function detectConnectedHardwareSources(status) {
+    const st = status || lastKnownStatus || {};
+    const curSrc = String(st.source || "idle").toLowerCase();
+    const cdConnected = Boolean(
+      st.usb_cd?.drive_present ||
+      st.usb_cd?.disc_present ||
+      lastUsbCdStateCache?.drive_present ||
+      lastUsbCdStateCache?.disc_present ||
+      curSrc === "cd"
+    );
+    const vinylConnected = Boolean(
+      (st.line_in?.available && st.line_in?.active_device) ||
+      st.line_in?.connected ||
+      (Array.isArray(st.line_in?.devices) && st.line_in.devices.length > 0) ||
+      curSrc === "line_in" ||
+      curSrc === "linein"
+    );
+    const dabConnected = Boolean(
+      st.rtlsdr?.dongle_present ||
+      st.rtlsdr?.available ||
+      curSrc === "dab_fm" ||
+      curSrc === "rtlsdr"
+    );
+    const nasConnected = Boolean(
+      st.nas_music?.enabled ||
+      st.nas_enabled ||
+      curSrc === "nas"
+    );
+    return {
+      local: true,
+      cd: cdConnected,
+      vinyl: vinylConnected,
+      dab: dabConnected,
+      nas: nasConnected,
+    };
+  }
+
+  function syncHardwareSourceVisibility(status) {
+    const layout = activeUiLayout || (activeUiLayout = loadInitialUiLayout());
+    const autoHide = Boolean(layout.auto_hide_disconnected_sources);
+    const hw = detectConnectedHardwareSources(status);
+
+    // 1. Startside: kildekort og VU-knapper med data-hw-source
+    document.querySelectorAll('#view-listen [data-hw-source]').forEach((node) => {
+      const key = node.getAttribute("data-hw-source") || "local";
+      if (key === "local") return;
+      const shouldHide = autoHide && !hw[key];
+      node.classList.toggle("hidden", shouldHide);
+    });
+
+    // Skjul kildeseksjonen på startsiden dersom modulen er slått av eller 0 kort er synlige
+    const homeSourcesSec = document.getElementById("home-mod-sources");
+    if (homeSourcesSec) {
+      if (!isHomeModuleEnabled("sources")) {
+        homeSourcesSec.classList.add("hidden");
+      } else {
+        const visibleCards = Array.from(
+          homeSourcesSec.querySelectorAll("#home-sources-cards-grid > [data-hw-source]")
+        ).filter((c) => !c.classList.contains("hidden"));
+        homeSourcesSec.classList.toggle("hidden", visibleCards.length === 0);
+      }
+    }
+
+    // 2. Musikk-fanen (#view-library): underfaner for fysiske/eksterne kilder
+    let hiddenLibTabsCount = 0;
+    document.querySelectorAll('#view-library .lib-subtab-btn[data-hw-source]').forEach((btn) => {
+      const key = btn.getAttribute("data-hw-source") || "local";
+      const disconnected = !hw[key];
+      if (autoHide && disconnected) {
+        hiddenLibTabsCount += 1;
+      }
+      const hideNow = autoHide && disconnected && !showAllLibrarySourcesOverride;
+      btn.classList.toggle("hidden", hideNow);
+    });
+
+    const moreBtn = document.getElementById("lib-show-all-sources-btn");
+    if (moreBtn) {
+      moreBtn.classList.toggle("hidden", !(autoHide && hiddenLibTabsCount > 0));
+      moreBtn.setAttribute("aria-pressed", showAllLibrarySourcesOverride ? "true" : "false");
+      moreBtn.textContent = showAllLibrarySourcesOverride
+        ? tx("Skjul frakoblede", "Hide disconnected")
+        : tx("Vis alle kilder", "Show all sources");
+    }
+
+    // Hvis brukeren stod på en underfane som nettopp ble skjult, hopp rolig tilbake til Musikkbibliotek
+    const activeSubBtn = document.querySelector('#view-library .lib-subtab-btn.bg-white\\/15');
+    if (activeSubBtn && activeSubBtn.classList.contains("hidden")) {
+      switchLibrarySubtab("local");
+    }
+  }
+
+  function applyUiLayoutToDom() {
+    const layout = activeUiLayout || (activeUiLayout = loadInitialUiLayout());
+    const grid = document.getElementById("home-modules-grid");
+    if (grid) {
+      layout.modules.forEach((mod) => {
+        const sec = grid.querySelector(`[data-home-module="${mod.id}"]`);
+        if (!sec) return;
+        grid.appendChild(sec);
+        const isHalf = mod.span === "half";
+        sec.setAttribute("data-span", isHalf ? "half" : "full");
+        sec.classList.toggle("lg:col-span-6", isHalf);
+        sec.classList.toggle("lg:col-span-12", !isHalf);
+        if (mod.id === "continue_media" || mod.id === "sources") {
+          // Styres dynamisk rett under av innholds- og maskinvaresjekk
+        } else {
+          sec.classList.toggle("hidden", !mod.enabled);
+        }
+      });
+    }
+
+    // Synkroniser bunnmeny (Dock)
+    const visibleTabs = new Set(layout.dock_tabs);
+    visibleTabs.add("listen");
+    document.querySelectorAll("#spatial-bottom-chrome .main-view-tab[data-main-view]").forEach((btn) => {
+      const vid = btn.getAttribute("data-main-view") || "";
+      btn.classList.toggle("hidden", !visibleTabs.has(vid));
+    });
+    if (typeof activeMainView === "string" && !visibleTabs.has(activeMainView)) {
+      switchMainView("listen");
+    }
+
+    syncContinueMediaVisibility();
+    syncHardwareSourceVisibility(lastKnownStatus);
+
+    if (isHomeModuleEnabled("vu_meter")) {
+      drawHifiRackVuMeters();
+    }
+    if (isHomeModuleEnabled("family_hub")) {
+      updateBentoClock();
+      fetchFamilyHubWidgetsIfNeeded(false);
+    }
+  }
+
+  function syncModularHomeFromStatus(status) {
+    if (!status) return;
+    // 1. Vis hurtigkort i Fortsett-modulen når en fysisk lyd-CD står i spilleren
+    const cdBanner = document.getElementById("listen-continue-cd");
+    if (cdBanner) {
+      const hasAudioCd = Boolean(status.usb_cd?.disc_present);
+      cdBanner.classList.toggle("hidden", !hasAudioCd);
+      if (hasAudioCd) {
+        const disc = status.usb_cd?.disc || {};
+        const titleEl = document.getElementById("listen-cd-banner-title");
+        if (titleEl) {
+          titleEl.textContent = [disc.artist, disc.album].filter(Boolean).join(" – ") || tx("Lyd-CD klar", "Audio CD ready");
+        }
+      }
+    }
+
+    // 2. Skjul URL-videokontroller på Kino & TV med mindre en nettvideo faktisk spilles
+    const tvUrlRow = document.getElementById("tv-url-transport-row");
+    if (tvUrlRow) {
+      const webVidActive = Boolean(status.playing && String(status.source || "").toLowerCase() === "video");
+      tvUrlRow.classList.toggle("hidden", !webVidActive);
+      tvUrlRow.classList.toggle("flex", webVidActive);
+    }
+
+    // 3. Synkroniser startsidens Stemning & Romlys-hurtigmodul
+    const effMood = resolveEffectiveMoodId(status.atmosphere);
+    document.querySelectorAll("[data-home-mood]").forEach((btn) => {
+      const act = btn.getAttribute("data-home-mood") === effMood;
+      btn.classList.toggle("border-amber-400/70", act);
+      btn.classList.toggle("bg-amber-500/15", act);
+    });
+    document.getElementById("home-mood-off-btn")?.classList.toggle("hidden", effMood === "off");
+    const briVal = Number(status.atmosphere?.config?.hue_brightness_pct ?? document.getElementById("mood-light-bri-slider")?.value ?? 65);
+    const homeBriSlider = document.getElementById("home-mood-bri-slider");
+    const homeBriLbl = document.getElementById("home-mood-bri-val");
+    if (homeBriSlider && document.activeElement !== homeBriSlider) {
+      homeBriSlider.value = String(briVal);
+    }
+    if (homeBriLbl) {
+      homeBriLbl.textContent = `${briVal}%`;
+    }
+
+    // 4. Synkroniser Flåte-hurtigknapp inne i Rom & Volum-skuffen
+    const peerBadge = document.getElementById("fleet-peer-count-badge");
+    const peerCount = peerBadge && !peerBadge.classList.contains("hidden") ? Number(peerBadge.textContent || 0) : 0;
+    const spkFleetBtn = document.getElementById("speakers-open-fleet-shortcut");
+    const spkFleetPill = document.getElementById("speakers-fleet-count-pill");
+    if (spkFleetBtn) {
+      spkFleetBtn.classList.toggle("hidden", peerCount <= 0);
+      spkFleetBtn.classList.toggle("flex", peerCount > 0);
+    }
+    if (spkFleetPill) {
+      spkFleetPill.textContent = String(peerCount);
+    }
+
+    // 5. Vis neste aktive vekkerklokke i Lyd & Søvn-arket hvis tilgjengelig
+    const nextAlarmEl = document.getElementById("sound-next-alarm-badge");
+    if (nextAlarmEl && status.next_alarm?.time_hhmm) {
+      nextAlarmEl.textContent = `${status.next_alarm.time_hhmm}`;
+    }
+
+    // 6. Oppdater Yr/Kalender hvis status inneholder tv.widgets
+    if (status.tv?.widgets) {
+      syncBentoWidgetsFromSummary(status.tv.widgets);
+    }
+
+    syncContinueMediaVisibility();
+    syncHardwareSourceVisibility(status);
+  }
+
+  function renderCustomizeModalControls() {
+    const layout = activeUiLayout || (activeUiLayout = loadInitialUiLayout());
+    const modList = document.getElementById("customize-modules-list");
+    const dockList = document.getElementById("customize-dock-list");
+    const autoHideCb = document.getElementById("customize-autohide-hw-cb");
+    const trKey = (k, fb) => (window.MidioI18n && window.MidioI18n.t ? window.MidioI18n.t(k) : fb);
+
+    if (autoHideCb) {
+      autoHideCb.checked = Boolean(layout.auto_hide_disconnected_sources);
+    }
+
+    if (modList) {
+      clearChildren(modList);
+      layout.modules.forEach((mod, idx) => {
+        const meta = HOME_MODULES_META.find((m) => m.id === mod.id);
+        if (!meta) return;
+        const row = el(
+          "div",
+          mod.enabled
+            ? "glass-inset flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/25 px-3 py-2.5"
+            : "glass-inset flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2.5 opacity-70"
+        );
+        row.draggable = true;
+        row.dataset.modId = mod.id;
+
+        row.addEventListener("dragstart", () => {
+          draggedModuleId = mod.id;
+          row.classList.add("opacity-40");
+        });
+        row.addEventListener("dragend", () => {
+          draggedModuleId = null;
+          row.classList.remove("opacity-40");
+        });
+        row.addEventListener("dragover", (ev) => {
+          ev.preventDefault();
+        });
+        row.addEventListener("drop", (ev) => {
+          ev.preventDefault();
+          if (!draggedModuleId || draggedModuleId === mod.id) return;
+          const nextMods = layout.modules.slice();
+          const fromIdx = nextMods.findIndex((m) => m.id === draggedModuleId);
+          const toIdx = nextMods.findIndex((m) => m.id === mod.id);
+          if (fromIdx < 0 || toIdx < 0) return;
+          const [moved] = nextMods.splice(fromIdx, 1);
+          nextMods.splice(toIdx, 0, moved);
+          persistLocalUiLayout({ ...layout, modules: nextMods });
+        });
+
+        const left = el("label", "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5");
+        const dragGrip = el("span", "cursor-grab select-none font-mono text-xs text-zinc-500", "⋮⋮");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(mod.enabled);
+        cb.className = "h-4 w-4 shrink-0 rounded accent-amber-500";
+        cb.addEventListener("change", () => {
+          const nextMods = layout.modules.map((m) =>
+            m.id === mod.id ? { ...m, enabled: cb.checked } : m
+          );
+          if (!nextMods.some((m) => m.enabled)) {
+            showToast(tx("Minst én modul må være synlig på startsiden.", "At least one module must be visible on Home."), true);
+            cb.checked = true;
+            return;
+          }
+          persistLocalUiLayout({ ...layout, modules: nextMods });
+        });
+        left.appendChild(dragGrip);
+        left.appendChild(cb);
+        left.appendChild(el("span", "truncate text-xs font-extrabold text-white", trKey(meta.i18nKey, mod.id)));
+
+        const controls = el("div", "flex shrink-0 items-center gap-1.5");
+
+        // Breddevalg: Bred vs Halv
+        const spanBtn = el(
+          "button",
+          "rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-1 text-[10.5px] font-bold text-zinc-200 transition hover:bg-white/15",
+          mod.span === "half" ? trKey("cust_ui_span_half", "Halv") : trKey("cust_ui_span_full", "Bred")
+        );
+        spanBtn.type = "button";
+        spanBtn.title = tx("Bytt mellom full og halv bredde på store skjermer", "Toggle full or half width on large screens");
+        spanBtn.addEventListener("click", () => {
+          const nextMods = layout.modules.map((m) =>
+            m.id === mod.id ? { ...m, span: m.span === "half" ? "full" : "half" } : m
+          );
+          persistLocalUiLayout({ ...layout, modules: nextMods });
+        });
+        controls.appendChild(spanBtn);
+
+        const moveMod = (delta) => {
+          const targetIdx = idx + delta;
+          if (targetIdx < 0 || targetIdx >= layout.modules.length) return;
+          const nextMods = layout.modules.slice();
+          const tmp = nextMods[idx];
+          nextMods[idx] = nextMods[targetIdx];
+          nextMods[targetIdx] = tmp;
+          persistLocalUiLayout({ ...layout, modules: nextMods });
+        };
+
+        const upBtn = el(
+          "button",
+          "flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-xs font-bold text-zinc-300 transition hover:bg-white/15 disabled:opacity-30",
+          "↑"
+        );
+        upBtn.type = "button";
+        upBtn.disabled = idx === 0;
+        upBtn.addEventListener("click", () => moveMod(-1));
+
+        const downBtn = el(
+          "button",
+          "flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-xs font-bold text-zinc-300 transition hover:bg-white/15 disabled:opacity-30",
+          "↓"
+        );
+        downBtn.type = "button";
+        downBtn.disabled = idx === layout.modules.length - 1;
+        downBtn.addEventListener("click", () => moveMod(1));
+
+        controls.appendChild(upBtn);
+        controls.appendChild(downBtn);
+
+        row.appendChild(left);
+        row.appendChild(controls);
+        modList.appendChild(row);
+      });
+    }
+
+    if (dockList) {
+      clearChildren(dockList);
+      const activeTabs = new Set(layout.dock_tabs);
+      DOCK_TABS_META.forEach((tabMeta) => {
+        const lbl = el(
+          "label",
+          "glass-inset flex cursor-pointer items-center gap-2 rounded-2xl px-3 py-2.5 text-xs font-bold text-white"
+        );
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = tabMeta.locked || activeTabs.has(tabMeta.id);
+        cb.disabled = Boolean(tabMeta.locked);
+        cb.className = "h-4 w-4 shrink-0 rounded accent-amber-500";
+        cb.addEventListener("change", () => {
+          const nextSet = new Set(layout.dock_tabs);
+          nextSet.add("listen");
+          if (cb.checked) nextSet.add(tabMeta.id);
+          else nextSet.delete(tabMeta.id);
+          const ordered = DOCK_TABS_META.map((d) => d.id).filter((id) => nextSet.has(id));
+          persistLocalUiLayout({ ...layout, dock_tabs: ordered });
+        });
+        lbl.appendChild(cb);
+        lbl.appendChild(el("span", "truncate", trKey(tabMeta.i18nKey, tabMeta.id)));
+        dockList.appendChild(lbl);
+      });
+    }
+  }
+
+  function openCustomizeHomeModal() {
+    closeAllPopovers();
+    document.getElementById("quick-prefs-popover")?.classList.add("hidden");
+    renderCustomizeModalControls();
+    const modal = document.getElementById("customize-home-modal");
+    if (modal) {
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
+  }
+
+  function closeCustomizeHomeModal() {
+    const modal = document.getElementById("customize-home-modal");
+    if (modal) {
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+  }
+
+  async function saveHouseholdDefaultLayout() {
+    if (!isAdmin) {
+      closeCustomizeHomeModal();
+      openModal("login-modal");
+      showToast(
+        tx(
+          "Lås opp Admin med PIN for å lagre oppsettet som husets standard.",
+          "Unlock Admin with PIN to save layout as household default."
+        )
+      );
+      return;
+    }
+    const layout = activeUiLayout || loadInitialUiLayout();
+    try {
+      const res = await apiRequest("/api/admin/ui-layout-default", "POST", { layout });
+      if (res && res.layout) {
+        const shell = document.getElementById("midio-page-shell");
+        if (shell) {
+          shell.setAttribute("data-default-ui-layout", JSON.stringify(res.layout));
+        }
+      }
+      showToast(
+        tx(
+          "Lagret som husets standard for nye telefoner og nettbrett!",
+          "Saved as household default for new phones and tablets!"
+        )
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function bindAppleHigHomeCustomizer() {
+    activeUiLayout = loadInitialUiLayout();
+    applyUiLayoutToDom();
+
+    // Åpne / lukke tilpassingsmodalen
+    ["open-customize-home-btn", "quick-open-customize-btn", "admin-open-customize-btn"].forEach((btnId) => {
+      document.getElementById(btnId)?.addEventListener("click", () => {
+        if (btnId === "admin-open-customize-btn") {
+          closeModal("admin-modal");
+        }
+        openCustomizeHomeModal();
+      });
+    });
+    ["close-customize-home-btn", "customize-done-btn"].forEach((btnId) => {
+      document.getElementById(btnId)?.addEventListener("click", closeCustomizeHomeModal);
+    });
+    document.getElementById("customize-home-modal")?.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.id === "customize-home-modal") {
+        closeCustomizeHomeModal();
+      }
+    });
+
+    // 4 hurtigmaler
+    document.querySelectorAll("[data-layout-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-layout-preset") || "calm";
+        const preset = UI_LAYOUT_PRESETS[key] || UI_LAYOUT_PRESETS.calm;
+        persistLocalUiLayout(preset);
+        showToast(tx("Startside og meny oppdatert!", "Home page and dock updated!"));
+      });
+    });
+
+    // Bryter for automatisk skjuling av frakoblede fysiske kilder
+    document.getElementById("customize-autohide-hw-cb")?.addEventListener("change", (ev) => {
+      const layout = activeUiLayout || loadInitialUiLayout();
+      showAllLibrarySourcesOverride = false;
+      persistLocalUiLayout({
+        ...layout,
+        auto_hide_disconnected_sources: Boolean(ev.target.checked),
+      });
+    });
+
+    // Tilbakestill denne skjermen til husets standard
+    document.getElementById("customize-reset-device-btn")?.addEventListener("click", () => {
+      try {
+        window.localStorage.removeItem(UI_LAYOUT_STORAGE_KEY);
+      } catch (_e) {}
+      showAllLibrarySourcesOverride = false;
+      activeUiLayout = readHouseholdDefaultLayout();
+      applyUiLayoutToDom();
+      renderCustomizeModalControls();
+      showToast(tx("Skjermen ble tilbakestilt til standardoppsett.", "Screen reset to default layout."));
+    });
+
+    // Lagre som husets standard (fra både tilpassingsmodal og Innstillinger -> Utseende)
+    document.getElementById("customize-save-house-btn")?.addEventListener("click", saveHouseholdDefaultLayout);
+    document.getElementById("admin-save-house-layout-btn")?.addEventListener("click", saveHouseholdDefaultLayout);
+    document.getElementById("admin-open-theme-gallery-btn")?.addEventListener("click", () => {
+      closeModal("admin-modal");
+      document.getElementById("open-theme-modal-btn")?.click();
+    });
+
+    // CD-hurtigkort i Fortsett-modulen
+    document.getElementById("listen-cd-banner-play-btn")?.addEventListener("click", () => {
+      document.getElementById("spatial-cd-play-btn")?.click();
+    });
+    document.getElementById("listen-cd-banner-open-btn")?.addEventListener("click", () => {
+      switchMainView("library");
+      switchLibrarySubtab("cd");
+    });
+
+    // Hurtigmodul: Stemning & Romlys på startsiden
+    document.querySelectorAll("[data-home-mood]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mid = btn.getAttribute("data-home-mood") || "";
+        document.querySelector(`.mood-preset-card[data-mood-id="${mid}"]`)?.click();
+      });
+    });
+    document.getElementById("home-mood-off-btn")?.addEventListener("click", () => {
+      document.getElementById("mood-off-btn")?.click();
+    });
+    document.getElementById("home-mood-bri-slider")?.addEventListener("input", (ev) => {
+      const val = Number(ev.target.value || 65);
+      const lbl = document.getElementById("home-mood-bri-val");
+      if (lbl) lbl.textContent = `${val}%`;
+      const mainBri = document.getElementById("mood-light-bri-slider");
+      if (mainBri) {
+        mainBri.value = String(val);
+        mainBri.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+
+    // Familie-modul: åpne TV-hvileskjerm direkte
+    document.getElementById("home-open-tv-hud-btn")?.addEventListener("click", () => {
+      switchMainView("tv");
+      switchTvSubtab("hud");
+    });
+
+    // Rom & Volum-skuff: hurtiglenke til andre Midio-bokser i huset
+    document.getElementById("speakers-open-fleet-shortcut")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      togglePopover("fleet-popover");
+    });
+
+    // Lyd & Søvn-skuff: snarvei til Vekkerklokke i Innstillinger
+    document.getElementById("sound-open-alarms-btn")?.addEventListener("click", () => {
+      closeAllPopovers();
+      if (!isAdmin) {
+        openModal("login-modal");
+        return;
+      }
+      openModal("admin-modal");
+      loadAdminOverview();
+      document.querySelector('[data-admin-tab="tab-alarms"]')?.click();
+    });
+
+    // Musikk-fanen (#view-library): + Legg til musikk, 🎉 Fest-kø og Vis alle kilder
+    const uploadZone = document.getElementById("lib-upload-dropzone");
+    const uploadBtn = document.getElementById("lib-toggle-upload-btn");
+    uploadBtn?.addEventListener("click", () => {
+      if (!uploadZone) return;
+      switchLibrarySubtab("local");
+      const nowHidden = uploadZone.classList.toggle("hidden");
+      uploadBtn.setAttribute("aria-expanded", nowHidden ? "false" : "true");
+    });
+    document.getElementById("view-library")?.addEventListener("dragenter", () => {
+      if (uploadZone && uploadZone.classList.contains("hidden")) {
+        uploadZone.classList.remove("hidden");
+        uploadBtn?.setAttribute("aria-expanded", "true");
+      }
+    });
+
+    const jbDrawer = document.getElementById("lib-jukebox-drawer");
+    const jbBtn = document.getElementById("lib-toggle-jukebox-btn");
+    jbBtn?.addEventListener("click", () => {
+      if (!jbDrawer) return;
+      const nowHidden = jbDrawer.classList.toggle("hidden");
+      jbBtn.setAttribute("aria-expanded", nowHidden ? "false" : "true");
+    });
+
+    document.getElementById("lib-show-all-sources-btn")?.addEventListener("click", () => {
+      showAllLibrarySourcesOverride = !showAllLibrarySourcesOverride;
+      syncHardwareSourceVisibility(lastKnownStatus);
+    });
+
+    // Oppdater etiketter i tilpassingsmodalen ved språkbytte + Esc-lukking
+    window.addEventListener("midio:langchange", () => {
+      renderCustomizeModalControls();
+      syncHardwareSourceVisibility(lastKnownStatus);
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        const custModal = document.getElementById("customize-home-modal");
+        if (custModal && !custModal.classList.contains("hidden")) {
+          closeCustomizeHomeModal();
+        }
       }
     });
   }
@@ -18427,6 +19227,7 @@
     bindSpatialGlassControls();
     bindAudiobookControls();
     bindMoviesAndDvdControls();
+    bindAppleHigHomeCustomizer();
     setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadMoviesOverview(false), 1250);
     setTimeout(() => loadFleetOverview(false), 1600);

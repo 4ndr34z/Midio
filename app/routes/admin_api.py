@@ -66,8 +66,10 @@ from app.validators import (
     SINK_ID_RE,
     TIME_HHMM_RE,
     ValidationError,
+    get_default_ui_layout,
     slugify_name,
     validate_public_stream_url,
+    validate_ui_layout_config,
 )
 
 admin_api_bp = Blueprint("admin_api", __name__, url_prefix="/api/admin")
@@ -1802,5 +1804,67 @@ def admin_unmount_movie_nas():
     m_resp = hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=15.0)
     log_audit_event("movie_nas_unmounted", _client_ip(), {})
     return jsonify({"ok": True, "nas": cfg, "mount": m_resp})
+
+
+@admin_api_bp.get("/ui-layout-default")
+@admin_required
+def admin_get_ui_layout_default():
+    """Returnerer husstandens lagrede standardoppsett for startside og bunnmeny."""
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT value_json FROM app_settings WHERE key = 'ui_layout_default'")
+            row = cur.fetchone()
+    raw_val = None
+    if row:
+        raw_val = row["value_json"] if isinstance(row, dict) else row[0]
+        if isinstance(raw_val, str):
+            try:
+                raw_val = json.loads(raw_val)
+            except ValueError:
+                raw_val = None
+    normalized = (
+        validate_ui_layout_config(raw_val, strict=False)
+        if isinstance(raw_val, dict)
+        else get_default_ui_layout()
+    )
+    return jsonify({"ok": True, "layout": normalized, "has_saved_default": bool(row)})
+
+
+@admin_api_bp.post("/ui-layout-default")
+@admin_required
+def admin_save_ui_layout_default():
+    """Lagrer husstandens standardoppsett for startside og bunnmeny i PostgreSQL."""
+    body = request.get_json(silent=True) or {}
+    candidate = body.get("layout") if isinstance(body.get("layout"), dict) else body
+    try:
+        normalized = validate_ui_layout_config(candidate, strict=True)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('ui_layout_default', %s::jsonb, NOW())
+                ON CONFLICT (key) DO UPDATE SET
+                    value_json = EXCLUDED.value_json,
+                    updated_at = NOW()
+                """,
+                (json.dumps(normalized, ensure_ascii=False),),
+            )
+        conn.commit()
+
+    log_audit_event(
+        "ui_layout_default_updated",
+        _client_ip(),
+        {
+            "enabled_modules": [m["id"] for m in normalized["modules"] if m["enabled"]],
+            "dock_tabs": normalized["dock_tabs"],
+            "auto_hide_disconnected_sources": normalized["auto_hide_disconnected_sources"],
+        },
+    )
+    return jsonify({"ok": True, "layout": normalized})
+
 
 

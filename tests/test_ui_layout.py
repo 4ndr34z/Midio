@@ -1,0 +1,125 @@
+"""Enhetstester for Apple HIG UI-layoutvalidering, i18n-paritet, null duplikate HTML-ID-er og Zero-CDN."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+import re
+import unittest
+
+from app.i18n import UI_STRINGS
+from app.validators import (
+    ALLOWED_DOCK_TABS,
+    ALLOWED_HOME_MODULES,
+    ValidationError,
+    get_default_ui_layout,
+    validate_ui_layout_config,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class UiLayoutValidationTests(unittest.TestCase):
+    def test_default_layout_contains_all_modules_and_tabs(self) -> None:
+        d = get_default_ui_layout()
+        self.assertEqual(d["version"], 1)
+        self.assertEqual(tuple(m["id"] for m in d["modules"]), ALLOWED_HOME_MODULES)
+        self.assertEqual(tuple(d["dock_tabs"]), ALLOWED_DOCK_TABS)
+        self.assertTrue(d["auto_hide_disconnected_sources"])
+
+    def test_custom_module_order_width_and_dock_subset(self) -> None:
+        payload = {
+            "modules": [
+                {"id": "vu_meter", "enabled": True, "span": "full"},
+                {"id": "now_playing", "enabled": True, "span": "half"},
+                {"id": "family_hub", "enabled": True, "span": "half"},
+            ],
+            "dock_tabs": ["radio", "tv"],
+            "auto_hide_disconnected_sources": False,
+        }
+        out = validate_ui_layout_config(payload, strict=True)
+        self.assertEqual([m["id"] for m in out["modules"][:3]], ["vu_meter", "now_playing", "family_hub"])
+        self.assertEqual(len(out["modules"]), len(ALLOWED_HOME_MODULES))
+        self.assertEqual(out["modules"][1]["span"], "half")
+        # 'listen' skal alltid ligge først slik at brukeren aldri mister Hjem-fanen
+        self.assertEqual(out["dock_tabs"], ["listen", "radio", "tv"])
+        self.assertFalse(out["auto_hide_disconnected_sources"])
+
+    def test_all_disabled_modules_keeps_first_module_enabled(self) -> None:
+        payload = {
+            "modules": [{"id": mid, "enabled": False, "span": "full"} for mid in ALLOWED_HOME_MODULES],
+            "dock_tabs": ["listen"],
+        }
+        out = validate_ui_layout_config(payload, strict=True)
+        self.assertTrue(out["modules"][0]["enabled"])
+
+    def test_strict_rejects_unknown_ids_and_invalid_types(self) -> None:
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config("not-a-dict", strict=True)
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config(
+                {"modules": [{"id": "<script>alert(1)</script>", "enabled": True, "span": "full"}]},
+                strict=True,
+            )
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config(
+                {"modules": [{"id": "now_playing", "enabled": True, "span": "triple"}]},
+                strict=True,
+            )
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config(
+                {"modules": [{"id": "now_playing", "enabled": "yes", "span": "full"}]},
+                strict=True,
+            )
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config({"dock_tabs": ["listen", "evil_tab"]}, strict=True)
+        with self.assertRaises(ValidationError):
+            validate_ui_layout_config({"auto_hide_disconnected_sources": "true"}, strict=True)
+
+    def test_non_strict_gracefully_recovers_corrupt_storage(self) -> None:
+        recovered = validate_ui_layout_config(
+            {
+                "modules": [
+                    {"id": "unknown_legacy_widget", "enabled": True},
+                    {"id": "favorites", "enabled": True, "span": "invalid_span"},
+                ],
+                "dock_tabs": ["unknown_tab", "podcasts"],
+            },
+            strict=False,
+        )
+        self.assertEqual(recovered["modules"][0]["id"], "favorites")
+        self.assertEqual(recovered["modules"][0]["span"], "full")
+        self.assertEqual(recovered["dock_tabs"], ["listen", "podcasts"])
+
+
+class StaticUiIntegrityAndParityTests(unittest.TestCase):
+    def test_i18n_nb_and_en_have_100_percent_key_parity(self) -> None:
+        nb_keys = set(UI_STRINGS["nb"].keys())
+        en_keys = set(UI_STRINGS["en"].keys())
+        self.assertEqual(nb_keys - en_keys, set())
+        self.assertEqual(en_keys - nb_keys, set())
+
+        js_text = (REPO_ROOT / "app" / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
+        for key in ("cust_ui_title", "mod_now_playing", "mod_vu_meter", "tab_appearance", "tv_subtab_hud"):
+            self.assertIn(f'"{key}":', js_text)
+
+    def test_index_html_has_zero_duplicate_ids_zero_cdn_and_all_home_modules(self) -> None:
+        html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        ids = [
+            m.group(1)
+            for m in re.finditer(r'\bid="([^"]+)"', html)
+            if "{{" not in m.group(1)
+        ]
+        dupes = {k: v for k, v in Counter(ids).items() if v > 1}
+        self.assertEqual(dupes, {}, f"Fant duplikate HTML-ID-er i index.html: {dupes}")
+
+        found_modules = set(re.findall(r'\bdata-home-module="([^"]+)"', html))
+        self.assertEqual(found_modules, set(ALLOWED_HOME_MODULES))
+
+        lower_html = html.lower()
+        for forbidden_cdn in ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "fonts.googleapis.com", "bootstrap"):
+            self.assertNotIn(forbidden_cdn, lower_html)
+
+
+if __name__ == "__main__":
+    unittest.main()

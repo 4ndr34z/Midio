@@ -67,9 +67,14 @@
   #fullscreen-player-modal,
   #admin-modal,
   #login-modal,
-  #mic-sync-modal {
+  #mic-sync-modal,
+  #customize-home-modal {
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  details > summary::-webkit-details-marker {
+    display: none;
   }
 
   #audiobook-detail-modal .ab-detail-header {
@@ -195,9 +200,25 @@ html[data-theme="roon"] #playback-loading-pill {
 }
 
 .glass-inset {
-  background: rgba(10, 10, 14, 0.46);
-  border: 1px solid rgba(255, 255, 255, 0.065);
-  box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.42);
+  background: rgba(12, 12, 17, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+/* Responsiv tilpasning når brukeren setter en startside-modul til Halv bredde (6/12 kolonner) */
+@media (min-width: 1024px) {
+  .home-module-card[data-span="half"] .home-now-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-module-card[data-span="half"] .home-now-grid > * {
+    grid-column: span 1 / span 1;
+  }
+  .home-module-card[data-span="half"] .home-fav-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-module-card[data-span="half"] #home-sources-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .spatial-source-card {
@@ -259,25 +280,10 @@ html[data-theme="roon"] #playback-loading-pill {
     inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
 }
 
-/* Temaspesifikke oversiktsflater er skjult i Spatial-standard og aktiveres per valgt tema */
-#theme-nordic-deck,
-#theme-hifi-preamp-deck,
-#theme-roon-deck,
-#theme-bento-hub-deck {
-  display: none;
-}
-
 /* ==========================================================================
    TEMA 1: NORDIC EDITORIAL (Bang & Olufsen – Matt obsidian, børstet bronsegull & arkitektoniske knapper)
+   Alle 5 temaer bruker nå den felles modulære startsiden (#spatial-listen-content)
    ========================================================================== */
-html[data-theme="nordic"] #spatial-listen-content {
-  display: none;
-}
-
-html[data-theme="nordic"] #theme-nordic-deck {
-  display: grid;
-}
-
 html[data-theme="nordic"] body.midio-mesh-bg {
   background-color: #0d0e11;
   background-image: linear-gradient(180deg, #13151a 0%, #0b0c0f 100%);
@@ -552,14 +558,6 @@ html[data-theme="nordic"] #fs-pos-text {
 /* ==========================================================================
    TEMA 3: HI-FI STUDIO RACK (McIntosh & Nagra – Børstet aluminium, VFD & fysiske 3D-brytere)
    ========================================================================== */
-html[data-theme="hifi"] #spatial-listen-content {
-  display: none;
-}
-
-html[data-theme="hifi"] #theme-hifi-preamp-deck {
-  display: block;
-}
-
 html[data-theme="hifi"] body.midio-mesh-bg {
   background-color: #07080b;
   background-image:
@@ -863,12 +861,13 @@ html[data-theme="hifi"] #fs-lyrics-box .fs-lyric-line.is-current {
 /* ==========================================================================
    TEMA 4: ROON EDITORIAL MAGAZINE (Varmt papir, Serif-typografi, hvite kortknapper & kant-til-kant bunndokk)
    ========================================================================== */
-html[data-theme="roon"] #spatial-listen-content {
-  display: none;
+html[data-theme="roon"] .hifi-vfd-screen #hifi-vfd-top,
+html[data-theme="roon"] .hifi-vfd-screen #hifi-rack-readout {
+  color: #67e8f9 !important;
 }
 
-html[data-theme="roon"] #theme-roon-deck {
-  display: block;
+html[data-theme="roon"] .hifi-vfd-screen #hifi-vfd-title {
+  color: #fbbf24 !important;
 }
 
 html[data-theme="roon"] body.midio-mesh-bg {
@@ -1360,16 +1359,8 @@ html[data-theme="roon"] #quick-prefs-popover .text-zinc-400 {
 }
 
 /* ==========================================================================
-   TEMA 5: FAMILIE BENTO-HUB (5-flisers Kjøkken-/Stuebrett med solide varmgule knapper som i Mockup 5)
+   TEMA 5: FAMILIE BENTO-HUB (Kjøkken-/Stuebrett med solide varmgule knapper)
    ========================================================================== */
-html[data-theme="bento"] #spatial-listen-content {
-  display: none;
-}
-
-html[data-theme="bento"] #theme-bento-hub-deck {
-  display: grid;
-}
-
 html[data-theme="bento"] body.midio-mesh-bg {
   background-color: #0b0f17;
   background-image: linear-gradient(180deg, #0d121c 0%, #090c13 100%);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from app.services.country_packs import (
     get_country_display_name,
 )
 from app.services.live_metadata import LIVE_ART_DIR, detect_image_mime, resolve_live_art_file
-from app.validators import ValidationError, resolve_contained_path
+from app.validators import ValidationError, get_default_ui_layout, resolve_contained_path, validate_ui_layout_config
 
 _LIVE_ART_ID_RE = re.compile(r"^[a-f0-9]{24}$")
 _SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,120}$")
@@ -216,6 +217,25 @@ def index():
             )
             podcast_feeds = cur.fetchall()
 
+            cur.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'ui_layout_default'"
+            )
+            layout_row = cur.fetchone()
+
+    raw_layout = None
+    if layout_row:
+        raw_layout = layout_row["value_json"] if isinstance(layout_row, dict) else layout_row[0]
+        if isinstance(raw_layout, str):
+            try:
+                raw_layout = json.loads(raw_layout)
+            except ValueError:
+                raw_layout = None
+    ui_layout_default = (
+        validate_ui_layout_config(raw_layout, strict=False)
+        if isinstance(raw_layout, dict)
+        else get_default_ui_layout()
+    )
+
     favorites = [s for s in stations if s["is_favorite"]]
     host_resp = hostd_rpc({"cmd": "status"})
     initial_status = host_resp.get("status") if host_resp.get("ok") else None
@@ -233,6 +253,7 @@ def index():
         room_presets=room_presets,
         podcast_feeds=podcast_feeds,
         initial_status=initial_status,
+        default_ui_layout_json=json.dumps(ui_layout_default, ensure_ascii=False),
         lock_state=lock_state,
         is_admin=is_admin_authenticated(),
         default_pin_warning=is_default_pin_active(),
