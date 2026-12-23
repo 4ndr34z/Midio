@@ -34,6 +34,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -1228,6 +1229,7 @@ class AtmosphereEngine:
         get_bass_energy_cb: Callable[[], float] | None = None,
         get_audio_bands_cb: Callable[[], tuple[float, float, float]] | None = None,
         get_audio_frame_cb: Callable[[], dict[str, Any]] | None = None,
+        get_audio_lead_sec_cb: Callable[[], float] | None = None,
         is_playing_cb: Callable[[], bool] | None = None,
     ) -> None:
         self.state_dir = state_dir
@@ -1236,6 +1238,7 @@ class AtmosphereEngine:
         self._get_bass_energy_cb = get_bass_energy_cb
         self._get_audio_bands_cb = get_audio_bands_cb
         self._get_audio_frame_cb = get_audio_frame_cb
+        self._get_audio_lead_sec_cb = get_audio_lead_sec_cb
         self._is_playing_cb = is_playing_cb
 
         self._lock = threading.RLock()
@@ -1276,6 +1279,8 @@ class AtmosphereEngine:
         self._last_art_key = ""
         self._bass_energy = 0.0
         self._music_analyzer = AdaptiveMusicAnalyzer()
+        self._music_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=90)
+        self._last_music_sample_ts = 0.0
         self._twinkly_active_eids: set[str] = set()
         self._twinkly_discovered: list[dict[str, Any]] = []
         self._twinkly_last_disc_ts = 0.0
@@ -1886,6 +1891,9 @@ class AtmosphereEngine:
         palette: tuple[str, str, str],
         bri_pct: int,
         transition_s: float = 1.1,
+        *,
+        include_brightness: bool = True,
+        skip_unavailable: bool = True,
     ) -> None:
         if not ha_url or not ha_token or not entity_ids:
             return
@@ -1893,33 +1901,63 @@ class AtmosphereEngine:
         with self._lock:
             caps = dict(self._ha_light_caps)
             trans_map = dict(self._ha_light_trans)
+            state_map = {
+                str(item.get("entity_id") or ""): str(item.get("state") or "")
+                for item in self._ha_lights
+                if isinstance(item, dict)
+            }
+
+        # Grupper identiske Zigbee/HA-nyttelaster i ett samlet API-kall så 9 hvite lamper ikke sendes én og én i kø!
+        batched: list[tuple[dict[str, Any], list[str]]] = []
+        sig_to_idx: dict[str, int] = {}
 
         for idx, eid in enumerate(entity_ids[:16]):
             if not _HA_LIGHT_ENTITY_RE.match(eid):
+                continue
+            if skip_unavailable and state_map.get(eid) == "unavailable":
                 continue
             hx = palette[idx % len(palette)]
             r, g, b = _hex_to_rgb(hx)
             vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
             cap = caps.get(eid, "rgb")
             allow_trans = trans_map.get(eid, False)
-            svc_body: dict[str, Any] = {"entity_id": eid}
+            params: dict[str, Any] = {}
             if cap == "rgb":
-                svc_body["rgb_color"] = [vr, vg, vb]
-                svc_body["brightness_pct"] = clamped_pct
+                params["rgb_color"] = [vr, vg, vb]
+                if include_brightness:
+                    params["brightness_pct"] = clamped_pct
             elif cap == "rgbw":
                 # Sett hvit-kanalen til 0 og bruk 100 % mettet RGB så RGBW-lys (f.eks. Twinkly) aldri vaskes ut til hvitt!
-                svc_body["rgbw_color"] = [vr, vg, vb, 0]
-                svc_body["brightness_pct"] = clamped_pct
+                params["rgbw_color"] = [vr, vg, vb, 0]
+                if include_brightness:
+                    params["brightness_pct"] = clamped_pct
             elif cap == "rgbww":
-                svc_body["rgbww_color"] = [vr, vg, vb, 0, 0]
-                svc_body["brightness_pct"] = clamped_pct
+                params["rgbww_color"] = [vr, vg, vb, 0, 0]
+                if include_brightness:
+                    params["brightness_pct"] = clamped_pct
             elif cap == "ct":
-                svc_body["color_temp_kelvin"] = _rgb_to_kelvin(r, g, b)
-                svc_body["brightness_pct"] = clamped_pct
+                params["color_temp_kelvin"] = _rgb_to_kelvin(r, g, b)
+                params["brightness_pct"] = clamped_pct
             elif cap == "bri":
-                svc_body["brightness_pct"] = clamped_pct
-            if allow_trans and cap != "onoff" and transition_s > 0:
-                svc_body["transition"] = round(transition_s, 1)
+                params["brightness_pct"] = clamped_pct
+
+            if allow_trans and cap != "onoff":
+                if transition_s <= 0.01:
+                    # Eksplisitt transition=0 tvinger IKEA TRÅDFRI / Zigbee til øyeblikkelig skift uten 400 ms treg dimming
+                    params["transition"] = 0
+                else:
+                    params["transition"] = round(transition_s, 1)
+
+            sig = json.dumps(params, sort_keys=True)
+            if sig in sig_to_idx:
+                batched[sig_to_idx[sig]][1].append(eid)
+            else:
+                sig_to_idx[sig] = len(batched)
+                batched.append((params, [eid]))
+
+        for params, bucket_eids in batched:
+            svc_body = dict(params)
+            svc_body["entity_id"] = bucket_eids[0] if len(bucket_eids) == 1 else bucket_eids
             _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.5)
 
     def test_ha_lights(self) -> dict[str, Any]:
@@ -1936,7 +1974,7 @@ class AtmosphereEngine:
         if not self.is_simulator:
             if not self._ha_light_caps:
                 self.refresh_ha_lights()
-            self._push_palette_to_ha(url, tok, eids, pal, bri_pct, transition_s=0.8)
+            self._push_palette_to_ha(url, tok, eids, pal, bri_pct, transition_s=0.8, skip_unavailable=False)
         return {"ok": True, "atmosphere": self.status()}
 
     def _sample_live_audio_bands(self) -> tuple[float, float, float]:
@@ -1958,17 +1996,42 @@ class AtmosphereEngine:
                 pass
         return (0.0, 0.0, 0.0)
 
-    def _sample_music_state(self, now: float) -> dict[str, Any]:
-        if self._get_audio_frame_cb:
+    def _get_audio_lead_sec(self) -> float:
+        if self._get_audio_lead_sec_cb:
             try:
-                snap = self._get_audio_frame_cb()
-                if isinstance(snap, dict):
-                    return self._music_analyzer.update(snap, now)
+                return max(0.0, min(3.2, float(self._get_audio_lead_sec_cb())))
             except Exception:
                 pass
-        b, m, h = self._sample_live_audio_bands()
-        synth_snap = {"seq": int(now * 20), "spectrum": [b] * 4 + [m] * 9 + [h] * 11, "peak_l_db": -12.0 + b * 14.0}
-        return self._music_analyzer.update(synth_snap, now)
+        return 0.0
+
+    def _sample_music_state(self, now: float, delay_sec: float = 0.0) -> dict[str, Any]:
+        with self._lock:
+            if (now - self._last_music_sample_ts) >= 0.025 or not self._music_history:
+                fresh: dict[str, Any] | None = None
+                if self._get_audio_frame_cb:
+                    try:
+                        snap = self._get_audio_frame_cb()
+                        if isinstance(snap, dict):
+                            fresh = self._music_analyzer.update(snap, now)
+                    except Exception:
+                        fresh = None
+                if fresh is None:
+                    b, m, h = self._sample_live_audio_bands()
+                    synth_snap = {"seq": int(now * 20), "spectrum": [b] * 4 + [m] * 9 + [h] * 11, "peak_l_db": -12.0 + b * 14.0}
+                    fresh = self._music_analyzer.update(synth_snap, now)
+                self._music_history.append((now, dict(fresh)))
+                self._last_music_sample_ts = now
+
+            if delay_sec <= 0.035 or len(self._music_history) <= 1:
+                return dict(self._music_history[-1][1])
+            target_ts = now - delay_sec
+            best_frame = self._music_history[0][1]
+            for ts_item, fr_item in self._music_history:
+                if ts_item <= target_ts:
+                    best_frame = fr_item
+                else:
+                    break
+            return dict(best_frame)
 
     def _match_twinkly_targets(self, ha_eids: list[str], now: float) -> dict[str, dict[str, Any]]:
         """Knytter valgte Home Assistant RGBW/RGB-lys til eventuelle lokale Twinkly-kontrollere på samme LAN."""
@@ -2205,7 +2268,8 @@ class AtmosphereEngine:
                     self._twinkly_wake_event.clear()
                     continue
 
-                ana = self._sample_music_state(now)
+                lead_sec = self._get_audio_lead_sec()
+                ana = self._sample_music_state(now, delay_sec=lead_sec)
                 party_ring: list[str] = []
                 for cand in (
                     pal[0],
@@ -2257,8 +2321,9 @@ class AtmosphereEngine:
         last_ha_sig = ""
         last_ha_bri = -100
         last_ha_ts = 0.0
+        last_ha_white_sig = ""
+        last_ha_color_bri_mode = ""
         ember_phase = 0.0
-        ema_bass = 0.0
         party_idx = 0
         last_party_step_ts = 0.0
         album_idx = 0
@@ -2299,30 +2364,33 @@ class AtmosphereEngine:
                 last_src_mode = src_mode
                 last_party_step_ts = 0.0
                 last_album_step_ts = 0.0
+                last_ha_white_sig = ""
+                last_ha_color_bri_mode = ""
                 if src_mode == "party_pulse":
-                    # Start på en frisk festfarge med én gang brukeren trykker Fest & Rytme
                     party_idx = (party_idx + 1) % max(1, len(PARTY_PULSE_COLORS))
 
-            wait_sec = 0.42 if src_mode == "party_pulse" else (0.68 if src_mode == "album_glow" else 0.85)
+            wait_sec = 0.12 if src_mode == "party_pulse" else (0.45 if src_mode == "album_glow" else 0.85)
 
             if (not hue_en and not ha_en) or not should_drive or self.is_simulator:
                 last_sent_sig = ""
                 last_ha_sig = ""
+                last_ha_white_sig = ""
                 continue
 
             playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
             now = time.monotonic()
+            lead_sec = self._get_audio_lead_sec()
+            # Kompenser ~200 ms Zigbee-ventetid når lyden har AirPlay 2-buffer, så fargepæren skifter eksakt på slaget!
+            zigbee_delay = max(0.0, lead_sec - 0.20)
             bass_factor = 1.0
             ember_wave = 1.0
             target_pal = pal
             transition_ds = 9
 
             if src_mode == "party_pulse":
-                ana = self._sample_music_state(now) if not twinkly_active_eids else self._music_analyzer.state_dict()
-                bass = float(ana.get("bass", 0.0))
-                b_flash = float(ana.get("beat_flash", 0.0))
-                beat_hit = playing_now and bool(ana.get("beat_hit")) and (now - last_party_step_ts) >= 0.45
-                fallback_step = (now - last_party_step_ts) >= 1.75
+                ana = self._sample_music_state(now, delay_sec=zigbee_delay)
+                beat_hit = playing_now and bool(ana.get("beat_hit")) and (now - last_party_step_ts) >= 0.78
+                fallback_step = (now - last_party_step_ts) >= 2.20
                 ring: list[str] = []
                 for cand in (
                     pal[0],
@@ -2345,36 +2413,32 @@ class AtmosphereEngine:
                     last_party_step_ts = now
                 nr = len(ring)
                 target_pal = (ring[party_idx % nr], ring[(party_idx + 1) % nr], ring[(party_idx + 2) % nr])
-                if playing_now:
-                    bass_factor = 0.20 + min(0.88, max(bass * 0.85, b_flash * 0.95))
-                else:
-                    bass_factor = 0.88
-                transition_ds = 2
+                # Hold stabil lysstyrke på fargepærer i Fest & Rytme og skift kun farge med transition=0 på slaget!
+                bass_factor = 1.0
+                transition_ds = 0
             elif src_mode == "album_glow":
-                ana = self._sample_music_state(now) if not twinkly_active_eids else self._music_analyzer.state_dict()
+                ana = self._sample_music_state(now, delay_sec=zigbee_delay)
                 bass = float(ana.get("bass", 0.0))
                 mid = float(ana.get("mid", 0.0))
                 high = float(ana.get("high", 0.0))
-                lvl = float(ana.get("level", 0.0))
                 if playing_now:
-                    if (now - last_album_step_ts) >= 3.2 or last_album_step_ts == 0.0:
+                    if (now - last_album_step_ts) >= 3.4 or last_album_step_ts == 0.0:
                         if last_album_step_ts > 0.0:
-                            if high > bass * 1.15 and high > 0.25:
+                            if high > bass * 1.15 and high > 0.28:
                                 album_idx = 2
-                            elif mid > bass * 1.05 and mid > 0.25:
+                            elif mid > bass * 1.05 and mid > 0.28:
                                 album_idx = 1
                             else:
                                 album_idx = (album_idx + 1) % 3
                         last_album_step_ts = now
                     target_pal = (pal[album_idx % 3], pal[(album_idx + 1) % 3], pal[(album_idx + 2) % 3])
-                    bass_factor = 0.26 + min(0.82, lvl * 0.88)
                 else:
                     target_pal = pal
-                    bass_factor = 0.88
+                bass_factor = 1.0
                 transition_ds = 5
             elif src_mode == "media" and bass_on:
                 bass, _mid, _high = self._sample_live_audio_bands()
-                bass_factor = 0.82 + bass * 0.36
+                bass_factor = 0.85 + bass * 0.25
                 transition_ds = 5
             elif src_mode == "fireplace":
                 ember_phase += 0.7
@@ -2384,8 +2448,8 @@ class AtmosphereEngine:
                 transition_ds = 10
 
             dyn_scale = bass_factor * ember_wave
-            min_hue_interval = 0.52 if src_mode == "party_pulse" else 0.85
-            min_ha_interval = 0.55 if src_mode == "party_pulse" else 1.1
+            min_hue_interval = 0.75 if src_mode == "party_pulse" else 0.85
+            min_ha_interval = 0.75 if src_mode == "party_pulse" else 1.1
 
             if hue_en:
                 if need_groups:
@@ -2404,8 +2468,8 @@ class AtmosphereEngine:
                     sig = f"{gid}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                     bri_delta = abs(target_bri - last_sent_bri)
                     should_send = (
-                        (sig != last_sent_sig and (mode_just_changed or (now - last_sent_ts) >= (0.45 if src_mode == "party_pulse" else 0.0)))
-                        or (bri_delta >= 12 and (now - last_sent_ts) >= min_hue_interval)
+                        (sig != last_sent_sig and (mode_just_changed or (now - last_sent_ts) >= (0.72 if src_mode == "party_pulse" else 0.0)))
+                        or (bri_delta >= 14 and (now - last_sent_ts) >= min_hue_interval)
                         or (src_mode == "fireplace" and (now - last_sent_ts) >= 2.2 and bri_delta >= 5)
                     )
                     if should_send:
@@ -2433,13 +2497,73 @@ class AtmosphereEngine:
                     rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
                     if not rest_ha_eids:
                         last_ha_sig = ""
+                        last_ha_white_sig = ""
+                    elif src_mode in {"party_pulse", "album_glow"}:
+                        with self._lock:
+                            caps_now = dict(self._ha_light_caps)
+                        color_eids = [e for e in rest_ha_eids if caps_now.get(e, "rgb") in {"rgb", "rgbw", "rgbww"}]
+                        white_eids = [e for e in rest_ha_eids if e not in color_eids]
+
+                        # 1. Hvite tak-/stålamper (ct/bri): Dimmes rolig ÉN gang i samlet kall til lun bakgrunnsbelysning (null treg utakt-pumping!)
+                        if white_eids:
+                            ambient_pct = (
+                                max(12, min(36, int(round(ha_bri_pct * 0.26))))
+                                if src_mode == "party_pulse"
+                                else max(18, min(55, int(round(ha_bri_pct * 0.52))))
+                            )
+                            ambient_pal = ("#ea580c", "#ea580c", "#ea580c") if src_mode == "party_pulse" else ("#f59e0b", "#f59e0b", "#f59e0b")
+                            white_sig = f"{src_mode}:{ambient_pct}:{','.join(white_eids)}"
+                            if white_sig != last_ha_white_sig:
+                                try:
+                                    self._push_palette_to_ha(
+                                        ha_url,
+                                        ha_tok,
+                                        white_eids,
+                                        ambient_pal,
+                                        ambient_pct,
+                                        transition_s=0.9,
+                                    )
+                                    last_ha_white_sig = white_sig
+                                except Exception as exc:
+                                    with self._lock:
+                                        self._ha_last_error = str(exc)
+
+                        # 2. RGB-fargelamper (f.eks. Apekatt): Kontant fargeskift på taktslag (transition=0 i Fest & Rytme) uten treg lysstyrkerampe!
+                        if color_eids:
+                            color_bri_key = f"{src_mode}:{ha_bri_pct}:{','.join(color_eids)}"
+                            need_color_bri = color_bri_key != last_ha_color_bri_mode
+                            ha_sig = f"{','.join(color_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
+                            should_send_color = need_color_bri or (
+                                ha_sig != last_ha_sig
+                                and (mode_just_changed or (now - last_ha_ts) >= (0.75 if src_mode == "party_pulse" else 0.0))
+                            )
+                            if should_send_color:
+                                try:
+                                    self._push_palette_to_ha(
+                                        ha_url,
+                                        ha_tok,
+                                        color_eids,
+                                        target_pal,
+                                        ha_bri_pct,
+                                        transition_s=(0.0 if src_mode == "party_pulse" else 0.5),
+                                        include_brightness=need_color_bri,
+                                    )
+                                    last_ha_sig = ha_sig
+                                    last_ha_color_bri_mode = color_bri_key
+                                    last_ha_ts = now
+                                    with self._lock:
+                                        self._ha_last_error = ""
+                                except Exception as exc:
+                                    with self._lock:
+                                        self._ha_last_error = str(exc)
                     else:
                         target_ha_pct = max(5, min(100, int(round(ha_bri_pct * dyn_scale))))
                         ha_sig = f"{','.join(rest_ha_eids)}:{target_pal[0]}:{target_pal[1]}:{target_pal[2]}"
                         ha_delta = abs(target_ha_pct - last_ha_bri)
                         should_send_ha = (
-                            (ha_sig != last_ha_sig and (mode_just_changed or (now - last_ha_ts) >= (0.48 if src_mode == "party_pulse" else 0.0)))
-                            or (ha_delta >= (5 if src_mode == "party_pulse" else 6) and (now - last_ha_ts) >= min_ha_interval)
+                            mode_just_changed
+                            or ha_sig != last_ha_sig
+                            or (ha_delta >= 6 and (now - last_ha_ts) >= min_ha_interval)
                             or (src_mode == "fireplace" and (now - last_ha_ts) >= 2.5 and ha_delta >= 3)
                         )
                         if should_send_ha:

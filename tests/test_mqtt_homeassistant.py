@@ -414,6 +414,62 @@ class MqttHomeAssistantUxTests(unittest.TestCase):
         top_loud_sum = sum(loud_frame[840:])
         self.assertGreater(top_loud_sum, top_quiet_sum * 5)
 
+    def test_zigbee_batching_unavailable_skip_and_transition_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            atm = AtmosphereEngine(state_dir=Path(tmp), is_simulator=True)
+            try:
+                fake_tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.midiotesttoken1234567890"
+                atm._ha_lights = [
+                    {"entity_id": "light.apekatt", "state": "on"},
+                    {"entity_id": "light.stalampe_1", "state": "on"},
+                    {"entity_id": "light.stalampe_2", "state": "on"},
+                    {"entity_id": "light.stuelys_2", "state": "unavailable"},
+                ]
+                atm._ha_light_caps = {
+                    "light.apekatt": "rgb",
+                    "light.stalampe_1": "ct",
+                    "light.stalampe_2": "ct",
+                    "light.stuelys_2": "ct",
+                }
+                atm._ha_light_trans = {
+                    "light.apekatt": True,
+                    "light.stalampe_1": True,
+                    "light.stalampe_2": True,
+                    "light.stuelys_2": True,
+                }
+                sent: list[dict] = []
+                with mock.patch("hostd.backends.atmosphere._ha_api_request", side_effect=lambda _u, _t, _m, _p, payload=None, timeout=2.5: sent.append(payload)):
+                    # 1. Hvite lamper med samme palett grupperes i ÉN batch, og unavailable (stuelys_2) hoppes over!
+                    atm._push_palette_to_ha(
+                        "http://192.168.16.170",
+                        fake_tok,
+                        ["light.stalampe_1", "light.stalampe_2", "light.stuelys_2"],
+                        ("#ea580c", "#ea580c", "#ea580c"),
+                        24,
+                        transition_s=0.9,
+                    )
+                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(sent[0]["entity_id"], ["light.stalampe_1", "light.stalampe_2"])
+                    self.assertEqual(sent[0]["brightness_pct"], 24)
+
+                    # 2. RGB-lampe i Fest & Rytme får eksplisitt transition=0 og ren fargeendring uten lysstyrkerampe
+                    sent.clear()
+                    atm._push_palette_to_ha(
+                        "http://192.168.16.170",
+                        fake_tok,
+                        ["light.apekatt"],
+                        ("#ff0055", "#00b4ff", "#00e676"),
+                        92,
+                        transition_s=0.0,
+                        include_brightness=False,
+                    )
+                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(sent[0]["entity_id"], "light.apekatt")
+                    self.assertEqual(sent[0]["transition"], 0)
+                    self.assertNotIn("brightness_pct", sent[0])
+            finally:
+                atm.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

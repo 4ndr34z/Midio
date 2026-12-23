@@ -271,6 +271,7 @@ class MidioStateEngine:
             get_bass_energy_cb=self._get_live_bass_energy,
             get_audio_bands_cb=self._get_live_audio_bands,
             get_audio_frame_cb=self._get_live_audio_frame,
+            get_audio_lead_sec_cb=self._get_live_audio_lead_sec,
             is_playing_cb=lambda: bool(self.playing),
         )
         self.follow_me = FollowMeProximityCoordinator(
@@ -3765,6 +3766,23 @@ class MidioStateEngine:
         if not any_light:
             return False
         return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
+
+    def _get_live_audio_lead_sec(self) -> float:
+        """Hvor mange sekunder midio_input_bus ligger foran AirPlay 2-høyttalerne ved innkommende AirPlay/BT-bro."""
+        with self._lock:
+            is_play = bool(self.playing)
+            bridge_on = bool(self.inbound_airplay_bridge_active)
+            use_loc = bool(self.using_local_backend)
+        if not is_play or not bridge_on or use_loc:
+            return 0.0
+        if getattr(self.backend, "_use_owntone_sync_bus", False):
+            return 0.0
+        try:
+            sync_cfg = self.backend.get_audio_sync_config()
+            raw_ms = int(sync_cfg.get("airplay_delay_ms", 2000)) + int(sync_cfg.get("airplay_trim_ms", 0))
+            return round(max(0.0, min(3.2, raw_ms / 1000.0)), 3)
+        except Exception:
+            return 1.8
 
     def _get_live_audio_frame(self) -> dict[str, Any]:
         with self._lock:
