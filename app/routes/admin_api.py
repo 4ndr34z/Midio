@@ -1731,7 +1731,7 @@ def admin_media_scan_control():
 
     if body.get("run_now"):
         target = str(body.get("target") or "all").strip().lower()
-        if target not in {"all", "music", "audiobooks"}:
+        if target not in {"all", "music", "audiobooks", "movies"}:
             return jsonify({"ok": False, "error": "Ugyldig skannemål."}), 400
         resp = hostd_rpc({"cmd": "media_scan_run", "target": target}, timeout=8.0)
         log_audit_event("media_scan_triggered", _client_ip(), {"target": target})
@@ -1741,5 +1741,66 @@ def admin_media_scan_control():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke kommunisere med skannemotoren.")}), 502
     return jsonify({"ok": True, "media_scan": resp})
+
+
+@admin_api_bp.get("/movies/nas")
+@admin_required
+def admin_get_movie_nas():
+    from app.services.movies import load_movie_nas_config, public_movie_nas_config
+
+    with get_db_conn() as conn:
+        cfg = public_movie_nas_config(load_movie_nas_config(conn))
+    m_st = hostd_rpc({"cmd": "movie_nas_status"}, timeout=6.0)
+    return jsonify({
+        "ok": True,
+        "nas": cfg,
+        "mount": m_st.get("nas_mount", {"mounted": False}),
+    })
+
+
+@admin_api_bp.post("/movies/nas")
+@admin_required
+def admin_save_and_mount_movie_nas():
+    from app.services.movies import public_movie_nas_config, save_movie_nas_config
+
+    body = request.get_json(silent=True) or {}
+    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    try:
+        with get_db_conn() as conn:
+            stored, mount_payload = save_movie_nas_config(conn, cfg_in)
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    m_resp = hostd_rpc({"cmd": "movie_nas_mount", "config": mount_payload}, timeout=38.0)
+    if not m_resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": m_resp.get("error", "Kunne ikke montere film-NAS."),
+            "nas": public_movie_nas_config(stored),
+        }), 400
+
+    log_audit_event(
+        "movie_nas_mounted",
+        _client_ip(),
+        {"protocol": stored["protocol"], "host": stored["host"], "share": stored["share"]},
+    )
+    return jsonify({
+        "ok": True,
+        "nas": public_movie_nas_config(stored),
+        "mount": m_resp,
+    })
+
+
+@admin_api_bp.post("/movies/nas/unmount")
+@admin_required
+def admin_unmount_movie_nas():
+    from app.services.movies import clear_movie_nas_enabled, load_movie_nas_config, public_movie_nas_config
+
+    with get_db_conn() as conn:
+        clear_movie_nas_enabled(conn)
+        cfg = public_movie_nas_config(load_movie_nas_config(conn))
+    m_resp = hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=15.0)
+    log_audit_event("movie_nas_unmounted", _client_ip(), {})
+    return jsonify({"ok": True, "nas": cfg, "mount": m_resp})
 
 

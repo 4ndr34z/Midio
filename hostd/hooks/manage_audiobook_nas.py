@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Privilegert Zero Trust SMB/CIFS- og NFS-monteringshook for Midio Musikk og Lydbøker.
+"""Privilegert Zero Trust SMB/CIFS- og NFS-monteringshook for Midio Musikk, Lydbøker og Filmer.
 
-Støtter kun to strengt hvitelistede, skrivebeskyttede mål:
+Støtter kun tre strengt hvitelistede, skrivebeskyttede mål:
   - target='audiobooks' -> /var/lib/midio/audiobooks-nas
   - target='music'      -> /var/lib/midio/owntone-media/SMB
+  - target='movies'     -> /var/lib/midio/movies-nas
 
 Kjøres som root:root (0755) via eksakte sudoers-regler uten wildcards:
   sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status
   sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music
+  sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target movies
   sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount    (JSON-konfig på stdin)
   sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount
   sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music
+  sudo -n /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target movies
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from typing import Any
 MOUNT_TARGETS: dict[str, Path] = {
     "audiobooks": Path("/var/lib/midio/audiobooks-nas"),
     "music": Path("/var/lib/midio/owntone-media/SMB"),
+    "movies": Path("/var/lib/midio/movies-nas"),
 }
 NAS_MOUNT_POINT = MOUNT_TARGETS["audiobooks"]
 

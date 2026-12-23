@@ -65,9 +65,16 @@ PY
     if ! command -v espeak-ng >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y espeak-ng >/dev/null 2>&1 || true
     fi
-    if ! dpkg -s cifs-utils >/dev/null 2>&1 || ! dpkg -s nfs-common >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1; then
+    if ! dpkg -s cifs-utils >/dev/null 2>&1 || ! dpkg -s nfs-common >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v lsdvd >/dev/null 2>&1 || ! command -v eject >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
-      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y cifs-utils nfs-common cdparanoia >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y cifs-utils nfs-common cdparanoia lsdvd eject >/dev/null 2>&1 || true
+    fi
+    if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
+      echo "libdvd-pkg libdvd-pkg/first-install note" | sudo debconf-set-selections 2>/dev/null || true
+      echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean true" | sudo debconf-set-selections 2>/dev/null || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y libdvd-pkg >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive libdvd-pkg >/dev/null 2>&1 || true
     fi
     if [[ -x /opt/midio-hostd-venv/bin/pip ]] && [[ ! -x /opt/midio-hostd-venv/bin/piper ]]; then
       sudo /opt/midio-hostd-venv/bin/pip install --quiet piper-tts || true
@@ -84,7 +91,7 @@ PY
     PI_ID="$(id -u "${PI_U}")"
     DISP_NAME="$(sudo grep "^MIDIO_DEVICE_NAME=" /opt/midio/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d "\r\n\"" || true)"
     DISP_NAME="${DISP_NAME:-Midio}"
-    for grp in docker audio bluetooth input gpio video render tty; do
+    for grp in docker audio bluetooth input gpio video render tty cdrom plugdev; do
       getent group "${grp}" >/dev/null 2>&1 && sudo usermod -aG "${grp}" "${PI_U}" || true
     done
 
@@ -164,7 +171,7 @@ EOF
     sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
 
     sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
     sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
@@ -232,14 +239,14 @@ PWE
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."
-    sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media /var/lib/midio/owntone-media/SMB /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers
-    sudo chmod 0777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers 2>/dev/null || true
+    sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media /var/lib/midio/owntone-media/SMB /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers /var/lib/midio/movies /var/lib/midio/movies-nas /var/lib/midio/movie-posters
+    sudo chmod 0777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers /var/lib/midio/movies /var/lib/midio/movie-posters 2>/dev/null || true
     sudo python3 /opt/midio/hostd/assets/generate_fallback_wav.py >/dev/null 2>&1 || true
     if [[ -z "$(ls -A /var/lib/midio/owntone-media 2>/dev/null || true)" ]] && [[ -f /opt/midio/hostd/assets/fallback_alarm.wav ]]; then
       sudo cp /opt/midio/hostd/assets/fallback_alarm.wav /var/lib/midio/owntone-media/Midio_HiFi_Testakkord.wav
     fi
-    sudo sh -c '[[ -p /var/lib/midio/owntone-media/midio_live_bridge ]] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge; chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true'
-    sudo sh -c '[[ -p /var/lib/midio/owntone-cache/midio_sync_out ]] || mkfifo -m 0666 /var/lib/midio/owntone-cache/midio_sync_out; chmod 0666 /var/lib/midio/owntone-cache/midio_sync_out 2>/dev/null || true'
+    sudo sh -c '[ -p /var/lib/midio/owntone-media/midio_live_bridge ] || mkfifo -m 0666 /var/lib/midio/owntone-media/midio_live_bridge; chmod 0666 /var/lib/midio/owntone-media/midio_live_bridge 2>/dev/null || true'
+    sudo sh -c '[ -p /var/lib/midio/owntone-cache/midio_sync_out ] || mkfifo -m 0666 /var/lib/midio/owntone-cache/midio_sync_out; chmod 0666 /var/lib/midio/owntone-cache/midio_sync_out 2>/dev/null || true'
     sudo chmod 777 /var/lib/midio/owntone-cache /var/lib/midio/owntone-media
     sudo chown -R 65534:65534 /var/lib/midio/owntone-cache 2>/dev/null || true
     sudo chmod -R 0777 /var/lib/midio/owntone-cache 2>/dev/null || true

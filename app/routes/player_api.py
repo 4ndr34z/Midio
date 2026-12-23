@@ -4743,4 +4743,344 @@ def player_fleet_audiobook_sync_receive():
     return jsonify(res)
 
 
+# =============================================================================
+# TV & FILM — Multi-format Filmbibliotek, Nettleser-strømming og Fysisk DVD-ROM
+# =============================================================================
+
+_MOVIE_UID_ROUTE_RE = re.compile(r"^mov_[0-9a-f]{12,40}$")
+_SUB_KEY_ROUTE_RE = re.compile(r"^(?:ext|emb|bmp)_\d{1,3}$")
+
+
+def _render_fallback_movie_poster_svg(title: str, badge: str = "FILM") -> bytes:
+    safe_t = (
+        (title or "Film")[:28]
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+    safe_b = (
+        (badge or "FILM")[:10]
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 480">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#31102f"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="480" fill="url(#bg)"/>
+  <rect x="24" y="24" width="76" height="28" rx="8" fill="#f59e0b" fill-opacity="0.18" stroke="#f59e0b" stroke-opacity="0.45"/>
+  <text x="62" y="43" text-anchor="middle" fill="#fbbf24" font-family="system-ui,sans-serif" font-size="13" font-weight="700">{safe_b}</text>
+  <circle cx="160" cy="210" r="46" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.16"/>
+  <polygon points="150,190 150,230 182,210" fill="#f59e0b"/>
+  <text x="160" y="340" text-anchor="middle" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="18" font-weight="700">{safe_t}</text>
+</svg>"""
+    return svg.encode("utf-8")
+
+
+@player_api_bp.get("/movies")
+@lan_session_required
+def player_list_movies():
+    from app.services.audiobooks import list_profiles, resolve_profile
+    from app.services.movies import load_movie_nas_config, public_movie_nas_config
+
+    prof_arg = request.args.get("profile")
+    force_rescan = str(request.args.get("rescan") or "") in {"1", "true"}
+
+    with get_db_conn() as conn:
+        profiles = list_profiles(conn)
+        active_profile = resolve_profile(conn, prof_arg)
+        nas_cfg_pub = public_movie_nas_config(load_movie_nas_config(conn))
+
+    resp = hostd_rpc(
+        {
+            "cmd": "movies_catalog",
+            "profile_slug": str(active_profile["slug"]),
+            "force_rescan": force_rescan,
+        },
+        timeout=15.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente filmbiblioteket.")}), 502
+
+    resp["profiles"] = profiles
+    resp["active_profile"] = active_profile
+    resp["nas_config"] = nas_cfg_pub
+    return jsonify(resp)
+
+
+@player_api_bp.post("/movies/rescan")
+@lan_session_required
+def player_rescan_movies():
+    resp = hostd_rpc({"cmd": "movies_rescan"}, timeout=6.0)
+    return jsonify(resp if resp.get("ok") else {"ok": False, "error": "Skanning kunne ikke startes."})
+
+
+@player_api_bp.get("/movies/<movie_uid>/poster")
+@lan_session_required
+def player_movie_poster(movie_uid: str):
+    from app.services.movies import resolve_web_poster_file
+
+    if not _MOVIE_UID_ROUTE_RE.match(movie_uid or ""):
+        return Response("Ugyldig film-ID", status=400)
+
+    poster_path = resolve_web_poster_file(movie_uid)
+    if poster_path is not None:
+        resp = send_file(poster_path, mimetype="image/jpeg", conditional=True)
+        resp.headers["Cache-Control"] = "private, max-age=3600"
+        return resp
+
+    info = hostd_rpc({"cmd": "movies_get_one", "movie_uid": movie_uid}, timeout=3.0)
+    mov = info.get("movie") if info.get("ok") and isinstance(info.get("movie"), dict) else {}
+    svg_bytes = _render_fallback_movie_poster_svg(
+        str(mov.get("clean_name") or mov.get("title") or "Film"),
+        str(mov.get("format_badge") or "FILM"),
+    )
+    resp = Response(svg_bytes, mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@player_api_bp.get("/movies/<movie_uid>/subtitle/<sub_key>.vtt")
+@lan_session_required
+def player_movie_subtitle_vtt(movie_uid: str, sub_key: str):
+    if not _MOVIE_UID_ROUTE_RE.match(movie_uid or "") or not _SUB_KEY_ROUTE_RE.match(sub_key or ""):
+        return Response("Ugyldig undertekst-ID", status=400)
+    try:
+        start_sec = max(0.0, float(request.args.get("start") or 0.0))
+    except ValueError:
+        start_sec = 0.0
+
+    resp = hostd_rpc(
+        {
+            "cmd": "movies_subtitle_vtt",
+            "movie_uid": movie_uid,
+            "sub_key": sub_key,
+            "start_sec": start_sec,
+        },
+        timeout=22.0,
+    )
+    if not resp.get("ok") or not isinstance(resp.get("vtt"), str):
+        return Response("WEBVTT\n\n", mimetype="text/vtt; charset=utf-8", status=404)
+    vtt_resp = Response(resp["vtt"], mimetype="text/vtt; charset=utf-8")
+    vtt_resp.headers["Cache-Control"] = "no-store"
+    return vtt_resp
+
+
+@player_api_bp.get("/movies/<movie_uid>/stream")
+@lan_session_required
+def player_stream_movie(movie_uid: str):
+    from app.services.movies import open_hostd_movie_stream, resolve_direct_web_movie_file
+
+    if not _MOVIE_UID_ROUTE_RE.match(movie_uid or ""):
+        return jsonify({"ok": False, "error": "Ugyldig film-ID."}), 400
+
+    try:
+        start_sec = max(0.0, float(request.args.get("start") or 0.0))
+    except ValueError:
+        start_sec = 0.0
+    try:
+        audio_idx = max(0, int(request.args.get("audio") or 0))
+    except ValueError:
+        audio_idx = 0
+    burn_sub = str(request.args.get("burn_sub") or "").strip()
+    if burn_sub and not _SUB_KEY_ROUTE_RE.match(burn_sub):
+        burn_sub = ""
+    force_transcode = str(request.args.get("transcode") or "") in {"1", "true"}
+
+    info = hostd_rpc({"cmd": "movies_get_one", "movie_uid": movie_uid}, timeout=4.0)
+    mov = info.get("movie") if info.get("ok") and isinstance(info.get("movie"), dict) else None
+    if not mov:
+        return jsonify({"ok": False, "error": "Fant ikke filmen."}), 404
+
+    # Direkte 0%-CPU HTTP 206 Range-strømming for nettleser-native H.264/AAC .mp4 uten innbrent DVD-tekst
+    if (
+        not force_transcode
+        and mov.get("browser_direct_ok")
+        and start_sec < 0.5
+        and audio_idx == 0
+        and not burn_sub
+        and mov.get("source_kind") in {"local", "nas"}
+    ):
+        direct_file = resolve_direct_web_movie_file(str(mov["source_kind"]), str(mov.get("rel_path") or ""))
+        if direct_file is not None:
+            dl = send_file(direct_file, mimetype="video/mp4", conditional=True)
+            dl.headers["Accept-Ranges"] = "bytes"
+            dl.headers["Cache-Control"] = "no-store"
+            return dl
+
+    try:
+        _hdr, chunk_iter = open_hostd_movie_stream(
+            {
+                "kind": "movie",
+                "movie_uid": movie_uid,
+                "start_sec": start_sec,
+                "audio_idx": audio_idx,
+                "burn_sub_key": burn_sub,
+            }
+        )
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    resp = Response(stream_with_context(chunk_iter), mimetype="video/mp4")
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@player_api_bp.get("/dvd/stream/<int:title_num>")
+@lan_session_required
+def player_stream_dvd(title_num: int):
+    from app.services.movies import open_hostd_movie_stream
+
+    try:
+        start_sec = max(0.0, float(request.args.get("start") or 0.0))
+    except ValueError:
+        start_sec = 0.0
+    try:
+        audio_idx = max(0, int(request.args.get("audio") or 0))
+    except ValueError:
+        audio_idx = 0
+    burn_sub = str(request.args.get("burn_sub") or "").strip()
+    if burn_sub and not _SUB_KEY_ROUTE_RE.match(burn_sub):
+        burn_sub = ""
+
+    try:
+        _hdr, chunk_iter = open_hostd_movie_stream(
+            {
+                "kind": "dvd",
+                "dvd_title": max(1, min(99, int(title_num))),
+                "start_sec": start_sec,
+                "audio_idx": audio_idx,
+                "burn_sub_key": burn_sub,
+            }
+        )
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+
+    resp = Response(stream_with_context(chunk_iter), mimetype="video/mp4")
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@player_api_bp.post("/movies/progress")
+@lan_session_required
+def player_save_movie_progress():
+    from app.services.audiobooks import resolve_profile
+
+    body = request.get_json(silent=True) or {}
+    movie_uid = str(body.get("movie_uid") or "").strip()
+    if not _MOVIE_UID_ROUTE_RE.match(movie_uid):
+        return jsonify({"ok": False, "error": "Ugyldig film-ID."}), 400
+
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, body.get("profile") or body.get("profile_slug"))
+
+    resp = hostd_rpc(
+        {
+            "cmd": "movies_save_progress",
+            "profile_slug": str(prof["slug"]),
+            "movie_uid": movie_uid,
+            "position_sec": float(body.get("position_sec") or 0.0),
+            "duration_sec": float(body.get("duration_sec") or 0.0),
+            "audio_idx": body.get("audio_idx"),
+            "sub_key": body.get("sub_key"),
+        },
+        timeout=4.0,
+    )
+    return jsonify(resp)
+
+
+@player_api_bp.post("/movies/config")
+@lan_session_required
+def player_update_movies_config():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "movies_update_config", "config": body}, timeout=4.0)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/movies/play-tv")
+@lan_session_required
+def player_play_movie_on_tv():
+    from app.services.audiobooks import resolve_profile
+
+    body = request.get_json(silent=True) or {}
+    ip = (request.remote_addr or "0.0.0.0")[:64]
+    is_adm = is_admin_authenticated()
+    pin = str(body.get("pin") or "").strip()[:8]
+
+    if not is_adm:
+        locked, wait_sec = get_room_pin_lockout(ip)
+        if locked:
+            return jsonify({"ok": False, "error": f"For mange feil PIN-forsøk. Vent {format_wait_duration_nb(wait_sec)}."}), 429
+
+    with get_db_conn() as conn:
+        prof = resolve_profile(conn, body.get("profile") or body.get("profile_slug"))
+
+    resp = hostd_rpc(
+        {
+            "cmd": "movies_play_tv",
+            "kind": str(body.get("kind") or "movie"),
+            "movie_uid": str(body.get("movie_uid") or ""),
+            "dvd_title": int(body.get("dvd_title") or 1),
+            "profile_slug": str(prof["slug"]),
+            "start_sec": float(body.get("start_sec") or 0.0),
+            "audio_idx": int(body.get("audio_idx") or 0),
+            "sub_key": str(body.get("sub_key") or ""),
+            "cinema_lights": body.get("cinema_lights", True),
+            "tv_audio_mode": str(body.get("tv_audio_mode") or "hdmi"),
+            "pin": pin,
+            "admin_bypass": is_adm,
+        },
+        timeout=12.0,
+    )
+    if not resp.get("ok"):
+        return jsonify(resp), (403 if resp.get("error_code") == "invalid_room_pin" else 400)
+    return jsonify(resp)
+
+
+@player_api_bp.post("/movies/control-tv")
+@lan_session_required
+def player_control_movie_on_tv():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc({"cmd": "movies_control_tv", **body}, timeout=6.0)
+    return jsonify(resp), (200 if resp.get("ok") else 400)
+
+
+@player_api_bp.post("/dvd/eject")
+@lan_session_required
+def player_dvd_eject():
+    resp = hostd_rpc({"cmd": "dvd_eject"}, timeout=10.0)
+    return jsonify(resp), (200 if resp.get("ok") else 400)
+
+
+@player_api_bp.post("/dvd/rip/start")
+@lan_session_required
+def player_dvd_rip_start():
+    body = request.get_json(silent=True) or {}
+    resp = hostd_rpc(
+        {
+            "cmd": "dvd_rip_start",
+            "title_num": body.get("title_num"),
+            "custom_title": str(body.get("custom_title") or "")[:120],
+        },
+        timeout=10.0,
+    )
+    return jsonify(resp), (200 if resp.get("ok") else 400)
+
+
+@player_api_bp.post("/dvd/rip/cancel")
+@lan_session_required
+def player_dvd_rip_cancel():
+    resp = hostd_rpc({"cmd": "dvd_rip_cancel"}, timeout=6.0)
+    return jsonify(resp)
+
+
+
 

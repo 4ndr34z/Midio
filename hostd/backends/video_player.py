@@ -1777,15 +1777,38 @@ class VideoController:
 
     def play_video(self, target: str, volume: int = 65, muted: bool = False) -> bool:
         """Starter avspilling av offentlig video-URL eller lokal filmfil på HDMI."""
+        return self.play_movie_target(target, volume=volume, muted=muted)
+
+    def play_movie_target(
+        self,
+        target: str,
+        *,
+        dvd_device: str = "",
+        start_sec: int = 0,
+        mpv_aid: int | None = None,
+        mpv_sid: int | str | None = None,
+        ext_sub_path: str = "",
+        audio_delay_sec: float = 0.0,
+        volume: int = 75,
+        muted: bool = False,
+    ) -> bool:
+        """Starter avspilling av filmfil (.mkv/.avi/.mpg/.mp4/.iso), DVD-mappe eller fysisk DVD (dvd://N) på HDMI."""
         if not target or target.startswith("-"):
             return False
         self.mice_receiver.abort_active_session()
         self._paused = False
+        seek_start = max(0, int(start_sec or 0))
+        a_delay = max(-5.0, min(3.0, round(float(audio_delay_sec or 0.0), 3)))
+
         if self.is_simulator:
             with self._lock:
                 self._active_cast_token = ""
                 self._sim_playing = True
                 self._active_media_kind = "video"
+                self._sim_pos_sec = float(seek_start)
+                self._sim_aid = int(mpv_aid or 1)
+                self._sim_sid = mpv_sid if mpv_sid is not None else "no"
+                self._sim_audio_delay = a_delay
             return True
 
         with self._lock:
@@ -1794,10 +1817,30 @@ class VideoController:
                 return False
             self._active_media_kind = "video"
             self._video_started_mono = time.monotonic()
+
+        if dvd_device:
+            self._ipc_cmd(["set_property", "dvd-device", str(dvd_device)])
+        if seek_start > 0:
+            self._ipc_cmd(["set_property", "start", f"+{seek_start}"])
+        else:
+            self._ipc_cmd(["set_property", "start", "none"])
+
         res = self._ipc_cmd(["loadfile", target, "replace"])
+        self._ipc_cmd(["set_property", "start", "none"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
+        self._ipc_cmd(["set_property", "audio-delay", a_delay])
         self._ipc_cmd(["set_property", "pause", False])
+
+        if mpv_aid is not None and int(mpv_aid) >= 1:
+            self._ipc_cmd(["set_property", "aid", int(mpv_aid)])
+        if ext_sub_path:
+            # Liten pause så mpv rekker å åpne beholderen før ekstern .srt/.vtt legges til
+            time.sleep(0.18)
+            self._ipc_cmd(["sub-add", str(ext_sub_path), "select"])
+        elif mpv_sid is not None:
+            self._ipc_cmd(["set_property", "sid", mpv_sid])
+
         return res.get("error") == "success"
 
     def start_screencast_receiver(self, volume: int = 75, muted: bool = False) -> tuple[bool, str, str]:
@@ -2502,8 +2545,17 @@ class VideoController:
 
     def seek_relative(self, delta_sec: int) -> bool:
         if self.is_simulator:
+            self._sim_pos_sec = max(0.0, float(getattr(self, "_sim_pos_sec", 0.0)) + float(delta_sec))
             return True
         res = self._ipc_cmd(["seek", int(delta_sec), "relative"])
+        return res.get("error") == "success"
+
+    def seek_absolute(self, pos_sec: float) -> bool:
+        clamped = max(0.0, float(pos_sec or 0.0))
+        if self.is_simulator:
+            self._sim_pos_sec = clamped
+            return True
+        res = self._ipc_cmd(["seek", round(clamped, 2), "absolute"])
         return res.get("error") == "success"
 
     def cycle_subtitles(self) -> bool:
@@ -2515,6 +2567,109 @@ class VideoController:
         if self.is_simulator:
             return True
         return self._ipc_cmd(["cycle", "audio"]).get("error") == "success"
+
+    def set_audio_track(self, mpv_aid: int) -> bool:
+        aid_i = max(1, int(mpv_aid or 1))
+        if self.is_simulator:
+            self._sim_aid = aid_i
+            return True
+        return self._ipc_cmd(["set_property", "aid", aid_i]).get("error") == "success"
+
+    def set_subtitle_track(self, mpv_sid: int | str, ext_sub_path: str = "") -> bool:
+        if self.is_simulator:
+            self._sim_sid = ext_sub_path or mpv_sid
+            return True
+        if ext_sub_path:
+            return self._ipc_cmd(["sub-add", str(ext_sub_path), "select"]).get("error") == "success"
+        if str(mpv_sid).lower() in {"no", "off", "0", ""}:
+            return self._ipc_cmd(["set_property", "sid", "no"]).get("error") == "success"
+        try:
+            return self._ipc_cmd(["set_property", "sid", int(mpv_sid)]).get("error") == "success"
+        except (TypeError, ValueError):
+            return False
+
+    def step_chapter(self, delta: int) -> bool:
+        step = 1 if int(delta) >= 0 else -1
+        if self.is_simulator:
+            return True
+        return self._ipc_cmd(["add", "chapter", step]).get("error") == "success"
+
+    def set_audio_delay(self, delay_sec: float) -> bool:
+        clamped = max(-5.0, min(3.0, round(float(delay_sec or 0.0), 3)))
+        if self.is_simulator:
+            self._sim_audio_delay = clamped
+            return True
+        return self._ipc_cmd(["set_property", "audio-delay", clamped]).get("error") == "success"
+
+    def get_playback_progress(self) -> dict[str, Any]:
+        """Henter sanntids avspillingsposisjon, varighet, kapittel og lyd-/tekstvalg fra mpv IPC."""
+        if self.is_simulator:
+            with self._lock:
+                active = bool(self._sim_playing and self._active_media_kind == "video")
+            return {
+                "active": active,
+                "paused": bool(self._paused),
+                "position_sec": int(round(float(getattr(self, "_sim_pos_sec", 0.0)))),
+                "duration_sec": 0,
+                "chapter": 0,
+                "chapters": 0,
+                "audio_delay_sec": float(getattr(self, "_sim_audio_delay", 0.0)),
+            }
+
+        with self._lock:
+            is_vid = self._active_media_kind == "video" and self._proc is not None and self._proc.poll() is None
+        if not is_vid:
+            return {
+                "active": False,
+                "paused": False,
+                "position_sec": 0,
+                "duration_sec": 0,
+                "chapter": 0,
+                "chapters": 0,
+                "audio_delay_sec": 0.0,
+            }
+
+        def _prop(name: str, default: Any) -> Any:
+            r = self._ipc_cmd(["get_property", name])
+            return r.get("data", default) if r.get("error") == "success" else default
+
+        idle_active = bool(_prop("idle-active", False))
+        if idle_active and (time.monotonic() - self._video_started_mono) > 3.0:
+            return {
+                "active": False,
+                "eof": True,
+                "paused": False,
+                "position_sec": 0,
+                "duration_sec": 0,
+                "chapter": 0,
+                "chapters": 0,
+                "audio_delay_sec": 0.0,
+            }
+
+        pos_raw = _prop("time-pos", 0.0)
+        dur_raw = _prop("duration", 0.0)
+        paused_raw = _prop("pause", self._paused)
+        chap_raw = _prop("chapter", 0)
+        chaps_raw = _prop("chapters", 0)
+        adelay_raw = _prop("audio-delay", 0.0)
+        self._paused = bool(paused_raw)
+        try:
+            pos_i = max(0, int(round(float(pos_raw or 0.0))))
+        except (TypeError, ValueError):
+            pos_i = 0
+        try:
+            dur_i = max(0, int(round(float(dur_raw or 0.0))))
+        except (TypeError, ValueError):
+            dur_i = 0
+        return {
+            "active": True,
+            "paused": bool(paused_raw),
+            "position_sec": pos_i,
+            "duration_sec": dur_i,
+            "chapter": max(0, int(chap_raw or 0)),
+            "chapters": max(0, int(chaps_raw or 0)),
+            "audio_delay_sec": round(float(adelay_raw or 0.0), 2),
+        }
 
     def set_volume(self, volume: int, muted: bool = False) -> None:
         if self.is_simulator:

@@ -22,7 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN groupadd --gid 10001 midio \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin midio \
-    && mkdir -p /app /app/tls-default /var/lib/midio/logos /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /run/midio /srv/midio/static /srv/midio/tls \
+    && mkdir -p /app /app/tls-default /var/lib/midio/logos /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/movies /var/lib/midio/movies-nas /var/lib/midio/movie-posters /run/midio /srv/midio/static /srv/midio/tls \
     && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
        -keyout /app/tls-default/midio.key -out /app/tls-default/midio.crt \
        -subj "/CN=midio.local" \
@@ -53,4 +53,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
 
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "16", "--timeout", "60", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "16", "--timeout", "180", "wsgi:app"]

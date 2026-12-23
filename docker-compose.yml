@@ -61,6 +61,9 @@ services:
       MIDIO_TLS_DIR: /srv/midio/tls
       MIDIO_AUDIOBOOKS_DIR: /var/lib/midio/audiobooks
       MIDIO_AUDIOBOOKS_NAS_DIR: /var/lib/midio/audiobooks-nas
+      MIDIO_MOVIES_DIR: /var/lib/midio/movies
+      MIDIO_MOVIES_NAS_DIR: /var/lib/midio/movies-nas
+      MIDIO_MOVIE_POSTERS_DIR: /var/lib/midio/movie-posters
     volumes:
       - /run/midio:/run/midio
       - type: bind
@@ -75,6 +78,20 @@ services:
         read_only: true
         bind:
           propagation: rslave
+      - type: bind
+        source: /var/lib/midio/movies
+        target: /var/lib/midio/movies
+        read_only: true
+      - type: bind
+        source: /var/lib/midio/movies-nas
+        target: /var/lib/midio/movies-nas
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: /var/lib/midio/movie-posters
+        target: /var/lib/midio/movie-posters
+        read_only: true
       - midio_logos:/var/lib/midio/logos
       - midio_static:/srv/midio/static
       - midio_tls:/srv/midio/tls
@@ -99,7 +116,7 @@ services:
                RANDFILE=/tmp/.rnd openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -keyout /tmp/midio.key -out /tmp/midio.crt -subj \"/CN=$${SLUG}.local\" -addext \"subjectAltName=$$SAN\" >/dev/null 2>&1 && cp -f /tmp/midio.crt /srv/midio/tls/midio.crt && cp -f /tmp/midio.key /srv/midio/tls/midio.key && rm -f /tmp/midio.crt /tmp/midio.key /tmp/.rnd || cp -rn /app/tls-default/* /srv/midio/tls/ 2>/dev/null || true;
                chmod 644 /srv/midio/tls/midio.crt /srv/midio/tls/midio.key 2>/dev/null || true;
              fi &&
-             exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-16} --timeout 60 wsgi:app"
+             exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-16} --timeout 180 wsgi:app"
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.27-alpine

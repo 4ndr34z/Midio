@@ -1287,6 +1287,8 @@ class AtmosphereEngine:
         self._twinkly_active_eids: set[str] = set()
         self._twinkly_discovered: list[dict[str, Any]] = []
         self._twinkly_last_disc_ts = 0.0
+        self._cinema_override_active = False
+        self._cinema_bri_pct = 18
         self.soundscape = NordicSoundscapeEngine(is_simulator=is_simulator)
 
         self._load()
@@ -1460,8 +1462,21 @@ class AtmosphereEngine:
         self._hue_wake_event.set()
         return pal
 
+    def set_cinema_override(self, active: bool, *, bri_pct: int = 18) -> None:
+        """Aktiverer eller avslutter midlertidig Kinomodus (varm rolig demping uten taktblinking) uten å endre lagret disk-konfig."""
+        clamped_bri = max(5, min(90, int(bri_pct or 18)))
+        with self._lock:
+            changed = (self._cinema_override_active != bool(active)) or (self._cinema_bri_pct != clamped_bri)
+            self._cinema_override_active = bool(active)
+            self._cinema_bri_pct = clamped_bri
+        if changed:
+            self._twinkly_wake_event.set()
+            self._hue_wake_event.set()
+
     def _effective_active_palette_locked(self) -> tuple[tuple[str, str, str], bool, str]:
-        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på valgt Stemning, Nordisk Lydlandskap eller musikk."""
+        """Returnerer (palett, skal_sende_lys, kilde_modus) basert på Kinomodus, Stemning, Nordisk Lydlandskap eller musikk."""
+        if self._cinema_override_active:
+            return (("#d97706", "#f59e0b", "#b45309"), True, "cinema")
         playing = bool(self._is_playing_cb()) if self._is_playing_cb else False
         ss_mode = str(self.soundscape.status().get("mode") or "off")
         mood_id = str(self._cfg.get("active_mood") or "off")
@@ -1496,8 +1511,9 @@ class AtmosphereEngine:
             mood_meta = MOOD_PRESETS.get(mood_id, MOOD_PRESETS["off"])
             selected_eids = list(self._cfg.get("ha_entity_ids") or [])
             return {
-                "active_mood": mood_id,
-                "active_mood_label": str(mood_meta["label_nb"]),
+                "active_mood": "cinema" if self._cinema_override_active else mood_id,
+                "active_mood_label": "Kinomodus" if self._cinema_override_active else str(mood_meta["label_nb"]),
+                "cinema_override_active": self._cinema_override_active,
                 "palette": [p0, p1, p2],
                 "primary_hex": p0,
                 "secondary_hex": p1,
@@ -2590,7 +2606,7 @@ class AtmosphereEngine:
                 ip = str(self._cfg.get("hue_bridge_ip") or "")
                 key = str(self._cfg.get("hue_app_key") or "")
                 gid = str(self._cfg.get("hue_group_id") or "0")
-                bri_pct = int(self._cfg.get("hue_brightness_pct") or 65)
+                saved_hue_bri_pct = int(self._cfg.get("hue_brightness_pct") or 65)
                 ha_en = bool(
                     self._cfg.get("ha_enabled")
                     and self._cfg.get("ha_url")
@@ -2600,15 +2616,20 @@ class AtmosphereEngine:
                 ha_url = str(self._cfg.get("ha_url") or "")
                 ha_tok = str(self._cfg.get("ha_token") or "")
                 ha_eids = list(self._cfg.get("ha_entity_ids") or [])
-                ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or bri_pct or 65)
-                bass_on = bool(self._cfg.get("wled_bass_reactive"))
-                color_mode = str(self._cfg.get("color_lights_mode") or "pulse")
-                white_mode = str(self._cfg.get("white_lights_mode") or "calm")
+                saved_ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or saved_hue_bri_pct or 65)
+                cinema_on = bool(self._cinema_override_active)
+                cinema_bri = int(self._cinema_bri_pct or 18)
+                bri_pct = cinema_bri if cinema_on else saved_hue_bri_pct
+                ha_bri_pct = cinema_bri if cinema_on else saved_ha_bri_pct
+                bass_on = False if cinema_on else bool(self._cfg.get("wled_bass_reactive"))
+                color_mode = "calm" if cinema_on else str(self._cfg.get("color_lights_mode") or "pulse")
+                white_mode = "calm" if cinema_on else str(self._cfg.get("white_lights_mode") or "calm")
                 pal, should_drive, src_mode = self._effective_active_palette_locked()
                 need_groups = hue_en and not self._hue_groups
                 need_ha_caps = ha_en and not self._ha_light_caps
                 twinkly_active_eids = set(self._twinkly_active_eids)
 
+            prev_src_mode = last_src_mode
             eids_key = f"{gid}:{','.join(ha_eids)}:{','.join(sorted(twinkly_active_eids))}"
             mode_just_changed = (src_mode != last_src_mode) or (eids_key != last_eids_key)
             if mode_just_changed:
@@ -2618,6 +2639,21 @@ class AtmosphereEngine:
                 hue_rhythm_state.clear()
                 last_sent_sig = ""
                 last_ha_sig = ""
+
+            # Når Kinomodus avsluttes og ingen annen stemning driver lysene videre, løft lyset mykt tilbake til normal styrke!
+            if prev_src_mode == "cinema" and src_mode != "cinema" and not should_drive and not self.is_simulator:
+                restore_pal = ("#f59e0b", "#d97706", "#fbbf24")
+                if hue_en:
+                    try:
+                        r_bri = max(15, min(254, int(round((saved_hue_bri_pct / 100.0) * 254))))
+                        self._push_palette_to_hue(ip, key, gid, restore_pal, r_bri, transition_ds=12, brightness_only=True)
+                    except Exception:
+                        pass
+                if ha_en:
+                    try:
+                        self._push_palette_to_ha(ha_url, ha_tok, ha_eids, restore_pal, saved_ha_bri_pct, transition_s=1.2, brightness_only=True)
+                    except Exception:
+                        pass
 
             playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
             is_rhythm_mood = src_mode in {"party_pulse", "album_glow"}

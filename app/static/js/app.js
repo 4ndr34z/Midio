@@ -1480,13 +1480,14 @@
       renderMultiroomSpeakers(status.airplay_speakers, Boolean(status.multiroom_active));
     }
 
-    // TV / Video-mottakere, Hvileskjermkort og HDMI-status
+    // TV / Video-mottakere, Hvileskjermkort, Aktiv HDMI-kinofilm og HDMI-status
     if (status.tv) {
       renderTvStatus(status.tv);
       if (status.tv.widgets) {
         renderTvWidgetsSummary(status.tv.widgets);
       }
     }
+    renderTvMovieRemote(status.tv_movie || null);
 
     // Bluetooth-hurtigindikator nederst i Spiller-cockpit
     if (status.bluetooth) {
@@ -3332,6 +3333,7 @@
   }
 
   async function loadTvOverview() {
+    loadMoviesOverview(false);
     const wrap = document.getElementById("tv-local-videos-list");
     if (isAdmin) {
       loadAdminTvWidgets(false);
@@ -8281,6 +8283,7 @@
       renderAdminAlarms(data.alarms, data.stations, data.room_presets);
       renderAdminPodcasts(data.podcast_feeds);
       renderAdminStations(data.stations);
+      loadAdminMovieNas();
     } catch (err) {
       if (err.status === 401) {
         isAdmin = false;
@@ -15729,6 +15732,1296 @@
     refreshOfflineStorageBadges();
   }
 
+  // ===========================================================================
+  // TV & FILM — Filmbibliotek (.mkv, .avi, .mpeg, .mp4, .iso m.m.), DVD-ROM & Kinomodus
+  // ===========================================================================
+  const movieState = {
+    subtab: "movies", // "movies" | "cast"
+    filter: "all", // "all" | "continue" | "movies" | "series"
+    searchQuery: "",
+    profileSlug: localStorage.getItem("midio_ab_profile") || "felles",
+    profiles: [],
+    movies: [],
+    series: [],
+    continueWatching: [],
+    dvd: null,
+    dvdRip: null,
+    dvdRipPollTimer: null,
+    config: {
+      cinema_lights_enabled: true,
+      tv_audio_mode: "hdmi",
+      airplay_lipsync_delay_sec: -2.15,
+    },
+    nasAuthMode: "anonymous",
+    nasFormTouched: false,
+    openSeriesKey: "",
+    openSeriesSeason: null,
+    tvSeekDragging: false,
+    // Nettleser-kinospiller
+    modalOpen: false,
+    modalKind: "movie", // "movie" | "dvd"
+    modalMovie: null,
+    modalDvdTitle: 1,
+    modalDurationSec: 0,
+    streamBaseSec: 0,
+    isDirectFile: false,
+    audioIdx: 0,
+    subKey: "",
+    browserSeekDragging: false,
+    lastProgressSentAt: 0,
+  };
+
+  function fmtMovieClock(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const mm = String(mins).padStart(2, "0");
+    const ss = String(rem).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function switchTvSubtab(subtab) {
+    movieState.subtab = subtab === "cast" ? "cast" : "movies";
+    document.getElementById("tv-subpanel-movies")?.classList.toggle("hidden", movieState.subtab !== "movies");
+    document.getElementById("tv-subpanel-cast")?.classList.toggle("hidden", movieState.subtab !== "cast");
+    document.querySelectorAll(".tv-subtab-btn").forEach((btn) => {
+      const act = btn.getAttribute("data-tv-subtab") === movieState.subtab;
+      btn.className = act
+        ? "tv-subtab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
+        : "tv-subtab-btn rounded-xl px-4 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
+    });
+  }
+
+  async function loadMoviesOverview(forceRescan = false) {
+    try {
+      const qProf = encodeURIComponent(movieState.profileSlug || "felles");
+      const url = `/api/player/movies?profile=${qProf}${forceRescan ? "&rescan=1" : ""}`;
+      const data = await apiRequest(url);
+      if (!data || !data.ok) return;
+
+      movieState.movies = Array.isArray(data.movies) ? data.movies : [];
+      movieState.series = Array.isArray(data.series) ? data.series : [];
+      movieState.continueWatching = Array.isArray(data.continue_watching) ? data.continue_watching : [];
+      movieState.profiles = Array.isArray(data.profiles) ? data.profiles : [];
+      if (data.active_profile?.slug) {
+        movieState.profileSlug = String(data.active_profile.slug);
+      }
+      if (data.config && typeof data.config === "object") {
+        movieState.config = { ...movieState.config, ...data.config };
+      }
+      movieState.dvd = data.dvd || null;
+      movieState.dvdRip = data.dvd_rip || null;
+
+      renderMoviesProfileSelector();
+      renderMoviesToolbarState();
+      renderDvdCards(movieState.dvd, movieState.dvdRip);
+      renderMoviesCatalog();
+      if (data.tv_movie !== undefined) {
+        renderTvMovieRemote(data.tv_movie);
+      }
+      if (data.nas_config && !movieState.nasFormTouched) {
+        renderMovieNasSummary({ ...data.nas_config, mount: data.nas_mount });
+      }
+      if (movieState.dvdRip?.active) {
+        ensureDvdRipPoller();
+      }
+    } catch (_err) {
+      // Stille ved bakgrunnslasting
+    }
+  }
+
+  function renderMoviesProfileSelector() {
+    const sel = document.getElementById("movies-profile-select");
+    if (!sel) return;
+    clearChildren(sel);
+    const list = movieState.profiles.length
+      ? movieState.profiles
+      : [{ slug: "felles", display_name: "Felles" }];
+    list.forEach((p) => {
+      const opt = el("option", "", p.display_name || p.slug);
+      opt.value = p.slug;
+      if (p.slug === movieState.profileSlug) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderMoviesToolbarState() {
+    const cBtn = document.getElementById("movies-default-cinema-btn");
+    if (cBtn) {
+      const on = Boolean(movieState.config.cinema_lights_enabled);
+      cBtn.textContent = on
+        ? tx("🕯️ Kinomodus: På", "🕯️ Cinema lights: On")
+        : tx("🕯️ Kinomodus: Av", "🕯️ Cinema lights: Off");
+      cBtn.className = on
+        ? "rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+    document.querySelectorAll(".movie-filter-btn").forEach((b) => {
+      const act = b.getAttribute("data-movie-filter") === movieState.filter;
+      b.className = act
+        ? "movie-filter-btn rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950"
+        : "movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white";
+    });
+  }
+
+  function renderDvdCards(dvd, rip) {
+    const hasDisc = Boolean(dvd && dvd.disc_present && dvd.disc);
+    const ripActive = Boolean(rip && rip.active);
+
+    // 1. Hurtigkort på forsiden («Lytt nå»)
+    const homeBanner = document.getElementById("dvd-home-banner");
+    if (homeBanner) {
+      homeBanner.classList.toggle("hidden", !hasDisc);
+      if (hasDisc) {
+        const ht = document.getElementById("dvd-home-title");
+        if (ht) ht.textContent = dvd.disc.title || "DVD-Video";
+      }
+    }
+
+    // 2. DVD-ROM-kort i TV & Film
+    const card = document.getElementById("movies-dvd-card");
+    if (!card) return;
+    card.classList.toggle("hidden", !hasDisc && !ripActive);
+    if (!hasDisc && !ripActive) return;
+
+    const cssBadge = document.getElementById("movies-dvd-css-badge");
+    if (cssBadge && dvd) {
+      cssBadge.textContent = dvd.libdvdcss_ready
+        ? tx("Kryptert DVD klar", "Encrypted DVD ready")
+        : tx("Hjemme-DVD klar", "Standard DVD ready");
+    }
+
+    const titleEl = document.getElementById("movies-dvd-title");
+    const metaEl = document.getElementById("movies-dvd-meta");
+    const sel = document.getElementById("movies-dvd-title-select");
+
+    if (hasDisc) {
+      if (titleEl) titleEl.textContent = dvd.disc.title || "DVD-Film";
+      const mins = Math.max(1, Math.round((Number(dvd.disc.main_duration_sec) || 0) / 60));
+      const tCount = Array.isArray(dvd.disc.titles) ? dvd.disc.titles.length : 1;
+      if (metaEl) {
+        metaEl.textContent = `${mins} min hovedfilm • ${tCount} ${tCount === 1 ? "tittel" : "titler/episoder"} på platen`;
+      }
+      if (sel) {
+        const prevVal = sel.value;
+        clearChildren(sel);
+        (dvd.disc.titles || []).forEach((t) => {
+          const isMain = Number(t.title_num) === Number(dvd.disc.main_title_num);
+          const opt = el("option", "", `${isMain ? "★ Hovedfilm – " : ""}${t.label || `Tittel ${t.title_num}`}`);
+          opt.value = String(t.title_num);
+          if (prevVal ? String(t.title_num) === prevVal : isMain) opt.selected = true;
+          sel.appendChild(opt);
+        });
+      }
+    } else if (ripActive && titleEl) {
+      titleEl.textContent = rip.disc_title || "Ripper DVD...";
+    }
+
+    const ripWrap = document.getElementById("movies-dvd-rip-wrap");
+    if (ripWrap) {
+      ripWrap.classList.toggle("hidden", !ripActive);
+      if (ripActive) {
+        const pct = Math.max(1, Math.min(100, Number(rip.percent) || 1));
+        const lbl = document.getElementById("movies-dvd-rip-label");
+        const pctEl = document.getElementById("movies-dvd-rip-pct");
+        const bar = document.getElementById("movies-dvd-rip-bar");
+        if (lbl) lbl.textContent = `Lagrer ${rip.output_name || "DVD.mkv"} til biblioteket...`;
+        if (pctEl) pctEl.textContent = `${pct} %`;
+        if (bar) bar.style.width = `${pct}%`;
+      }
+    }
+  }
+
+  function ensureDvdRipPoller() {
+    if (movieState.dvdRipPollTimer) return;
+    movieState.dvdRipPollTimer = setInterval(async () => {
+      try {
+        const res = await apiRequest("/api/player/movies?profile=" + encodeURIComponent(movieState.profileSlug || "felles"));
+        if (res?.ok) {
+          movieState.dvd = res.dvd || null;
+          movieState.dvdRip = res.dvd_rip || null;
+          renderDvdCards(movieState.dvd, movieState.dvdRip);
+          if (!movieState.dvdRip?.active) {
+            clearInterval(movieState.dvdRipPollTimer);
+            movieState.dvdRipPollTimer = null;
+            if (movieState.dvdRip?.error) {
+              showToast(movieState.dvdRip.error, true);
+            } else if (movieState.dvdRip?.percent >= 100) {
+              showToast(tx("DVD ferdig lagret som .mkv i filmbiblioteket!", "DVD saved as .mkv in your movie library!"));
+              loadMoviesOverview(true);
+            }
+          }
+        }
+      } catch (_e) {}
+    }, 1800);
+  }
+
+  function renderTvMovieRemote(tvMovie) {
+    const card = document.getElementById("movies-tv-remote-card");
+    if (!card) return;
+    if (!tvMovie) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+
+    const titleEl = document.getElementById("movies-tv-now-title");
+    const subEl = document.getElementById("movies-tv-now-sub");
+    if (titleEl) titleEl.textContent = tvMovie.title || "Film på TV";
+    if (subEl) subEl.textContent = tvMovie.subtitle || "HDMI Fullskjerm";
+
+    const pos = Math.max(0, Number(tvMovie.position_sec) || 0);
+    const dur = Math.max(0, Number(tvMovie.duration_sec) || 0);
+    const posLbl = document.getElementById("movies-tv-pos-label");
+    const durLbl = document.getElementById("movies-tv-dur-label");
+    const slider = document.getElementById("movies-tv-seek-slider");
+    if (posLbl && !movieState.tvSeekDragging) posLbl.textContent = fmtMovieClock(pos);
+    if (durLbl) durLbl.textContent = dur > 0 ? fmtMovieClock(dur) : "--:--";
+    if (slider && !movieState.tvSeekDragging) {
+      slider.max = String(Math.max(100, dur || 100));
+      slider.value = String(Math.min(pos, Math.max(100, dur || 100)));
+    }
+
+    const pauseBtn = document.getElementById("movies-tv-pause-btn");
+    if (pauseBtn) {
+      pauseBtn.textContent = tvMovie.paused ? tx("▶ Fortsett", "▶ Resume") : tx("⏸ Pause", "⏸ Pause");
+    }
+
+    const cinBtn = document.getElementById("movies-tv-cinema-btn");
+    if (cinBtn) {
+      const cOn = Boolean(tvMovie.cinema_lights);
+      cinBtn.textContent = cOn ? "🕯️ Kinomodus: På" : "🕯️ Kinomodus: Av";
+      cinBtn.dataset.active = cOn ? "1" : "0";
+      cinBtn.className = cOn
+        ? "rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+
+    const amBtn = document.getElementById("movies-tv-audiomode-btn");
+    if (amBtn) {
+      const isAp = tvMovie.tv_audio_mode === "airplay_lipsync";
+      amBtn.textContent = isAp ? "🔊 AirPlay 2 (Leppesynk)" : "🔊 TV-lyd (HDMI)";
+      amBtn.dataset.mode = isAp ? "airplay_lipsync" : "hdmi";
+    }
+
+    const aSel = document.getElementById("movies-tv-audio-select");
+    if (aSel) {
+      const tracks = Array.isArray(tvMovie.audio_tracks) && tvMovie.audio_tracks.length
+        ? tvMovie.audio_tracks
+        : [{ idx: 0, label: "Standard lydspor" }];
+      const sig = tracks.map((t) => `${t.idx}:${t.label}`).join("|");
+      if (aSel.dataset.sig !== sig) {
+        aSel.dataset.sig = sig;
+        clearChildren(aSel);
+        tracks.forEach((t) => {
+          const opt = el("option", "", `🔊 ${t.label || `Lyd ${t.idx + 1}`}`);
+          opt.value = String(t.idx);
+          aSel.appendChild(opt);
+        });
+      }
+      aSel.value = String(tvMovie.audio_idx || 0);
+    }
+
+    const sSel = document.getElementById("movies-tv-sub-select");
+    if (sSel) {
+      const subs = Array.isArray(tvMovie.subtitle_tracks) ? tvMovie.subtitle_tracks : [];
+      const sig = subs.map((s) => `${s.key}:${s.label}`).join("|");
+      if (sSel.dataset.sig !== sig) {
+        sSel.dataset.sig = sig;
+        clearChildren(sSel);
+        const offOpt = el("option", "", "💬 Undertekst: Av");
+        offOpt.value = "";
+        sSel.appendChild(offOpt);
+        subs.forEach((s) => {
+          const opt = el("option", "", `💬 ${s.label || s.key}`);
+          opt.value = String(s.key);
+          sSel.appendChild(opt);
+        });
+      }
+      sSel.value = String(tvMovie.sub_key || "");
+    }
+  }
+
+  function createMovieCardElement(mov, { compactContinue = false } = {}) {
+    const prog = mov.progress || null;
+    const pos = Number(prog?.position_sec || 0);
+    const dur = Math.max(Number(mov.duration_sec || 0), Number(prog?.duration_sec || 0));
+    const pct = dur > 0 && pos > 0 ? Math.min(99, Math.max(3, Math.round((pos / dur) * 100))) : 0;
+
+    if (compactContinue) {
+      const row = el(
+        "div",
+        "group flex cursor-pointer items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] p-2.5 transition hover:border-amber-400/45 hover:bg-white/[0.07]"
+      );
+      const img = el("img", "h-20 w-14 shrink-0 rounded-xl bg-zinc-900 object-cover shadow");
+      img.loading = "lazy";
+      img.src = `/api/player/movies/${encodeURIComponent(mov.uid)}/poster`;
+      img.alt = mov.title || "Film";
+
+      const info = el("div", "min-w-0 flex-1");
+      const title = el("p", "truncate text-xs font-extrabold text-white", mov.title || "Film");
+      const meta = el(
+        "p",
+        "mt-0.5 text-[11px] font-semibold text-amber-300",
+        `${fmtMovieClock(pos)}${dur > 0 ? ` / ${fmtMovieClock(dur)}` : ""}`
+      );
+      const barWrap = el("div", "mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10");
+      const barFill = el("div", "h-full rounded-full bg-amber-400");
+      barFill.style.width = `${pct || 15}%`;
+      barWrap.appendChild(barFill);
+
+      const btnRow = el("div", "mt-2 flex items-center gap-1.5");
+      const webBtn = el(
+        "button",
+        "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400",
+        "▶ Fortsett her"
+      );
+      webBtn.type = "button";
+      webBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+      });
+
+      const tvBtn = el(
+        "button",
+        "rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:bg-white/15",
+        "📺 På TV"
+      );
+      tvBtn.type = "button";
+      tvBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
+      });
+
+      btnRow.append(webBtn, tvBtn);
+      info.append(title, meta, barWrap, btnRow);
+      row.append(img, info);
+      row.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos }));
+      return row;
+    }
+
+    const card = el(
+      "div",
+      "group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-amber-400/50"
+    );
+    const posterWrap = el("div", "relative aspect-[2/3] w-full cursor-pointer overflow-hidden bg-zinc-900");
+    const img = el("img", "h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]");
+    img.loading = "lazy";
+    img.src = `/api/player/movies/${encodeURIComponent(mov.uid)}/poster`;
+    img.alt = mov.title || "Film";
+    posterWrap.appendChild(img);
+
+    const topBadges = el("div", "pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-1");
+    const fmtB = el(
+      "span",
+      "rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 backdrop-blur-sm",
+      mov.format_badge || "FILM"
+    );
+    topBadges.appendChild(fmtB);
+    if (mov.quality_badge) {
+      topBadges.appendChild(
+        el(
+          "span",
+          "rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-200 backdrop-blur-sm",
+          mov.quality_badge
+        )
+      );
+    } else if (prog?.completed) {
+      topBadges.appendChild(
+        el("span", "rounded-md bg-emerald-500/85 px-1.5 py-0.5 text-[10px] font-extrabold text-zinc-950", "✓ Sett")
+      );
+    }
+    posterWrap.appendChild(topBadges);
+
+    if (pct > 0) {
+      const pWrap = el("div", "absolute inset-x-0 bottom-0 h-1.5 bg-black/70");
+      const pFill = el("div", "h-full bg-amber-400");
+      pFill.style.width = `${pct}%`;
+      pWrap.appendChild(pFill);
+      posterWrap.appendChild(pWrap);
+    }
+
+    posterWrap.addEventListener("click", () => {
+      openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+    });
+
+    const body = el("div", "flex flex-1 flex-col justify-between p-3");
+    const topTxt = el("div", "");
+    const titleEl = el("h4", "line-clamp-2 text-xs font-extrabold leading-snug text-white sm:text-sm", mov.title || "Film");
+    const subParts = [];
+    if (mov.year) subParts.push(String(mov.year));
+    if (dur >= 60) subParts.push(`${Math.round(dur / 60)} min`);
+    if (Array.isArray(mov.subtitle_tracks) && mov.subtitle_tracks.length) subParts.push("CC");
+    const metaEl = el("p", "mt-1 text-[11px] font-medium text-zinc-400", subParts.join(" • ") || mov.source_kind?.toUpperCase() || "");
+    topTxt.append(titleEl, metaEl);
+
+    const actions = el("div", "mt-2.5 grid grid-cols-2 gap-1.5");
+    const webBtn = el(
+      "button",
+      "rounded-xl bg-amber-500 px-2 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow transition hover:bg-amber-400",
+      pos > 15 ? "📱 Fortsett" : "📱 Se her"
+    );
+    webBtn.type = "button";
+    webBtn.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos }));
+
+    const tvBtn = el(
+      "button",
+      "rounded-xl border border-white/15 bg-white/[0.06] px-2 py-1.5 text-[11px] font-extrabold text-zinc-100 transition hover:bg-white/15",
+      "📺 På TV"
+    );
+    tvBtn.type = "button";
+    tvBtn.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos }));
+
+    actions.append(webBtn, tvBtn);
+    body.append(topTxt, actions);
+    card.append(posterWrap, body);
+    return card;
+  }
+
+  function createSeriesCardElement(seriesGrp) {
+    const eps = Array.isArray(seriesGrp.episodes) ? seriesGrp.episodes : [];
+    const seasons = new Set(eps.map((e) => e.season_num || 1));
+    const card = el(
+      "div",
+      "group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-sky-400/25 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-sky-400/60"
+    );
+    const posterWrap = el("div", "relative aspect-[2/3] w-full overflow-hidden bg-zinc-900");
+    const img = el("img", "h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]");
+    img.loading = "lazy";
+    img.src = `/api/player/movies/${encodeURIComponent(seriesGrp.poster_uid)}/poster`;
+    img.alt = seriesGrp.title || "Serie";
+    posterWrap.appendChild(img);
+
+    const badgeRow = el("div", "absolute inset-x-2 top-2 flex items-center justify-between gap-1");
+    badgeRow.appendChild(
+      el("span", "rounded-md bg-sky-500/85 px-2 py-0.5 text-[10px] font-extrabold text-zinc-950", "TV-SERIE")
+    );
+    badgeRow.appendChild(
+      el("span", "rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-200", `${eps.length} ep.`)
+    );
+    posterWrap.appendChild(badgeRow);
+
+    const body = el("div", "flex flex-1 flex-col justify-between p-3");
+    const titleEl = el("h4", "line-clamp-2 text-xs font-extrabold text-white sm:text-sm", seriesGrp.title || "Serie");
+    const metaEl = el(
+      "p",
+      "mt-1 text-[11px] font-medium text-zinc-400",
+      `${seasons.size} ${seasons.size === 1 ? "sesong" : "sesonger"} • ${eps.length} episoder`
+    );
+    const openBtn = el(
+      "button",
+      "mt-2.5 w-full rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-extrabold text-sky-200 hover:bg-sky-500/25",
+      "Velg episode →"
+    );
+    openBtn.type = "button";
+    body.append(el("div", "", [titleEl, metaEl]), openBtn);
+    card.append(posterWrap, body);
+    card.addEventListener("click", () => openSeriesDrawer(seriesGrp.series_key));
+    return card;
+  }
+
+  function openSeriesDrawer(seriesKey) {
+    const grp = movieState.series.find((s) => s.series_key === seriesKey);
+    const drawer = document.getElementById("movies-series-drawer");
+    if (!grp || !drawer) return;
+
+    movieState.openSeriesKey = seriesKey;
+    const eps = Array.isArray(grp.episodes) ? grp.episodes : [];
+    const seasons = [...new Set(eps.map((e) => Number(e.season_num || 1)))].sort((a, b) => a - b);
+    if (!seasons.includes(movieState.openSeriesSeason)) {
+      movieState.openSeriesSeason = seasons[0] || 1;
+    }
+
+    const titleEl = document.getElementById("movies-series-drawer-title");
+    if (titleEl) titleEl.textContent = grp.title || "TV-Serie";
+
+    const sBar = document.getElementById("movies-series-seasons-bar");
+    if (sBar) {
+      clearChildren(sBar);
+      seasons.forEach((sNum) => {
+        const act = sNum === movieState.openSeriesSeason;
+        const b = el(
+          "button",
+          act
+            ? "rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950"
+            : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white",
+          `Sesong ${sNum}`
+        );
+        b.type = "button";
+        b.addEventListener("click", () => {
+          movieState.openSeriesSeason = sNum;
+          openSeriesDrawer(seriesKey);
+        });
+        sBar.appendChild(b);
+      });
+    }
+
+    const epList = document.getElementById("movies-series-episodes-list");
+    if (epList) {
+      clearChildren(epList);
+      const fullByUid = new Map(movieState.movies.map((m) => [m.uid, m]));
+      eps
+        .filter((e) => Number(e.season_num || 1) === movieState.openSeriesSeason)
+        .forEach((ep) => {
+          const fullMov = fullByUid.get(ep.uid) || ep;
+          const pos = Number(fullMov.progress?.position_sec || 0);
+          const row = el(
+            "div",
+            "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/40 p-3 hover:border-amber-400/40"
+          );
+          const left = el("div", "min-w-0");
+          const code = `S${String(ep.season_num || 1).padStart(2, "0")}E${String(ep.episode_num || 1).padStart(2, "0")}`;
+          left.append(
+            el("p", "truncate text-xs font-extrabold text-white", `${code} · ${ep.episode_title || ep.title}`),
+            el(
+              "p",
+              "mt-0.5 text-[11px] text-zinc-400",
+              `${ep.format_badge || "VIDEO"}${ep.duration_sec ? ` • ${Math.max(1, Math.round(ep.duration_sec / 60))} min` : ""}${pos > 15 ? ` • Fortsett ${fmtMovieClock(pos)}` : ""}`
+            )
+          );
+          const btns = el("div", "flex shrink-0 items-center gap-1.5");
+          const wB = el("button", "rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📱 Se her");
+          wB.type = "button";
+          wB.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: fullMov, startSec: pos }));
+          const tB = el("button", "rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/15", "📺 TV");
+          tB.type = "button";
+          tB.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos }));
+          btns.append(wB, tB);
+          row.append(left, btns);
+          epList.appendChild(row);
+        });
+    }
+    drawer.classList.remove("hidden");
+  }
+
+  function renderMoviesCatalog() {
+    const grid = document.getElementById("movies-catalog-grid");
+    const emptyState = document.getElementById("movies-empty-state");
+    const contSec = document.getElementById("movies-continue-section");
+    const contGrid = document.getElementById("movies-continue-grid");
+    if (!grid) return;
+
+    const q = (movieState.searchQuery || "").trim().toLowerCase();
+    const matchesSearch = (m) => {
+      if (!q) return true;
+      const hay = `${m.title || ""} ${m.clean_name || ""} ${m.series_title || ""} ${m.year || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`.toLowerCase();
+      return hay.includes(q);
+    };
+
+    // Fortsett der du slapp-rad øverst
+    if (contSec && contGrid) {
+      clearChildren(contGrid);
+      const showCont = !q && movieState.filter === "all" && movieState.continueWatching.length > 0;
+      contSec.classList.toggle("hidden", !showCont);
+      if (showCont) {
+        movieState.continueWatching.slice(0, 6).forEach((m) => {
+          contGrid.appendChild(createMovieCardElement(m, { compactContinue: true }));
+        });
+      }
+    }
+
+    clearChildren(grid);
+    let count = 0;
+
+    if (movieState.filter === "continue") {
+      movieState.continueWatching.filter(matchesSearch).forEach((m) => {
+        grid.appendChild(createMovieCardElement(m));
+        count += 1;
+      });
+    } else if (movieState.filter === "series") {
+      movieState.series
+        .filter((s) => !q || String(s.title || "").toLowerCase().includes(q))
+        .forEach((s) => {
+          grid.appendChild(createSeriesCardElement(s));
+          count += 1;
+        });
+    } else if (movieState.filter === "movies") {
+      movieState.movies
+        .filter((m) => !m.is_series && matchesSearch(m))
+        .forEach((m) => {
+          grid.appendChild(createMovieCardElement(m));
+          count += 1;
+        });
+    } else {
+      // "all": vis frittstående spillefilmer + grupperte TV-serier (eller individuelle treff ved søk)
+      if (q) {
+        movieState.movies.filter(matchesSearch).forEach((m) => {
+          grid.appendChild(createMovieCardElement(m));
+          count += 1;
+        });
+      } else {
+        movieState.movies
+          .filter((m) => !m.is_series)
+          .forEach((m) => {
+            grid.appendChild(createMovieCardElement(m));
+            count += 1;
+          });
+        movieState.series.forEach((s) => {
+          grid.appendChild(createSeriesCardElement(s));
+          count += 1;
+        });
+      }
+    }
+
+    if (emptyState) {
+      const totallyEmpty = count === 0 && !movieState.dvd?.disc_present;
+      emptyState.classList.toggle("hidden", !totallyEmpty);
+    }
+  }
+
+  async function playMovieOrDvdOnTv({ kind = "movie", movie = null, dvdTitle = 1, startSec = 0, audioIdx = null, subKey = null }) {
+    const pinInput = document.getElementById("tv-inline-pin-input");
+    const pinVal = pinInput ? pinInput.value.trim() : "";
+    const prog = movie?.progress || null;
+    const chosenAudio = audioIdx !== null ? audioIdx : Number(prog?.audio_idx || 0);
+    const chosenSub = subKey !== null ? subKey : String(prog?.sub_key || "");
+
+    try {
+      showToast(
+        kind === "dvd"
+          ? tx("Starter DVD-film på HDMI-TV...", "Starting DVD movie on HDMI TV...")
+          : tx(`Starter «${movie?.title || "Film"}» på HDMI-TV...`, `Starting "${movie?.title || "Movie"}" on HDMI TV...`)
+      );
+      const res = await apiRequest("/api/player/movies/play-tv", "POST", {
+        kind,
+        movie_uid: movie?.uid || "",
+        dvd_title: Number(dvdTitle || 1),
+        profile: movieState.profileSlug || "felles",
+        start_sec: Math.max(0, Math.floor(Number(startSec) || 0)),
+        audio_idx: chosenAudio,
+        sub_key: chosenSub,
+        cinema_lights: Boolean(movieState.config.cinema_lights_enabled),
+        tv_audio_mode: movieState.config.tv_audio_mode || "hdmi",
+        pin: pinVal,
+      });
+      if (res?.status) renderStatus(res.status);
+      if (res?.tv_movie) renderTvMovieRemote(res.tv_movie);
+      if (activeMainView !== "tv") {
+        switchMainView("tv");
+      }
+      switchTvSubtab("movies");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function sendTvMovieControl(payload) {
+    try {
+      const res = await apiRequest("/api/player/movies/control-tv", "POST", payload);
+      if (res?.status) renderStatus(res.status);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --- Innebygd Nettleser-Kinospiller (støtter både direkte MP4 og sanntids FFmpeg-strømming for MKV/AVI/MPEG/DVD) ---
+  function getBrowserMovieTruePosition() {
+    const vid = document.getElementById("movie-browser-video");
+    if (!vid) return 0;
+    const localT = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    return movieState.isDirectFile ? localT : movieState.streamBaseSec + localT;
+  }
+
+  async function persistBrowserMovieProgress(force = false) {
+    if (!movieState.modalOpen || movieState.modalKind !== "movie" || !movieState.modalMovie?.uid) return;
+    const now = Date.now();
+    if (!force && now - movieState.lastProgressSentAt < 9500) return;
+    const pos = Math.floor(getBrowserMovieTruePosition());
+    if (pos < 5 && !force) return;
+    movieState.lastProgressSentAt = now;
+    try {
+      await apiRequest("/api/player/movies/progress", "POST", {
+        profile: movieState.profileSlug || "felles",
+        movie_uid: movieState.modalMovie.uid,
+        position_sec: pos,
+        duration_sec: movieState.modalDurationSec || 0,
+        audio_idx: movieState.audioIdx,
+        sub_key: movieState.subKey,
+      });
+    } catch (_e) {}
+  }
+
+  function loadBrowserCinemaStream(targetStartSec, autoPlay = true) {
+    const vid = document.getElementById("movie-browser-video");
+    if (!vid) return;
+
+    const seek = Math.max(0, Math.floor(Number(targetStartSec) || 0));
+    const mov = movieState.modalMovie;
+    const subs = movieState.modalKind === "dvd"
+      ? (movieState.dvd?.disc?.subtitle_tracks || [])
+      : (mov?.subtitle_tracks || []);
+    const chosenSubObj = subs.find((s) => String(s.key) === String(movieState.subKey)) || null;
+    const burnSubKey = chosenSubObj && chosenSubObj.is_bitmap ? chosenSubObj.key : "";
+
+    const canDirect = Boolean(
+      movieState.modalKind === "movie" &&
+      mov?.browser_direct_ok &&
+      movieState.audioIdx === 0 &&
+      !burnSubKey
+    );
+    movieState.isDirectFile = canDirect;
+    movieState.streamBaseSec = canDirect ? 0 : seek;
+
+    // Fjern gamle <track>-elementer
+    Array.from(vid.querySelectorAll("track")).forEach((tr) => tr.remove());
+
+    let srcUrl = "";
+    if (movieState.modalKind === "dvd") {
+      const qs = new URLSearchParams({
+        start: String(seek),
+        audio: String(movieState.audioIdx),
+      });
+      if (burnSubKey) qs.set("burn_sub", burnSubKey);
+      srcUrl = `/api/player/dvd/stream/${encodeURIComponent(String(movieState.modalDvdTitle))}?${qs.toString()}`;
+    } else if (canDirect) {
+      srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/stream`;
+    } else {
+      const qs = new URLSearchParams({
+        start: String(seek),
+        audio: String(movieState.audioIdx),
+      });
+      if (burnSubKey) qs.set("burn_sub", burnSubKey);
+      srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/stream?${qs.toString()}`;
+    }
+
+    vid.src = srcUrl;
+
+    // Legg til WebVTT-undertekst (<track>) for tekstbaserte .srt/.vtt/.ass og innebygde MKV-tekster
+    if (movieState.modalKind === "movie" && chosenSubObj && !chosenSubObj.is_bitmap) {
+      const tr = document.createElement("track");
+      tr.kind = "subtitles";
+      tr.label = chosenSubObj.label || "Undertekst";
+      tr.srclang = chosenSubObj.lang || "no";
+      tr.default = true;
+      const trackOffset = canDirect ? 0 : seek;
+      tr.src = `/api/player/movies/${encodeURIComponent(mov.uid)}/subtitle/${encodeURIComponent(chosenSubObj.key)}.vtt?start=${trackOffset}`;
+      vid.appendChild(tr);
+      setTimeout(() => {
+        if (vid.textTracks && vid.textTracks[0]) {
+          vid.textTracks[0].mode = "showing";
+        }
+      }, 150);
+    }
+
+    vid.load();
+    if (canDirect && seek > 1) {
+      vid.addEventListener(
+        "loadedmetadata",
+        () => {
+          try {
+            vid.currentTime = seek;
+          } catch (_e) {}
+        },
+        { once: true }
+      );
+    }
+    if (autoPlay) {
+      vid.play().catch(() => {});
+    }
+  }
+
+  function openBrowserCinemaModal({ kind = "movie", movie = null, dvdTitle = 1, startSec = 0 }) {
+    const modal = document.getElementById("movie-cinema-modal");
+    if (!modal) return;
+
+    movieState.modalOpen = true;
+    movieState.modalKind = kind;
+    movieState.modalMovie = movie;
+    movieState.modalDvdTitle = Number(dvdTitle || 1);
+
+    const disc = movieState.dvd?.disc || null;
+    const prog = movie?.progress || null;
+    movieState.audioIdx = Number(prog?.audio_idx || 0);
+    movieState.subKey = String(prog?.sub_key || "");
+
+    // Automatisk velg første norske undertekst hvis ingen er valgt fra før
+    const availSubs = kind === "dvd" ? (disc?.subtitle_tracks || []) : (movie?.subtitle_tracks || []);
+    if (!movieState.subKey && availSubs.length) {
+      const norSub = availSubs.find((s) => /^(no|nor|nb|nob|nn|nno)$/i.test(String(s.lang || "")));
+      if (norSub) movieState.subKey = norSub.key;
+    }
+
+    let dur = 0;
+    if (kind === "dvd" && disc) {
+      const tObj = (disc.titles || []).find((t) => Number(t.title_num) === movieState.modalDvdTitle);
+      dur = Number(tObj?.duration_sec || disc.main_duration_sec || 0);
+    } else if (movie) {
+      dur = Number(movie.duration_sec || prog?.duration_sec || 0);
+    }
+    movieState.modalDurationSec = dur;
+
+    const badgeEl = document.getElementById("movie-modal-badge");
+    const yrEl = document.getElementById("movie-modal-year");
+    const titleEl = document.getElementById("movie-modal-title");
+    if (badgeEl) badgeEl.textContent = kind === "dvd" ? "DVD-ROM" : (movie?.format_badge || "FILM");
+    if (yrEl) yrEl.textContent = movie?.year ? String(movie.year) : (movie?.quality_badge || "");
+    if (titleEl) titleEl.textContent = kind === "dvd" ? (disc?.title || `DVD Tittel ${dvdTitle}`) : (movie?.title || "Film");
+
+    // Fyll lydspor- og undertekst-velgere i kinomodalen
+    const aSel = document.getElementById("movie-browser-audio-select");
+    if (aSel) {
+      clearChildren(aSel);
+      const tracks = kind === "dvd"
+        ? (disc?.audio_tracks?.length ? disc.audio_tracks : [{ idx: 0, label: "DVD Lydspor 1" }])
+        : (movie?.audio_tracks?.length ? movie.audio_tracks : [{ idx: 0, label: "Standard lydspor" }]);
+      tracks.forEach((t) => {
+        const opt = el("option", "", `🔊 ${t.label || `Lyd ${t.idx + 1}`}`);
+        opt.value = String(t.idx);
+        if (Number(t.idx) === movieState.audioIdx) opt.selected = true;
+        aSel.appendChild(opt);
+      });
+    }
+
+    const sSel = document.getElementById("movie-browser-sub-select");
+    if (sSel) {
+      clearChildren(sSel);
+      const offOpt = el("option", "", "💬 Undertekst: Av");
+      offOpt.value = "";
+      sSel.appendChild(offOpt);
+      availSubs.forEach((s) => {
+        const opt = el("option", "", `💬 ${s.label || s.key}`);
+        opt.value = String(s.key);
+        if (String(s.key) === movieState.subKey) opt.selected = true;
+        sSel.appendChild(opt);
+      });
+    }
+
+    const durLbl = document.getElementById("movie-browser-dur-label");
+    if (durLbl) durLbl.textContent = dur > 0 ? fmtMovieClock(dur) : "--:--";
+
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+    loadBrowserCinemaStream(startSec, true);
+  }
+
+  function closeBrowserCinemaModal() {
+    const modal = document.getElementById("movie-cinema-modal");
+    const vid = document.getElementById("movie-browser-video");
+    if (movieState.modalOpen) {
+      persistBrowserMovieProgress(true).then(() => loadMoviesOverview(false));
+    }
+    movieState.modalOpen = false;
+    if (vid) {
+      try {
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      } catch (_e) {}
+    }
+    if (modal) {
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+  }
+
+  function seekBrowserCinemaTo(targetSec) {
+    const vid = document.getElementById("movie-browser-video");
+    if (!vid) return;
+    const maxDur = movieState.modalDurationSec || (Number.isFinite(vid.duration) ? vid.duration : 0);
+    const clamped = maxDur > 0 ? Math.max(0, Math.min(maxDur - 1, targetSec)) : Math.max(0, targetSec);
+    if (movieState.isDirectFile) {
+      try {
+        vid.currentTime = clamped;
+      } catch (_e) {}
+    } else {
+      loadBrowserCinemaStream(clamped, !vid.paused);
+    }
+  }
+
+  // --- Admin: Film-NAS (SMB / NFS) ---
+  function setMovieNasAuthMode(mode) {
+    movieState.nasAuthMode = mode === "credentials" ? "credentials" : "anonymous";
+    const proto = document.getElementById("movie-nas-proto")?.value || "smb";
+    const credsWrap = document.getElementById("movie-nas-smb-creds");
+    const row = document.getElementById("movie-nas-user-pass-row");
+    if (credsWrap) credsWrap.classList.toggle("hidden", proto === "nfs");
+    if (row) row.classList.toggle("hidden", proto === "nfs" || movieState.nasAuthMode !== "credentials");
+    document.querySelectorAll(".mv-auth-mode-btn").forEach((b) => {
+      const act = b.getAttribute("data-mv-auth") === movieState.nasAuthMode;
+      b.className = act
+        ? "mv-auth-mode-btn rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
+        : "mv-auth-mode-btn rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white";
+    });
+  }
+
+  function renderMovieNasSummary(info) {
+    if (!info) return;
+    const badge = document.getElementById("movie-nas-status-badge");
+    const msg = document.getElementById("movie-nas-status-msg");
+    const mounted = Boolean(info.mount?.mounted);
+    if (badge) {
+      badge.textContent = mounted ? tx("Tilkoblet", "Mounted") : tx("Ikke tilkoblet", "Not mounted");
+      badge.className = mounted
+        ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-1 font-mono text-[11px] font-extrabold text-emerald-300"
+        : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+    }
+    if (msg) {
+      msg.textContent = mounted && info.mount?.source ? `✓ ${info.mount.source}` : "";
+    }
+    const pEl = document.getElementById("movie-nas-proto");
+    const hEl = document.getElementById("movie-nas-host");
+    const sEl = document.getElementById("movie-nas-share");
+    const subEl = document.getElementById("movie-nas-subdir");
+    const uEl = document.getElementById("movie-nas-user");
+    const dEl = document.getElementById("movie-nas-domain");
+    const vEl = document.getElementById("movie-nas-vers");
+    if (pEl && info.protocol) pEl.value = info.protocol;
+    if (hEl && info.host !== undefined) hEl.value = info.host || "";
+    if (sEl && info.share !== undefined) sEl.value = info.share || "";
+    if (subEl && info.subdir !== undefined) subEl.value = info.subdir || "";
+    if (uEl && info.username !== undefined) uEl.value = info.username || "";
+    if (dEl && info.domain !== undefined) dEl.value = info.domain || "";
+    if (vEl && info.smb_version) vEl.value = info.smb_version;
+    setMovieNasAuthMode(info.auth_mode || (info.username ? "credentials" : "anonymous"));
+  }
+
+  async function loadAdminMovieNas() {
+    if (!isAdmin) return;
+    try {
+      const res = await apiRequest("/api/admin/movies/nas");
+      if (res?.ok && !movieState.nasFormTouched) {
+        renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+      }
+    } catch (_e) {}
+  }
+
+  function openMovieNasAdminSetup() {
+    if (!isAdmin) {
+      openModal("login-modal");
+      return;
+    }
+    openModal("admin-modal");
+    loadAdminOverview();
+    const storageTabBtn = document.querySelector('[data-admin-tab="tab-storage"]');
+    if (storageTabBtn) storageTabBtn.click();
+    setTimeout(() => {
+      document.getElementById("admin-movie-nas-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 180);
+  }
+
+  function bindMoviesAndDvdControls() {
+    // Underfaner i TV & Film
+    document.querySelectorAll(".tv-subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchTvSubtab(btn.getAttribute("data-tv-subtab") || "movies");
+      });
+    });
+
+    // Forside DVD-hurtigkort
+    document.getElementById("dvd-home-play-tv-btn")?.addEventListener("click", () => {
+      const mainT = movieState.dvd?.disc?.main_title_num || 1;
+      playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainT });
+    });
+    document.getElementById("dvd-home-play-web-btn")?.addEventListener("click", () => {
+      const mainT = movieState.dvd?.disc?.main_title_num || 1;
+      openBrowserCinemaModal({ kind: "dvd", dvdTitle: mainT, startSec: 0 });
+    });
+    document.getElementById("dvd-home-open-tab-btn")?.addEventListener("click", () => {
+      switchMainView("tv");
+      switchTvSubtab("movies");
+    });
+
+    // Profil, Filter, Søk, Kinomodus & Skann
+    document.getElementById("movies-profile-select")?.addEventListener("change", (ev) => {
+      movieState.profileSlug = ev.target.value || "felles";
+      try {
+        localStorage.setItem("midio_ab_profile", movieState.profileSlug);
+      } catch (_e) {}
+      loadMoviesOverview(false);
+    });
+
+    document.querySelectorAll(".movie-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        movieState.filter = btn.getAttribute("data-movie-filter") || "all";
+        renderMoviesToolbarState();
+        renderMoviesCatalog();
+      });
+    });
+
+    document.getElementById("movies-search-input")?.addEventListener("input", (ev) => {
+      movieState.searchQuery = ev.target.value || "";
+      renderMoviesCatalog();
+    });
+
+    document.getElementById("movies-default-cinema-btn")?.addEventListener("click", async () => {
+      const nextVal = !movieState.config.cinema_lights_enabled;
+      movieState.config.cinema_lights_enabled = nextVal;
+      renderMoviesToolbarState();
+      try {
+        await apiRequest("/api/player/movies/config", "POST", { cinema_lights_enabled: nextVal });
+        showToast(
+          nextVal
+            ? tx("Kinomodus på: Smartlys dempes mykt når film startes på TV.", "Cinema mode on: Smart lights dim gently when a TV movie starts.")
+            : tx("Kinomodus av: Smartlys endres ikke ved filmstart.", "Cinema mode off.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    const triggerRescan = async () => {
+      try {
+        showToast(tx("Skanner filmbiblioteket...", "Scanning movie library..."));
+        await apiRequest("/api/player/movies/rescan", "POST", {});
+        setTimeout(() => loadMoviesOverview(true), 1200);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("movies-rescan-btn")?.addEventListener("click", triggerRescan);
+    document.getElementById("movies-empty-scan-btn")?.addEventListener("click", triggerRescan);
+    document.getElementById("movies-open-nas-btn")?.addEventListener("click", openMovieNasAdminSetup);
+    document.getElementById("movies-empty-nas-btn")?.addEventListener("click", openMovieNasAdminSetup);
+
+    document.getElementById("movies-series-drawer-close")?.addEventListener("click", () => {
+      document.getElementById("movies-series-drawer")?.classList.add("hidden");
+    });
+
+    // Fysisk DVD-ROM knapper
+    document.getElementById("movies-dvd-play-tv-btn")?.addEventListener("click", () => {
+      const tNum = Number(document.getElementById("movies-dvd-title-select")?.value || movieState.dvd?.disc?.main_title_num || 1);
+      playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: tNum });
+    });
+    document.getElementById("movies-dvd-play-web-btn")?.addEventListener("click", () => {
+      const tNum = Number(document.getElementById("movies-dvd-title-select")?.value || movieState.dvd?.disc?.main_title_num || 1);
+      openBrowserCinemaModal({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
+    });
+    document.getElementById("movies-dvd-rip-btn")?.addEventListener("click", async () => {
+      const tNum = Number(document.getElementById("movies-dvd-title-select")?.value || movieState.dvd?.disc?.main_title_num || 1);
+      const suggested = movieState.dvd?.disc?.title || `DVD Film ${tNum}`;
+      const customName = window.prompt(tx("Navn på filmen i biblioteket (.mkv):", "Movie title in library (.mkv):"), suggested);
+      if (customName === null) return;
+      try {
+        const res = await apiRequest("/api/player/dvd/rip/start", "POST", {
+          title_num: tNum,
+          custom_title: customName.trim(),
+        });
+        if (res?.rip) {
+          movieState.dvdRip = res.rip;
+          renderDvdCards(movieState.dvd, movieState.dvdRip);
+          ensureDvdRipPoller();
+        }
+        showToast(tx("Starter tapsfri DVD -> .mkv lagring i bakgrunnen...", "Starting lossless DVD -> .mkv rip in background..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("movies-dvd-rip-cancel-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/dvd/rip/cancel", "POST", {});
+        showToast(tx("Avbryter DVD-ripping...", "Cancelling DVD rip..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("movies-dvd-eject-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/dvd/eject", "POST", {});
+        showToast(tx("Løste ut DVD-platen.", "Ejected DVD disc."));
+        setTimeout(() => loadMoviesOverview(false), 800);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // HDMI-TV Kinofjernkontroll
+    document.getElementById("movies-tv-pause-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "toggle_pause" }));
+    document.getElementById("movies-tv-stop-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "stop" }));
+    document.getElementById("movies-tv-back30-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "seek_rel", delta_sec: -30 }));
+    document.getElementById("movies-tv-fwd30-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "seek_rel", delta_sec: 30 }));
+    document.getElementById("movies-tv-prev-chap-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "chapter_prev" }));
+    document.getElementById("movies-tv-next-chap-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "chapter_next" }));
+
+    const tvSeek = document.getElementById("movies-tv-seek-slider");
+    if (tvSeek) {
+      tvSeek.addEventListener("input", () => {
+        movieState.tvSeekDragging = true;
+        const lbl = document.getElementById("movies-tv-pos-label");
+        if (lbl) lbl.textContent = fmtMovieClock(tvSeek.value);
+      });
+      tvSeek.addEventListener("change", () => {
+        const target = Number(tvSeek.value || 0);
+        movieState.tvSeekDragging = false;
+        sendTvMovieControl({ action: "seek_abs", position_sec: target });
+      });
+    }
+
+    document.getElementById("movies-tv-audio-select")?.addEventListener("change", (ev) => {
+      sendTvMovieControl({ action: "set_audio", audio_idx: Number(ev.target.value || 0) });
+    });
+    document.getElementById("movies-tv-sub-select")?.addEventListener("change", (ev) => {
+      sendTvMovieControl({ action: "set_sub", sub_key: ev.target.value || "" });
+    });
+    document.getElementById("movies-tv-cinema-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget.dataset.active === "1";
+      sendTvMovieControl({ action: "set_cinema_lights", enabled: !cur });
+    });
+    document.getElementById("movies-tv-audiomode-btn")?.addEventListener("click", (ev) => {
+      const nextMode = ev.currentTarget.dataset.mode === "airplay_lipsync" ? "hdmi" : "airplay_lipsync";
+      movieState.config.tv_audio_mode = nextMode;
+      sendTvMovieControl({ action: "set_tv_audio_mode", tv_audio_mode: nextMode });
+      showToast(
+        nextMode === "hdmi"
+          ? tx("TV-lyd (HDMI): Direkte lyd med 0 ms forsinkelse.", "TV Audio (HDMI): Direct 0 ms latency.")
+          : tx("AirPlay 2 Leppesynk: Video forsinkes automatisk så tale matcher romhøyttalere.", "AirPlay 2 Lip-Sync enabled.")
+      );
+    });
+
+    // Nettleser-kinospiller modal
+    document.getElementById("movie-modal-close-btn")?.addEventListener("click", closeBrowserCinemaModal);
+    document.getElementById("movie-cinema-modal")?.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.id === "movie-cinema-modal") {
+        closeBrowserCinemaModal();
+      }
+    });
+    document.getElementById("movie-modal-send-tv-btn")?.addEventListener("click", () => {
+      const curPos = Math.floor(getBrowserMovieTruePosition());
+      const kind = movieState.modalKind;
+      const mov = movieState.modalMovie;
+      const dvdT = movieState.modalDvdTitle;
+      const aIdx = movieState.audioIdx;
+      const sKey = movieState.subKey;
+      closeBrowserCinemaModal();
+      playMovieOrDvdOnTv({ kind, movie: mov, dvdTitle: dvdT, startSec: curPos, audioIdx: aIdx, subKey: sKey });
+    });
+
+    const vid = document.getElementById("movie-browser-video");
+    const playBtn = document.getElementById("movie-browser-play-btn");
+    const bSeek = document.getElementById("movie-browser-seek");
+    if (vid) {
+      vid.addEventListener("play", () => {
+        if (playBtn) playBtn.textContent = "⏸ Pause";
+      });
+      vid.addEventListener("pause", () => {
+        if (playBtn) playBtn.textContent = "▶ Spill";
+        persistBrowserMovieProgress(true);
+      });
+      vid.addEventListener("timeupdate", () => {
+        const truePos = getBrowserMovieTruePosition();
+        const dur = movieState.modalDurationSec || (Number.isFinite(vid.duration) ? vid.duration : 0);
+        const posLbl = document.getElementById("movie-browser-pos-label");
+        const durLbl = document.getElementById("movie-browser-dur-label");
+        if (posLbl && !movieState.browserSeekDragging) posLbl.textContent = fmtMovieClock(truePos);
+        if (durLbl && dur > 0) durLbl.textContent = fmtMovieClock(dur);
+        if (bSeek && !movieState.browserSeekDragging && dur > 0) {
+          bSeek.max = String(Math.floor(dur));
+          bSeek.value = String(Math.min(Math.floor(dur), Math.floor(truePos)));
+        }
+        persistBrowserMovieProgress(false);
+      });
+    }
+
+    playBtn?.addEventListener("click", () => {
+      if (!vid) return;
+      if (vid.paused) vid.play().catch(() => {});
+      else vid.pause();
+    });
+    document.getElementById("movie-browser-back15-btn")?.addEventListener("click", () => {
+      seekBrowserCinemaTo(getBrowserMovieTruePosition() - 15);
+    });
+    document.getElementById("movie-browser-fwd30-btn")?.addEventListener("click", () => {
+      seekBrowserCinemaTo(getBrowserMovieTruePosition() + 30);
+    });
+    document.getElementById("movie-browser-fs-btn")?.addEventListener("click", () => {
+      const stage = document.getElementById("movie-video-stage");
+      if (vid && typeof vid.webkitEnterFullscreen === "function" && !document.fullscreenEnabled) {
+        vid.webkitEnterFullscreen();
+      } else if (stage && stage.requestFullscreen) {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else stage.requestFullscreen().catch(() => {});
+      }
+    });
+
+    if (bSeek) {
+      bSeek.addEventListener("input", () => {
+        movieState.browserSeekDragging = true;
+        const posLbl = document.getElementById("movie-browser-pos-label");
+        if (posLbl) posLbl.textContent = fmtMovieClock(bSeek.value);
+      });
+      bSeek.addEventListener("change", () => {
+        const target = Number(bSeek.value || 0);
+        movieState.browserSeekDragging = false;
+        seekBrowserCinemaTo(target);
+      });
+    }
+
+    document.getElementById("movie-browser-audio-select")?.addEventListener("change", (ev) => {
+      const curPos = Math.floor(getBrowserMovieTruePosition());
+      movieState.audioIdx = Number(ev.target.value || 0);
+      loadBrowserCinemaStream(curPos, true);
+    });
+    document.getElementById("movie-browser-sub-select")?.addEventListener("change", (ev) => {
+      const curPos = Math.floor(getBrowserMovieTruePosition());
+      movieState.subKey = ev.target.value || "";
+      loadBrowserCinemaStream(curPos, true);
+    });
+
+    // Admin: Film-NAS (SMB / NFS)
+    document.querySelectorAll(".mv-auth-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        movieState.nasFormTouched = true;
+        setMovieNasAuthMode(btn.getAttribute("data-mv-auth") || "anonymous");
+      });
+    });
+    document.getElementById("movie-nas-proto")?.addEventListener("change", () => {
+      movieState.nasFormTouched = true;
+      setMovieNasAuthMode(movieState.nasAuthMode || "anonymous");
+    });
+    document.getElementById("movie-nas-host")?.addEventListener("blur", () => {
+      autoSplitSmbUncInputs(
+        document.getElementById("movie-nas-host"),
+        document.getElementById("movie-nas-share"),
+        document.getElementById("movie-nas-subdir")
+      );
+    });
+    document.getElementById("movie-nas-form")?.addEventListener("input", () => {
+      movieState.nasFormTouched = true;
+    });
+    document.getElementById("movie-nas-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      autoSplitSmbUncInputs(
+        document.getElementById("movie-nas-host"),
+        document.getElementById("movie-nas-share"),
+        document.getElementById("movie-nas-subdir")
+      );
+      const authMode = movieState.nasAuthMode === "credentials" ? "credentials" : "anonymous";
+      try {
+        showToast(tx("Kobler til Film-NAS (SMB/NFS)...", "Mounting Movie NAS (SMB/NFS)..."));
+        const res = await apiRequest("/api/admin/movies/nas", "POST", {
+          protocol: document.getElementById("movie-nas-proto")?.value || "smb",
+          auth_mode: authMode,
+          host: document.getElementById("movie-nas-host")?.value?.trim() || "",
+          share: document.getElementById("movie-nas-share")?.value?.trim() || "",
+          subdir: document.getElementById("movie-nas-subdir")?.value?.trim() || "",
+          username: authMode === "credentials" ? (document.getElementById("movie-nas-user")?.value?.trim() || "") : "",
+          password: authMode === "credentials" ? (document.getElementById("movie-nas-pass")?.value || "") : "",
+          domain: authMode === "credentials" ? (document.getElementById("movie-nas-domain")?.value?.trim() || "") : "",
+          smb_version: document.getElementById("movie-nas-vers")?.value || "auto",
+        });
+        const pwInp = document.getElementById("movie-nas-pass");
+        if (pwInp) pwInp.value = "";
+        movieState.nasFormTouched = false;
+        renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+        showToast(tx("Film-NAS tilkoblet! Skanner filmer i bakgrunnen...", "Movie NAS connected! Indexing movies in background..."));
+        setTimeout(() => loadMoviesOverview(true), 1200);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("movie-nas-unmount-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/movies/nas/unmount", "POST", {});
+        movieState.nasFormTouched = false;
+        renderMovieNasSummary({ ...(res.nas || {}), mount: { mounted: false } });
+        showToast(tx("Film-NAS koblet fra.", "Movie NAS unmounted."));
+        loadMoviesOverview(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
+
   // --- Event Listeners ---
   const runWhenDomReady = (fn) => {
     if (document.readyState === "loading") {
@@ -17133,7 +18426,9 @@
     bindEighthGenerationControls();
     bindSpatialGlassControls();
     bindAudiobookControls();
+    bindMoviesAndDvdControls();
     setTimeout(() => loadAudiobooksOverview(false), 950);
+    setTimeout(() => loadMoviesOverview(false), 1250);
     setTimeout(() => loadFleetOverview(false), 1600);
 
     // Registrer lokal PWA Service Worker med updateViaCache: 'none' så iOS/Android alltid ser serverendringer øyeblikkelig
