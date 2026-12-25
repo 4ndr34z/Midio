@@ -91,6 +91,8 @@ apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null |
 apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils nfs-common 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia lsdvd eject flac rtl-sdr squeezelite 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc chromium 2>/dev/null \
+  || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage chromium-browser 2>/dev/null || true
 if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
   echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections 2>/dev/null || true
   echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean true" | debconf-set-selections 2>/dev/null || true
@@ -306,7 +308,7 @@ curl -fsSL -o /var/lib/midio/tts/no_NO-talesyntese-medium.onnx.json \
 systemctl disable --now gmediarender.service 2>/dev/null || true
 
 if command -v uxplay >/dev/null 2>&1; then
-  chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" 2>/dev/null || true
+  chmod +x "${MIDIO_ROOT}/hostd/hooks/run_uxplay.py" "${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py" "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" 2>/dev/null || true
   cat >/etc/systemd/system/midio-uxplay.service <<EOF
 [Unit]
 Description=Midio AirPlay Video & Screen Mirroring Receiver (UxPlay)
@@ -324,6 +326,27 @@ RestartSec=4
 WantedBy=multi-user.target
 EOF
 fi
+
+chmod +x "${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py" 2>/dev/null || true
+cat >/etc/systemd/system/midio-tv-kiosk.service <<EOF
+[Unit]
+Description=Midio Interactive TV Web App Kiosk (Wayland + Chromium)
+After=network-online.target docker.service midio-hostd.service
+
+[Service]
+User=${PI_USER}
+Group=video
+SupplementaryGroups=render input tty
+Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=XKB_DEFAULT_LAYOUT=no
+ExecStart=/usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target
+EOF
 
 if command -v gmediarender >/dev/null 2>&1; then
   cat >/etc/systemd/system/midio-dlna.service <<EOF
@@ -432,7 +455,7 @@ chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/h
 chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py apply, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-tv-kiosk.service, /usr/bin/systemctl stop midio-tv-kiosk.service, /usr/bin/systemctl restart midio-tv-kiosk.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py apply, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then

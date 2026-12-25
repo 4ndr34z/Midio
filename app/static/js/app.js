@@ -3411,6 +3411,10 @@
         : "shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-extrabold text-zinc-300 transition hover:border-amber-400/50";
     }
 
+    if (tv.conference || tv.tv_ui_mode) {
+      syncTvUiModeState(tv);
+    }
+
     if (tv.conference) {
       const conf = tv.conference;
       const isConf = conf.mode === "conference";
@@ -8999,6 +9003,61 @@
     });
   }
 
+  function syncTvUiModeState(tvObj) {
+    const rawMode = tvObj?.tv_ui_mode || tvObj?.conference?.tv_ui_mode || "classic";
+    const clean = rawMode === "webapp" ? "webapp" : "classic";
+    const kiosk = tvObj?.tv_kiosk || {};
+    document.querySelectorAll(".tv-ui-mode-btn").forEach((btn) => {
+      const act = btn.getAttribute("data-tv-ui-mode") === clean;
+      btn.className = act
+        ? "tv-ui-mode-btn flex flex-col items-start rounded-2xl border-2 border-amber-400 bg-amber-500/15 p-4 text-left shadow transition"
+        : "tv-ui-mode-btn flex flex-col items-start rounded-2xl border border-white/12 bg-zinc-950/60 p-4 text-left transition hover:border-amber-400/45 hover:bg-white/[0.06]";
+      const badge = btn.querySelector(".tv-ui-mode-badge");
+      if (badge) {
+        badge.textContent = tx("Aktiv", "Active");
+        badge.classList.toggle("hidden", !act);
+      }
+    });
+    const pill = document.getElementById("tv-kiosk-status-pill");
+    if (pill) {
+      if (clean === "webapp") {
+        pill.textContent = kiosk.active
+          ? tx("Interaktiv TV-app kjører", "Interactive TV App Active")
+          : tx("Interaktiv TV-app valgt", "Interactive TV App Selected");
+        pill.className =
+          "rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200";
+      } else {
+        pill.textContent = tx("Klassisk TV-hvileskjerm", "Classic TV Standby");
+        pill.className =
+          "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300";
+      }
+    }
+  }
+
+  async function applyTvUiMode(nextMode) {
+    const clean = nextMode === "webapp" ? "webapp" : "classic";
+    syncTvUiModeState({ tv_ui_mode: clean, tv_kiosk: { active: clean === "webapp" } });
+    try {
+      const res = await apiRequest("/api/player/tv/ui-mode", "POST", { tv_ui_mode: clean });
+      if (res?.tv) syncTvUiModeState(res.tv);
+      if (res?.status) renderStatus(res.status);
+      showToast(
+        clean === "webapp"
+          ? tx(
+              "TV-skjermen viser nå hele Midio-webappen – styr alt med TV-fjernkontrollen!",
+              "TV screen now displays the full Midio web app – control everything with your TV remote!"
+            )
+          : tx(
+              "TV-skjermen byttet til klassisk hvileskjerm og Nå spilles-visning.",
+              "TV screen switched to classic standby and Now Playing display."
+            )
+      );
+    } catch (err) {
+      showToast(err.message, true);
+      fetchStatus();
+    }
+  }
+
   async function applyTvNightDimMode(nextMode) {
     const clean = ["off", "auto", "on"].includes(nextMode) ? nextMode : "auto";
     syncTvNightDimUiState(clean);
@@ -14012,7 +14071,27 @@
       switchLibrarySubtab("cd");
     });
 
-    // 5B. TV Kveldsmodus, Automatisk Låthistorikk & Kunngjøring / Intercom
+    // 5B. TV Visningsmodus (Klassisk HUD vs. Interaktiv Web-app), Kveldsmodus, Låthistorikk & Intercom
+    document.querySelectorAll(".tv-ui-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTvUiMode(btn.getAttribute("data-tv-ui-mode") || "classic");
+      });
+    });
+    document.getElementById("tv-test-remote-here-btn")?.addEventListener("click", () => {
+      if (window.MidioTvRemote) {
+        window.MidioTvRemote.toggle();
+        const on = window.MidioTvRemote.isEnabled();
+        showToast(
+          on
+            ? tx(
+                "Fjernkontroll-modus aktivert i denne nettleseren – bruk piltaster, Enter og Esc!",
+                "Remote control mode enabled in this browser – use arrow keys, Enter, and Esc!"
+              )
+            : tx("Fjernkontroll-modus avsluttet.", "Remote control mode disabled.")
+        );
+      }
+    });
+
     document.querySelectorAll(".tv-night-dim-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         applyTvNightDimMode(btn.getAttribute("data-tv-night-dim") || "auto");

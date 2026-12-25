@@ -2586,6 +2586,12 @@ def player_tv_set_conference():
             return jsonify({"ok": False, "error": "Ugyldig modus (bruk 'home' eller 'conference')."}), 400
         payload["mode"] = mode
 
+    if "tv_ui_mode" in body and body["tv_ui_mode"] is not None:
+        tv_ui_m = str(body["tv_ui_mode"]).strip().lower()
+        if tv_ui_m not in {"classic", "webapp"}:
+            return jsonify({"ok": False, "error": "Ugyldig TV-visningsmodus (bruk 'classic' eller 'webapp')."}), 400
+        payload["tv_ui_mode"] = tv_ui_m
+
     if "show_standby_hud" in body and body["show_standby_hud"] is not None:
         payload["show_standby_hud"] = bool(body["show_standby_hud"])
     if "ble_proximity" in body and body["ble_proximity"] is not None:
@@ -2629,6 +2635,66 @@ def player_tv_set_conference():
     if isinstance(resp.get("status"), dict):
         resp["status"] = _enrich_status(resp["status"])
     return jsonify(resp)
+
+
+@player_api_bp.post("/tv/ui-mode")
+@lan_session_required
+def player_tv_set_ui_mode():
+    """Bytter mellom Klassisk TV-hvileskjerm ('classic') og Full Interaktiv Web-app på TV ('webapp')."""
+    body = request.get_json(silent=True) or {}
+    tv_ui_mode = str(body.get("tv_ui_mode") or "").strip().lower()
+    if tv_ui_mode not in {"classic", "webapp"}:
+        return jsonify({"ok": False, "error": "Ugyldig TV-visningsmodus (bruk 'classic' eller 'webapp')."}), 400
+
+    # Zero Trust: i møteromsmodus kreves Admin-innlogging for å endre TV-skjermens visningsmodus
+    conf_st = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False}, timeout=4.0)
+    cur_conf_mode = str(((conf_st.get("tv") or {}).get("conference") or {}).get("mode") or "home")
+    if cur_conf_mode == "conference" and not is_admin_authenticated():
+        return jsonify({"ok": False, "error": "Admin-PIN kreves for å endre TV-visningsmodus i møteromsmodus."}), 403
+
+    resp = hostd_rpc({"cmd": "tv_ui_mode_set", "tv_ui_mode": tv_ui_mode}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error") or "Kunne ikke bytte TV-visningsmodus."}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+@player_api_bp.get("/tv/remote-events")
+def player_tv_poll_remote_events():
+    """Sanntids hendelsesstrøm (long-poll) for HDMI-CEC-fjernkontroll til lokal TV-nettleser (?tv_kiosk=1)."""
+    addr_raw = (request.remote_addr or "").strip()
+    try:
+        rem_ip = ipaddress.ip_address(addr_raw)
+        if isinstance(rem_ip, ipaddress.IPv6Address) and rem_ip.ipv4_mapped is not None:
+            rem_ip = rem_ip.ipv4_mapped
+        if not (rem_ip.is_loopback or rem_ip.is_private):
+            return jsonify({"ok": False, "error": "Kun tillatt fra lokal enhet eller privat LAN."}), 403
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig klientadresse."}), 403
+
+    try:
+        since_seq = max(0, int(request.args.get("since", "0")))
+    except ValueError:
+        since_seq = 0
+    try:
+        wait_ms = max(0, min(12000, int(request.args.get("wait_ms", "0"))))
+    except ValueError:
+        wait_ms = 0
+
+    wait_sec = wait_ms / 1000.0
+    resp = hostd_rpc(
+        {"cmd": "tv_remote_poll", "since_seq": since_seq, "wait_sec": wait_sec},
+        timeout=wait_sec + 4.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "seq": since_seq, "events": []}), 200
+    return jsonify({
+        "ok": True,
+        "seq": int(resp.get("seq") or 0),
+        "events": list(resp.get("events") or []),
+        "tv_ui_mode": str(resp.get("tv_ui_mode") or "classic"),
+    })
 
 
 @player_api_bp.post("/tv/hotspot")

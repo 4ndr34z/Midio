@@ -2577,3 +2577,39 @@ html[data-theme="bento"] #midio-top-header-pill {
   padding-right: 0.25rem !important;
   padding-bottom: 0.65rem !important;
 }
+
+/* --- 10-FOTS INTERAKTIV TV-KIOSK & FJERNKONTROLL-NAVIGASJON --- */
+html.tv-kiosk-mode {
+  font-size: 112.5%;
+}
+
+html.tv-kiosk-mode,
+html.tv-kiosk-mode * {
+  cursor: none !important;
+}
+
+html.tv-remote-active body {
+  padding-bottom: 4.5rem !important;
+}
+
+.tv-remote-focused {
+  outline: 3px solid #fbbf24 !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.26), 0 12px 28px rgba(0, 0, 0, 0.52) !important;
+  transform: scale(1.015);
+  transition: transform 120ms ease, box-shadow 120ms ease;
+  position: relative;
+  z-index: 15;
+}
+
+html[data-theme="roon"] .tv-remote-focused {
+  outline: 3px solid #d97706 !important;
+  box-shadow: 0 0 0 6px rgba(217, 119, 6, 0.24), 0 10px 24px rgba(0, 0, 0, 0.18) !important;
+}
+
+.tv-slider-editing {
+  outline: 3px solid #34d399 !important;
+  outline-offset: 4px !important;
+  box-shadow: 0 0 0 7px rgba(52, 211, 153, 0.32) !important;
+}
+

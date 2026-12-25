@@ -1,0 +1,1171 @@
+/**
+ * Midio 10-Foot Interactive TV Remote Engine (tv-remote.js)
+ * Gir 100 % tilgang til hele Midio-webappen fra TV-fjernkontroll (HDMI-CEC, USB/BT-fjernkontroll og tastatur):
+ * - 2D romlig pilnavigasjon med kontekst-lås i åpne modaler og skuffer
+ * - Innebygd norsk skjermtastatur (A–Å + talltastatur for PIN)
+ * - Fjernkontrollvennlig <select>-velger og glidebryter-justering (volum, spoling, 10-bånds EQ)
+ * - Fargetast-snarveier (Rød: Spiller nå, Grønn: Høyttalere, Gul: Lyd & EQ, Blå: Hurtigsøk)
+ * - Sanntids long-poll mot /api/player/tv/remote-events med deduplisering mot kjerne-evdev
+ */
+(function () {
+  "use strict";
+
+  const FOCUSABLE_SELECTOR = [
+    "button:not([disabled])",
+    "a[href]",
+    "input:not([disabled]):not([type='hidden']):not([type='file'])",
+    "select:not([disabled])",
+    "textarea:not([disabled])",
+    "summary",
+    "[role='button']:not([aria-disabled='true'])",
+    "[role='tab']:not([aria-disabled='true'])",
+    "[tabindex]:not([tabindex='-1']):not([disabled])",
+  ].join(",");
+
+  const LAYER_PRIORITY_IDS = [
+    "tv-vkbd-overlay",
+    "tv-select-overlay",
+    "customize-home-modal",
+    "login-modal",
+    "help-guide-modal",
+    "global-search-modal",
+    "theme-picker-modal",
+    "intercom-modal",
+    "track-history-modal",
+    "mic-sync-modal",
+    "audiobook-detail-modal",
+    "movie-detail-modal",
+    "admin-modal",
+    "fullscreen-player-modal",
+    "speakers-popover",
+    "sound-popover",
+    "fleet-popover",
+    "quick-prefs-popover",
+  ];
+
+  const params = new URLSearchParams(window.location.search || "");
+  const isTvKiosk = params.get("tv_kiosk") === "1";
+  const wantInitialRemote = isTvKiosk || params.get("tv_remote") === "1";
+
+  let enabled = false;
+  let currentEl = null;
+  let editingSliderEl = null;
+  let sliderBadgeEl = null;
+  let hintBarEl = null;
+  let vkbdOverlayEl = null;
+  let vkbdTargetInput = null;
+  let vkbdUppercase = false;
+  let vkbdNumericOnly = false;
+  let selectOverlayEl = null;
+  let lastActiveLayerId = "root";
+  const returnFocusStack = [];
+
+  // Deduplisering på tvers av kilder (Linux rc_core DOM keydown vs. midio-hostd CEC-strøm)
+  let lastHandledKey = "";
+  let lastHandledSource = "";
+  let lastHandledTs = 0;
+
+  let pollAbortCtrl = null;
+  let pollRunning = false;
+  let remoteSeq = 0;
+
+  function isEnglish() {
+    const htmlLang = (document.documentElement.getAttribute("lang") || "").toLowerCase();
+    return htmlLang.startsWith("en");
+  }
+
+  function tx(nb, en) {
+    return isEnglish() ? en : nb;
+  }
+
+  function getCsrfToken() {
+    const meta = document.querySelector("meta[name='csrf-token']");
+    if (meta && meta.content) return meta.content;
+    const inp = document.querySelector("input[name='csrf_token']");
+    return inp ? inp.value : "";
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.closest(".hidden, [hidden], [aria-hidden='true']")) return false;
+    const closedDetails = el.closest("details:not([open])");
+    if (closedDetails) {
+      const sum = closedDetails.querySelector(":scope > summary");
+      if (el !== sum && (!sum || !sum.contains(el))) return false;
+    }
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.05) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 6 && rect.height >= 6;
+  }
+
+  function getActiveFocusRoot() {
+    for (let i = 0; i < LAYER_PRIORITY_IDS.length; i += 1) {
+      const id = LAYER_PRIORITY_IDS[i];
+      const el = document.getElementById(id);
+      if (el && isElementVisible(el)) {
+        return { id, root: el };
+      }
+    }
+    const genericDialogs = document.querySelectorAll("[role='dialog'][aria-modal='true']");
+    for (let i = genericDialogs.length - 1; i >= 0; i -= 1) {
+      const dlg = genericDialogs[i];
+      if (isElementVisible(dlg)) {
+        return { id: dlg.id || "dialog", root: dlg };
+      }
+    }
+    return { id: "root", root: document.body };
+  }
+
+  function getFocusableCandidates(rootEl) {
+    const scope = rootEl || document.body;
+    const raw = scope.querySelectorAll(FOCUSABLE_SELECTOR);
+    const list = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const el = raw[i];
+      if (el.hasAttribute("data-tv-ignore")) continue;
+      if (!isElementVisible(el)) continue;
+      list.push(el);
+    }
+    return list;
+  }
+
+  function clearVisualFocus() {
+    document.querySelectorAll(".tv-remote-focused, .tv-slider-editing").forEach((node) => {
+      node.classList.remove("tv-remote-focused", "tv-slider-editing");
+    });
+  }
+
+  function updateSliderBadge() {
+    if (!editingSliderEl || !editingSliderEl.isConnected) {
+      if (sliderBadgeEl) sliderBadgeEl.classList.add("hidden");
+      return;
+    }
+    if (!sliderBadgeEl) {
+      sliderBadgeEl = document.createElement("div");
+      sliderBadgeEl.id = "tv-slider-live-badge";
+      sliderBadgeEl.setAttribute("data-tv-ignore", "1");
+      sliderBadgeEl.className =
+        "fixed top-4 left-1/2 z-[120] -translate-x-1/2 rounded-full border border-emerald-400/60 bg-zinc-950/95 px-4 py-2 text-xs font-extrabold text-emerald-200 shadow-2xl";
+      document.body.appendChild(sliderBadgeEl);
+    }
+    const min = parseFloat(editingSliderEl.min || "0");
+    const max = parseFloat(editingSliderEl.max || "100");
+    const val = parseFloat(editingSliderEl.value || "0");
+    const pct = max > min ? Math.round(((val - min) / (max - min)) * 100) : 0;
+    const aria =
+      editingSliderEl.getAttribute("aria-label") ||
+      editingSliderEl.getAttribute("title") ||
+      tx("Justerer verdi", "Adjusting value");
+    sliderBadgeEl.textContent =
+      aria + ": " + (Number.isInteger(val) ? String(val) : val.toFixed(1)) + " (" + pct + "%)  •  " +
+      tx("Piler justerer • OK/Tilbake ferdig", "Arrows adjust • OK/Back done");
+    sliderBadgeEl.classList.remove("hidden");
+  }
+
+  function exitSliderEdit() {
+    if (editingSliderEl) {
+      editingSliderEl.classList.remove("tv-slider-editing");
+      editingSliderEl = null;
+    }
+    if (sliderBadgeEl) sliderBadgeEl.classList.add("hidden");
+  }
+
+  function scrollFocusedIntoComfortableView(el) {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const topSafe = 86;
+    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 74 : 28);
+
+    // Finn nærmeste rullbare forelder (f.eks. i modaler, skuffer eller hovedvindu)
+    let scrollParent = el.parentElement;
+    while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
+      const st = window.getComputedStyle(scrollParent);
+      if ((st.overflowY === "auto" || st.overflowY === "scroll") && scrollParent.scrollHeight > scrollParent.clientHeight + 4) {
+        el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+        return;
+      }
+      scrollParent = scrollParent.parentElement;
+    }
+
+    if (rect.top < topSafe) {
+      window.scrollBy({ top: rect.top - topSafe - 24, behavior: "smooth" });
+    } else if (rect.bottom > bottomSafe) {
+      window.scrollBy({ top: rect.bottom - bottomSafe + 24, behavior: "smooth" });
+    }
+  }
+
+  function setFocusElement(el, opts) {
+    const options = opts || {};
+    if (!el || !isElementVisible(el)) return false;
+    if (editingSliderEl && editingSliderEl !== el) {
+      exitSliderEdit();
+    }
+    clearVisualFocus();
+    currentEl = el;
+    el.classList.add("tv-remote-focused");
+    if (editingSliderEl === el) {
+      el.classList.add("tv-slider-editing");
+    }
+    const tag = (el.tagName || "").toLowerCase();
+    const isTextField =
+      tag === "textarea" ||
+      (tag === "input" && !["range", "checkbox", "radio", "button", "submit"].includes((el.type || "text").toLowerCase()));
+    if (!isTextField && tag !== "select") {
+      try {
+        el.focus({ preventScroll: true });
+      } catch (_e) {
+        // Ignorer fokusfeil på eldre elementer
+      }
+    } else if (document.activeElement && document.activeElement !== document.body && !vkbdOverlayEl?.contains(document.activeElement)) {
+      try {
+        document.activeElement.blur();
+      } catch (_e) {
+        // Ignorer
+      }
+    }
+    if (options.scroll !== false) {
+      scrollFocusedIntoComfortableView(el);
+    }
+    return true;
+  }
+
+  function ensureValidFocus() {
+    const layer = getActiveFocusRoot();
+    if (layer.id !== lastActiveLayerId) {
+      if (lastActiveLayerId === "root" && layer.id !== "root" && currentEl) {
+        returnFocusStack.push(currentEl);
+      }
+      lastActiveLayerId = layer.id;
+      const layerCandidates = getFocusableCandidates(layer.root);
+      if (layerCandidates.length > 0) {
+        const preferred =
+          layer.root.querySelector("[data-tv-autofocus]") ||
+          layerCandidates.find((c) => c.tagName === "INPUT" || c.tagName === "BUTTON") ||
+          layerCandidates[0];
+        setFocusElement(preferred);
+        return currentEl;
+      }
+    }
+
+    if (currentEl && isElementVisible(currentEl) && layer.root.contains(currentEl)) {
+      if (!currentEl.classList.contains("tv-remote-focused")) {
+        currentEl.classList.add("tv-remote-focused");
+      }
+      return currentEl;
+    }
+
+    while (returnFocusStack.length > 0) {
+      const prev = returnFocusStack.pop();
+      if (prev && isElementVisible(prev) && layer.root.contains(prev)) {
+        setFocusElement(prev);
+        return currentEl;
+      }
+    }
+
+    const candidates = getFocusableCandidates(layer.root);
+    if (candidates.length > 0) {
+      const activeTab = layer.root.querySelector(".main-view-tab.is-active, [aria-selected='true']");
+      setFocusElement(activeTab && isElementVisible(activeTab) ? activeTab : candidates[0]);
+      return currentEl;
+    }
+    return null;
+  }
+
+  function findNextSpatialTarget(fromEl, dir) {
+    const layer = getActiveFocusRoot();
+    const candidates = getFocusableCandidates(layer.root);
+    if (candidates.length === 0) return null;
+    if (!fromEl || !isElementVisible(fromEl) || !layer.root.contains(fromEl)) {
+      return candidates[0];
+    }
+
+    const r0 = fromEl.getBoundingClientRect();
+    const cx0 = r0.left + r0.width / 2;
+    const cy0 = r0.top + r0.height / 2;
+
+    let bestEl = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      if (cand === fromEl) continue;
+      if (fromEl.contains(cand) || cand.contains(fromEl)) continue;
+
+      const r1 = cand.getBoundingClientRect();
+      const cx1 = r1.left + r1.width / 2;
+      const cy1 = r1.top + r1.height / 2;
+      const dx = cx1 - cx0;
+      const dy = cy1 - cy0;
+
+      let primary = 0;
+      let cross = 0;
+      let alignedOverlap = 0;
+
+      if (dir === "right") {
+        if (cx1 <= cx0 + 4) continue;
+        primary = Math.max(1, r1.left >= r0.right ? r1.left - r0.right : dx);
+        cross = Math.abs(dy);
+        alignedOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
+      } else if (dir === "left") {
+        if (cx1 >= cx0 - 4) continue;
+        primary = Math.max(1, r1.right <= r0.left ? r0.left - r1.right : -dx);
+        cross = Math.abs(dy);
+        alignedOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
+      } else if (dir === "down") {
+        if (cy1 <= cy0 + 4) continue;
+        primary = Math.max(1, r1.top >= r0.bottom ? r1.top - r0.bottom : dy);
+        cross = Math.abs(dx);
+        alignedOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
+      } else if (dir === "up") {
+        if (cy1 >= cy0 - 4) continue;
+        primary = Math.max(1, r1.bottom <= r0.top ? r0.top - r1.bottom : -dy);
+        cross = Math.abs(dx);
+        alignedOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
+      } else {
+        continue;
+      }
+
+      const crossWeight = alignedOverlap > 4 ? 1.15 : 2.85;
+      const overlapBonus = alignedOverlap > 4 ? -28 : 0;
+      const score = primary + cross * crossWeight + overlapBonus;
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestEl = cand;
+      }
+    }
+
+    return bestEl;
+  }
+
+  function stepSliderValue(sliderEl, dir) {
+    const min = parseFloat(sliderEl.min || "0");
+    const max = parseFloat(sliderEl.max || "100");
+    const cur = parseFloat(sliderEl.value || "0");
+    const rawStep = sliderEl.step && sliderEl.step !== "any" ? parseFloat(sliderEl.step) : 0;
+    const span = Math.max(1, max - min);
+    const step = rawStep > 0 ? Math.max(rawStep, span >= 50 ? rawStep : rawStep) : span / 25;
+    const sign = dir === "right" || dir === "up" ? 1 : -1;
+    const next = Math.min(max, Math.max(min, cur + sign * step));
+    const rounded = rawStep >= 1 ? Math.round(next) : Math.round(next * 100) / 100;
+    sliderEl.value = String(rounded);
+    sliderEl.dispatchEvent(new Event("input", { bubbles: true }));
+    sliderEl.dispatchEvent(new Event("change", { bubbles: true }));
+    updateSliderBadge();
+  }
+
+  // --- Fjernkontrollvennlig <select>-velger på TV ---
+  function closeSelectOverlay() {
+    if (selectOverlayEl) {
+      selectOverlayEl.classList.add("hidden");
+      selectOverlayEl.classList.remove("flex");
+    }
+    setTimeout(ensureValidFocus, 20);
+  }
+
+  function openSelectOverlay(selectEl) {
+    if (!selectEl) return;
+    if (!selectOverlayEl) {
+      selectOverlayEl = document.createElement("div");
+      selectOverlayEl.id = "tv-select-overlay";
+      selectOverlayEl.setAttribute("role", "dialog");
+      selectOverlayEl.setAttribute("aria-modal", "true");
+      selectOverlayEl.className =
+        "fixed inset-0 z-[115] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-md";
+      document.body.appendChild(selectOverlayEl);
+    }
+    while (selectOverlayEl.firstChild) {
+      selectOverlayEl.removeChild(selectOverlayEl.firstChild);
+    }
+
+    const card = document.createElement("div");
+    card.className =
+      "glass-panel midio-scroll flex max-h-[82dvh] w-full max-w-md flex-col overflow-y-auto rounded-3xl border border-amber-400/35 p-5 shadow-2xl";
+
+    const header = document.createElement("div");
+    header.className = "flex items-center justify-between gap-3 border-b border-white/10 pb-3";
+    const title = document.createElement("h3");
+    title.className = "text-sm font-extrabold text-amber-300";
+    title.textContent =
+      selectEl.getAttribute("aria-label") ||
+      (selectEl.id && document.querySelector("label[for='" + selectEl.id + "']")?.textContent?.trim()) ||
+      tx("Velg alternativ", "Choose option");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/20";
+    closeBtn.textContent = tx("Lukk", "Close");
+    closeBtn.addEventListener("click", closeSelectOverlay);
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+    card.appendChild(header);
+
+    const list = document.createElement("div");
+    list.className = "mt-3 space-y-1.5";
+    let activeOptBtn = null;
+
+    Array.from(selectEl.options || []).forEach((opt) => {
+      if (opt.disabled) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isSel = opt.value === selectEl.value;
+      btn.className = isSel
+        ? "flex w-full items-center justify-between rounded-2xl border border-amber-400/60 bg-amber-500/20 px-4 py-2.5 text-left text-xs font-extrabold text-amber-200"
+        : "flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-left text-xs font-bold text-zinc-100 hover:bg-white/10";
+      const lbl = document.createElement("span");
+      lbl.textContent = opt.textContent || opt.value;
+      btn.appendChild(lbl);
+      if (isSel) {
+        const mark = document.createElement("span");
+        mark.textContent = "✓";
+        btn.appendChild(mark);
+        btn.setAttribute("data-tv-autofocus", "1");
+        activeOptBtn = btn;
+      }
+      btn.addEventListener("click", () => {
+        selectEl.value = opt.value;
+        selectEl.dispatchEvent(new Event("input", { bubbles: true }));
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        closeSelectOverlay();
+      });
+      list.appendChild(btn);
+    });
+
+    card.appendChild(list);
+    selectOverlayEl.appendChild(card);
+    selectOverlayEl.classList.remove("hidden");
+    selectOverlayEl.classList.add("flex");
+    returnFocusStack.push(selectEl);
+    lastActiveLayerId = "tv-select-overlay";
+    setFocusElement(activeOptBtn || list.querySelector("button") || closeBtn);
+  }
+
+  // --- Innebygd Norsk TV-Skjermtastatur (A–Å & PIN-talltastatur) ---
+  function syncVkbdPreview() {
+    if (!vkbdOverlayEl || !vkbdTargetInput) return;
+    const prev = vkbdOverlayEl.querySelector("#tv-vkbd-preview");
+    if (!prev) return;
+    const val = vkbdTargetInput.value || "";
+    const isPw = (vkbdTargetInput.type || "").toLowerCase() === "password";
+    if (!val) {
+      prev.textContent = vkbdTargetInput.getAttribute("placeholder") || tx("Skriv med piltaster + OK...", "Type with arrows + OK...");
+      prev.classList.add("text-zinc-500");
+      prev.classList.remove("text-white");
+    } else {
+      prev.textContent = isPw ? "•".repeat(val.length) : val;
+      prev.classList.remove("text-zinc-500");
+      prev.classList.add("text-white");
+    }
+  }
+
+  function mutateVkbdInput(nextVal) {
+    if (!vkbdTargetInput) return;
+    const maxLen = vkbdTargetInput.maxLength > 0 ? vkbdTargetInput.maxLength : 500;
+    vkbdTargetInput.value = String(nextVal).slice(0, maxLen);
+    vkbdTargetInput.dispatchEvent(new Event("input", { bubbles: true }));
+    syncVkbdPreview();
+  }
+
+  function closeVirtualKeyboard(commitAction) {
+    const target = vkbdTargetInput;
+    vkbdTargetInput = null;
+    if (vkbdOverlayEl) {
+      vkbdOverlayEl.classList.add("hidden");
+      vkbdOverlayEl.classList.remove("flex");
+    }
+    if (target) {
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      if (commitAction) {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+        const form = target.closest("form");
+        if (form) {
+          if (typeof form.requestSubmit === "function") {
+            form.requestSubmit();
+          } else {
+            form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+          }
+        }
+      }
+    }
+    setTimeout(ensureValidFocus, 35);
+  }
+
+  function renderVirtualKeyboardKeys() {
+    if (!vkbdOverlayEl || !vkbdTargetInput) return;
+    const gridWrap = vkbdOverlayEl.querySelector("#tv-vkbd-keys");
+    if (!gridWrap) return;
+    while (gridWrap.firstChild) {
+      gridWrap.removeChild(gridWrap.firstChild);
+    }
+
+    const createKeyBtn = (label, actionFn, extraCls, autofocus) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className =
+        "rounded-xl border border-white/12 bg-white/[0.07] px-2.5 py-2.5 text-center text-sm font-extrabold text-white transition hover:bg-white/15 " +
+        (extraCls || "");
+      btn.textContent = label;
+      if (autofocus) btn.setAttribute("data-tv-autofocus", "1");
+      btn.addEventListener("click", actionFn);
+      return btn;
+    };
+
+    if (vkbdNumericOnly) {
+      const numGrid = document.createElement("div");
+      numGrid.className = "mx-auto grid max-w-xs grid-cols-3 gap-2";
+      ["1", "2", "3", "4", "5", "6", "7", "8", "9"].forEach((d, idx) => {
+        numGrid.appendChild(
+          createKeyBtn(
+            d,
+            () => mutateVkbdInput((vkbdTargetInput.value || "") + d),
+            "py-3 text-base",
+            idx === 0
+          )
+        );
+      });
+      numGrid.appendChild(
+        createKeyBtn(
+          "ABC",
+          () => {
+            vkbdNumericOnly = false;
+            renderVirtualKeyboardKeys();
+          },
+          "text-xs text-amber-200"
+        )
+      );
+      numGrid.appendChild(
+        createKeyBtn("0", () => mutateVkbdInput((vkbdTargetInput.value || "") + "0"), "py-3 text-base")
+      );
+      numGrid.appendChild(
+        createKeyBtn(
+          "⌫",
+          () => mutateVkbdInput((vkbdTargetInput.value || "").slice(0, -1)),
+          "text-rose-200"
+        )
+      );
+      gridWrap.appendChild(numGrid);
+
+      const actRow = document.createElement("div");
+      actRow.className = "mx-auto mt-2.5 grid max-w-xs grid-cols-2 gap-2";
+      actRow.appendChild(
+        createKeyBtn(
+          tx("Tøm", "Clear"),
+          () => mutateVkbdInput(""),
+          "border-white/10 text-xs text-zinc-300"
+        )
+      );
+      actRow.appendChild(
+        createKeyBtn(
+          tx("✓ Ferdig / OK", "✓ Done / OK"),
+          () => closeVirtualKeyboard(true),
+          "border-amber-400/60 bg-amber-500 text-zinc-950 hover:bg-amber-400"
+        )
+      );
+      gridWrap.appendChild(actRow);
+    } else {
+      const rows = [
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-"],
+        ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
+        ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ø", "æ"],
+        ["z", "x", "c", "v", "b", "n", "m", ".", "@", "/", "_"],
+      ];
+
+      rows.forEach((row, rIdx) => {
+        const rowEl = document.createElement("div");
+        rowEl.className = "grid grid-cols-11 gap-1.5";
+        row.forEach((ch, cIdx) => {
+          const disp = vkbdUppercase ? ch.toUpperCase() : ch;
+          rowEl.appendChild(
+            createKeyBtn(
+              disp,
+              () => mutateVkbdInput((vkbdTargetInput.value || "") + disp),
+              "",
+              rIdx === 1 && cIdx === 0
+            )
+          );
+        });
+        gridWrap.appendChild(rowEl);
+      });
+
+      const bottomRow = document.createElement("div");
+      bottomRow.className = "mt-1.5 grid grid-cols-12 gap-1.5";
+      bottomRow.appendChild(
+        createKeyBtn(
+          vkbdUppercase ? "⇧ A→a" : "⇧ a→A",
+          () => {
+            vkbdUppercase = !vkbdUppercase;
+            renderVirtualKeyboardKeys();
+          },
+          "col-span-2 text-xs text-amber-200"
+        )
+      );
+      bottomRow.appendChild(
+        createKeyBtn(
+          tx("␣ Mellomrom", "␣ Space"),
+          () => mutateVkbdInput((vkbdTargetInput.value || "") + " "),
+          "col-span-4 text-xs"
+        )
+      );
+      bottomRow.appendChild(
+        createKeyBtn(
+          tx("⌫ Slett", "⌫ Back"),
+          () => mutateVkbdInput((vkbdTargetInput.value || "").slice(0, -1)),
+          "col-span-2 text-xs text-rose-200"
+        )
+      );
+      bottomRow.appendChild(
+        createKeyBtn(
+          tx("✕ Tøm", "✕ Clear"),
+          () => mutateVkbdInput(""),
+          "col-span-2 text-xs text-zinc-300"
+        )
+      );
+      bottomRow.appendChild(
+        createKeyBtn(
+          tx("✓ Ferdig", "✓ Done"),
+          () => closeVirtualKeyboard(true),
+          "col-span-2 border-amber-400/60 bg-amber-500 text-xs text-zinc-950 hover:bg-amber-400"
+        )
+      );
+      gridWrap.appendChild(bottomRow);
+    }
+
+    const firstKey = gridWrap.querySelector("[data-tv-autofocus]") || gridWrap.querySelector("button");
+    if (firstKey) setFocusElement(firstKey, { scroll: false });
+  }
+
+  function openVirtualKeyboard(inputEl) {
+    if (!inputEl) return;
+    vkbdTargetInput = inputEl;
+    const type = (inputEl.type || "text").toLowerCase();
+    const idLower = (inputEl.id || "").toLowerCase();
+    vkbdNumericOnly =
+      type === "number" ||
+      inputEl.getAttribute("inputmode") === "numeric" ||
+      idLower.includes("pin");
+    vkbdUppercase = false;
+
+    if (!vkbdOverlayEl) {
+      vkbdOverlayEl = document.createElement("div");
+      vkbdOverlayEl.id = "tv-vkbd-overlay";
+      vkbdOverlayEl.setAttribute("role", "dialog");
+      vkbdOverlayEl.setAttribute("aria-modal", "true");
+      vkbdOverlayEl.className =
+        "fixed inset-x-0 bottom-0 z-[118] hidden items-end justify-center bg-black/75 p-3 backdrop-blur-md sm:p-5";
+      document.body.appendChild(vkbdOverlayEl);
+    }
+    while (vkbdOverlayEl.firstChild) {
+      vkbdOverlayEl.removeChild(vkbdOverlayEl.firstChild);
+    }
+
+    const panel = document.createElement("div");
+    panel.className =
+      "glass-panel w-full max-w-3xl rounded-3xl border border-amber-400/40 bg-zinc-950/95 p-4 shadow-2xl sm:p-5";
+
+    const topRow = document.createElement("div");
+    topRow.className = "flex items-center justify-between gap-3";
+    const lbl = document.createElement("span");
+    lbl.className = "text-xs font-extrabold uppercase tracking-wider text-amber-300";
+    lbl.textContent =
+      (inputEl.id && document.querySelector("label[for='" + inputEl.id + "']")?.textContent?.trim()) ||
+      inputEl.getAttribute("aria-label") ||
+      inputEl.getAttribute("placeholder") ||
+      tx("Skjermtastatur", "On-Screen Keyboard");
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/20";
+    closeBtn.textContent = tx("Lukk (Tilbake)", "Close (Back)");
+    closeBtn.addEventListener("click", () => closeVirtualKeyboard(false));
+    topRow.appendChild(lbl);
+    topRow.appendChild(closeBtn);
+    panel.appendChild(topRow);
+
+    const preview = document.createElement("div");
+    preview.id = "tv-vkbd-preview";
+    preview.className =
+      "mt-2.5 min-h-[2.6rem] truncate rounded-2xl border border-white/15 bg-black/70 px-4 py-2.5 font-mono text-base font-bold text-white";
+    panel.appendChild(preview);
+
+    const keysBox = document.createElement("div");
+    keysBox.id = "tv-vkbd-keys";
+    keysBox.className = "mt-3 space-y-1.5";
+    panel.appendChild(keysBox);
+
+    vkbdOverlayEl.appendChild(panel);
+    vkbdOverlayEl.classList.remove("hidden");
+    vkbdOverlayEl.classList.add("flex");
+
+    returnFocusStack.push(inputEl);
+    lastActiveLayerId = "tv-vkbd-overlay";
+    syncVkbdPreview();
+    renderVirtualKeyboardKeys();
+  }
+
+  // --- Aktivering (OK) og Tilbake (Back) ---
+  function activateFocusedElement() {
+    const el = ensureValidFocus();
+    if (!el) return;
+    const tag = (el.tagName || "").toLowerCase();
+    const type = (el.type || "").toLowerCase();
+
+    if (tag === "input" && type === "range") {
+      if (editingSliderEl === el) {
+        exitSliderEdit();
+      } else {
+        editingSliderEl = el;
+        el.classList.add("tv-slider-editing");
+        updateSliderBadge();
+      }
+      return;
+    }
+
+    if (tag === "select") {
+      openSelectOverlay(el);
+      return;
+    }
+
+    if (tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit"].includes(type))) {
+      openVirtualKeyboard(el);
+      return;
+    }
+
+    el.click();
+    setTimeout(ensureValidFocus, 60);
+  }
+
+  function handleBackAction() {
+    if (editingSliderEl) {
+      exitSliderEdit();
+      return;
+    }
+    if (vkbdOverlayEl && !vkbdOverlayEl.classList.contains("hidden")) {
+      closeVirtualKeyboard(false);
+      return;
+    }
+    if (selectOverlayEl && !selectOverlayEl.classList.contains("hidden")) {
+      closeSelectOverlay();
+      return;
+    }
+
+    const layer = getActiveFocusRoot();
+    if (layer.id !== "root") {
+      const closeBtn =
+        layer.root.querySelector("[data-close-modal], [data-close-popover]") ||
+        layer.root.querySelector(
+          "#close-fullscreen-player-btn, #help-close-btn, #close-theme-modal-btn, #close-customize-home-btn, #ab-modal-close-btn, #movie-modal-close-btn"
+        ) ||
+        Array.from(layer.root.querySelectorAll("button")).find((b) => {
+          const txt = (b.textContent || "").trim();
+          return txt === "×" || txt === "Lukk" || txt === "Close" || txt === "Avbryt" || txt === "Cancel";
+        });
+      if (closeBtn) {
+        closeBtn.click();
+        setTimeout(ensureValidFocus, 60);
+        return;
+      }
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+      setTimeout(ensureValidFocus, 60);
+      return;
+    }
+
+    // På rot-nivå: hopp raskt opp til aktiv hovedfane i navigasjonen
+    const activeTab =
+      document.querySelector(".main-view-tab.is-active") ||
+      document.querySelector("[data-main-view='listen']") ||
+      document.getElementById("open-fullscreen-player-btn");
+    if (activeTab && isElementVisible(activeTab)) {
+      setFocusElement(activeTab);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  // --- Hurtigtaster (Fargetaster, Medietaster & Talltaster) ---
+  function triggerColorShortcut(colorKey) {
+    exitSliderEdit();
+    if (vkbdOverlayEl && !vkbdOverlayEl.classList.contains("hidden")) {
+      closeVirtualKeyboard(false);
+    }
+    if (colorKey === "f_red") {
+      const fsModal = document.getElementById("fullscreen-player-modal");
+      if (fsModal && isElementVisible(fsModal)) {
+        document.getElementById("close-fullscreen-player-btn")?.click();
+      } else {
+        document.getElementById("open-fullscreen-player-btn")?.click();
+      }
+    } else if (colorKey === "f_green") {
+      document.getElementById("toggle-speakers-popover-btn")?.click();
+    } else if (colorKey === "f_yellow") {
+      document.getElementById("toggle-sound-popover-btn")?.click();
+    } else if (colorKey === "f_blue") {
+      const gsModal = document.getElementById("global-search-modal");
+      if (gsModal && isElementVisible(gsModal)) {
+        const gsInp = gsModal.querySelector("input[type='search'], input[type='text']");
+        if (gsInp) openVirtualKeyboard(gsInp);
+      } else {
+        (document.getElementById("open-global-search-btn") || document.getElementById("quick-open-search-btn"))?.click();
+        setTimeout(() => {
+          const gsInp = document.querySelector("#global-search-modal input[type='search'], #global-search-modal input[type='text']");
+          if (gsInp && isElementVisible(gsInp)) {
+            openVirtualKeyboard(gsInp);
+          }
+        }, 90);
+      }
+    }
+    setTimeout(ensureValidFocus, 80);
+  }
+
+  function handleNumberShortcut(digit) {
+    if (vkbdOverlayEl && !vkbdOverlayEl.classList.contains("hidden") && vkbdTargetInput) {
+      mutateVkbdInput((vkbdTargetInput.value || "") + digit);
+      return;
+    }
+    // Dersom vi står på PIN-låsesiden (locked.html) eller login-modal er åpen, legg siffer rett inn i PIN-feltet!
+    const pinInput = [
+      document.getElementById("access-unlock-pin"),
+      document.getElementById("login-pin"),
+    ].find((inp) => inp && isElementVisible(inp));
+    if (pinInput) {
+      pinInput.value = (pinInput.value || "") + digit;
+      pinInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setFocusElement(pinInput);
+      return;
+    }
+    // Ellers: hurtigvalg av 1.–9. favorittkort på forsiden dersom synlig
+    const idx = parseInt(digit, 10) - 1;
+    if (idx >= 0) {
+      const favCards = Array.from(
+        document.querySelectorAll("[data-station-slug], .favorite-station-card button, #favorites-grid button")
+      ).filter(isElementVisible);
+      if (idx < favCards.length) {
+        setFocusElement(favCards[idx]);
+        favCards[idx].click();
+      }
+    }
+  }
+
+  function dispatchRemoteCommand(cmd, source) {
+    if (!enabled) return;
+    const now = performance.now();
+    // Dedupliser identisk kommando som ankommer fra både kjerne-evdev (dom) og hostd CEC innenfor 190 ms
+    if (cmd === lastHandledKey && source !== lastHandledSource && now - lastHandledTs < 190) {
+      return;
+    }
+    lastHandledKey = cmd;
+    lastHandledSource = source;
+    lastHandledTs = now;
+
+    if (cmd === "up" || cmd === "down" || cmd === "left" || cmd === "right") {
+      if (editingSliderEl && isElementVisible(editingSliderEl)) {
+        stepSliderValue(editingSliderEl, cmd);
+        return;
+      }
+      const cur = ensureValidFocus();
+      const next = findNextSpatialTarget(cur, cmd);
+      if (next) {
+        setFocusElement(next);
+      }
+      return;
+    }
+
+    if (cmd === "select") {
+      activateFocusedElement();
+      return;
+    }
+
+    if (cmd === "back") {
+      handleBackAction();
+      return;
+    }
+
+    if (cmd === "f_red" || cmd === "f_green" || cmd === "f_yellow" || cmd === "f_blue") {
+      triggerColorShortcut(cmd);
+      return;
+    }
+
+    if (cmd === "play_pause" || cmd === "play" || cmd === "pause" || cmd === "stop") {
+      const moviePause = document.getElementById("movies-tv-pause-btn");
+      const movieStop = document.getElementById("movies-tv-stop-btn");
+      if (cmd === "stop" && movieStop && isElementVisible(movieStop)) {
+        movieStop.click();
+        return;
+      }
+      if (moviePause && isElementVisible(moviePause)) {
+        moviePause.click();
+        return;
+      }
+      document.getElementById("btn-stop-playback")?.click();
+      return;
+    }
+
+    if (cmd === "channel_up" || cmd === "next" || cmd === "forward") {
+      const nextBtn = document.getElementById("pill-next-btn") || document.getElementById("btn-seek-fwd");
+      if (nextBtn && isElementVisible(nextBtn)) {
+        nextBtn.click();
+      }
+      return;
+    }
+
+    if (cmd === "channel_down" || cmd === "prev" || cmd === "rewind") {
+      const prevBtn = document.getElementById("pill-prev-btn") || document.getElementById("btn-seek-back");
+      if (prevBtn && isElementVisible(prevBtn)) {
+        prevBtn.click();
+      }
+      return;
+    }
+
+    if (cmd.startsWith("num_") && cmd.length === 5) {
+      handleNumberShortcut(cmd.slice(4));
+    }
+  }
+
+  // --- Tastatur- og USB/BT-fjernkontroll-lytter ---
+  function onGlobalKeyDown(ev) {
+    if (!enabled) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+    // Dersom bruker skriver med et fysisk USB/Bluetooth-tastatur direkte i et fokusert inputfelt utenfor skjermtastaturet
+    const active = document.activeElement;
+    const activeTag = (active?.tagName || "").toLowerCase();
+    const typingDirectly =
+      (activeTag === "input" || activeTag === "textarea") &&
+      !["range", "checkbox", "radio", "button", "submit"].includes((active.type || "").toLowerCase());
+
+    const key = ev.key;
+    if (key === "ArrowUp") {
+      ev.preventDefault();
+      dispatchRemoteCommand("up", "dom");
+    } else if (key === "ArrowDown") {
+      ev.preventDefault();
+      dispatchRemoteCommand("down", "dom");
+    } else if (key === "ArrowLeft" && !typingDirectly) {
+      ev.preventDefault();
+      dispatchRemoteCommand("left", "dom");
+    } else if (key === "ArrowRight" && !typingDirectly) {
+      ev.preventDefault();
+      dispatchRemoteCommand("right", "dom");
+    } else if (key === "Enter" && !typingDirectly) {
+      ev.preventDefault();
+      dispatchRemoteCommand("select", "dom");
+    } else if (key === "Escape" || key === "BrowserBack" || key === "GoBack" || (key === "Backspace" && !typingDirectly)) {
+      ev.preventDefault();
+      dispatchRemoteCommand("back", "dom");
+    } else if (key === "MediaPlayPause") {
+      ev.preventDefault();
+      dispatchRemoteCommand("play_pause", "dom");
+    } else if (key === "MediaStop") {
+      ev.preventDefault();
+      dispatchRemoteCommand("stop", "dom");
+    } else if (key === "MediaTrackNext" || key === "ChannelUp" || key === "PageUp") {
+      if (!typingDirectly) {
+        ev.preventDefault();
+        dispatchRemoteCommand("channel_up", "dom");
+      }
+    } else if (key === "MediaTrackPrevious" || key === "ChannelDown" || key === "PageDown") {
+      if (!typingDirectly) {
+        ev.preventDefault();
+        dispatchRemoteCommand("channel_down", "dom");
+      }
+    } else if (key === "ColorF0Red" || key === "F1") {
+      ev.preventDefault();
+      dispatchRemoteCommand("f_red", "dom");
+    } else if (key === "ColorF1Green" || key === "F2") {
+      ev.preventDefault();
+      dispatchRemoteCommand("f_green", "dom");
+    } else if (key === "ColorF2Yellow" || key === "F3") {
+      ev.preventDefault();
+      dispatchRemoteCommand("f_yellow", "dom");
+    } else if (key === "ColorF3Blue" || key === "F4") {
+      ev.preventDefault();
+      dispatchRemoteCommand("f_blue", "dom");
+    } else if (/^[0-9]$/.test(key) && !typingDirectly) {
+      ev.preventDefault();
+      dispatchRemoteCommand("num_" + key, "dom");
+    }
+  }
+
+  // --- Sanntids Long-Poll mot /api/player/tv/remote-events ---
+  async function startCecLongPollLoop() {
+    if (pollRunning) return;
+    pollRunning = true;
+
+    while (enabled) {
+      pollAbortCtrl = new AbortController();
+      const waitMs = remoteSeq > 0 ? 10000 : 0;
+      const url = "/api/player/tv/remote-events?since=" + encodeURIComponent(String(remoteSeq)) + "&wait_ms=" + waitMs;
+      try {
+        const resp = await fetch(url, {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: pollAbortCtrl.signal,
+        });
+        if (!resp.ok) {
+          await new Promise((r) => setTimeout(r, 2500));
+          continue;
+        }
+        const data = await resp.json();
+        if (data && data.ok) {
+          const hadBaseline = remoteSeq > 0;
+          if (typeof data.seq === "number" && data.seq >= 0) {
+            remoteSeq = data.seq;
+          }
+          if (hadBaseline && Array.isArray(data.events)) {
+            for (let i = 0; i < data.events.length; i += 1) {
+              const ev = data.events[i];
+              if (ev && ev.key) {
+                dispatchRemoteCommand(String(ev.key), "cec");
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (!enabled) break;
+        if (err && err.name === "AbortError") continue;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    pollRunning = false;
+  }
+
+  async function switchBackToClassicHud() {
+    try {
+      await fetch("/api/player/tv/ui-mode", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": getCsrfToken(),
+        },
+        body: JSON.stringify({ tv_ui_mode: "classic" }),
+      });
+    } catch (_e) {
+      // midio-hostd stopper kiosk-tjenesten og viser klassisk hvileskjerm
+    }
+  }
+
+  function ensureHintBar() {
+    if (hintBarEl) {
+      hintBarEl.classList.remove("hidden");
+      return;
+    }
+    hintBarEl = document.createElement("div");
+    hintBarEl.id = "tv-remote-hint-bar";
+    hintBarEl.className =
+      "fixed inset-x-0 bottom-0 z-[90] flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/25 bg-zinc-950/92 px-4 py-2 text-[11px] font-bold text-zinc-200 shadow-2xl backdrop-blur-xl";
+
+    const left = document.createElement("div");
+    left.className = "flex flex-wrap items-center gap-3";
+
+    const makeLegend = (dotCls, badgeTxt, labelTxt, onClickFn) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("data-tv-ignore", "1");
+      btn.className = "inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 transition hover:bg-white/10";
+      if (dotCls) {
+        const dot = document.createElement("span");
+        dot.className = "inline-block h-2.5 w-2.5 rounded-full " + dotCls;
+        btn.appendChild(dot);
+      } else if (badgeTxt) {
+        const b = document.createElement("span");
+        b.className = "rounded border border-white/20 bg-white/10 px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-amber-300";
+        b.textContent = badgeTxt;
+        btn.appendChild(b);
+      }
+      const txt = document.createElement("span");
+      txt.textContent = labelTxt;
+      btn.appendChild(txt);
+      if (onClickFn) btn.addEventListener("click", onClickFn);
+      return btn;
+    };
+
+    left.appendChild(makeLegend("", "✥ + OK", tx("Velg", "Select"), activateFocusedElement));
+    left.appendChild(makeLegend("", "↩", tx("Tilbake", "Back"), handleBackAction));
+    if (!document.getElementById("lock-app-root")) {
+      left.appendChild(makeLegend("bg-rose-500", "", tx("Spiller nå", "Now Playing"), () => triggerColorShortcut("f_red")));
+      left.appendChild(makeLegend("bg-emerald-500", "", tx("Høyttalere", "Speakers"), () => triggerColorShortcut("f_green")));
+      left.appendChild(makeLegend("bg-amber-400", "", tx("Lyd & EQ", "Sound & EQ"), () => triggerColorShortcut("f_yellow")));
+      left.appendChild(makeLegend("bg-sky-400", "", tx("Søk", "Search"), () => triggerColorShortcut("f_blue")));
+    }
+    hintBarEl.appendChild(left);
+
+    const right = document.createElement("div");
+    right.className = "flex items-center gap-2";
+    if (isTvKiosk) {
+      const classicBtn = document.createElement("button");
+      classicBtn.type = "button";
+      classicBtn.className =
+        "rounded-xl border border-white/15 bg-white/[0.07] px-3 py-1 text-[11px] font-extrabold text-amber-200 transition hover:bg-white/15";
+      classicBtn.textContent = tx("Bytt til klassisk TV-hvileskjerm", "Switch to Classic TV Standby");
+      classicBtn.addEventListener("click", switchBackToClassicHud);
+      right.appendChild(classicBtn);
+    } else {
+      const exitTestBtn = document.createElement("button");
+      exitTestBtn.type = "button";
+      exitTestBtn.className =
+        "rounded-xl border border-white/15 bg-white/[0.07] px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/15";
+      exitTestBtn.textContent = tx("Avslutt fjernkontroll-modus", "Exit Remote Mode");
+      exitTestBtn.addEventListener("click", () => disableRemoteMode());
+      right.appendChild(exitTestBtn);
+    }
+    hintBarEl.appendChild(right);
+    document.body.appendChild(hintBarEl);
+  }
+
+  function enableRemoteMode() {
+    if (enabled) return;
+    enabled = true;
+    document.documentElement.classList.add("tv-remote-active");
+    if (isTvKiosk) {
+      document.documentElement.classList.add("tv-kiosk-mode");
+    }
+    ensureHintBar();
+    window.addEventListener("keydown", onGlobalKeyDown, true);
+    setTimeout(() => {
+      ensureValidFocus();
+      startCecLongPollLoop();
+    }, 80);
+  }
+
+  function disableRemoteMode() {
+    if (!enabled) return;
+    enabled = false;
+    exitSliderEdit();
+    closeVirtualKeyboard(false);
+    closeSelectOverlay();
+    clearVisualFocus();
+    document.documentElement.classList.remove("tv-remote-active");
+    if (!isTvKiosk) {
+      document.documentElement.classList.remove("tv-kiosk-mode");
+    }
+    if (hintBarEl) hintBarEl.classList.add("hidden");
+    window.removeEventListener("keydown", onGlobalKeyDown, true);
+    if (pollAbortCtrl) {
+      try {
+        pollAbortCtrl.abort();
+      } catch (_e) {
+        // Ignorer
+      }
+    }
+  }
+
+  // Eksponer API for UI-knapper og feilsøking
+  window.MidioTvRemote = {
+    isEnabled: () => enabled,
+    isTvKiosk: () => isTvKiosk,
+    enable: enableRemoteMode,
+    disable: disableRemoteMode,
+    toggle: () => (enabled ? disableRemoteMode() : enableRemoteMode()),
+    dispatch: (cmd) => dispatchRemoteCommand(cmd, "api"),
+  };
+
+  if (wantInitialRemote) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", enableRemoteMode, { once: true });
+    } else {
+      enableRemoteMode();
+    }
+  }
+})();

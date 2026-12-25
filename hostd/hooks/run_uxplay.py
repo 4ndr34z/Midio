@@ -70,6 +70,38 @@ def _has_gst_waylandsink() -> bool:
     )
 
 
+def _detect_active_wayland_display() -> str:
+    """Oppdager aktiv Wayland-socket dersom midio-tv-kiosk (labwc/cage) kjører på samme bruker."""
+    existing = (os.environ.get("WAYLAND_DISPLAY") or "").strip()
+    if existing:
+        return existing
+    uid = os.getuid()
+    for base in (os.environ.get("XDG_RUNTIME_DIR") or "", f"/run/user/{uid}", f"/tmp/midio-xdg-{uid}"):
+        if not base:
+            continue
+        bpath = Path(base)
+        if not bpath.is_dir():
+            continue
+        for cand in sorted(bpath.glob("wayland-*")):
+            if cand.name.endswith(".lock"):
+                continue
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(0.25)
+                sock.connect(str(cand))
+                os.environ["XDG_RUNTIME_DIR"] = str(bpath)
+                os.environ["WAYLAND_DISPLAY"] = cand.name
+                return cand.name
+            except OSError:
+                continue
+            finally:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    return ""
+
+
 def main() -> int:
     # Fjern eventuell eldre uxplayrc slik at UxPlay aldri leser uquotet tekstkonfigurasjon
     if STALE_RC_PATH.exists():
@@ -112,12 +144,13 @@ def main() -> int:
 
     vconv = ""
     use_avdec = False
-    if os.environ.get("WAYLAND_DISPLAY") and _has_gst_waylandsink():
+    wl_disp = _detect_active_wayland_display()
+    if wl_disp and _has_gst_waylandsink():
         os.environ.setdefault("GST_PLUGIN_FEATURE_RANK", "kmssink:NONE,waylandsink:MAX")
         use_avdec = True
         vconv = "videoconvert ! video/x-raw,format=BGRx"
         vsink = "waylandsink fullscreen=true"
-    elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+    elif os.environ.get("DISPLAY") or wl_disp:
         vsink = "autovideosink"
     elif _is_hdmi_connected():
         if Path("/sys/module/vc4").is_dir():

@@ -786,6 +786,13 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "help_modal_sub": "Søk eller bla i alle funksjonene i Midio – forklart steg for steg på vanlig norsk.",
         "help_search_ph": "Søk etter funksjon (f.eks. NRK fra start, lydbok offline, DVD, subwoofer, WireGuard, lys…)",
         "help_close_btn": "Lukk hjelp",
+        "tv_ui_mode_heading": "TV-skjermens visningsmodus (HDMI)",
+        "tv_ui_mode_sub": "Velg mellom ressurssnill hvileskjerm eller hele Midio-webappen styrt direkte med TV-fjernkontrollen.",
+        "tv_ui_classic_title": "Klassisk Hvileskjerm & Nå Spilles",
+        "tv_ui_classic_desc": "Rolig oversikt med klokke, vær, kalender, bilder, stort albumcover/VU-meter og rask kanalstripe nederst (lavest strøm- og minnebruk).",
+        "tv_ui_webapp_title": "Full Interaktiv Web-app på TV",
+        "tv_ui_webapp_desc": "Gir deg tilgang til absolutt alle funksjoner i Midio på TV-skjermen med piltaster, OK, skjermtastatur og fargetaster på fjernkontrollen. Bytter automatisk til fullskjerms kino når du starter film eller DVD.",
+        "tv_test_remote_btn": "Fjernkontroll-modus her",
     },
     "en": {
         "page_title": "Midio – Hi-Fi Multi-Room, Radio & Podcasts",
@@ -1566,6 +1573,13 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "help_modal_sub": "Search or browse every feature in Midio – explained step by step in plain language.",
         "help_search_ph": "Search features (e.g. NRK from start, offline audiobooks, DVD, subwoofer, WireGuard, lights…)",
         "help_close_btn": "Close help",
+        "tv_ui_mode_heading": "TV Screen Display Mode (HDMI)",
+        "tv_ui_mode_sub": "Choose between the lightweight standby screen or the full Midio web app controlled directly with your TV remote.",
+        "tv_ui_classic_title": "Classic Standby & Now Playing",
+        "tv_ui_classic_desc": "Calm ambient display with clock, weather, calendar, photos, large cover/VU meter, and quick channel strip (lowest memory and power usage).",
+        "tv_ui_webapp_title": "Full Interactive Web App on TV",
+        "tv_ui_webapp_desc": "Access every feature in Midio on your TV using arrow keys, OK, on-screen keyboard, and color buttons on your remote. Automatically yields to fullscreen cinema when playing movies or DVDs.",
+        "tv_test_remote_btn": "Remote mode here",
     },
 }
 

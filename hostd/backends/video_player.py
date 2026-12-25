@@ -592,6 +592,7 @@ class VideoController:
 
         # Møteroms- og nærhetskonfigurasjon
         self._mode = "home"  # "home" (ingen PIN) | "conference" (4-sifret roterende PIN + HUD)
+        self._tv_ui_mode = "classic"  # "classic" (/dev/fb0 HUD) | "webapp" (interaktiv Wayland/Chromium TV-app)
         self._show_standby_hud = True
         self._hud_user_set = False
         self._ble_enabled = True
@@ -604,6 +605,8 @@ class VideoController:
         self._uxplay_client_connected = False
         self._uxplay_connected_since = 0.0
         self._uxplay_paused_for_mpv = False
+        self._tv_kiosk_paused_for_drm = False
+        self._sim_tv_kiosk = False
         self._hdmi_was_connected = False
         self._webrtc_started_mono = 0.0
         self._video_started_mono = 0.0
@@ -663,6 +666,12 @@ class VideoController:
 
         self._write_uxplayrc()
         self._reconcile_proximity_services()
+        if self._tv_ui_mode == "webapp":
+            threading.Thread(
+                target=self._reconcile_tv_kiosk_service,
+                name="midio-tv-kiosk-boot",
+                daemon=True,
+            ).start()
 
         self._hud_thread = threading.Thread(
             target=self._hud_and_drm_watchdog_loop,
@@ -696,6 +705,10 @@ class VideoController:
             if isinstance(raw, dict):
                 mode = str(raw.get("mode") or "home").strip().lower()
                 self._mode = "conference" if mode == "conference" else "home"
+                ui_m = str(raw.get("tv_ui_mode") or "classic").strip().lower()
+                self._tv_ui_mode = "webapp" if ui_m == "webapp" else "classic"
+                if self.is_simulator and self._tv_ui_mode == "webapp":
+                    self._sim_tv_kiosk = True
                 self._hud_user_set = bool(raw.get("hud_user_set", False))
                 if self._hud_user_set:
                     self._show_standby_hud = bool(raw.get("show_standby_hud", True))
@@ -723,6 +736,7 @@ class VideoController:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             payload = {
                 "mode": self._mode,
+                "tv_ui_mode": self._tv_ui_mode,
                 "show_standby_hud": self._show_standby_hud,
                 "hud_user_set": self._hud_user_set,
                 "ble_proximity": self._ble_enabled,
@@ -860,13 +874,23 @@ class VideoController:
         reset_texts: bool = False,
         cast_url: str | None = None,
         cast_display_url: str | None = None,
+        tv_ui_mode: str | None = None,
     ) -> dict[str, Any]:
         uxplay_needs_reload = False
         auto_enable_uxplay = False
+        ui_mode_changed = False
 
         with self._lock:
             prev_mode = self._mode
             prev_name = self._room_name
+            prev_ui_mode = self._tv_ui_mode
+
+            if tv_ui_mode is not None:
+                clean_ui = str(tv_ui_mode).strip().lower()
+                if clean_ui in {"classic", "webapp"}:
+                    self._tv_ui_mode = clean_ui
+                    if self._tv_ui_mode != prev_ui_mode:
+                        ui_mode_changed = True
 
             if mode is not None:
                 clean_m = str(mode).strip().lower()
@@ -933,18 +957,129 @@ class VideoController:
                 self.set_receiver_service("uxplay", True)
                 uxplay_needs_reload = False
 
-        if uxplay_needs_reload:
+        if uxplay_needs_reload and not ui_mode_changed:
             threading.Thread(target=self._restart_uxplay_if_active, daemon=True).start()
 
-        if not want_hud and cur_kind == "hud":
+        if ui_mode_changed:
+            self._reconcile_tv_kiosk_service()
+        elif not want_hud and cur_kind == "hud":
             with self._lock:
                 self._terminate_mpv_locked()
                 self._active_media_kind = "idle"
             self._clear_fb0_black()
-        elif want_hud and cur_kind in {"idle", "hud"}:
+        elif want_hud and cur_kind in {"idle", "hud"} and self._tv_ui_mode != "webapp":
             self._refresh_standby_hud_if_idle(force=True)
 
         return self.status(include_pin=True)
+
+    def get_tv_ui_mode(self) -> str:
+        with self._lock:
+            return self._tv_ui_mode
+
+    def _is_tv_kiosk_installed(self) -> bool:
+        if self.is_simulator:
+            return True
+        has_comp = bool(shutil.which("labwc") or shutil.which("cage"))
+        has_browser = bool(shutil.which("chromium") or shutil.which("chromium-browser"))
+        return has_comp and has_browser
+
+    def _is_tv_kiosk_active(self) -> bool:
+        if self.is_simulator:
+            return bool(self._sim_tv_kiosk)
+        return self._service_active("midio-tv-kiosk.service")
+
+    def set_tv_ui_mode(self, tv_ui_mode: str) -> tuple[bool, str, dict[str, Any]]:
+        clean = str(tv_ui_mode or "").strip().lower()
+        if clean not in {"classic", "webapp"}:
+            return False, "Ugyldig TV-visningsmodus (bruk 'classic' eller 'webapp').", self.status(include_pin=False)
+        if clean == "webapp" and not self._is_tv_kiosk_installed():
+            return (
+                False,
+                "Interaktiv TV-nettleser (labwc + chromium) er ikke installert på denne enheten ennå. Kjør systemoppdatering.",
+                self.status(include_pin=False),
+            )
+        with self._lock:
+            changed = self._tv_ui_mode != clean
+            self._tv_ui_mode = clean
+            self._last_hud_signature = ""
+            self._save_config_locked()
+        if changed or (clean == "webapp" and not self._is_tv_kiosk_active()):
+            self._reconcile_tv_kiosk_service()
+        return True, "", self.status(include_pin=False)
+
+    def _wait_for_wayland_socket(self, timeout_sec: float = 2.4) -> bool:
+        if self.is_simulator:
+            return True
+        uid = os.getuid()
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            for base in (os.environ.get("XDG_RUNTIME_DIR") or "", f"/run/user/{uid}", f"/tmp/midio-xdg-{uid}"):
+                if not base:
+                    continue
+                bpath = Path(base)
+                if bpath.is_dir() and any(not p.name.endswith(".lock") for p in bpath.glob("wayland-*")):
+                    return True
+            time.sleep(0.12)
+        return False
+
+    def _reconcile_tv_kiosk_service(self) -> None:
+        with self._lock:
+            want_webapp = self._tv_ui_mode == "webapp"
+            drm_busy = self._active_media_kind in {"video", "webrtc", "screencast", "miracast"}
+            if want_webapp and self._active_media_kind == "hud":
+                self._terminate_mpv_locked()
+                self._active_media_kind = "idle"
+            if want_webapp and drm_busy:
+                self._tv_kiosk_paused_for_drm = True
+
+        if self.is_simulator:
+            self._sim_tv_kiosk = bool(want_webapp and not drm_busy)
+            if not want_webapp:
+                self._refresh_standby_hud_if_idle(force=True)
+            return
+
+        if want_webapp:
+            if drm_busy or not self._is_tv_kiosk_installed():
+                return
+            hdmi = detect_hdmi_displays()
+            if not hdmi.get("connected"):
+                return
+            self.clear_channel_strip()
+            was_kiosk_running = self._service_active("midio-tv-kiosk.service")
+            if not was_kiosk_running:
+                try:
+                    subprocess.run(
+                        ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-tv-kiosk.service"],
+                        capture_output=True,
+                        timeout=6.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                self._wait_for_wayland_socket(timeout_sec=2.5)
+                if shutil.which("uxplay") and self._service_active("midio-uxplay.service"):
+                    self._restart_uxplay_if_active()
+        else:
+            self._tv_kiosk_paused_for_drm = False
+            if self._service_active("midio-tv-kiosk.service"):
+                try:
+                    subprocess.run(
+                        ["sudo", "-n", "/usr/bin/systemctl", "stop", "midio-tv-kiosk.service"],
+                        capture_output=True,
+                        timeout=6.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if not self._service_active("midio-tv-kiosk.service"):
+                        break
+                    time.sleep(0.1)
+                time.sleep(0.15)
+                if shutil.which("uxplay") and self._service_active("midio-uxplay.service"):
+                    self._restart_uxplay_if_active()
+            self._refresh_standby_hud_if_idle(force=True)
 
     def get_cast_qr_svg(self, base_url: str = "", include_pin: bool = False) -> str:
         with self._lock:
@@ -1055,7 +1190,12 @@ class VideoController:
         if self._full_hud_rendering:
             return False
         with self._lock:
-            if not self._show_standby_hud or self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
+            if (
+                self._tv_ui_mode == "webapp"
+                or not self._show_standby_hud
+                or self._active_media_kind not in {"idle", "hud"}
+                or self._uxplay_client_connected
+            ):
                 return False
         geom = self._read_fb0_geometry()
         if geom is None:
@@ -1192,7 +1332,8 @@ class VideoController:
             return False
         with self._lock:
             if (
-                not self._show_standby_hud
+                self._tv_ui_mode == "webapp"
+                or not self._show_standby_hud
                 or self._active_media_kind != "hud"
                 or self._hud_display_mode != "now_playing"
                 or self._uxplay_client_connected
@@ -1426,8 +1567,11 @@ class VideoController:
         return was_open
 
     def _pause_uxplay_for_exclusive_drm(self) -> None:
-        """Frigir DRM Master fra UxPlay når mpv skal spille aktiv video (/cast, Miracast, YouTube eller lokal film)."""
-        if self.is_simulator or not shutil.which("uxplay"):
+        """Frigir DRM Master fra UxPlay og ev. TV-kiosk når mpv skal spille aktiv video (/cast, Miracast, YouTube eller lokal film)."""
+        if self.is_simulator:
+            if self._tv_ui_mode == "webapp":
+                self._tv_kiosk_paused_for_drm = True
+                self._sim_tv_kiosk = False
             return
         if self._service_active("midio-uxplay.service"):
             self._uxplay_paused_for_mpv = True
@@ -1440,16 +1584,50 @@ class VideoController:
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
-            # Vent til UxPlay/kmssink faktisk har sluppet DRM Master før mpv åpner /dev/dri/card*
-            deadline = time.monotonic() + 1.8
+        if self._service_active("midio-tv-kiosk.service"):
+            self._tv_kiosk_paused_for_drm = True
+            try:
+                subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "stop", "midio-tv-kiosk.service"],
+                    capture_output=True,
+                    timeout=6.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        # Vent til UxPlay og/eller Wayland-kompositør faktisk har sluppet DRM Master før mpv åpner /dev/dri/card*
+        if self._uxplay_paused_for_mpv or self._tv_kiosk_paused_for_drm:
+            deadline = time.monotonic() + 2.2
             while time.monotonic() < deadline:
-                if not self._service_active("midio-uxplay.service"):
+                ux_running = self._uxplay_paused_for_mpv and self._service_active("midio-uxplay.service")
+                kiosk_running = self._tv_kiosk_paused_for_drm and self._service_active("midio-tv-kiosk.service")
+                if not ux_running and not kiosk_running:
                     break
                 time.sleep(0.1)
             time.sleep(0.15)
 
     def _resume_uxplay_after_drm(self) -> None:
-        if self.is_simulator or not self._uxplay_paused_for_mpv:
+        if self.is_simulator:
+            if self._tv_kiosk_paused_for_drm or self._tv_ui_mode == "webapp":
+                self._tv_kiosk_paused_for_drm = False
+                self._sim_tv_kiosk = self._tv_ui_mode == "webapp"
+            return
+        need_kiosk = self._tv_kiosk_paused_for_drm or (self._tv_ui_mode == "webapp" and self._is_tv_kiosk_installed())
+        self._tv_kiosk_paused_for_drm = False
+        if need_kiosk and self._tv_ui_mode == "webapp":
+            hdmi = detect_hdmi_displays()
+            if hdmi.get("connected"):
+                try:
+                    subprocess.run(
+                        ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-tv-kiosk.service"],
+                        capture_output=True,
+                        timeout=6.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                self._wait_for_wayland_socket(timeout_sec=2.4)
+        if not self._uxplay_paused_for_mpv:
             return
         self._uxplay_paused_for_mpv = False
         if shutil.which("uxplay"):
@@ -2300,6 +2478,8 @@ class VideoController:
 
     def _refresh_standby_hud_if_idle(self, force: bool = False) -> None:
         with self._lock:
+            if self._tv_ui_mode == "webapp":
+                return
             if not self._show_standby_hud:
                 return
             if self._active_media_kind not in {"idle", "hud"}:
@@ -2590,20 +2770,23 @@ class VideoController:
                     now_conn = bool(hdmi.get("connected") or self.is_simulator)
                     if now_conn and not self._hdmi_was_connected:
                         self._hdmi_was_connected = True
-                        # Tegn velkomstskjerm og lås 1080p60 CRTC først, start deretter UxPlay med kmssink
-                        self._refresh_standby_hud_if_idle(force=True)
-                        if not self.is_simulator and shutil.which("uxplay"):
-                            self._write_uxplayrc()
-                            try:
-                                subprocess.run(
-                                    ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
-                                    capture_output=True,
-                                    timeout=4.0,
-                                    check=False,
-                                )
-                            except (OSError, subprocess.SubprocessError):
-                                pass
+                        if self.get_tv_ui_mode() == "webapp":
+                            self._reconcile_tv_kiosk_service()
+                        else:
+                            # Tegn velkomstskjerm og lås 1080p60 CRTC først, start deretter UxPlay med kmssink
                             self._refresh_standby_hud_if_idle(force=True)
+                            if not self.is_simulator and shutil.which("uxplay"):
+                                self._write_uxplayrc()
+                                try:
+                                    subprocess.run(
+                                        ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
+                                        capture_output=True,
+                                        timeout=4.0,
+                                        check=False,
+                                    )
+                                except (OSError, subprocess.SubprocessError):
+                                    pass
+                                self._refresh_standby_hud_if_idle(force=True)
                     elif not now_conn:
                         self._hdmi_was_connected = False
                 except Exception as exc:
@@ -3140,11 +3323,14 @@ class VideoController:
             dlna_active = dlna_installed and self._service_active("midio-dlna.service")
             ytdlp_installed = bool(self._find_ytdlp())
 
+        kiosk_installed = self._is_tv_kiosk_installed()
+        kiosk_active = kiosk_installed and self._is_tv_kiosk_active()
         ble_st = self.ble_beacon.status()
         mice_st = self.mice_receiver.status()
         hotspot_st = self.usb_hotspot.status(include_secret=include_pin)
         with self._lock:
             mode = self._mode
+            tv_ui_mode = self._tv_ui_mode
             show_hud = self._show_standby_hud
             room_name = self._room_name
             custom_texts = dict(self._custom_texts)
@@ -3153,11 +3339,22 @@ class VideoController:
             hud_mode = self._hud_display_mode
             ux_connected = self._uxplay_client_connected
 
+        disp_state = (
+            "airplay_tv"
+            if ux_connected
+            else ("webapp" if (tv_ui_mode == "webapp" and media_kind in {"idle", "hud"}) else media_kind)
+        )
         return {
             "hdmi": hdmi,
             "max_resolution": "720p H.264 (RPi 3)" if self._low_mem else "1080p60 (RPi 4/5)",
             "paused": self._paused,
-            "active_display_state": "airplay_tv" if ux_connected else media_kind,
+            "active_display_state": disp_state,
+            "tv_ui_mode": tv_ui_mode,
+            "tv_kiosk": {
+                "installed": kiosk_installed,
+                "active": kiosk_active,
+                "low_memory_warning": self._low_mem,
+            },
             "ytdlp_installed": ytdlp_installed,
             "uxplay": {
                 "installed": ux_installed,
@@ -3175,9 +3372,10 @@ class VideoController:
             "widgets": self.tv_widgets.status(include_locations=False, refresh_network=False),
             "conference": {
                 "mode": mode,
+                "tv_ui_mode": tv_ui_mode,
                 "require_pin": mode == "conference",
                 "show_standby_hud": show_hud,
-                "hud_displaying": media_kind == "hud",
+                "hud_displaying": media_kind == "hud" and tv_ui_mode != "webapp",
                 "hud_mode": hud_mode,
                 "room_name": room_name,
                 "cast_path": "/cast",

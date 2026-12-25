@@ -1,0 +1,151 @@
+"""Enhetstester for Interaktiv TV Web-app Kiosk, DRM-veksling og HDMI-CEC fjernkontrollstrøm."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from hostd.backends.video_player import VideoController
+from hostd.daemon import MidioStateEngine
+from hostd.hooks.run_tv_kiosk import _prepare_clean_chromium_profile
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class TvKioskAndRemoteTests(unittest.TestCase):
+    def test_video_controller_tv_ui_mode_persistence_and_drm_handoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            vc = VideoController(
+                run_dir=tpath / "run",
+                media_dir=tpath / "media",
+                state_dir=tpath / "state",
+                is_simulator=True,
+                device_name="Stue",
+            )
+            try:
+                st0 = vc.status()
+                self.assertEqual(st0["tv_ui_mode"], "classic")
+                self.assertFalse(st0["tv_kiosk"]["active"])
+
+                ok_bad, err_bad, _ = vc.set_tv_ui_mode("invalid_mode")
+                self.assertFalse(ok_bad)
+                self.assertIn("classic", err_bad)
+
+                ok, err, st1 = vc.set_tv_ui_mode("webapp")
+                self.assertTrue(ok, err)
+                self.assertEqual(st1["tv_ui_mode"], "webapp")
+                self.assertTrue(st1["tv_kiosk"]["active"])
+                self.assertEqual(st1["active_display_state"], "webapp")
+
+                # Simulert eksklusiv DRM-overlevering når HDMI-film/DVD/WebRTC starter og stopper
+                vc._pause_uxplay_for_exclusive_drm()
+                self.assertFalse(vc.status()["tv_kiosk"]["active"])
+                vc._resume_uxplay_after_drm()
+                self.assertTrue(vc.status()["tv_kiosk"]["active"])
+
+                saved_cfg = json.loads((tpath / "state" / "conference_config.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved_cfg["tv_ui_mode"], "webapp")
+            finally:
+                vc._stop_event.set()
+
+            # Verifiser at valgt modus huskes etter omstart
+            vc2 = VideoController(
+                run_dir=tpath / "run2",
+                media_dir=tpath / "media",
+                state_dir=tpath / "state",
+                is_simulator=True,
+                device_name="Stue",
+            )
+            try:
+                self.assertEqual(vc2.get_tv_ui_mode(), "webapp")
+                self.assertTrue(vc2.status()["tv_kiosk"]["active"])
+            finally:
+                vc2._stop_event.set()
+
+    def test_clean_chromium_profile_clears_crash_bubbles_and_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / "kiosk-prof"
+            (prof / "Default").mkdir(parents=True)
+            (prof / "Default" / "Preferences").write_text(
+                json.dumps({"profile": {"exit_type": "Crashed", "exited_cleanly": False}}),
+                encoding="utf-8",
+            )
+            (prof / "SingletonLock").write_text("stale", encoding="utf-8")
+
+            _prepare_clean_chromium_profile(prof)
+
+            prefs = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertEqual(prefs["profile"]["exit_type"], "Normal")
+            self.assertTrue(prefs["profile"]["exited_cleanly"])
+            self.assertFalse((prof / "SingletonLock").exists())
+
+    def test_daemon_cec_remote_stream_in_webapp_mode_and_long_poll_wakeup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            try:
+                res_set = daemon.handle_rpc({"cmd": "tv_ui_mode_set", "tv_ui_mode": "webapp"})
+                self.assertTrue(res_set["ok"])
+                self.assertEqual(res_set["tv"]["tv_ui_mode"], "webapp")
+
+                # Første kall med since_seq=0 gir nåværende baseline-sekvens
+                base = daemon.poll_tv_remote_events(since_seq=0, wait_sec=0.0)
+                self.assertTrue(base["ok"])
+                base_seq = int(base["seq"])
+
+                # Send CEC-taster (piler, fargetast, talltast) i webapp-modus
+                daemon._handle_cec_remote_key("down")
+                daemon._handle_cec_remote_key("f_green")
+                daemon._handle_cec_remote_key("num_4")
+
+                polled = daemon.poll_tv_remote_events(since_seq=base_seq, wait_sec=0.0)
+                keys = [ev["key"] for ev in polled["events"]]
+                self.assertEqual(keys, ["down", "f_green", "num_4"])
+                self.assertFalse(daemon.video.is_channel_strip_open())
+
+                # Test umiddelbar oppvekking av ventende long-poll
+                latest_seq = int(polled["seq"])
+                box: dict[str, object] = {}
+
+                def _waiter() -> None:
+                    box["res"] = daemon.poll_tv_remote_events(since_seq=latest_seq, wait_sec=3.0)
+
+                th = threading.Thread(target=_waiter, daemon=True)
+                th.start()
+                time.sleep(0.06)
+                t0 = time.monotonic()
+                daemon.handle_rpc({"cmd": "tv_remote_emit", "key": "select"})
+                th.join(timeout=1.5)
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 0.5)
+                res_w = box.get("res")
+                self.assertIsInstance(res_w, dict)
+                assert isinstance(res_w, dict)
+                self.assertEqual([e["key"] for e in res_w["events"]], ["select"])
+            finally:
+                daemon.video._stop_event.set()
+
+    def test_frontend_tv_remote_assets_zero_trust_and_dom_hooks(self) -> None:
+        base_html = (REPO_ROOT / "app" / "templates" / "base.html").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        tv_js = (REPO_ROOT / "app" / "static" / "js" / "tv-remote.js").read_text(encoding="utf-8")
+
+        self.assertIn("js/tv-remote.js", base_html)
+        self.assertIn('id="tv-ui-mode-classic-btn"', index_html)
+        self.assertIn('id="tv-ui-mode-webapp-btn"', index_html)
+        self.assertNotIn("innerHTML", tv_js)
+        for forbidden_cdn in ("https://cdn.", "unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com"):
+            self.assertNotIn(forbidden_cdn, tv_js)
+
+
+if __name__ == "__main__":
+    unittest.main()

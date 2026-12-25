@@ -84,6 +84,7 @@
   ></div>
 
   <script src="{{ url_for('static', filename='js/i18n.js', v=ui_build_id|default('live')) }}" defer></script>
+  <script src="{{ url_for('static', filename='js/tv-remote.js', v=ui_build_id|default('live')) }}" defer></script>
   <script src="{{ url_for('static', filename='js/audio-sync-mic.js', v=ui_build_id|default('live')) }}" defer></script>
   {% block scripts %}
   <script src="{{ url_for('static', filename='js/trueroom-mic.js', v=ui_build_id|default('live')) }}" defer></script>

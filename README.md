@@ -152,9 +152,14 @@ Midio kan se helt forskjellig ut på telefonen i lomma og på nettbrettet på kj
 
 ---
 
-### 7. TV-hvileskjerm, Veggpanel, Fest-Jukebox og Møterom
+### 7. TV-visning med Fjernkontroll, Hvileskjerm, Veggpanel og Møterom
 
-- **Bruk den vanlige TV-fjernkontrollen:** Når Midio er koblet i TV-en med HDMI, kan du bruke TV-fjernkontrollens **piltaster** for å bla i favorittkanaler på skjermen og trykke **`OK`** for å spille, eller styre pause/neste på CD og film.
+- **To valgfrie TV-visninger med fjernkontroll:** Når Midio er koblet i TV-en med HDMI, kan du under **TV → 🖥 TV-hvileskjerm** velge akkurat den opplevelsen du vil ha:
+  - **Klassisk Hvileskjerm & Nå Spilles *(standard)*:** Rolig oversikt som bruker minimalt med strøm og minne, der **piltastene** på TV-fjernkontrollen henter frem en rask favoritt- og CD-stripe nederst på skjermen.
+  - **Full Interaktiv Web-app på TV:** Viser **hele Midio-appen direkte på TV-skjermen** slik at du får tilgang til absolutt alle funksjoner (radio, NRK «Fra start», podkast, lydbøker, musikk, filmer/DVD, høyttalervalg, 10-bånds EQ, stemningslys og innstillinger) fra sofaen med TV-fjernkontrollen:
+    - **Piltaster + `OK` + `Tilbake`:** Tydelig gyllen markeringsramme flytter seg mellom alle knapper, kort, menyer og spaker.
+    - **Innebygd norsk skjermtastatur på TV-en:** Velger du et søkefelt eller PIN-felt med `OK`, åpnes et oversiktlig tastatur på skjermen slik at du kan søke med bare piltastene.
+    - **Fargetaster som hurtigvalg:** **Rød** åpner fullskjerm *Spiller nå* / VU-meter, **Grønn** åpner *Høyttalere & Rom*, **Gul** åpner *Lyd, EQ & Stemning*, og **Blå** åpner *Hurtigsøk*. Starter du en film eller DVD, bytter TV-en automatisk til fullskjerms kino og går rett tilbake til appen når filmen stoppes.
 - **Vær, kalender og bildekarusell på TV-en:** Under **TV → 🖥 TV-hvileskjerm** kan du slå på:
   - **Været fra Yr:** Søk fritt etter alle norske byer, bygder, øyer og fjell (Namsos er forhåndsvalgt).
   - **Kalender:** Lim inn en privat `.ics`-kalenderlenke for å vise avtaler eller møteromsstatus (*LEDIG / OPPTATT NÅ*).

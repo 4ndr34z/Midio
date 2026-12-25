@@ -6,6 +6,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import array
 import base64
+import collections
 import datetime as dt
 import io
 import ipaddress
@@ -226,6 +227,9 @@ class MidioStateEngine:
         self._cec_num_buf = ""
         self._cec_num_timer: threading.Timer | None = None
         self._cec_cd_play_timer: threading.Timer | None = None
+        self._tv_remote_cond = threading.Condition()
+        self._tv_remote_seq = 1
+        self._tv_remote_events: collections.deque[dict[str, Any]] = collections.deque(maxlen=64)
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1032,11 +1036,88 @@ class MidioStateEngine:
             if radio_chans:
                 self.play_station(radio_chans[0])
 
+    def _push_tv_remote_event(self, key: str, source: str = "cec") -> int:
+        clean_k = str(key or "").strip().lower()[:32]
+        if not clean_k:
+            return 0
+        with self._tv_remote_cond:
+            self._tv_remote_seq += 1
+            seq = self._tv_remote_seq
+            self._tv_remote_events.append(
+                {
+                    "seq": seq,
+                    "key": clean_k,
+                    "source": source,
+                    "ts": round(time.time(), 3),
+                }
+            )
+            self._tv_remote_cond.notify_all()
+        return seq
+
+    def poll_tv_remote_events(self, since_seq: int = 0, wait_sec: float = 0.0) -> dict[str, Any]:
+        wait_clamped = max(0.0, min(14.0, float(wait_sec or 0.0)))
+        with self._tv_remote_cond:
+            if since_seq <= 0:
+                return {
+                    "ok": True,
+                    "seq": self._tv_remote_seq,
+                    "events": [],
+                    "tv_ui_mode": self.video.get_tv_ui_mode(),
+                }
+            events = [ev for ev in self._tv_remote_events if int(ev["seq"]) > since_seq]
+            if not events and wait_clamped > 0.0:
+                self._tv_remote_cond.wait(timeout=wait_clamped)
+                events = [ev for ev in self._tv_remote_events if int(ev["seq"]) > since_seq]
+            return {
+                "ok": True,
+                "seq": self._tv_remote_seq,
+                "events": events,
+                "tv_ui_mode": self.video.get_tv_ui_mode(),
+            }
+
     def _handle_cec_remote_key(self, key: str) -> None:
         self._last_user_activity_mono = time.monotonic()
         self._cec_auto_standby_sent = False
         if hasattr(self, "mqtt"):
             self.mqtt.publish_event("cec", {"key": key})
+
+        v_kind = getattr(self.video, "_active_media_kind", "idle")
+        ux_mirroring = bool(getattr(self.video, "_uxplay_client_connected", False))
+
+        # Når en HDMI-film eller DVD spilles aktivt på TV-en, lar vi piltaster og OK styre filmen direkte
+        if v_kind == "video":
+            if key in {"left", "right"}:
+                self.seek_media(-15 if key == "left" else 30)
+                return
+            if key == "select":
+                self.video.toggle_pause()
+                return
+
+        # Interaktiv Web-app på TV: videresend navigasjons-, farge-, tall- og medietaster til TV-nettleseren i sanntid
+        if (
+            self.video.get_tv_ui_mode() == "webapp"
+            and v_kind not in {"video", "webrtc", "screencast", "miracast"}
+            and not ux_mirroring
+        ):
+            if key == "volume_up":
+                self._hw_volume_step(4)
+                self._push_tv_remote_event(key)
+                return
+            if key == "volume_down":
+                self._hw_volume_step(-4)
+                self._push_tv_remote_event(key)
+                return
+            if key == "mute":
+                self._hw_toggle_mute()
+                self._push_tv_remote_event(key)
+                return
+            if key == "eject":
+                threading.Thread(target=self.usb_cd.eject_disc, name="cec-eject", daemon=True).start()
+                self._push_tv_remote_event(key)
+                return
+            self._push_tv_remote_event(key)
+            return
+
         disc = self.usb_cd.get_current_disc()
         cd_items = self._build_cec_cd_track_items(disc) if disc else []
         chans = self._ordered_cec_channels()
@@ -7869,11 +7950,51 @@ class MidioStateEngine:
                 reset_texts=bool(req.get("reset_texts", False)),
                 cast_url=req.get("cast_url"),
                 cast_display_url=req.get("cast_display_url"),
+                tv_ui_mode=req.get("tv_ui_mode"),
             )
             self._invalidate_aux_cache()
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": True, "tv": tv_st, "status": self.get_status()}
+        if cmd == "tv_ui_mode_set":
+            ok_ui, err_ui, tv_st = self.video.set_tv_ui_mode(str(req.get("tv_ui_mode") or "classic"))
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {
+                "ok": ok_ui,
+                "error": err_ui,
+                "tv": tv_st,
+                "status": self.get_status(),
+            }
+        if cmd == "tv_remote_poll":
+            try:
+                since_seq = int(req.get("since_seq") or 0)
+            except (TypeError, ValueError):
+                since_seq = 0
+            try:
+                wait_sec = float(req.get("wait_sec") or 0.0)
+            except (TypeError, ValueError):
+                wait_sec = 0.0
+            return self.poll_tv_remote_events(since_seq=since_seq, wait_sec=wait_sec)
+        if cmd == "tv_remote_emit":
+            allowed_keys = {
+                "up", "down", "left", "right", "select", "back",
+                "play", "pause", "play_pause", "stop", "next", "prev",
+                "forward", "rewind", "channel_up", "channel_down",
+                "volume_up", "volume_down", "mute", "eject",
+                "f_red", "f_green", "f_yellow", "f_blue",
+                "num_0", "num_1", "num_2", "num_3", "num_4",
+                "num_5", "num_6", "num_7", "num_8", "num_9",
+            }
+            rk = str(req.get("key") or "").strip().lower()
+            if rk not in allowed_keys:
+                return {"ok": False, "error": "Ugyldig fjernkontrolltast."}
+            if bool(req.get("ui_only", False)):
+                seq = self._push_tv_remote_event(rk, source="virtual")
+                return {"ok": True, "seq": seq}
+            self._handle_cec_remote_key(rk)
+            return {"ok": True, "seq": self._tv_remote_seq}
         if cmd == "tv_rotate_pin":
             new_pin = self.video.rotate_pin(restart_uxplay=bool(req.get("restart_uxplay", True)))
             self._invalidate_aux_cache()

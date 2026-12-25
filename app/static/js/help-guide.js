@@ -600,19 +600,22 @@
         {
           tag_nb: "TV-fjernkontroll",
           tag_en: "TV Remote",
-          title_nb: "Styr Midio med den vanlige TV-fjernkontrollen",
-          title_en: "Control Midio with Your Regular TV Remote",
-          summary_nb: "Du trenger ikke ta opp mobilen for å sette på morgenradioen når Pi-en er koblet til TV-en med HDMI.",
-          summary_en: "No need to reach for your phone to start morning radio when Midio is connected to your TV via HDMI.",
+          title_nb: "To valg på TV-en: Klassisk Hvileskjerm eller Full Interaktiv Web-app",
+          title_en: "Two TV Display Modes: Classic Standby or Full Interactive Web App",
+          summary_nb: "Velg mellom rolig hvileskjerm med kanalstripe eller å få hele Midio-webappen direkte på TV-en styrt 100 % fra sofaen med fjernkontrollen.",
+          summary_en: "Choose between a calm ambient standby screen or running the full Midio web app on your TV controlled entirely with your remote.",
           steps_nb: [
-            "Pek med TV-ens vanlige fjernkontroll og trykk pil venstre / høyre for å hente frem favoritt-kanalstripen nederst på TV-skjermen – trykk OK for å starte kanalen.",
-            "Bruk CH+/CH− for direkte kanalbytte og Play/Pause/Stop til avspilling. Kan tilpasses under Innstillinger → Lyd & Bluetooth (HDMI-CEC)."
+            "Åpne TV → «🖥 TV-hvileskjerm» for å velge visningsmodus: 1) Klassisk Hvileskjerm & Nå Spilles (lavest strøm- og minnebruk, pil venstre/høyre åpner rask kanalstripe) eller 2) Full Interaktiv Web-app på TV.",
+            "I Full Interaktiv Web-app på TV navigerer du overalt med piltastene + OK og Tilbake. Trykker du OK på et søkefelt eller PIN-felt, åpnes et eget norsk skjermtastatur på TV-en – og på volum/EQ-spaker låser OK piltastene til å justere verdien.",
+            "Fargetastene på fjernkontrollen gir hurtigvalg: Rød = Spiller nå / VU-meter, Grønn = Høyttalere & Rom, Gul = Lyd, EQ & Stemning, Blå = Hurtigsøk. Starter du en film eller DVD, bytter TV-en automatisk til fullskjerms kino og tilbake til appen etterpå."
           ],
           steps_en: [
-            "Press Left / Right on your TV remote to bring up the favorite station strip on screen, then press OK to play.",
-            "Use CH+/CH− to step through favorites and Play/Pause/Stop for media control (configurable under Settings → Audio & Bluetooth)."
+            "Open TV → “🖥 TV Standby Screen” to choose between 1) Classic Standby & Now Playing (lowest memory use with quick channel strip) or 2) Full Interactive Web App on TV.",
+            "In Full Interactive Web App mode, navigate every tab, speaker drawer, EQ slider, and setting with arrow keys + OK and Back. Selecting any search or PIN box opens an on-screen keyboard right on the TV.",
+            "Color button shortcuts: Red = Now Playing / VU meter, Green = Speakers & Rooms, Yellow = Sound, EQ & Mood, Blue = Quick Search. Playing a movie or DVD automatically switches to fullscreen cinema and returns afterward."
           ],
-          keywords: "fjernkontroll tv hdmi cec piltaster kanaler"
+          action: { type: "view", target: "tv", label_nb: "Velg TV-visningsmodus", label_en: "Choose TV Display Mode" },
+          keywords: "fjernkontroll tv hdmi cec piltaster kanaler interaktiv webapp kiosk skjermtastatur fargetaster"
         },
         {
           tag_nb: "Hvileskjerm",
