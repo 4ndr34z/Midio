@@ -608,6 +608,9 @@ class VideoController:
         self._tv_kiosk_paused_for_drm = False
         self._sim_tv_kiosk = False
         self._last_cinema_osd_state: dict[str, Any] | None = None
+        self._osd_ipc_lock = threading.Lock()
+        self._osd_ipc_sock: socket.socket | None = None
+        self._osd_ipc_req_id = 100
         self._hdmi_was_connected = False
         self._webrtc_started_mono = 0.0
         self._video_started_mono = 0.0
@@ -2081,6 +2084,7 @@ class VideoController:
             except OSError:
                 pass
             self._pipe_keepalive_fd = None
+        self._close_osd_ipc_sock()
         if self._proc is not None and self._proc.poll() is None:
             try:
                 self._proc.terminate()
@@ -2111,6 +2115,99 @@ class VideoController:
                 self.ipc_sock.unlink()
             except OSError:
                 pass
+
+    def _close_osd_ipc_sock(self) -> None:
+        with self._osd_ipc_lock:
+            sock = self._osd_ipc_sock
+            self._osd_ipc_sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _osd_ipc_cmd(self, args: list[Any]) -> dict[str, Any]:
+        """Sender osd-overlay IPC-kommando over en persistent UNIX-socket.
+
+        I mpv slettes osd-overlay-lag automatisk idet IPC-klienten som opprettet dem kobler fra.
+        Derfor holdes denne forbindelsen åpen så lenge mpv-video kjører.
+        """
+        if self.is_simulator:
+            return {"error": "success"}
+        if not self.ipc_sock.exists():
+            self._close_osd_ipc_sock()
+            return {"error": "not_running"}
+
+        with self._osd_ipc_lock:
+            for attempt in range(2):
+                sock = self._osd_ipc_sock
+                if sock is None:
+                    try:
+                        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        sock.settimeout(2.0)
+                        sock.connect(str(self.ipc_sock))
+                        self._osd_ipc_sock = sock
+                    except OSError as exc:
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except OSError:
+                                pass
+                        self._osd_ipc_sock = None
+                        if attempt == 0:
+                            continue
+                        return {"error": str(exc)}
+
+                try:
+                    sock.setblocking(False)
+                    while True:
+                        drained = sock.recv(16384)
+                        if not drained:
+                            raise ConnectionResetError("mpv IPC lukket")
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    self._osd_ipc_sock = None
+                    continue
+
+                self._osd_ipc_req_id += 1
+                req_id = self._osd_ipc_req_id
+                payload = json.dumps({"command": args, "request_id": req_id}) + "\n"
+                try:
+                    sock.settimeout(2.0)
+                    sock.sendall(payload.encode("utf-8"))
+                    buf = b""
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            raise ConnectionResetError("mpv IPC EOF")
+                        buf += chunk
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            line_str = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line_str:
+                                continue
+                            try:
+                                parsed = json.loads(line_str)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(parsed, dict) and parsed.get("request_id") == req_id and "error" in parsed:
+                                return parsed
+                    return {"error": "timeout"}
+                except OSError as exc:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    self._osd_ipc_sock = None
+                    if attempt == 1:
+                        return {"error": str(exc)}
+        return {"error": "empty"}
 
     def _ipc_cmd(self, args: list[Any]) -> dict[str, Any]:
         if self.is_simulator:
@@ -3246,7 +3343,7 @@ class VideoController:
             right_time_txt = "DIREKTE / UKJENT LENGDE"
 
         lines.append(f"{{\\an4\\pos(108,848){fn}\\b1\\fs21\\bord0\\shad0\\1c&HFFFFFF&}}{pos_txt}")
-        bar_x0, bar_x1 = 242, 1516
+        bar_x0, bar_x1 = 204, 1580
         bar_w = bar_x1 - bar_x0
         fill_x1 = bar_x0 + max(6, int(round(bar_w * pct))) if (dur_sec > 0 and pos_sec > 0) else bar_x0
         lines.append(
@@ -3299,8 +3396,8 @@ class VideoController:
                     cat_col = "&HA1A1AA&"
                     val_col = "&HE4E4E7&"
 
-                lines.append(f"{{\\an8\\pos({cx},{y0 + 13}){fn}\\b1\\fs15\\bord0\\shad0\\1c{cat_col}}}{cat_lbl}")
-                lines.append(f"{{\\an2\\pos({cx},{y1 - 13}){fn}\\b1\\fs20\\bord0\\shad0\\1c{val_col}}}{val_lbl}")
+                lines.append(f"{{\\an8\\pos({cx},{y0 + 12}){fn}\\b1\\fs16\\bord0\\shad0\\1c{cat_col}}}{cat_lbl}")
+                lines.append(f"{{\\an2\\pos({cx},{y1 - 12}){fn}\\b1\\fs21\\bord0\\shad0\\1c{val_col}}}{val_lbl}")
 
         # 5. Kontekst- og fargetasthint nederst
         if hint_text:
@@ -3309,7 +3406,7 @@ class VideoController:
         return "\n".join(lines)
 
     def render_video_osd_hud(self, hud_state: dict[str, Any]) -> bool:
-        """Tegner eller oppdaterer interaktiv Kino-HUD oppå aktiv HDMI-video via mpv osd-overlay."""
+        """Tegner eller oppdaterer interaktiv Kino-HUD oppå aktiv HDMI-video via persistent mpv osd-overlay."""
         ass_data = self.build_cinema_osd_ass(hud_state)
         with self._lock:
             self._last_cinema_osd_state = dict(hud_state)
@@ -3318,7 +3415,7 @@ class VideoController:
             return is_vid
         if not is_vid:
             return False
-        res = self._ipc_cmd(["osd-overlay", 1, "ass-events", ass_data, 1920, 1080, 10])
+        res = self._osd_ipc_cmd(["osd-overlay", 1, "ass-events", ass_data, 1920, 1080, 10])
         return res.get("error") == "success"
 
     def clear_video_osd_hud(self) -> None:
@@ -3328,7 +3425,7 @@ class VideoController:
             is_vid = self._active_media_kind == "video"
         if self.is_simulator or not is_vid:
             return
-        self._ipc_cmd(["osd-overlay", 1, "none", ""])
+        self._osd_ipc_cmd(["osd-overlay", 1, "none", ""])
 
     def stop(self) -> None:
         self._paused = False

@@ -232,6 +232,7 @@ class MidioStateEngine:
         self._tv_remote_events: collections.deque[dict[str, Any]] = collections.deque(maxlen=64)
         self._cinema_hud_lock = threading.RLock()
         self._cinema_hud_open = False
+        self._cinema_hud_auto_intro = False
         self._cinema_hud_until = 0.0
         self._cinema_hud_idx = 0
         self._cinema_hud_notice = ""
@@ -4183,7 +4184,7 @@ class MidioStateEngine:
                 "id": "play_pause",
                 "label": "AVSPILLING",
                 "value": "Spill videre" if paused else "Pause",
-                "hint": "OK: PAUSE ELLER FORTSETT FILMEN  •  TILBAKE: SKJUL KINO-HUD",
+                "hint": "OK: PAUSE ELLER FORTSETT FILMEN  •  TILBAKE: LUKK MENY (TRYKK IGJEN FOR Å AVSLUTTE)",
             },
             {
                 "id": "seek",
@@ -4251,21 +4252,37 @@ class MidioStateEngine:
 
     def _schedule_initial_cinema_hud(self) -> None:
         def _delayed() -> None:
-            time.sleep(0.95)
+            time.sleep(0.85)
             if getattr(self.video, "_active_media_kind", "") == "video":
+                if not self.backend.is_simulator:
+                    threading.Thread(
+                        target=self.cec_remote.claim_active_source,
+                        kwargs={"wake_tv": False},
+                        name="cinema-cec-reclaim",
+                        daemon=True,
+                    ).start()
                 self._show_cinema_hud(
-                    duration_sec=5.5,
+                    duration_sec=7.0,
                     idx=0,
-                    notice="KINO-HUD: TRYKK OK ELLER PIL OPP/NED FOR LYDMODUS, VOLUM, TEKST OG SPOLING",
+                    notice="KINO-HUD: PIL VENSTRE/HØYRE + OK FOR LYDMODUS, VOLUM OG TEKST  •  TILBAKE: AVSLUTT FILM",
+                    auto_intro=True,
                 )
 
         threading.Thread(target=_delayed, name="cinema-hud-intro", daemon=True).start()
 
-    def _show_cinema_hud(self, duration_sec: float = 6.5, idx: int | None = None, notice: str = "") -> None:
+    def _show_cinema_hud(
+        self,
+        duration_sec: float = 6.5,
+        idx: int | None = None,
+        notice: str = "",
+        *,
+        auto_intro: bool = False,
+    ) -> None:
         with self._cinema_hud_lock:
             if idx is not None:
                 self._cinema_hud_idx = idx % 9
             self._cinema_hud_open = True
+            self._cinema_hud_auto_intro = bool(auto_intro)
             self._cinema_hud_until = time.monotonic() + max(2.0, float(duration_sec))
             self._cinema_hud_notice = notice
             cur_idx = self._cinema_hud_idx
@@ -4282,6 +4299,7 @@ class MidioStateEngine:
     def _hide_cinema_hud(self) -> None:
         with self._cinema_hud_lock:
             self._cinema_hud_open = False
+            self._cinema_hud_auto_intro = False
             self._cinema_hud_until = 0.0
             self._cinema_hud_notice = ""
         self.video.clear_video_osd_hud()
@@ -4380,6 +4398,7 @@ class MidioStateEngine:
         """Håndterer alle TV-fjernkontrolltaster under fullskjerms HDMI-video med interaktiv Kino-HUD."""
         with self._cinema_hud_lock:
             is_open = bool(self._cinema_hud_open and time.monotonic() < self._cinema_hud_until)
+            is_auto_intro = bool(is_open and self._cinema_hud_auto_intro)
             cur_idx = self._cinema_hud_idx
 
         # 1. Direkte medietaster, volum og fargetast-snarveier (fungerer både med lukket og åpen HUD!)
@@ -4437,17 +4456,16 @@ class MidioStateEngine:
                 )
                 return
             if key == "back":
-                self._show_cinema_hud(
-                    duration_sec=7.0,
-                    idx=8,
-                    notice="TRYKK OK FOR Å AVSLUTTE FILMEN  •  ELLER TILBAKE IGJEN FOR Å LUKKE MENYEN",
-                )
+                self._hide_cinema_hud()
+                self.stop_all()
                 return
             return
 
         # 3. Når Kino-HUD er ÅPEN: full navigasjon langs alle 9 kontroller
         if key == "back":
             self._hide_cinema_hud()
+            if is_auto_intro:
+                self.stop_all()
             return
         if key in {"left", "right"}:
             step = -1 if key == "left" else 1

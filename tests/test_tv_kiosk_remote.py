@@ -215,11 +215,103 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._handle_cec_remote_key("f_yellow")
                 self.assertEqual(daemon.backend.get_dsp_status()["profile"], "voice")
 
-                # 4. Tilbake lukker Kino-HUD umiddelbart uten å stoppe filmen
+                # 4. Når brukeren selv har åpnet Kino-HUD: første Tilbake lukker HUD uten å stoppe filmen
                 daemon._handle_cec_remote_key("back")
                 self.assertIsNone(daemon.video._last_cinema_osd_state)
                 self.assertEqual(daemon.video._active_media_kind, "video")
+
+                # 5. Når Kino-HUD er lukket: Tilbake avslutter filmen umiddelbart og går tilbake til TV-grensesnittet
+                daemon._handle_cec_remote_key("back")
+                self.assertNotEqual(daemon.video._active_media_kind, "video")
+                self.assertFalse(daemon.video._sim_playing)
+
+                # 6. Under automatisk oppstarts-HUD (auto_intro=True): Tilbake stopper også filmen direkte på første trykk
+                daemon.video._active_media_kind = "video"
+                daemon.video._sim_playing = True
+                daemon._show_cinema_hud(duration_sec=6.0, idx=0, auto_intro=True)
+                self.assertIsNotNone(daemon.video._last_cinema_osd_state)
+                daemon._handle_cec_remote_key("back")
+                self.assertNotEqual(daemon.video._active_media_kind, "video")
+                self.assertFalse(daemon.video._sim_playing)
             finally:
+                daemon._stop_event.set()
+                daemon.video._stop_event.set()
+
+    def test_persistent_osd_ipc_socket_stays_open_across_overlays(self) -> None:
+        """Sikrer at mpv osd-overlay sendes over en persistent UNIX-socket (så mpv ikke sletter HUD etter 1 frame)."""
+        import json
+        import socket
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock_path = daemon.video.ipc_sock
+            sock_path.parent.mkdir(parents=True, exist_ok=True)
+            srv.bind(str(sock_path))
+            srv.listen(2)
+            accepted_conns = 0
+            received_cmds: list[list[object]] = []
+            still_connected_after_two = False
+            stop_srv = threading.Event()
+
+            def _mock_mpv() -> None:
+                nonlocal accepted_conns, still_connected_after_two
+                srv.settimeout(2.0)
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                accepted_conns += 1
+                with conn:
+                    conn.settimeout(2.0)
+                    # Send asynkron mpv-hendelse først for å verifisere at _osd_ipc_cmd filtrerer events rent
+                    conn.sendall(b'{"event":"playback-restart"}\n')
+                    buf = b""
+                    while not stop_srv.is_set():
+                        try:
+                            chunk = conn.recv(8192)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\n" in buf:
+                            ln, buf = buf.split(b"\n", 1)
+                            msg = json.loads(ln.decode("utf-8"))
+                            received_cmds.append(msg["command"])
+                            req_id = msg.get("request_id", 0)
+                            conn.sendall((json.dumps({"data": {}, "request_id": req_id, "error": "success"}) + "\n").encode("utf-8"))
+                            if len(received_cmds) == 2:
+                                still_connected_after_two = True
+
+            th = threading.Thread(target=_mock_mpv, daemon=True)
+            th.start()
+            try:
+                daemon.video.is_simulator = False
+                daemon.video._active_media_kind = "video"
+                snap = daemon._build_cinema_hud_snapshot(selected_idx=0)
+                self.assertTrue(daemon.video.render_video_osd_hud(snap))
+                snap2 = daemon._build_cinema_hud_snapshot(selected_idx=3)
+                self.assertTrue(daemon.video.render_video_osd_hud(snap2))
+                self.assertEqual(accepted_conns, 1)
+                self.assertTrue(still_connected_after_two)
+                self.assertIsNotNone(daemon.video._osd_ipc_sock)
+                self.assertEqual(received_cmds[0][0], "osd-overlay")
+                self.assertEqual(received_cmds[1][0], "osd-overlay")
+                daemon.video._close_osd_ipc_sock()
+                self.assertIsNone(daemon.video._osd_ipc_sock)
+            finally:
+                stop_srv.set()
+                try:
+                    srv.close()
+                except OSError:
+                    pass
+                th.join(timeout=1.0)
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
 
