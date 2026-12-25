@@ -305,6 +305,8 @@ def admin_overview():
     tv_widgets = w_resp.get("widgets", {}) if w_resp.get("ok") else ((host_status.get("tv") or {}).get("widgets") or {})
     ms_resp = hostd_rpc({"cmd": "media_scan_status"}, timeout=3.0)
     media_scan = ms_resp if ms_resp.get("ok") else {"interval_mode": "daily"}
+    wg_resp = hostd_rpc({"cmd": "wireguard_status", "refresh": True}, timeout=6.0)
+    wg_state = wg_resp.get("wireguard", {}) if wg_resp.get("ok") else (host_status.get("wireguard") or {})
 
     return jsonify({
         "ok": True,
@@ -338,6 +340,7 @@ def admin_overview():
         "music_smb": music_smb_pub,
         "audiobook_nas": ab_nas_pub,
         "media_scan": media_scan,
+        "wireguard": wg_state,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -1865,6 +1868,134 @@ def admin_save_ui_layout_default():
         },
     )
     return jsonify({"ok": True, "layout": normalized})
+
+
+@admin_api_bp.get("/wireguard")
+@admin_required
+def admin_get_wireguard():
+    """Henter aktiv WireGuard VPN-klient- og LAN-Gateway-status (aldri private nøkler)."""
+    refresh = request.args.get("refresh", "1") != "0"
+    resp = hostd_rpc({"cmd": "wireguard_status", "refresh": refresh}, timeout=7.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente WireGuard-status.")}), 502
+    return jsonify({"ok": True, "wireguard": resp.get("wireguard", {})})
+
+
+@admin_api_bp.post("/wireguard/config")
+@admin_required
+def admin_save_wireguard_config():
+    """Laster opp / limer inn WireGuard .conf-fil og/eller lagrer LAN-Gateway- og rutingsinnstillinger."""
+    conf_text = ""
+    profile_name = ""
+    connect_now = True
+    opts: dict[str, Any] = {}
+
+    if request.files and "file" in request.files:
+        f = request.files["file"]
+        raw_bytes = f.read(64 * 1024 + 1)
+        if len(raw_bytes) > 64 * 1024:
+            return jsonify({"ok": False, "error": "Konfigurasjonsfilen er for stor (maks 64 KB)."}), 400
+        try:
+            conf_text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return jsonify({"ok": False, "error": "Konfigurasjonsfilen må være en gyldig UTF-8 tekstfil (.conf)."}), 400
+        profile_name = str(request.form.get("profile_name") or f.filename or "").strip()[:64]
+        if "connect_now" in request.form:
+            connect_now = str(request.form.get("connect_now") or "1").strip().lower() not in {"0", "false", "no"}
+        for b_key in ("gateway_enabled", "kill_switch", "auto_connect", "allow_vpn_inbound"):
+            if b_key in request.form:
+                opts[b_key] = str(request.form.get(b_key) or "").strip().lower() in {"1", "true", "yes", "on"}
+        if "routing_mode" in request.form:
+            opts["routing_mode"] = str(request.form.get("routing_mode") or "all").strip().lower()
+    else:
+        body = request.get_json(silent=True) or {}
+        conf_text = str(body.get("conf_text") or "").strip()
+        profile_name = str(body.get("profile_name") or "").strip()[:64]
+        if "connect_now" in body and body["connect_now"] is not None:
+            connect_now = bool(body["connect_now"])
+        for b_key in ("enabled", "gateway_enabled", "kill_switch", "auto_connect", "allow_vpn_inbound"):
+            if b_key in body and body[b_key] is not None:
+                opts[b_key] = bool(body[b_key])
+        if "routing_mode" in body and body["routing_mode"] is not None:
+            opts["routing_mode"] = str(body["routing_mode"]).strip().lower()
+
+    if conf_text:
+        rpc_req: dict[str, Any] = {
+            "cmd": "wireguard_upload",
+            "conf_text": conf_text,
+            "profile_name": profile_name,
+            "connect_now": connect_now,
+            **opts,
+        }
+        resp = hostd_rpc(rpc_req, timeout=32.0)
+        if not resp.get("ok"):
+            return jsonify({
+                "ok": False,
+                "error": resp.get("error", "Kunne ikke aktivere WireGuard-konfigurasjon."),
+                "wireguard": resp.get("wireguard", {}),
+            }), 400
+        wg_out = resp.get("wireguard", {})
+        log_audit_event(
+            "wireguard_profile_uploaded",
+            _client_ip(),
+            {
+                "profile_name": wg_out.get("profile_name"),
+                "endpoint": wg_out.get("primary_endpoint"),
+                "gateway_enabled": wg_out.get("gateway_enabled"),
+                "routing_mode": wg_out.get("routing_mode"),
+                "connect_now": connect_now,
+            },
+        )
+        return jsonify({"ok": True, "wireguard": wg_out})
+
+    if profile_name:
+        opts["profile_name"] = profile_name
+    resp = hostd_rpc({"cmd": "wireguard_config", "config": opts}, timeout=32.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke oppdatere WireGuard-innstillinger."),
+            "wireguard": resp.get("wireguard", {}),
+        }), 400
+    wg_out = resp.get("wireguard", {})
+    log_audit_event(
+        "wireguard_options_updated",
+        _client_ip(),
+        {
+            "gateway_enabled": wg_out.get("gateway_enabled"),
+            "routing_mode": wg_out.get("routing_mode"),
+            "kill_switch": wg_out.get("kill_switch"),
+            "auto_connect": wg_out.get("auto_connect"),
+            "allow_vpn_inbound": wg_out.get("allow_vpn_inbound"),
+        },
+    )
+    return jsonify({"ok": True, "wireguard": wg_out})
+
+
+@admin_api_bp.post("/wireguard/action")
+@admin_required
+def admin_wireguard_action():
+    """Starter, stopper eller sletter lagret WireGuard-profil."""
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "").strip().lower()
+    cmd_map = {
+        "connect": "wireguard_connect",
+        "disconnect": "wireguard_disconnect",
+        "delete": "wireguard_delete",
+    }
+    if action not in cmd_map:
+        return jsonify({"ok": False, "error": "Ugyldig WireGuard-handling."}), 400
+
+    resp = hostd_rpc({"cmd": cmd_map[action]}, timeout=32.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", f"WireGuard-handling ({action}) feilet."),
+            "wireguard": resp.get("wireguard", {}),
+        }), 400
+    log_audit_event(f"wireguard_{action}", _client_ip(), {})
+    return jsonify({"ok": True, "wireguard": resp.get("wireguard", {})})
+
 
 
 

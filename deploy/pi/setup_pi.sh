@@ -46,7 +46,7 @@ systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/nul
 if [[ -d /etc/NetworkManager ]]; then
   mkdir -p /etc/NetworkManager/conf.d
   printf "[connection]\nwifi.powersave = 2\n" >/etc/NetworkManager/conf.d/99-midio-wifi-powersave-off.conf
-  printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*\n" >/etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf
+  printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*;interface-name:midio-wg*\n" >/etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf
   if command -v nmcli >/dev/null 2>&1; then
     if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "netplan-eth0"; then
       nmcli connection modify "netplan-eth0" connection.interface-name eth0 2>/dev/null || true
@@ -75,7 +75,7 @@ apt-get install "${APT_OPTS[@]}" \
   avahi-daemon avahi-utils \
   pipewire pipewire-audio-client-libraries pipewire-pulse wireplumber libspa-0.2-bluetooth \
   bluez bluez-tools \
-  mpv ffmpeg fonts-dejavu-core v4l-utils gpiod iw nftables dnsmasq-base python3-venv python3-dev \
+  mpv ffmpeg fonts-dejavu-core v4l-utils gpiod iw nftables dnsmasq-base wireguard-tools python3-venv python3-dev \
   uxplay gmediarender \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-nice \
@@ -393,10 +393,33 @@ for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
     if cmd.is_file():
         raw = " ".join(cmd.read_text(encoding="utf-8", errors="replace").split())
         if raw and "root=" in raw:
-            tokens = [("console=tty3" if t == "console=tty1" else t) for t in raw.split(" ")]
-            for flag in ("quiet", "loglevel=3", "systemd.show_status=false", "logo.nologo", "vt.global_cursor_default=0"):
+            low_mem = False
+            try:
+                for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("MemTotal:"):
+                        low_mem = int(line.split()[1]) < 1_500_000
+                        break
+            except Exception:
+                pass
+            vmode = "1280x720M@60" if low_mem else "1920x1080M@60"
+            tokens = [
+                ("console=tty3" if t == "console=tty1" else t)
+                for t in raw.split(" ")
+                if not t.startswith("video=HDMI-A-")
+            ]
+            for flag in (
+                "quiet",
+                "loglevel=3",
+                "systemd.show_status=false",
+                "logo.nologo",
+                "vt.global_cursor_default=0",
+                f"video=HDMI-A-1:{vmode}",
+                f"video=HDMI-A-2:{vmode}",
+            ):
                 key = flag.split("=", 1)[0]
-                if not any(t == flag or t.startswith(key + "=") for t in tokens):
+                if flag.startswith("video="):
+                    tokens.append(flag)
+                elif not any(t == flag or t.startswith(key + "=") for t in tokens):
                     tokens.append(flag)
             new_line = " ".join(tokens) + "\n"
             if new_line != raw + "\n":
@@ -404,12 +427,12 @@ for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
         break
 PY
 
-# Smal sudoers-regel (med POSIX-ankret regex) og avgrenset D-Bus-policy for TV-mottakere, HDMI/EDID-probe, BLE-fyr, WFD/MICE, enhetsnavn og OTA
-chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
-chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
+# Smal sudoers-regel (med POSIX-ankret regex) og avgrenset D-Bus-policy for TV-mottakere, HDMI/EDID-probe, BLE-fyr, WFD/MICE, enhetsnavn, WireGuard og OTA
+chown root:root "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
+chmod 0755 "${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py" "${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py" "${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py" "${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py" "${MIDIO_ROOT}/hostd/hooks/rename_device.py" "${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py" "${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py" 2>/dev/null || true
 
 cat >/etc/sudoers.d/midio-tv.tmp <<EOF
-${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/probe_hdmi.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py apply, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_wireguard.py stop, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
 chmod 440 /etc/sudoers.d/midio-tv.tmp
 if visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null 2>&1; then

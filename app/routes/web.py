@@ -560,7 +560,7 @@ async function serveOfflineCover(bookUid) {{
         status: 200,
         headers: {{
           'Content-Type': rec.cover_mime || 'image/jpeg',
-          'Cache-Control': 'no-store',
+          'Cache-Control': 'private, max-age=3600',
         }},
       }});
     }}
@@ -857,6 +857,8 @@ def serve_current_artwork():
             art_path = resolve_contained_path(run_dir, "cd_cover.jpg")
         elif "ab_cover.jpg" in v_hint:
             art_path = resolve_contained_path(run_dir, "ab_cover.jpg")
+        elif "movie_cover.jpg" in v_hint:
+            art_path = resolve_contained_path(run_dir, "movie_cover.jpg")
         else:
             art_path = resolve_contained_path(run_dir / "artwork", "airplay_cover.bin")
     except ValidationError:
@@ -891,7 +893,7 @@ def serve_audiobook_cover(cover_id: str):
     mime = detect_image_mime(raw)
     if not mime:
         abort(404)
-    return send_file(io.BytesIO(raw), mimetype=mime, max_age=3600)
+    return send_file(art_path, mimetype=mime, max_age=86400, conditional=True)
 
 
 @web_bp.get("/artwork/live/<art_id>")

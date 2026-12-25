@@ -10,12 +10,66 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
+import urllib.parse
 from pathlib import Path
 from typing import Any, Iterator
 
 from app.services.nas_music import decrypt_nas_secret, encrypt_nas_secret
 from app.validators import ValidationError
+
+_HLS_SID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,48}$")
+_HLS_SEG_RE = re.compile(r"^seg_\d{5}\.ts$")
+
+
+def resolve_hls_segment_file(sid: str, seg_name: str) -> Path | None:
+    """Returnerer verifisert lokal HLS MPEG-TS segmentfil i /run/midio/movie_hls/<sid>/."""
+    clean_sid = (sid or "").strip()
+    clean_seg = (seg_name or "").strip()
+    if not _HLS_SID_RE.match(clean_sid) or not _HLS_SEG_RE.match(clean_seg):
+        return None
+    run_dir = Path(os.getenv("MIDIO_RUN_DIR", "/run/midio"))
+    hls_base = run_dir / "movie_hls"
+    if not hls_base.is_dir():
+        return None
+    try:
+        base_res = hls_base.resolve(strict=True)
+        cand = (base_res / clean_sid / clean_seg).resolve(strict=True)
+        if cand.is_file() and cand.is_relative_to(base_res):
+            return cand
+    except OSError:
+        return None
+    return None
+
+
+def rewrite_hls_playlist_urls(m3u8_text: str, sid: str, mt_token: str = "") -> str:
+    """Omskriver segmentstier i FFmpeg index.m3u8 og tvinger start ved 0.0s på iOS Safari / Android."""
+    clean_sid = urllib.parse.quote((sid or "").strip(), safe="")
+    qs = f"?mt={urllib.parse.quote(mt_token, safe='')}" if mt_token else ""
+    out_lines: list[str] = []
+    injected_start = False
+    has_start = "#EXT-X-START:" in (m3u8_text or "")
+
+    for raw_ln in (m3u8_text or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        out_lines.append(ln)
+        if ln == "#EXTM3U" and not has_start and not injected_start:
+            out_lines.append("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES")
+            injected_start = True
+        elif _HLS_SEG_RE.match(ln):
+            out_lines[-1] = f"/api/player/movies/hls/{clean_sid}/{ln}{qs}"
+
+    return "\n".join(out_lines) + "\n"
+
+
+def _safe_is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
 
 
 def get_web_movie_roots() -> list[Path]:
@@ -23,7 +77,7 @@ def get_web_movie_roots() -> list[Path]:
         Path(os.getenv("MIDIO_MOVIES_DIR", "/var/lib/midio/movies")),
         Path(os.getenv("MIDIO_MOVIES_NAS_DIR", "/var/lib/midio/movies-nas")),
     ]
-    return [r for r in roots if r.exists()]
+    return [r for r in roots if _safe_is_dir(r)]
 
 
 def resolve_direct_web_movie_file(source_kind: str, rel_path: str) -> Path | None:
@@ -36,7 +90,7 @@ def resolve_direct_web_movie_file(source_kind: str, rel_path: str) -> Path | Non
         if source_kind == "nas"
         else Path(os.getenv("MIDIO_MOVIES_DIR", "/var/lib/midio/movies"))
     )
-    if not base.is_dir():
+    if not _safe_is_dir(base):
         return None
     try:
         base_res = base.resolve(strict=True)
@@ -73,7 +127,7 @@ def open_hostd_movie_stream(req_payload: dict[str, Any]) -> tuple[dict[str, Any]
         raise ValidationError("Videostrømmetjenesten på Midio er ikke klar ennå.")
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(15.0)
+    sock.settimeout(24.0)
     try:
         sock.connect(str(sock_path))
         line = json.dumps(req_payload, ensure_ascii=False) + "\n"

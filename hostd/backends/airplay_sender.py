@@ -1155,7 +1155,10 @@ class OwnToneMultiroomController:
             )
             items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
 
-        media_root_str = str(self.media_dir.resolve()) if self.media_dir.exists() else "/var/lib/midio/owntone-media"
+        try:
+            media_root_str = str(self.media_dir.resolve()) if self.media_dir.exists() else "/var/lib/midio/owntone-media"
+        except OSError:
+            media_root_str = "/var/lib/midio/owntone-media"
 
         def _rel_folder_for(hp: str) -> str:
             if not hp:
@@ -1183,8 +1186,12 @@ class OwnToneMultiroomController:
                 # Map OwnTone container /srv/media til vertens /var/lib/midio/owntone-media for lokal mpv
                 if host_path.startswith("/srv/media/"):
                     host_path = "/var/lib/midio/owntone-media/" + host_path[len("/srv/media/"):]
-                if host_path and not os.path.isfile(host_path):
-                    continue
+                if host_path:
+                    try:
+                        if not os.path.isfile(host_path):
+                            continue
+                    except OSError:
+                        continue
                 if host_path:
                     seen_paths.add(os.path.abspath(host_path))
                 rel_folder = _rel_folder_for(host_path)
@@ -1217,8 +1224,13 @@ class OwnToneMultiroomController:
             ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv", ".dsf", ".dff",
         }
         q_low = cleaned_q.lower()
-        if self.media_dir.is_dir():
-            for root_dir, dirs, files in os.walk(self.media_dir):
+        has_media_dir = False
+        try:
+            has_media_dir = self.media_dir.is_dir()
+        except OSError:
+            has_media_dir = False
+        if has_media_dir:
+            for root_dir, dirs, files in os.walk(self.media_dir, onerror=lambda _err: None):
                 dirs[:] = sorted(
                     d for d in dirs
                     if not d.startswith((".", "@", "#"))

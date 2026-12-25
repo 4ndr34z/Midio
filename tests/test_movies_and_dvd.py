@@ -74,7 +74,7 @@ class MovieFilenameAndSubtitleTests(unittest.TestCase):
 
     def test_lsdvd_commercial_disc_parser(self) -> None:
         sample = """Disc Title: FLAKLYPA_GRAND_PRIX
-Title: 01, Length: 00:01:30.000 Chapters: 02, Cells: 02, Audio streams: 01, Subpictures: 00
+Title: 01, Length: 00:00:29.000 Chapters: 01, Cells: 01, Audio streams: 01, Subpictures: 00
 Title: 02, Length: 01:28:15.120 Chapters: 18, Cells: 20, Audio streams: 02, Subpictures: 03
 Title: 03, Length: 00:12:40.000 Chapters: 04, Cells: 04, Audio streams: 01, Subpictures: 01
 Longest track: 02
@@ -86,6 +86,11 @@ Longest track: 02
         self.assertEqual(parsed["main_title_num"], 2)
         self.assertEqual(len(parsed["titles"]), 3)
         self.assertEqual(parsed["main_duration_sec"], 1 * 3600 + 28 * 60 + 15)
+        # Korte bonusspor (< 60s) skal vise sekunder («29 sek»), aldri «0 min»
+        self.assertIn("29 sek", parsed["titles"][0]["label"])
+        self.assertNotIn("0 min", parsed["titles"][0]["label"])
+        self.assertTrue(parsed["titles"][1]["is_main"])
+        self.assertIn("Flaklypa Grand Prix", parsed["titles"][1]["label"])
 
     def test_nas_hook_movies_target_whitelisted(self) -> None:
         self.assertIn("movies", MOUNT_TARGETS)
@@ -397,11 +402,25 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
             }
             self.assertTrue(daemon_engine.movies.is_optical_dvd_active())
             captured_targets: list[str] = []
+            captured_kwargs: list[dict] = []
             orig_play_target = daemon_engine.video.play_movie_target
 
             def _spy_play_target(target: str, **kwargs):
                 captured_targets.append(target)
+                captured_kwargs.append(dict(kwargs))
                 return orig_play_target(target, **kwargs)
+
+            # 1) Standard (airplay_lipsync): Når eksterne AirPlay 2-rom og HDMI-TV er valgt,
+            #    skal både AirPlay 2 Master-synk og mpv leppesynk (-2.20s) aktiveres automatisk!
+            sync_bus_calls: list[bool] = []
+            orig_set_sync = daemon_engine.backend.set_owntone_sync_bus_active
+            daemon_engine.backend.set_owntone_sync_bus_active = lambda active: (sync_bus_calls.append(bool(active)) or True)  # type: ignore[method-assign]
+            daemon_engine.backend.has_selected_hdmi_speaker = lambda: True  # type: ignore[method-assign]
+            daemon_engine.backend._is_pipewire_bus_active = lambda: True  # type: ignore[attr-defined]
+            daemon_engine.airplay_sender.is_available = lambda: True  # type: ignore[method-assign]
+            daemon_engine.airplay_sender.has_selected_remote_speakers = lambda: True  # type: ignore[method-assign]
+            daemon_engine.airplay_sender.has_local_sync_output = lambda: True  # type: ignore[method-assign]
+            daemon_engine.airplay_sender.set_local_sync_output = lambda **kw: True  # type: ignore[method-assign]
 
             daemon_engine.video.play_movie_target = _spy_play_target  # type: ignore[method-assign]
             dvd_play_res = daemon_engine.handle_rpc(
@@ -416,9 +435,752 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
             )
             self.assertTrue(dvd_play_res["ok"])
             self.assertEqual(captured_targets, ["dvd://0"])
+            self.assertEqual(captured_kwargs[0]["volume"], 100)
+            self.assertFalse(captured_kwargs[0]["muted"])
+            self.assertAlmostEqual(captured_kwargs[0]["audio_delay_sec"], -2.20, places=2)
+            self.assertEqual(daemon_engine._active_engine_targets(), (True, False))
+            self.assertIn(True, sync_bus_calls)
             self.assertEqual(daemon_engine.get_status()["tv_movie"]["title"], "Terminator 3")
+            self.assertTrue(daemon_engine.get_status()["tv_movie"]["airplay_active"])
+
+            # 2) Bytte til ren TV-lyd ("hdmi") skal slå av owntone_sync_bus og nullstille forsinkelsen (0.0s)
+            sync_bus_calls.clear()
+            daemon_engine.backend.set_owntone_sync_bus_active = lambda active: (sync_bus_calls.append(bool(active)) or orig_set_sync(active))  # type: ignore[method-assign]
+            sw_res = daemon_engine.handle_rpc({"cmd": "movies_control_tv", "action": "set_tv_audio_mode", "tv_audio_mode": "hdmi"})
+            self.assertTrue(sw_res["ok"])
+            self.assertEqual(daemon_engine._active_engine_targets(), (False, True))
+            self.assertIn(False, sync_bus_calls)
+            self.assertEqual(daemon_engine.get_status()["tv_movie"]["audio_delay_sec"], 0.0)
+
+            # 3) Eksplosjonslys under film: slå av/på via movies_control_tv og test nettleser-eksplosjonspuls
+            self.assertTrue(daemon_engine.atmosphere.status()["cinema_fx_enabled"])
+            fx_off = daemon_engine.handle_rpc({"cmd": "movies_control_tv", "action": "set_cinema_fx", "enabled": False})
+            self.assertTrue(fx_off["ok"])
+            self.assertFalse(daemon_engine.atmosphere.status()["cinema_fx_enabled"])
+            fx_on = daemon_engine.handle_rpc({"cmd": "movies_control_tv", "action": "set_cinema_fx", "enabled": True})
+            self.assertTrue(fx_on["ok"])
+            self.assertTrue(daemon_engine.atmosphere.status()["cinema_fx_enabled"])
+
+            pulse_res = daemon_engine.handle_rpc({"cmd": "movies_fx_pulse", "fx_kind": "explosion", "strength": 0.92})
+            self.assertTrue(pulse_res["ok"])
+            self.assertTrue(pulse_res["fx"]["hit"])
+            self.assertEqual(pulse_res["fx"]["fx_kind"], "explosion")
         finally:
             daemon_engine.movies.close()
+
+    def test_mobile_hls_streaming_and_signed_media_token(self) -> None:
+        import sys
+        import types
+
+        try:
+            import psycopg as _psycopg_mod  # noqa: F401
+            import psycopg_pool as _psycopg_pool_mod  # noqa: F401
+        except ModuleNotFoundError:
+            fake_pg = types.ModuleType("psycopg")
+            fake_rows = types.ModuleType("psycopg.rows")
+            fake_rows.dict_row = object()  # type: ignore[attr-defined]
+            fake_pg.rows = fake_rows  # type: ignore[attr-defined]
+            fake_pool = types.ModuleType("psycopg_pool")
+            fake_pool.ConnectionPool = object  # type: ignore[attr-defined]
+            sys.modules["psycopg"] = fake_pg
+            sys.modules["psycopg.rows"] = fake_rows
+            sys.modules["psycopg_pool"] = fake_pool
+
+        from flask import Flask
+        from app.auth import issue_media_stream_token, verify_media_stream_token
+        from app.services.movies import rewrite_hls_playlist_urls
+
+        self.engine.scan_now(reason="hls_test")
+        snap = self.engine.get_catalog_snapshot()
+        by_fmt = {m["format_badge"]: m for m in snap["movies"] if not m["is_series"]}
+
+        # Test HLS på både MKV (H.264 remux) og AVI (transcode til H.264 Main@L4.1 MPEG-TS)
+        for badge in ("MKV", "AVI"):
+            sid = f"hls_test_{badge.lower()}_01"
+            res = self.engine.ensure_hls_playlist(
+                {
+                    "kind": "movie",
+                    "sid": sid,
+                    "movie_uid": by_fmt[badge]["uid"],
+                    "start_sec": 0,
+                    "audio_idx": 0,
+                }
+            )
+            self.assertTrue(res["ok"], msg=f"HLS feilet for {badge}: {res}")
+            self.assertIn("#EXTM3U", res["m3u8"])
+            self.assertIn("seg_00000.ts", res["m3u8"])
+            seg_path = self.engine.hls_root / sid / "seg_00000.ts"
+            self.assertTrue(seg_path.is_file())
+            self.assertGreater(seg_path.stat().st_size, 1024)
+
+            app = Flask(__name__)
+            app.config["SECRET_KEY"] = "unit-test-secret-key-for-mobile-hls"
+            with app.app_context():
+                tok = issue_media_stream_token(ttl_sec=600)
+                self.assertTrue(verify_media_stream_token(tok))
+                self.assertFalse(verify_media_stream_token(tok + "tamper"))
+
+            rewritten = rewrite_hls_playlist_urls(res["m3u8"], sid=sid, mt_token=tok)
+            self.assertIn("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES", rewritten)
+            self.assertIn(f"/api/player/movies/hls/{sid}/seg_00000.ts?mt=", rewritten)
+            self.assertTrue(self.engine.touch_hls_segment(sid, "seg_00000.ts"))
+            self.engine.stop_hls_session(sid)
+            self.assertFalse((self.engine.hls_root / sid).exists())
+
+    def test_cinema_explosion_detector_and_light_actions(self) -> None:
+        from hostd.backends.atmosphere import (
+            AtmosphereEngine,
+            CINEMA_CALM_PALETTE,
+            CINEMA_EXPLOSION_PEAK_PALETTE,
+            CinemaExplosionDetector,
+            build_wled_cinema_fx_packet,
+        )
+
+        det = CinemaExplosionDetector()
+        t = 100.0
+        # 1. Rolig dialogscene (moderat mellomtone, lav sub-bass, -24 dB VU) -> ingen eksplosjon!
+        for seq in range(1, 15):
+            t += 0.05
+            calm_snap = {
+                "seq": seq,
+                "spectrum": [0.10] * 4 + [0.35] * 10 + [0.18] * 10,
+                "vu_l_db": -24.0,
+                "vu_r_db": -24.0,
+                "peak_l_db": -18.0,
+                "peak_r_db": -18.0,
+            }
+            st_calm = det.update(calm_snap, t)
+            self.assertFalse(st_calm["hit"])
+            self.assertEqual(st_calm["fx_kind"], "calm")
+
+        # 2. Brå eksplosjon (kraftig sub-bass LFE-hopp + dB-topp til -2.0 dB) -> skal trigge umiddelbart!
+        t += 0.35
+        blast_snap = {
+            "seq": 20,
+            "spectrum": [0.92, 0.90, 0.86, 0.80] + [0.72] * 10 + [0.45] * 10,
+            "vu_l_db": -5.5,
+            "vu_r_db": -5.5,
+            "peak_l_db": -1.8,
+            "peak_r_db": -2.0,
+        }
+        st_blast = det.update(blast_snap, t)
+        self.assertTrue(st_blast["hit"])
+        self.assertEqual(st_blast["fx_kind"], "explosion")
+        self.assertEqual(st_blast["palette"], CINEMA_EXPLOSION_PEAK_PALETTE)
+        self.assertGreater(st_blast["flash"], 0.6)
+
+        # Verifiser 0 ms Hue/Home Assistant blaff etterfulgt av myk tilbakevending til 18 % kinolys
+        r_state: dict = {}
+        c_act, w_act = AtmosphereEngine._compute_cinema_fx_actions(
+            fx=st_blast,
+            now=t,
+            base_bri_pct=18,
+            intensity_pct=90,
+            state=r_state,
+        )
+        self.assertIsNotNone(c_act)
+        self.assertIsNotNone(w_act)
+        assert c_act is not None
+        self.assertEqual(c_act["transition_s"], 0.0)
+        self.assertGreaterEqual(c_act["bri_pct"], 65)
+
+        # Når eksplosjonen og romlingen har lagt seg, skal lyset tones mykt tilbake til 18 % CINEMA_CALM_PALETTE
+        st_after = {"hit": False, "hit_count": st_blast["hit_count"], "fx_kind": "calm", "flash": 0.02, "rumble": 0.02, "palette": CINEMA_CALM_PALETTE}
+        c_back, _w_back = AtmosphereEngine._compute_cinema_fx_actions(
+            fx=st_after,
+            now=t + 0.85,
+            base_bri_pct=18,
+            intensity_pct=90,
+            state=r_state,
+        )
+        self.assertIsNotNone(c_back)
+        assert c_back is not None
+        self.assertEqual(c_back["bri_pct"], 18)
+        self.assertEqual(c_back["palette"], CINEMA_CALM_PALETTE)
+
+        # Verifiser WLED sjokkbølge-pakke
+        pkt = build_wled_cinema_fx_packet((217, 119, 6), st_blast, led_count=30, base_bri_pct=18, intensity_pct=90)
+        self.assertEqual(len(pkt), 2 + 30 * 3)
+
+    def test_usb_cd_never_runs_vbus_recover_when_dvd_engine_owns_optical_drive(self) -> None:
+        import threading
+        from hostd.backends.usb_cd import UsbCdController
+
+        shared_lock = threading.RLock()
+        dvd_busy = {"active": True}
+        cd_ctrl = UsbCdController(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            is_simulator=False,
+            is_busy_cb=lambda: dvd_busy["active"],
+            dev_io_lock=shared_lock,
+        )
+        try:
+            self.assertTrue(cd_ctrl._is_external_busy())
+            self.assertIsNone(cd_ctrl._read_disc_toc("/dev/sr0"))
+            self.assertFalse(cd_ctrl._try_auto_vbus_recover(force=False))
+        finally:
+            cd_ctrl.shutdown()
+
+    def test_dvd_ffmpeg_stream_and_hls_commands_use_progressive_16x9_and_nonblocking_overlay(self) -> None:
+        from hostd.backends.dvd_nav_pipe import (
+            make_dummy_dvdsub_pack,
+            resolve_dvd_audio_stream_hex,
+            resolve_dvd_sub_stream_int,
+        )
+
+        cmd_hls, mode_hls = self.engine.build_ffmpeg_hls_command(
+            out_dir=self.run_dir / "movie_hls" / "hls_test_dvd123",
+            kind="dvd",
+            dvd_title=1,
+            start_sec=0.0,
+            audio_idx=0,
+            burn_sub_key="bmp_11",
+            use_dvd_pipe=False,
+        )
+        self.assertEqual(mode_hls, "transcode")
+        joined_hls = " ".join(cmd_hls)
+        self.assertIn("yadif=0:-1:0", joined_hls)
+        self.assertIn("scale2ref", joined_hls)
+        self.assertIn("overlay=eof_action=pass:repeatlast=0", joined_hls)
+        self.assertIn("-hls_time 3", joined_hls)
+        self.assertIn("aresample=async=1:min_hard_comp=0.100", joined_hls)
+        self.assertNotIn("+igndts", joined_hls)
+
+        # Verifiser tapsfri libdvdnav MPEG-PS rør-modus (omgår FFmpeg 7.1 dvdvideo VOBU-rammetap)
+        self.engine._dvd_disc = {
+            "title": "Terminator 3",
+            "main_title_num": 1,
+            "audio_tracks": [
+                {"idx": 0, "stream_id": "0x80", "codec": "ac3", "lang": "eng"},
+                {"idx": 1, "stream_id": "0x81", "codec": "ac3", "lang": "cze"},
+            ],
+            "subtitle_tracks": [
+                {"key": "bmp_11", "stream_id": "0x2b", "codec": "dvd_subtitle", "lang": "nor", "is_bitmap": True},
+            ],
+        }
+        self.assertEqual(resolve_dvd_audio_stream_hex(self.engine._dvd_disc, 0), "0x80")
+        self.assertEqual(resolve_dvd_audio_stream_hex(self.engine._dvd_disc, 1), "0x81")
+        self.assertEqual(resolve_dvd_sub_stream_int(self.engine._dvd_disc, "bmp_11"), 0x2B)
+
+        cmd_pipe_hls, mode_pipe_hls = self.engine.build_ffmpeg_hls_command(
+            out_dir=self.run_dir / "movie_hls" / "hls_test_pipe123",
+            kind="dvd",
+            dvd_title=1,
+            start_sec=120.0,
+            audio_idx=0,
+            burn_sub_key="bmp_11",
+            use_dvd_pipe=True,
+        )
+        self.assertEqual(mode_pipe_hls, "transcode")
+        joined_pipe = " ".join(cmd_pipe_hls)
+        self.assertIn("-f mpeg -probesize 6M -analyzeduration 6M -i pipe:0", joined_pipe)
+        self.assertIn("[0:#0x2b][base]scale2ref", joined_pipe)
+        self.assertIn("-map 0:#0x80?", joined_pipe)
+        self.assertNotIn("-f dvdvideo", joined_pipe)
+
+        dummy_spu = make_dummy_dvdsub_pack(0x2B)
+        self.assertEqual(len(dummy_spu), 2048)
+
+        cmd_fmp4, mode_fmp4 = self.engine.build_ffmpeg_stream_command(
+            kind="dvd",
+            dvd_title=1,
+            start_sec=0.0,
+            audio_idx=0,
+            burn_sub_key="",
+            use_dvd_pipe=True,
+        )
+        self.assertEqual(mode_fmp4, "transcode")
+        joined_fmp4 = " ".join(cmd_fmp4)
+        self.assertIn("yadif=0:-1:0,scale=trunc(iw*sar/2)*2:ih,setsar=1", joined_fmp4)
+        self.assertIn("-f mpeg -probesize 6M -analyzeduration 6M -i pipe:0", joined_fmp4)
+        self.assertIn("aresample=async=1:min_hard_comp=0.100", joined_fmp4)
+
+    def test_dvd_browser_stream_handoff_and_fullscreen_controls_wiring(self) -> None:
+        """Frigjør aktiv DVD-nettleserstrøm ved overgang til TV, og sikrer fullskjerm- og kontroll-kobling i UI."""
+        repo_root = Path(__file__).resolve().parents[1]
+        dummy_dir = self.engine.hls_root / "hls_dvd_old_01"
+        dummy_dir.mkdir(parents=True, exist_ok=True)
+        dummy_proc = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            with self.engine._dvd_lock:
+                self.engine._dvd_active_streams = 1
+            with self.engine._lock:
+                self.engine._hls_sessions["hls_dvd_old_01"] = {
+                    "sid": "hls_dvd_old_01",
+                    "spec_sig": "dvd::1:0.0:0::0",
+                    "mode": "transcode",
+                    "dir": dummy_dir,
+                    "proc": dummy_proc,
+                    "is_dvd": True,
+                    "sigstopped": False,
+                    "last_seg_idx": 0,
+                    "highest_seg_idx": 0,
+                    "last_access_mono": time.monotonic(),
+                }
+            self.engine.stop_all_dvd_browser_streams()
+            self.assertNotIn("hls_dvd_old_01", self.engine._hls_sessions)
+            self.assertEqual(self.engine._dvd_active_streams, 0)
+            self.assertIsNotNone(dummy_proc.poll())
+        finally:
+            if dummy_proc.poll() is None:
+                dummy_proc.kill()
+                dummy_proc.wait(timeout=2)
+
+        index_html = (repo_root / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        app_js = (repo_root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        main_css = (repo_root / "app" / "static" / "css" / "main.css").read_text(encoding="utf-8")
+
+        self.assertIn('id="movie-cinema-card"', index_html)
+        self.assertIn('id="movies-dvd-poster"', index_html)
+        self.assertIn('id="movies-dvd-chapters-list"', index_html)
+        self.assertIn('id="movie-browser-chapter-select"', index_html)
+        self.assertIn('id="movie-modal-poster"', index_html)
+        self.assertIn("cinema-immersive-fs", main_css)
+        self.assertIn("function exitCinemaFullscreenIfActive(", app_js)
+        self.assertIn("function attachBrowserWebVttTrack(", app_js)
+        self.assertIn("function refreshOpenCinemaModalMetadata(", app_js)
+
+    def test_dvd_poster_chapters_and_auto_radio_shutoff(self) -> None:
+        """Verifiserer selveid DVD-cover, kapittelberikelse og automatisk avstenging av radio ved film/DVD-start."""
+        from hostd.daemon import MidioStateEngine
+
+        # 1. Kapitteluthenting og språknavn (inkl. tsjekkisk 'cze') på DVD
+        fake_ffprobe = {
+            "streams": [
+                {"codec_type": "audio", "codec_name": "ac3", "channels": 6, "id": "0x80", "tags": {"language": "eng"}},
+                {"codec_type": "audio", "codec_name": "ac3", "channels": 6, "id": "0x81", "tags": {"language": "cze"}},
+                {"codec_type": "subtitle", "codec_name": "dvd_subtitle", "id": "0x2b", "tags": {"language": "nor"}},
+            ],
+            "chapters": [
+                {"start_time": "0.0", "end_time": "215.4", "tags": {"title": "Chapter 01"}},
+                {"start_time": "215.4", "end_time": "490.0", "tags": {"title": "T-X Ankommer"}},
+            ],
+        }
+        dvd_info = {
+            "raw_label": "TERMINATOR_3",
+            "title": "Terminator 3",
+            "main_title_num": 1,
+            "main_duration_sec": 6280,
+            "titles": [{"title_num": 1, "duration_sec": 6280, "chapters": 2, "label": "Tittel 1"}],
+        }
+        self.engine._enrich_dvd_main_tracks(Path("/dev/null"), dvd_info, preloaded_ffprobe=fake_ffprobe)
+        self.assertEqual(len(dvd_info["chapters"]), 2)
+        self.assertEqual(dvd_info["chapters"][0]["title"], "Kapittel 1")
+        self.assertEqual(dvd_info["chapters"][1]["title"], "T-X Ankommer")
+        self.assertIn("Tsjekkisk", dvd_info["audio_tracks"][1]["label"])
+        self.assertIn("Norsk", dvd_info["subtitle_tracks"][0]["label"])
+
+        # Lagre lokalt test-cover i dvd_meta_cache.json + posters_dir og verifiser get_dvd_poster_path()
+        disc_key = "TERMINATOR_3::6280"
+        (self.state_dir / "dvd_meta_cache.json").write_text(
+            json.dumps({disc_key: {"title": "Terminator 3: Rise of the Machines", "year": 2003, "starring": "Arnold Schwarzenegger"}}),
+            encoding="utf-8",
+        )
+        self.engine._enrich_dvd_metadata_and_poster(Path("/dev/null"), dvd_info)
+        self.assertEqual(dvd_info["title"], "Terminator 3: Rise of the Machines")
+        self.assertEqual(dvd_info["year"], 2003)
+        poster_file = self.posters_dir / f"{dvd_info['poster_id']}.jpg"
+        poster_file.write_bytes(b"\xff\xd8\xff\xe0" + b"JFIF_TEST_POSTER" * 80)
+        self.engine._dvd_disc = dvd_info
+        self.assertEqual(self.engine.get_dvd_poster_path(), poster_file.resolve())
+
+        # 2. Automatisk avstenging av radio (inkludert AirPlay 2 OwnTone-sender) når film/DVD starter i nettleser eller på TV
+        daemon = MidioStateEngine(
+            run_dir=self.base / "d_run",
+            state_dir=self.base / "d_state",
+            env_mode="dev",
+        )
+        try:
+            ap_stops = {"count": 0}
+            orig_ap_stop = daemon.airplay_sender.stop
+
+            def tracked_ap_stop() -> None:
+                ap_stops["count"] += 1
+                orig_ap_stop()
+
+            daemon.airplay_sender.stop = tracked_ap_stop  # type: ignore[method-assign]
+
+            # Simuler aktiv nettradio over både lokal backend og AirPlay 2
+            with daemon._lock:
+                daemon.source = "radio"
+                daemon.playing = True
+                daemon.using_airplay_sender = True
+                daemon.current_station = {"id": 1, "name": "NRK P1", "slug": "nrk-p1"}
+
+            prep_res = daemon.handle_rpc({"cmd": "movies_prepare_browser_stream"})
+            self.assertTrue(prep_res["ok"])
+            self.assertFalse(daemon.playing)
+            self.assertEqual(daemon.source, "idle")
+            self.assertGreaterEqual(ap_stops["count"], 1)
+
+            # Simuler aktiv radio på AirPlay 2 igjen og bytt direkte til TV-video (_interrupt_previous_locked("video"))
+            ap_stops["count"] = 0
+            with daemon._lock:
+                daemon.source = "radio"
+                daemon.playing = True
+                daemon.using_airplay_sender = True
+                daemon._interrupt_previous_locked("video")
+            self.assertEqual(ap_stops["count"], 1, "Bytte fra radio til video må også stoppe OwnTone AirPlay-senderen!")
+        finally:
+            daemon.shutdown()
+
+    def test_dvd_rip_to_nas_with_chapters_and_move_delete_songs_and_videos(self) -> None:
+        """Verifiserer:
+        1) DVD-ripping til NAS med bevarte Matroska-kapitler og avvisning av avkortet opptak.
+        2) CD-ripping til NAS.
+        3) Flytting og sletting av videoer (lokal <-> NAS) inkl. bevaring av fremdrift, plakat og .srt.
+        4) Flytting og sletting av sanger (lokal <-> NAS) inkl. cover.jpg og .lrc.
+        """
+        from hostd.daemon import MidioStateEngine
+
+        # 1. Ripp DVD-fixture direkte til NAS med kapittel-metadata ('Kapittel 1', 'Kapittel 2')
+        self.engine._sim_nas_mounted = True
+        self.engine._dvd_disc = {
+            "raw_label": "TEST_DVD",
+            "title": "Flåklypa Test",
+            "year": 1975,
+            "main_title_num": 1,
+            "main_duration_sec": 2,
+            "titles": [{"title_num": 1, "duration_sec": 2, "chapters": 2, "label": "Hovedfilm"}],
+            "chapters": [
+                {"num": 1, "index": 0, "title": "Kapittel 1 – Verkstedet", "start_sec": 0, "end_sec": 1, "duration_sec": 1},
+                {"num": 2, "index": 1, "title": "Kapittel 2 – Il Tempo Gigante", "start_sec": 1, "end_sec": 2, "duration_sec": 1},
+            ],
+            "audio_tracks": [{"idx": 0, "lang": "nor", "codec": "ac3"}],
+            "subtitle_tracks": [{"key": "bmp_0", "lang": "nor", "codec": "dvd_subtitle"}],
+        }
+        rip_res = self.engine.start_dvd_rip(
+            rip_mode="main",
+            storage="nas",
+            custom_title="Flåklypa På NAS",
+            source_override=self.mpg_path,
+            duration_override_sec=2,
+        )
+        self.assertTrue(rip_res["ok"], msg=f"Rip til NAS feilet: {rip_res}")
+        for _ in range(60):
+            st = self.engine.get_dvd_rip_status()
+            if not st["active"]:
+                break
+            time.sleep(0.1)
+        st_done = self.engine.get_dvd_rip_status()
+        self.assertEqual(st_done["error"], "")
+        self.assertEqual(st_done["percent"], 100)
+        self.assertEqual(st_done["storage"], "nas")
+        nas_mkv = self.nas_dir / "Flåklypa På NAS.mkv"
+        self.assertTrue(nas_mkv.is_file())
+
+        # Verifiser med ffprobe at begge kapitlene ligger lagret inne i .mkv-filen på NAS!
+        pr = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_chapters", str(nas_mkv)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        chaps_in_mkv = json.loads(pr.stdout).get("chapters") or []
+        self.assertEqual(len(chaps_in_mkv), 2)
+        self.assertIn("Il Tempo Gigante", (chaps_in_mkv[1].get("tags") or {}).get("title", ""))
+
+        # 2. Flytt AVI-film (med ekstern .no.srt og seerfremdrift) fra lokal lagring -> NAS -> tilbake til lokal, og slett
+        self.engine.scan_now(reason="before_move", blocking=True)
+        snap1 = self.engine.get_catalog_snapshot(profile_slug="andreas")
+        avi_local = next(m for m in snap1["movies"] if "Olsenbanden" in m["title"] and m["source_kind"] == "local")
+        old_uid = avi_local["uid"]
+        self.engine.save_progress(profile_slug="andreas", movie_uid=old_uid, position_sec=42, duration_sec=120)
+
+        mv_to_nas = self.engine.move_movie(old_uid, "nas")
+        self.assertTrue(mv_to_nas["ok"], msg=f"Flytt film til NAS feilet: {mv_to_nas}")
+        self.assertFalse(self.avi_path.exists())
+        self.assertTrue((self.nas_dir / self.avi_path.name).is_file())
+        self.assertTrue((self.nas_dir / "Olsenbanden.1969.DVDRip.XviD.no.srt").is_file())
+
+        snap2 = self.engine.get_catalog_snapshot(profile_slug="andreas")
+        avi_on_nas = next(m for m in snap2["movies"] if "Olsenbanden" in m["title"])
+        self.assertEqual(avi_on_nas["source_kind"], "nas")
+        self.assertEqual((avi_on_nas["progress"] or {}).get("position_sec"), 42)
+
+        del_mov = self.engine.delete_movie(avi_on_nas["uid"])
+        self.assertTrue(del_mov["ok"])
+        self.assertFalse((self.nas_dir / self.avi_path.name).exists())
+        self.assertFalse((self.nas_dir / "Olsenbanden.1969.DVDRip.XviD.no.srt").exists())
+
+        # Dobbeltklikk / sletting av allerede fjernet film skal returnere ok=True og rydde sanntidsbildet (aldri feile)
+        del_again = self.engine.delete_movie(avi_on_nas["uid"])
+        self.assertTrue(del_again["ok"])
+
+        # Simuler at lokal film slettes mens NAS kaster [Errno 116] Stale file handle under etterskanning
+        from unittest import mock
+
+        snap_local = self.engine.get_catalog_snapshot(profile_slug="andreas")
+        mkv_local = next(m for m in snap_local["movies"] if m["format_badge"] == "MKV" and m["source_kind"] == "local")
+        orig_is_dir = Path.is_dir
+
+        def flaky_nas_is_dir(p_self: Path) -> bool:
+            if str(p_self).startswith(str(self.nas_dir)):
+                raise OSError(116, "Stale file handle")
+            return orig_is_dir(p_self)
+
+        with mock.patch.object(Path, "is_dir", flaky_nas_is_dir):
+            del_with_stale_nas = self.engine.delete_movie(mkv_local["uid"])
+            self.assertTrue(del_with_stale_nas["ok"], msg=f"Sletting feilet ved stale NAS: {del_with_stale_nas}")
+            snap_after_stale = self.engine.get_catalog_snapshot(profile_slug="andreas")
+            self.assertNotIn(mkv_local["uid"], [m["uid"] for m in snap_after_stale["movies"]])
+
+        # 3. Sanger og CD-ripping: flytt sang lokal -> NAS -> lokal, slett sang, og ripp CD til NAS
+        daemon = MidioStateEngine(
+            run_dir=self.base / "d_run2",
+            state_dir=self.base / "d_state2",
+            env_mode="dev",
+        )
+        try:
+            daemon.mount_music_smb({"host": "192.168.16.20", "share": "Musikk"})
+            local_album_dir = daemon.airplay_sender.media_dir / "Radka Toneff" / "Fairytales"
+            local_album_dir.mkdir(parents=True, exist_ok=True)
+            song_file = local_album_dir / "01 - The Moon.flac"
+            lrc_file = local_album_dir / "01 - The Moon.lrc"
+            cov_file = local_album_dir / "cover.jpg"
+            song_file.write_bytes(b"fLaC" + b"\x00" * 4096)
+            lrc_file.write_text("[00:01.00]The Moon\n", encoding="utf-8")
+            cov_file.write_bytes(b"\xff\xd8\xff\xe0COVER")
+
+            mv_song = daemon.handle_rpc({"cmd": "library_move", "path": str(song_file), "target_storage": "nas"})
+            self.assertTrue(mv_song["ok"], msg=f"Flytt sang til NAS feilet: {mv_song}")
+            self.assertFalse(song_file.exists())
+            nas_song = daemon._music_smb_root / "Radka Toneff" / "Fairytales" / "01 - The Moon.flac"
+            self.assertTrue(nas_song.is_file())
+            self.assertTrue((nas_song.parent / "01 - The Moon.lrc").is_file())
+            self.assertTrue((nas_song.parent / "cover.jpg").is_file())
+
+            mv_back = daemon.handle_rpc({"cmd": "library_move", "path": str(nas_song), "target_storage": "local"})
+            self.assertTrue(mv_back["ok"], msg=f"Flytt sang tilbake til lokal feilet: {mv_back}")
+            self.assertTrue(song_file.is_file())
+            self.assertFalse(nas_song.exists())
+
+            del_song = daemon.handle_rpc({"cmd": "library_delete", "path": str(song_file)})
+            self.assertTrue(del_song["ok"])
+            self.assertFalse(song_file.exists())
+
+            # Verifiser CD-ripp med valg av plassering = NAS
+            daemon.usb_cd.simulate_insert_disc()
+            cd_rip_nas = daemon.handle_rpc({"cmd": "cd_rip", "storage": "nas"})
+            self.assertTrue(cd_rip_nas["ok"], msg=f"CD-ripp til NAS feilet: {cd_rip_nas}")
+            self.assertEqual(cd_rip_nas["usb_cd"]["rip"]["storage"], "nas")
+            for _ in range(40):
+                if not daemon.usb_cd.status()["rip"]["active"]:
+                    break
+                time.sleep(0.05)
+            self.assertIn("/SMB/CD/", daemon.usb_cd.status()["rip"]["dest_dir"])
+        finally:
+            daemon.shutdown()
+
+    def test_tv_mkv_buffering_hwdec_and_status_cache(self) -> None:
+        from unittest import mock
+        from hostd.backends import usb_linein, video_player
+        from hostd.daemon import MidioStateEngine
+
+        # 1. Verifiser at RPi 4 (vc4, ikke-BCM2712) aktiverer v4l2m2m-copy H.264 + 160MiB/30s cache for MKV,
+        #    men beholder --hwdec=no under lav-latens skjermdeling.
+        vp = video_player.VideoController(
+            run_dir=self.base / "vp_run",
+            media_dir=self.base / "vp_media",
+            state_dir=self.base / "vp_state",
+            is_simulator=True,
+        )
+        vp.is_simulator = False
+        vp._low_mem = False
+        spawned_cmds: list[list[str]] = []
+
+        class _FakeProc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        def _fake_popen(cmd, **kwargs):
+            spawned_cmds.append(list(cmd))
+            vp.ipc_sock.parent.mkdir(parents=True, exist_ok=True)
+            vp.ipc_sock.write_text("", encoding="utf-8")
+            return _FakeProc()
+
+        with (
+            mock.patch.dict("os.environ", {"DISPLAY": "", "WAYLAND_DISPLAY": ""}, clear=False),
+            mock.patch("shutil.which", return_value="/usr/bin/mpv"),
+            mock.patch.object(video_player, "_is_bcm2712_board", return_value=False),
+            mock.patch.object(
+                video_player,
+                "detect_hdmi_displays",
+                return_value={
+                    "drm_device": "/dev/dri/card1",
+                    "drm_connector": "HDMI-A-1",
+                    "safe_drm_mode": "1920x1080@60",
+                },
+            ),
+            mock.patch.object(video_player.Path, "is_dir", return_value=True),
+            mock.patch.object(vp, "_pause_uxplay_for_exclusive_drm"),
+            mock.patch("subprocess.Popen", side_effect=_fake_popen),
+        ):
+            self.assertTrue(vp._ensure_mpv_video(low_latency=False))
+            movie_cmd = spawned_cmds[-1]
+            self.assertIn("--hwdec=v4l2m2m-copy", movie_cmd)
+            self.assertIn("--hwdec-codecs=h264", movie_cmd)
+            self.assertIn("--stream-buffer-size=1MiB", movie_cmd)
+            self.assertIn("--cache-secs=30", movie_cmd)
+            self.assertIn("--demuxer-readahead-secs=30", movie_cmd)
+            self.assertIn("--demuxer-max-bytes=160MiB", movie_cmd)
+            self.assertIn("--cache-pause-initial=yes", movie_cmd)
+            self.assertIn("--autosync=30", movie_cmd)
+
+            self.assertTrue(vp._ensure_mpv_video(low_latency=True))
+            cast_cmd = spawned_cmds[-1]
+            self.assertIn("--hwdec=no", cast_cmd)
+        vp.is_simulator = True
+        vp.shutdown()
+
+        # 2. Verifiser at list_physical_capture_inputs cacher pw-dump så get_status() ikke spammer subprosesser
+        usb_linein._capture_cache_items = None
+        usb_linein._capture_cache_ts = 0.0
+        with (
+            mock.patch("shutil.which", side_effect=lambda b: "/usr/bin/pw-dump" if b == "pw-dump" else None),
+            mock.patch("subprocess.run") as run_mock,
+        ):
+            run_mock.return_value = mock.Mock(returncode=0, stdout="[]")
+            usb_linein.list_physical_capture_inputs(is_simulator=False)
+            usb_linein.list_physical_capture_inputs(is_simulator=False)
+            self.assertEqual(run_mock.call_count, 1)
+
+        # 3. Verifiser at seek_media på aktiv TV-film oppdaterer tv_movie.position_sec og markerer _tv_movie_playing
+        self.engine.local_root.mkdir(parents=True, exist_ok=True)
+        mkv_p = self.engine.local_root / "300.Rise.of.an.Empire.2014.720p.mkv"
+        mkv_p.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 4096)
+        self.engine.scan_now(blocking=True)
+        mov = next(m for m in self.engine.get_catalog_snapshot(profile_slug="felles")["movies"] if "300" in m["title"])
+
+        daemon2 = MidioStateEngine(
+            run_dir=self.base / "d_run3",
+            state_dir=self.base / "d_state3",
+            env_mode="dev",
+        )
+        try:
+            daemon2.movies = self.engine
+            res_play = daemon2.handle_rpc(
+                {
+                    "cmd": "movies_play_tv",
+                    "kind": "movie",
+                    "movie_uid": mov["uid"],
+                    "start_sec": 100,
+                    "admin_bypass": True,
+                }
+            )
+            self.assertTrue(res_play["ok"])
+            self.assertTrue(self.engine._tv_movie_playing)
+            res_seek = daemon2.handle_rpc({"cmd": "seek_media", "delta_sec": 30})
+            self.assertTrue(res_seek["ok"])
+            self.assertEqual(res_seek["status"]["tv_movie"]["position_sec"], 130)
+            daemon2.handle_rpc({"cmd": "movies_control_tv", "action": "stop"})
+            self.assertFalse(self.engine._tv_movie_playing)
+        finally:
+            daemon2.shutdown()
+
+    def test_movie_descriptions_nfo_and_batched_imdb_enrichment(self) -> None:
+        from unittest import mock
+        from hostd.backends.movie_engine import (
+            _extract_wikipedia_synopsis,
+            _normalize_movie_lookup_title,
+        )
+
+        # 1. Flerdelte filmer (CD1 / CD2 / Disc 1) skal normaliseres uten å ødelegge oppfølgertitler ("Bad Boys 2")
+        self.assertEqual(_normalize_movie_lookup_title("Bad Boys CD1"), "Bad Boys")
+        self.assertEqual(_normalize_movie_lookup_title("Bad Boys (CD2)"), "Bad Boys")
+        self.assertEqual(_normalize_movie_lookup_title("Bad Boys 2"), "Bad Boys 2")
+
+        # 2. Wikitext-handlingsuthenting skal rense maler, referanser og lenker pent
+        sample_wt = (
+            "'''300: Rise of an Empire''' er en film.<ref>Kilde</ref>\n\n"
+            "== Handling ==\n"
+            "Den greske generalen [[Themistokles]] av [[Athen]] leder an i kampen mot {{lang|en|Persia}} "
+            "og [[Artemisia I av Karia|Artemisia]] i et stort sjøslag.<ref name=\"x\"/>\n\n"
+            "== Rolleliste ==\n* Eva Green\n"
+        )
+        syn = _extract_wikipedia_synopsis(sample_wt, ("Handling", "Plott"))
+        self.assertIn("Den greske generalen Themistokles av Athen", syn)
+        self.assertIn("Artemisia", syn)
+        self.assertNotIn("[[", syn)
+        self.assertNotIn("<ref", syn)
+
+        # 3. Lokal .nfo-fil skal leses offline (XXE-sikkert)
+        nfo_movie = self.movies_dir / "Norsk Klassiker (2020).mp4"
+        nfo_movie.write_bytes(self.mpg_path.read_bytes())
+        (self.movies_dir / "Norsk Klassiker (2020).nfo").write_text(
+            "<movie><title>Norsk Klassiker</title><year>2020</year>"
+            "<plot>En spennende reise over fjellet midt på vinteren.</plot>"
+            "<genre>Eventyr</genre><genre>Drama</genre>"
+            "<director>Ola Nordmann</director>"
+            "<actor><name>Kari Nordmann</name></actor>"
+            "<uniqueid type=\"imdb\">tt1234567</uniqueid></movie>",
+            encoding="utf-8",
+        )
+
+        # 4. Allerede indeksert film MED eksisterende plakat skal fortsatt berikes med beskrivelse fra IMDb/Wikipedia
+        existing_mkv = self.movies_dir / "Bad Boys CD1.mkv"
+        existing_mkv.write_bytes(self.mkv_path.read_bytes())
+        scanned = self.engine.scan_now(reason="nfo_test", blocking=True)
+        bb_entry = next(m for m in scanned if m["title"] == "Bad Boys CD1")
+        nfo_entry = next(m for m in scanned if "Norsk Klassiker" in m["title"])
+
+        self.assertEqual(nfo_entry["description"], "En spennende reise over fjellet midt på vinteren.")
+        self.assertEqual(nfo_entry["genre"], "Eventyr, Drama")
+        self.assertEqual(nfo_entry["starring"], "Kari Nordmann")
+        self.assertEqual(nfo_entry["imdb_id"], "tt1234567")
+
+        # Legg inn ferdig plakat på forhånd (som på midio.local NAS) og verifiser at bakgrunnsberikeren fyller inn omtale
+        (self.posters_dir / f"{bb_entry['uid']}.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 2048)
+        bb_entry["has_poster"] = True
+        self.engine._cfg["online_posters_enabled"] = True
+
+        with (
+            mock.patch.object(
+                self.engine,
+                "_lookup_online_movie_metadata",
+                return_value={
+                    "imdb_id": "tt0112442",
+                    "title": "Bad Boys",
+                    "year": 1995,
+                    "starring": "Will Smith, Martin Lawrence",
+                    "image_bytes": b"",
+                    "description": "",
+                    "genre": "",
+                    "director": "",
+                },
+            ) as imdb_mock,
+            mock.patch.object(
+                self.engine,
+                "_batch_fetch_wikidata_wikipedia_metadata",
+                return_value={
+                    "tt0112442": {
+                        "description": "To politietterforskere i Miami må finne tilbake stjålet bevismateriale før avdelingen stenges.",
+                        "genre": "Action, Komedie",
+                        "director": "Michael Bay",
+                        "desc_lang": "no",
+                    }
+                },
+            ),
+        ):
+            self.engine._enrich_metadata_and_posters_worker([bb_entry])
+            imdb_mock.assert_any_call("Bad Boys CD1", year=None, need_image=False, need_description=False)
+
+        updated_bb = self.engine.get_movie(bb_entry["uid"])
+        self.assertIsNotNone(updated_bb)
+        assert updated_bb is not None
+        self.assertEqual(updated_bb["imdb_id"], "tt0112442")
+        self.assertEqual(updated_bb["year"], 1995)
+        self.assertEqual(updated_bb["starring"], "Will Smith, Martin Lawrence")
+        self.assertEqual(updated_bb["genre"], "Action, Komedie")
+        self.assertIn("Miami", updated_bb["description"])
+        self.assertTrue(self.engine.meta_cache_path.is_file())
 
 
 if __name__ == "__main__":

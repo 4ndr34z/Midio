@@ -781,7 +781,7 @@ class MidioMqttBridge:
                 {
                     "name": "Lydprofil (10-bånds EQ)",
                     "icon": "mdi:tune-vertical",
-                    "options": ["flat", "warm", "voice", "night", "bass", "custom"],
+                    "options": ["flat", "warm", "voice", "action", "night", "bass", "custom"],
                     "state_topic": state_topic,
                     "value_template": "{{ value_json.eq_preset }}",
                     "command_topic": f"{base}/cmd/eq_preset",

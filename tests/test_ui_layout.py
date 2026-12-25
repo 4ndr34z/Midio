@@ -124,6 +124,8 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertIn('querySelectorAll("[data-sound-tab]")', app_js)
         self.assertIn('id="open-studio-eq-btn"', html)
         self.assertIn('id="back-from-studio-eq-btn"', html)
+        self.assertIn('id="fs-open-mood-btn"', html)
+        self.assertIn('id="fs-open-eq-btn"', html)
 
         # Alle 5 autentiske temascener og signaturkomponenter skal finnes
         for required_id in (

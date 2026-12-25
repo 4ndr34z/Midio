@@ -137,6 +137,7 @@ class UsbCdController:
         on_rip_finished_cb: Callable[[dict[str, Any]], None] | None = None,
         on_state_change_cb: Callable[[], None] | None = None,
         is_busy_cb: Callable[[], bool] | None = None,
+        dev_io_lock: threading.Lock | threading.RLock | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
@@ -193,7 +194,7 @@ class UsbCdController:
 
         # Dedikert stillegående CDDA -> tmpfs RAM-buffer -> PipeWire (midio_input_bus) PCM-motor
         # (leser hvert spor uavbrutt til RAM på ~12-15s uten pipe-backpressure, hvoretter CD-drevet spinner helt ned!)
-        self._dev_io_lock = threading.Lock()
+        self._dev_io_lock: threading.Lock | threading.RLock = dev_io_lock or threading.RLock()
         self._last_vbus_recover_mono = 0.0
         self._play_lock = threading.Lock()
         self._play_cd_proc: subprocess.Popen[bytes] | None = None
@@ -351,10 +352,25 @@ class UsbCdController:
             self._save_config_locked()
         return self.status()
 
+    def _is_external_busy(self) -> bool:
+        """Sann når DVD-motoren (eller lyd-CD) eier det optiske drevet – blokkerer TOC-probe og VBUS-reset."""
+        if self._is_busy_cb is not None:
+            try:
+                if bool(self._is_busy_cb()):
+                    return True
+            except Exception:
+                pass
+        return False
+
     def _try_auto_vbus_recover(self, force: bool = False) -> bool:
         """Kaldstarter USB VBUS via godkjent root-hook dersom PATA/USB-broen har frosset etter over-current."""
         if self.is_simulator:
             return False
+        # ALDRI ta strømmen på USB-huben mens MovieEngine leser, strømmer eller holder en DVD-film i /dev/sr0!
+        if self._is_external_busy():
+            dev_chk = self._resolve_device_path()
+            if Path(dev_chk).exists() or not force:
+                return False
         now_m = time.monotonic()
         min_gap = 10.0 if force else 60.0
         with self._lock:
@@ -512,7 +528,26 @@ class UsbCdController:
             self._on_disc_inserted_cb(dict(disc), auto_act)
         return self.status()
 
-    def start_rip_to_flac(self) -> tuple[bool, str]:
+    def start_rip_to_flac(
+        self,
+        *,
+        storage: str = "local",
+        target_root: Path | None = None,
+    ) -> tuple[bool, str]:
+        clean_storage = "nas" if str(storage or "local").strip().lower() == "nas" else "local"
+        base_root = (target_root if (clean_storage == "nas" and target_root is not None) else self.library_root)
+        if clean_storage == "nas":
+            if target_root is None or not target_root.is_dir():
+                return False, "NAS-musikkmappe er ikke tilkoblet. Koble til delt mappe under Innstillinger → Lagring først."
+            if not os.access(target_root, os.W_OK):
+                return False, "NAS-musikkmappen er skrivebeskyttet på nettverksserveren."
+        try:
+            free_b = shutil.disk_usage(base_root).free
+            if free_b < 450 * 1024 * 1024:
+                return False, "For lite ledig lagringsplass på valgt mål (krever minst 450 MB ledig)."
+        except OSError:
+            pass
+
         dev = self._resolve_device_path()
         with self._lock:
             if self._rip_state.get("active"):
@@ -525,6 +560,7 @@ class UsbCdController:
             self._cancel_rip_event.clear()
             self._rip_state = {
                 "active": True,
+                "storage": clean_storage,
                 "track_num": 1,
                 "total_tracks": len(disc.get("tracks") or []),
                 "percent": 2,
@@ -537,12 +573,13 @@ class UsbCdController:
         self.stop_playback()
         t = threading.Thread(
             target=self._rip_worker,
-            args=(disc, dev, auto_eject, cover_bytes),
+            args=(disc, dev, auto_eject, cover_bytes, base_root, clean_storage),
             name="midio-cd-ripper",
             daemon=True,
         )
         t.start()
-        return True, "Ripper lyd-CD tapsfritt til FLAC i bakgrunnen..."
+        where_lbl = "NAS (nettverkslagring)" if clean_storage == "nas" else "lokal lagring"
+        return True, f"Ripper lyd-CD tapsfritt til FLAC på {where_lbl}..."
 
     def cancel_rip(self) -> dict[str, Any]:
         self._cancel_rip_event.set()
@@ -1363,10 +1400,19 @@ class UsbCdController:
             return False
         return False
 
-    def _rip_worker(self, disc: dict[str, Any], dev: str, auto_eject: bool, cover_bytes: bytes | None) -> None:
+    def _rip_worker(
+        self,
+        disc: dict[str, Any],
+        dev: str,
+        auto_eject: bool,
+        cover_bytes: bytes | None,
+        base_root: Path | None = None,
+        storage: str = "local",
+    ) -> None:
         artist_dir = _sanitize_fs_component(str(disc.get("artist") or ""), "Ukjent Artist")
         album_dir = _sanitize_fs_component(str(disc.get("album") or ""), "Lyd-CD")
-        dest_folder = self.library_root / "CD" / artist_dir / album_dir
+        root_dir = base_root if base_root is not None else self.library_root
+        dest_folder = root_dir / "CD" / artist_dir / album_dir
         tracks = list(disc.get("tracks") or [])
         total = max(1, len(tracks))
 
@@ -1488,7 +1534,11 @@ class UsbCdController:
 
     def _read_disc_toc(self, dev: str) -> dict[str, Any] | None:
         """Leser Red Book lyd-CD TOC via Linux ioctl uten å kreve eksterne Python-pakker."""
+        if self._is_external_busy():
+            return None
         with self._dev_io_lock:
+            if self._is_external_busy():
+                return None
             with self._lock:
                 if self._cd_rip_active or self._rip_state.get("active"):
                     return None
@@ -1886,7 +1936,13 @@ class UsbCdController:
                             self._current_disc = None
                             self._cover_bytes = None
                         if self._has_orphan_usb_cd_bridge():
-                            self._try_auto_vbus_recover()
+                            up_sec = 999.0
+                            try:
+                                up_sec = float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
+                            except (OSError, ValueError, IndexError):
+                                pass
+                            if up_sec >= 30.0:
+                                self._try_auto_vbus_recover()
                 elif was_disc and not stalled and not force_reprobe:
                     # Selv mens en CD spiller fra RAM (/dev/sr* er lukket og i hvile!), overvåkes skuff/platebytte i fart!
                     self._idle_toc_verify_ticks = (self._idle_toc_verify_ticks + 1) % 2
@@ -1918,12 +1974,19 @@ class UsbCdController:
                         force_reprobe = True
 
                 if drive_exists and not hw_io_busy and (not play_busy or force_reprobe) and not stalled and (not was_disc or force_reprobe):
+                    try:
+                        from hostd.backends.video_player import _lock_optical_dvd_speed
+
+                        _lock_optical_dvd_speed(dev, rate_kb=2077)
+                    except Exception:
+                        pass
                     t0 = time.monotonic()
                     toc, timed_out = self._probe_toc_with_timeout(dev, timeout_sec=14.0)
                     dt_probe = time.monotonic() - t0
-                    # Merk: Dobbeltlags DVD-Video kan bruke 8–12 s på laserfokus før ioctl returnerer CDS_DATA_1 (toc=None, timed_out=False).
-                    # Kun faktisk frosset kjerne-ioctl (timed_out=True) skal behandles som USB-bro-lås / brownout!
-                    usb_brownout = toc is None and timed_out
+                    # Merk: Dobbeltlags DVD-Video (eller pågående libdvdcss-nøkkeloppslag i MovieEngine) kan bruke >12 s.
+                    # Dersom MovieEngine eier DVD-drevet nå, må vi ALDRI tolke dette som USB-brownout / VBUS-reset!
+                    dvd_claimed_now = self._is_external_busy()
+                    usb_brownout = toc is None and timed_out and not dvd_claimed_now
 
                     if usb_brownout and toc is None:
                         self._try_auto_vbus_recover()

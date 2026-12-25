@@ -167,13 +167,15 @@ def _read_mount_status(mount_point: Path) -> dict[str, Any]:
         if len(parts) >= 3:
             mp = parts[1].replace("\\040", " ")
             if mp == target:
+                opts_list = parts[3].split(",") if len(parts) >= 4 else []
                 return {
                     "mounted": True,
+                    "writable": "rw" in opts_list,
                     "source": parts[0].replace("\\040", " "),
                     "target": target,
                     "fstype": parts[2],
                 }
-    return {"mounted": False, "source": "", "target": target, "fstype": ""}
+    return {"mounted": False, "writable": False, "source": "", "target": target, "fstype": ""}
 
 
 def _unmount_if_mounted(mount_point: Path) -> tuple[bool, str]:
@@ -200,6 +202,23 @@ def _unmount_if_mounted(mount_point: Path) -> tuple[bool, str]:
     if lazy.returncode == 0 or not _read_mount_status(mount_point)["mounted"]:
         return True, ""
     return False, (res.stderr or lazy.stderr or "Kunne ikke koble fra nettverksmappen.").strip()[:200]
+
+
+def _verify_live_mount_directory(mount_point: Path) -> tuple[bool, str]:
+    """Verifiserer at den monterte nettverksmappen faktisk kan leses (avslører ESTALE / frakoblet USB-disk bak Samba/NFS)."""
+    try:
+        os.stat(mount_point)
+        os.listdir(mount_point)
+        return True, ""
+    except OSError as exc:
+        _unmount_if_mounted(mount_point)
+        if getattr(exc, "errno", None) == 116 or "stale" in str(exc).lower():
+            return (
+                False,
+                "Den delte mappen på NAS-serveren svarer med ugyldig filhåndtak (Stale file handle). "
+                "Sjekk at USB-disken på NAS-serveren er koblet til og montert på nytt.",
+            )
+        return False, f"Nettverksmappen ble montert, men kunne ikke leses: {exc}"
 
 
 def _humanize_cifs_error(raw_err: str, *, is_anonymous: bool, share_path: str) -> str:
@@ -295,6 +314,8 @@ def _handle_mount() -> None:
 
     mount_bin = "/usr/bin/mount" if Path("/usr/bin/mount").is_file() else "/bin/mount"
 
+    want_rw = target_key in {"music", "movies"} or bool(cfg.get("writable"))
+
     if proto == "nfs":
         if not (Path("/sbin/mount.nfs").is_file() or Path("/usr/sbin/mount.nfs").is_file()):
             _emit(
@@ -305,18 +326,24 @@ def _handle_mount() -> None:
                 1,
             )
         src = f"{nas_ip}:/{combined_share}"
-        opts = "ro,nosuid,nodev,noexec,soft,timeo=50,retrans=2"
-        res = subprocess.run(
-            [mount_bin, "-t", "nfs", "-o", opts, src, str(mount_point)],
-            capture_output=True,
-            text=True,
-            timeout=14.0,
-            check=False,
-        )
-        if res.returncode != 0:
-            err_msg = (res.stderr or res.stdout or "NFS-montering feilet.").strip()[:220]
-            _emit({"ok": False, "error": f"NFS-montering feilet: {err_msg}"}, 1)
-        _emit({"ok": True, "target_kind": target_key, **_read_mount_status(mount_point)})
+        nfs_modes = ["rw", "ro"] if want_rw else ["ro"]
+        last_nfs_err = ""
+        for m_flag in nfs_modes:
+            opts = f"{m_flag},nosuid,nodev,noexec,soft,timeo=50,retrans=2"
+            res = subprocess.run(
+                [mount_bin, "-t", "nfs", "-o", opts, src, str(mount_point)],
+                capture_output=True,
+                text=True,
+                timeout=14.0,
+                check=False,
+            )
+            if res.returncode == 0 and _read_mount_status(mount_point)["mounted"]:
+                ok_live, live_err = _verify_live_mount_directory(mount_point)
+                if not ok_live:
+                    _emit({"ok": False, "error": live_err}, 1)
+                _emit({"ok": True, "target_kind": target_key, **_read_mount_status(mount_point)})
+            last_nfs_err = (res.stderr or res.stdout or "NFS-montering feilet.").strip()[:220]
+        _emit({"ok": False, "error": f"NFS-montering feilet: {last_nfs_err}"}, 1)
 
     # SMB / CIFS
     if not (Path("/sbin/mount.cifs").is_file() or Path("/usr/sbin/mount.cifs").is_file()):
@@ -354,10 +381,15 @@ def _handle_mount() -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     cred_path = run_dir / f".cifs_cred_{target_key}_{os.getpid()}"
     src = f"//{nas_ip}/{combined_share}"
-    base_opts = (
+    rw_opts = (
+        f"rw,nosuid,nodev,noexec,iocharset=utf8,uid={uid},gid={gid},"
+        f"file_mode=0664,dir_mode=0775,actimeo=5,echo_interval=15"
+    )
+    ro_opts = (
         f"ro,nosuid,nodev,noexec,iocharset=utf8,uid={uid},gid={gid},"
         f"file_mode=0444,dir_mode=0555,actimeo=5,echo_interval=15"
     )
+    base_opts_candidates = [rw_opts, ro_opts] if want_rw else [ro_opts]
     last_err = ""
     try:
         if not is_anonymous:
@@ -372,35 +404,42 @@ def _handle_mount() -> None:
                 "guest,sec=none",
             ]
 
-        for smb_ver in versions_to_try:
-            for auth_opt in auth_strategies:
-                opts = f"{base_opts},vers={smb_ver},{auth_opt}"
-                res = subprocess.run(
-                    [mount_bin, "-t", "cifs", "-o", opts, src, str(mount_point)],
-                    capture_output=True,
-                    text=True,
-                    timeout=12.0,
-                    check=False,
-                )
-                if res.returncode == 0 and _read_mount_status(mount_point)["mounted"]:
-                    _emit(
-                        {
-                            "ok": True,
-                            "target_kind": target_key,
-                            "smb_version": smb_ver,
-                            "auth_mode": "anonymous" if is_anonymous else "credentials",
-                            **_read_mount_status(mount_point),
-                        }
+        for base_opts in base_opts_candidates:
+            timed_out = False
+            for smb_ver in versions_to_try:
+                for auth_opt in auth_strategies:
+                    opts = f"{base_opts},vers={smb_ver},{auth_opt}"
+                    res = subprocess.run(
+                        [mount_bin, "-t", "cifs", "-o", opts, src, str(mount_point)],
+                        capture_output=True,
+                        text=True,
+                        timeout=12.0,
+                        check=False,
                     )
-                err_txt = (res.stderr or res.stdout or "").strip()[:220]
-                if err_txt:
-                    last_err = err_txt
-                # Hvis verten ikke svarer på nettverket (timeout/host down), ikke kast bort tid på alle kombinasjoner
-                low_e = err_txt.lower()
-                if "error(112)" in low_e or "error(113)" in low_e or "error(115)" in low_e or "timed out" in low_e:
+                    if res.returncode == 0 and _read_mount_status(mount_point)["mounted"]:
+                        ok_live, live_err = _verify_live_mount_directory(mount_point)
+                        if not ok_live:
+                            _emit({"ok": False, "error": live_err}, 1)
+                        _emit(
+                            {
+                                "ok": True,
+                                "target_kind": target_key,
+                                "smb_version": smb_ver,
+                                "auth_mode": "anonymous" if is_anonymous else "credentials",
+                                **_read_mount_status(mount_point),
+                            }
+                        )
+                    err_txt = (res.stderr or res.stdout or "").strip()[:220]
+                    if err_txt:
+                        last_err = err_txt
+                    # Hvis verten ikke svarer på nettverket (timeout/host down), ikke kast bort tid på alle kombinasjoner
+                    low_e = err_txt.lower()
+                    if "error(112)" in low_e or "error(113)" in low_e or "error(115)" in low_e or "timed out" in low_e:
+                        timed_out = True
+                        break
+                if timed_out:
                     break
-            low_last = last_err.lower()
-            if "error(112)" in low_last or "error(113)" in low_last or "error(115)" in low_last or "timed out" in low_last:
+            if timed_out:
                 break
     finally:
         try:

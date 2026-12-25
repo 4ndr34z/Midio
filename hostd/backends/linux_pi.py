@@ -226,6 +226,10 @@ DSP_PROFILES: dict[str, dict[str, str]] = {
         "label": "Tale & Podkast",
         "af": "lavfi=[highpass=f=85,equalizer=f=2400:t=q:w=1.2:g=4.5]",
     },
+    "action": {
+        "label": "Actionlyd (Kino)",
+        "af": "lavfi=[equalizer=f=48:t=q:w=1.0:g=5.0,equalizer=f=320:t=q:w=1.2:g=-1.0,equalizer=f=2600:t=q:w=1.1:g=2.8,equalizer=f=10000:t=q:w=1.4:g=1.8]",
+    },
     "night": {
         "label": "Nattmodus (Loudness)",
         "af": "lavfi=[highpass=f=75,acompressor=threshold=-18dB:ratio=3.5:attack=15:release=250:makeup=3dB]",
@@ -687,6 +691,9 @@ class LinuxPiBackend:
         # 10-bånds grafisk/parametrisk EQ per utgang + automatisk Iso-Loudness (PipeWire biquad + mpv fallback)
         self.eq = EqualizerManager(state_dir=self.state_dir, run_dir=self.run_dir, is_simulator=False)
         self._active_eq_slots: dict[str, str] = {}
+        self._pw_sinks_lock = threading.Lock()
+        self._pw_sinks_cache: list[dict[str, Any]] | None = None
+        self._pw_sinks_cache_ts: float = 0.0
 
         self._ensure_bluetooth_ready()
         self._ensure_pipewire_pulse_local_tcp()
@@ -1262,29 +1269,46 @@ class LinuxPiBackend:
                         pass
         self._bt_loopback_procs = []
 
-    def _get_pipewire_audio_sinks(self) -> list[dict[str, Any]]:
+    def _get_pipewire_audio_sinks(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
         if not shutil.which("pw-dump"):
             return []
-        raw = self._run_capture(["pw-dump", "Node"], timeout=3.5)
-        if not raw:
-            return []
-        try:
-            nodes = json.loads(raw)
-        except ValueError:
-            return []
-        sinks: list[dict[str, Any]] = []
-        if isinstance(nodes, list):
-            for n in nodes:
-                if not isinstance(n, dict):
-                    continue
-                props = (n.get("info") or {}).get("props") or {}
-                if props.get("media.class") == "Audio/Sink":
-                    node_id = n.get("id")
-                    node_name = str(props.get("node.name") or "").strip()
-                    desc = str(props.get("node.description") or node_name).strip()
-                    if isinstance(node_id, int) and node_name:
-                        sinks.append({"id": node_id, "name": node_name, "desc": desc})
-        return sinks
+        cache_lock = getattr(self, "_pw_sinks_lock", None)
+        now_m = time.monotonic()
+        cached = getattr(self, "_pw_sinks_cache", None)
+        cached_ts = float(getattr(self, "_pw_sinks_cache_ts", 0.0) or 0.0)
+        if not force_refresh and cached is not None and (now_m - cached_ts) < 4.0:
+            return [dict(s) for s in cached]
+        if cache_lock is None:
+            self._pw_sinks_lock = threading.Lock()
+            cache_lock = self._pw_sinks_lock
+        with cache_lock:
+            now_m = time.monotonic()
+            cached = getattr(self, "_pw_sinks_cache", None)
+            cached_ts = float(getattr(self, "_pw_sinks_cache_ts", 0.0) or 0.0)
+            if not force_refresh and cached is not None and (now_m - cached_ts) < 4.0:
+                return [dict(s) for s in cached]
+            raw = self._run_capture(["pw-dump", "Node"], timeout=3.5)
+            if not raw:
+                return []
+            try:
+                nodes = json.loads(raw)
+            except ValueError:
+                return []
+            sinks: list[dict[str, Any]] = []
+            if isinstance(nodes, list):
+                for n in nodes:
+                    if not isinstance(n, dict):
+                        continue
+                    props = (n.get("info") or {}).get("props") or {}
+                    if props.get("media.class") == "Audio/Sink":
+                        node_id = n.get("id")
+                        node_name = str(props.get("node.name") or "").strip()
+                        desc = str(props.get("node.description") or node_name).strip()
+                        if isinstance(node_id, int) and node_name:
+                            sinks.append({"id": node_id, "name": node_name, "desc": desc})
+            self._pw_sinks_cache = sinks
+            self._pw_sinks_cache_ts = time.monotonic()
+            return [dict(s) for s in sinks]
 
     def _load_audio_sync_state(self) -> None:
         with self._bt_lock:
@@ -1505,7 +1529,7 @@ class LinuxPiBackend:
             self._run_quiet(["systemctl", "--user", "restart", "wireplumber.service"], timeout=4.5)
             for _ in range(12):
                 time.sleep(0.25)
-                cur_sinks = self._get_pipewire_audio_sinks()
+                cur_sinks = self._get_pipewire_audio_sinks(force_refresh=True)
                 if any(
                     not _is_internal_virtual_sink(s["name"])
                     and "bluez" not in s["name"].lower()
@@ -1597,7 +1621,7 @@ class LinuxPiBackend:
         if not hdmi_sinks and activate_profile:
             self._activate_hdmi_card_profiles(allow_pro_audio_fallback=allow_pro_audio_fallback)
             time.sleep(0.35)
-            all_sinks = self._get_pipewire_audio_sinks()
+            all_sinks = self._get_pipewire_audio_sinks(force_refresh=True)
             hdmi_sinks = [
                 s for s in all_sinks
                 if not _is_internal_virtual_sink(s["name"])
@@ -1782,7 +1806,7 @@ class LinuxPiBackend:
             ])
             for _ in range(8):
                 time.sleep(0.15)
-                all_sinks = self._get_pipewire_audio_sinks()
+                all_sinks = self._get_pipewire_audio_sinks(force_refresh=True)
                 out_bus = next((s for s in all_sinks if s["name"] == "midio_owntone_out"), None)
                 if out_bus is not None:
                     break
@@ -2031,7 +2055,7 @@ class LinuxPiBackend:
             ])
             for _ in range(8):
                 time.sleep(0.15)
-                all_sinks = self._get_pipewire_audio_sinks()
+                all_sinks = self._get_pipewire_audio_sinks(force_refresh=True)
                 bus = next((s for s in all_sinks if s["name"] == "midio_input_bus"), None)
                 if bus is not None:
                     break
@@ -2061,19 +2085,19 @@ class LinuxPiBackend:
             hdmi_vol = max(0, min(100, int(self._hdmi_volume)))
             self._stop_bt_loopbacks_locked()
 
-        sinks = self._get_pipewire_audio_sinks()
+        sinks = self._get_pipewire_audio_sinks(force_refresh=True)
         bus = self._ensure_input_bus_sink(sinks)
         owntone_out = self._ensure_owntone_out_sink(sinks)
         if (bus is not None and not any(s["name"] == "midio_input_bus" for s in sinks)) or (
             owntone_out is not None and not any(s["name"] == "midio_owntone_out" for s in sinks)
         ):
-            sinks = self._get_pipewire_audio_sinks()
+            sinks = self._get_pipewire_audio_sinks(force_refresh=True)
 
         hdmi_sink: dict[str, Any] | None = None
         if hdmi_selected:
             hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=True, allow_pro_audio_fallback=True)
             if hdmi_sink is not None and not any(s["id"] == hdmi_sink["id"] for s in sinks):
-                sinks = self._get_pipewire_audio_sinks()
+                sinks = self._get_pipewire_audio_sinks(force_refresh=True)
             if hdmi_sink is not None and shutil.which("wpctl"):
                 self._run_quiet(["wpctl", "set-volume", str(hdmi_sink["id"]), self._hdmi_pct_to_wpctl(hdmi_vol)])
                 self._run_quiet(["wpctl", "set-mute", str(hdmi_sink["id"]), "1" if self._master_muted else "0"])
@@ -2356,19 +2380,13 @@ class LinuxPiBackend:
 
             def _flush_live_bridge() -> None:
                 nonlocal q_bytes
+                # Tøm kun intern 4-byte-justert ringbuffer i Python; les ALDRI fra FIFO-fd samtidig med OwnTone,
+                # da konkurrerende read() på samme kjerne-pipe kan gi ujustert ramme eller få OwnTone til å stoppe!
                 with q_cond:
                     pcm_q.clear()
                     q_bytes = 0
                     flush_pending.set()
                     q_cond.notify_all()
-                while True:
-                    try:
-                        # Tøm i heltallige 4-byte rammer (4096 = 1024 stereo-samples) uten å lukke OwnTone FIFO
-                        drained = os.read(fd, 4096)
-                        if not drained or len(drained) < 4096:
-                            break
-                    except (BlockingIOError, OSError):
-                        break
 
             self._bridge_flush_fn = _flush_live_bridge
 

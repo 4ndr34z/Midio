@@ -60,6 +60,7 @@ from hostd.backends.usb_linein import UsbLineInController
 from hostd.backends.video_player import VideoController
 from hostd.backends.vinyl_id import VinylIdRecognizer
 from hostd.backends.vinyl_ripper import VinylStudioRipper
+from hostd.backends.wireguard_vpn import WireGuardVpnManager
 from hostd.icy_watcher import IcyStreamWatcher
 from hostd.live_metadata import enrich_live_playback_metadata, resolve_live_art_file
 
@@ -83,10 +84,13 @@ class MidioStateEngine:
 
         self._lock = threading.RLock()
         self._playback_io_lock = threading.Lock()
+        self._optical_io_lock = threading.RLock()
         self._state_cond = threading.Condition(self._lock)
         self._aux_cache_ts = 0.0
         self._aux_cache_data: dict[str, Any] = {}
         self.state_rev = 1
+        self.library_rev = 1
+        self._last_stale_heal_mono: dict[str, float] = {}
         self._fade_generation = 0
         self._stop_event = threading.Event()
 
@@ -255,7 +259,11 @@ class MidioStateEngine:
             on_disc_inserted_cb=self._on_cd_inserted,
             on_rip_finished_cb=self._on_cd_rip_finished,
             on_state_change_cb=self._on_cd_state_changed,
-            is_busy_cb=lambda: bool(self.playing and self.source == "cd"),
+            is_busy_cb=lambda: bool(
+                (self.playing and self.source == "cd")
+                or (hasattr(self, "movies") and self.movies.is_optical_dvd_active())
+            ),
+            dev_io_lock=self._optical_io_lock,
         )
         self.rtlsdr = RtlSdrRadioController(
             run_dir=self.run_dir,
@@ -266,6 +274,11 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             device_name=self.device_name,
             is_simulator=self.backend.is_simulator,
+        )
+        self.wireguard = WireGuardVpnManager(
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            on_state_change=self._on_cd_state_changed,
         )
         lib_root_path = (self.state_dir / "owntone-media") if self.backend.is_simulator else Path("/var/lib/midio/owntone-media")
         if self.backend.is_simulator and "MIDIO_OWNTONE_MEDIA_DIR" not in os.environ:
@@ -308,12 +321,14 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             is_cd_busy_cb=lambda: bool((self.playing and self.source == "cd") or self.usb_cd._rip_state.get("active")),
-            on_state_change_cb=self._on_cd_state_changed,
+            on_state_change_cb=self._on_movie_or_optical_state_changed,
+            optical_io_lock=self._optical_io_lock,
         )
         self.usb_cd._is_busy_cb = lambda: bool(
             (self.playing and self.source == "cd") or self.movies.is_optical_dvd_active()
         )
         self._active_tv_movie: dict[str, Any] | None = None
+        self._tv_movie_starting = False
         self._last_tv_movie_save_mono = 0.0
         self._ab_nas_boot_file = self.state_dir / "ab_nas_boot.json"
         self._movie_nas_boot_file = self.state_dir / "movie_nas_boot.json"
@@ -657,9 +672,10 @@ class MidioStateEngine:
         while not self._stop_event.is_set():
             with self._lock:
                 playing_now = bool(self.playing)
-            if not playing_now:
+                cur_src = str(self.source or "idle")
+            if not playing_now or cur_src in {"video", "screencast", "webrtc", "miracast"}:
                 last_seq = -1
-                time.sleep(0.30)
+                time.sleep(0.35)
                 continue
             np_viz = self.video.tv_widgets.get_now_playing_viz()
             if np_viz not in {"vu", "spectrum", "spectrum3d"}:
@@ -1813,7 +1829,7 @@ class MidioStateEngine:
             self.inbound_airplay_bridge_active = False
         if prev in internal_sources and next_source not in internal_sources:
             self.backend.stop_radio()
-            if self.using_airplay_sender and next_source not in inbound_sources:
+            if self.using_airplay_sender:
                 self.airplay_sender.stop()
                 self.using_airplay_sender = False
         elif prev in {"video", "screencast", "webrtc", "miracast"} and next_source != prev:
@@ -1876,6 +1892,11 @@ class MidioStateEngine:
         ua = (self.inbound_user_agent or "").lower()
         return "owntone" in ua or "forked-daapd" in ua
 
+    def _is_video_bus_unity_gain(self) -> bool:
+        """Sann når lokal PipeWire multirom-buss (midio_input_bus) styrer volum/mute per fysisk utgang."""
+        fn = getattr(self.backend, "_is_pipewire_bus_active", None)
+        return bool(callable(fn) and fn())
+
     def _active_engine_targets(self) -> tuple[bool, bool]:
         """Returnerer (want_airplay_owntone, want_local_mpv_pipewire).
 
@@ -1886,8 +1907,18 @@ class MidioStateEngine:
         """
         with self._lock:
             downstream_receiver = self._is_downstream_owntone_airplay_locked()
+            vid_active_now = bool(
+                (self.playing and self.source == "video")
+                or getattr(self.video, "_active_media_kind", "") == "video"
+            )
+            tv_mode_now = (
+                self._active_tv_movie.get("tv_audio_mode")
+                if isinstance(self._active_tv_movie, dict)
+                else self.movies.get_config().get("tv_audio_mode", "hdmi")
+            )
+            hdmi_only_video = bool(vid_active_now and tv_mode_now == "hdmi")
             is_muted = bool(self.muted)
-        if downstream_receiver:
+        if downstream_receiver or hdmi_only_video:
             self.backend.set_owntone_sync_bus_active(False)
             self.backend.set_remote_airplay_active(False)
             if self.airplay_sender.is_available():
@@ -2044,18 +2075,26 @@ class MidioStateEngine:
 
                 if want_airplay:
                     feeder_alive = self.backend.is_inbound_pipe_feeder_active()
-                    if not was_bridge or not feeder_alive:
+                    owntone_playing = (
+                        self.airplay_sender.ensure_playing()
+                        if (was_bridge and feeder_alive)
+                        else False
+                    )
+                    ok_bridge = bool(was_bridge and feeder_alive and owntone_playing)
+                    if not ok_bridge:
                         pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
-                        ok_bridge = False
                         if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
                             ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
                             if not ok_bridge:
                                 self.backend.stop_inbound_pipe_feeder()
-                        with self._lock:
-                            self.inbound_airplay_bridge_active = ok_bridge
-                            self.using_airplay_sender = ok_bridge
-                            self.using_local_backend = False
-                            self._bump_rev_locked()
+                    if not ok_bridge:
+                        self.backend.set_owntone_sync_bus_active(False)
+                        self.backend.set_remote_airplay_active(False)
+                    with self._lock:
+                        self.inbound_airplay_bridge_active = ok_bridge
+                        self.using_airplay_sender = ok_bridge
+                        self.using_local_backend = False
+                        self._bump_rev_locked()
                 else:
                     self.backend.stop_inbound_pipe_feeder()
                     if was_bridge:
@@ -2065,6 +2104,26 @@ class MidioStateEngine:
                         self.using_airplay_sender = False
                         self.using_local_backend = False
                         self._bump_rev_locked()
+
+                # Synkroniser automatisk mpv leppesynk-forsinkelse når en TV-film / DVD spiller og AirPlay 2 slås av/på
+                apply_vid_delay: float | None = None
+                apply_bus_comp: float = 0.0
+                bus_unity_now = self._is_video_bus_unity_gain()
+                with self._lock:
+                    if self.playing and self.source == "video" and isinstance(self._active_tv_movie, dict):
+                        ap_on = bool(self.inbound_airplay_bridge_active)
+                        t_mode = str(self._active_tv_movie.get("tv_audio_mode") or "airplay_lipsync")
+                        cfg_d = float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
+                        eff_d = cfg_d if (t_mode == "airplay_lipsync" and ap_on) else 0.0
+                        apply_bus_comp = -0.075 if (bus_unity_now and not ap_on) else 0.0
+                        self._active_tv_movie["airplay_active"] = ap_on
+                        self._active_tv_movie["configured_delay_sec"] = cfg_d
+                        if float(self._active_tv_movie.get("audio_delay_sec", 0.0)) != eff_d:
+                            self._active_tv_movie["audio_delay_sec"] = eff_d
+                            apply_vid_delay = eff_d
+                        self._bump_rev_locked()
+                if apply_vid_delay is not None:
+                    self.video.set_audio_delay(apply_vid_delay, bus_latency_comp_sec=apply_bus_comp)
             return
 
         if not is_live_internal:
@@ -2373,6 +2432,11 @@ class MidioStateEngine:
             self._bump_rev_locked()
         if cur_src == "video":
             ok = self.video.seek_relative(clamped)
+            self._flush_tv_airplay_bridge_if_active()
+            with self._lock:
+                if isinstance(self._active_tv_movie, dict):
+                    self._active_tv_movie["position_sec"] = self.media_position_sec
+                self._bump_rev_locked()
         elif cur_src == "cd":
             ok = self.usb_cd.seek_relative(clamped)
         else:
@@ -2416,7 +2480,7 @@ class MidioStateEngine:
                 cfg = json.loads(self._movie_nas_boot_file.read_text(encoding="utf-8"))
                 if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
                     st = self.movies.get_nas_mount_status()
-                    if not st.get("mounted"):
+                    if not st.get("mounted") or not st.get("writable"):
                         self.movies.mount_nas_share(cfg)
                         return
             self.movies.start_background_scan(force=False, reason="boot")
@@ -2443,8 +2507,50 @@ class MidioStateEngine:
             return cand
         return Path(__file__).resolve().parent / "hooks" / "manage_audiobook_nas.py"
 
+    def bump_library_rev(self) -> int:
+        with self._lock:
+            self.library_rev += 1
+            self._bump_rev_locked()
+            return self.library_rev
+
+    def _heal_stale_nas_mount_async(self, target_kind: str) -> None:
+        """Selvreparerer stale CIFS/NFS-montering i bakgrunnen (remount fra boot-cache, eller ren avmontering)."""
+        if self.backend.is_simulator or target_kind not in {"movies", "music"}:
+            return
+        now_m = time.monotonic()
+        with self._lock:
+            if (now_m - float(self._last_stale_heal_mono.get(target_kind, 0.0))) < 25.0:
+                return
+            self._last_stale_heal_mono[target_kind] = now_m
+
+        def _worker() -> None:
+            try:
+                if target_kind == "movies":
+                    remounted = False
+                    if self._movie_nas_boot_file.is_file():
+                        cfg = json.loads(self._movie_nas_boot_file.read_text(encoding="utf-8"))
+                        if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
+                            res = self.movies.mount_nas_share(cfg)
+                            remounted = bool(res.get("ok") and res.get("mounted"))
+                    if not remounted:
+                        self.movies.unmount_nas_share()
+                elif target_kind == "music":
+                    remounted = False
+                    if self._music_smb_boot_file.is_file():
+                        cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
+                        if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
+                            res = self.mount_music_smb(cfg)
+                            remounted = bool(res.get("ok") and res.get("mounted"))
+                    if not remounted:
+                        self.unmount_music_smb()
+                self.bump_library_rev()
+            except Exception as exc:
+                logger.debug("Selvreparasjon av stale %s-NAS feilet: %s", target_kind, exc)
+
+        threading.Thread(target=_worker, name=f"heal-stale-{target_kind}", daemon=True).start()
+
     @staticmethod
-    def _read_proc_mount_info(mount_point: Path) -> dict[str, Any]:
+    def _read_proc_mount_info(mount_point: Path, *, include_free: bool = True) -> dict[str, Any]:
         """Leser monteringsstatus direkte fra /proc/mounts på <0.1 ms uten sudo eller subprosesser."""
         target = str(mount_point)
         try:
@@ -2454,27 +2560,52 @@ class MidioStateEngine:
         for ln in lines:
             parts = ln.split()
             if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
+                opts_list = parts[3].split(",") if len(parts) >= 4 else []
+                writable = "rw" in opts_list
+                stale = False
+                free_b = 0
+                if include_free:
+                    try:
+                        os.stat(mount_point)
+                        if writable:
+                            writable = os.access(mount_point, os.W_OK)
+                        free_b = int(shutil.disk_usage(mount_point).free)
+                    except OSError:
+                        stale = True
+                        writable = False
+                        free_b = 0
                 return {
                     "ok": True,
-                    "mounted": True,
+                    "mounted": not stale,
+                    "stale": stale,
+                    "writable": writable,
+                    "free_bytes": free_b,
                     "source": parts[0].replace("\\040", " "),
                     "target": target,
                     "fstype": parts[2],
                 }
-        return {"ok": True, "mounted": False, "source": "", "target": target, "fstype": ""}
+        return {"ok": True, "mounted": False, "stale": False, "writable": False, "free_bytes": 0, "source": "", "target": target, "fstype": ""}
 
-    def get_music_smb_status(self) -> dict[str, Any]:
+    def get_music_smb_status(self, *, include_free: bool = True) -> dict[str, Any]:
         if self.backend.is_simulator:
             has_files = self._music_smb_root.is_dir() and any(self._music_smb_root.iterdir())
             mounted = bool(self._sim_music_smb_mounted or has_files)
+            free_b = 0
+            if include_free and mounted and self._music_smb_root.is_dir():
+                try:
+                    free_b = int(shutil.disk_usage(self._music_smb_root).free)
+                except OSError:
+                    free_b = 0
             return {
                 "ok": True,
                 "mounted": mounted,
+                "writable": mounted,
+                "free_bytes": free_b,
                 "target": str(self._music_smb_root),
                 "source": (self._sim_music_smb_source or "simulator://smb/music") if mounted else "",
                 "fstype": "sim" if mounted else "",
             }
-        return self._read_proc_mount_info(self._music_smb_root)
+        return self._read_proc_mount_info(self._music_smb_root, include_free=include_free)
 
     def mount_music_smb(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.backend.is_simulator:
@@ -2561,13 +2692,228 @@ class MidioStateEngine:
                 cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
                 if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
                     st = self.get_music_smb_status()
-                    if not st.get("mounted"):
+                    if not st.get("mounted") or not st.get("writable"):
                         self.mount_music_smb(cfg)
                         return
             self.airplay_sender.rescan_local_library()
             self._media_scan_cfg["last_music_scan_ts"] = int(time.time())
         except Exception as exc:
             logger.debug("Auto-remount av musikk-SMB ved boot feilet: %s", exc)
+
+    # --- Sletting og Flytting av Sanger mellom Lokal lagring og NAS (/var/lib/midio/owntone-media <-> SMB) ---
+    _ALLOWED_MUSIC_MANAGE_EXTS = {
+        ".flac", ".mp3", ".m4a", ".wav", ".ogg", ".opus",
+        ".aac", ".alac", ".aiff", ".aif", ".ape", ".wv", ".dsf", ".dff",
+    }
+
+    def _resolve_managed_music_file(self, raw_path: str) -> tuple[Path, Path, Path, bool]:
+        """Validerer at lydfilen ligger trygt innenfor musikkroten, og returnerer `(src_res, media_root_res, smb_root_res, is_nas)`."""
+        clean = (raw_path or "").strip()
+        if not clean:
+            raise ValueError("Mangler filsti for lydsporet.")
+        media_root = self.airplay_sender.media_dir
+        media_root.mkdir(parents=True, exist_ok=True)
+        media_root_res = media_root.resolve(strict=True)
+        smb_root = self._music_smb_root
+        smb_root_res = smb_root.resolve(strict=False)
+
+        if clean.startswith("/srv/media/"):
+            cand = media_root / clean[len("/srv/media/"):]
+        elif clean.startswith("/"):
+            cand = Path(clean)
+        else:
+            cand = media_root / clean
+
+        if cand.is_symlink():
+            raise ValueError("Symlinker kan ikke endres eller slettes.")
+        try:
+            src_res = cand.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError("Lydfilen finnes ikke lenger på disken.") from exc
+
+        if not src_res.is_file() or not src_res.is_relative_to(media_root_res):
+            raise ValueError("Ugyldig filsti utenfor musikkbiblioteket.")
+        if src_res.name.startswith(".") or src_res.suffix.lower() not in self._ALLOWED_MUSIC_MANAGE_EXTS:
+            raise ValueError("Filtypen kan ikke endres eller slettes herfra.")
+
+        is_nas = src_res.is_relative_to(smb_root_res)
+        return src_res, media_root_res, smb_root_res, is_nas
+
+    @staticmethod
+    def _cleanup_empty_music_dirs(start_dir: Path, stop_root: Path) -> None:
+        try:
+            stop_res = stop_root.resolve()
+            cur = start_dir.resolve()
+            while cur != stop_res and cur.is_relative_to(stop_res):
+                if any(cur.iterdir()):
+                    break
+                cur.rmdir()
+                cur = cur.parent
+        except OSError:
+            pass
+
+    def delete_library_track(self, raw_path: str) -> dict[str, Any]:
+        clean_in = (raw_path or "").strip()
+        try:
+            src_res, media_root_res, smb_root_res, is_nas = self._resolve_managed_music_file(raw_path)
+        except ValueError as exc:
+            # Hvis sangen allerede er fjernet på disken, oppdater biblioteket og returner ok så visningen synkroniseres!
+            if "finnes ikke lenger" in str(exc) and clean_in:
+                self.airplay_sender.rescan_local_library()
+                self.bump_library_rev()
+                return {"ok": True, "deleted_name": Path(clean_in).name, "already_deleted": True}
+            return {"ok": False, "error": str(exc)}
+
+        if is_nas:
+            smb_st = self.get_music_smb_status()
+            if not smb_st.get("mounted"):
+                return {"ok": False, "error": "NAS-musikkmappen er ikke tilkoblet."}
+            if not smb_st.get("writable") or not os.access(src_res.parent, os.W_OK):
+                return {
+                    "ok": False,
+                    "error": "NAS-musikkmappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
+                }
+
+        with self._lock:
+            is_cur = self.playing and self.source in {"library", "nas"} and self.current_library_path == str(src_res)
+        if is_cur:
+            self.stop_all()
+
+        # Slett også tilhørende .lrc-tekstfil med samme filstamme dersom den finnes
+        lrc_cand = src_res.with_suffix(".lrc")
+        stop_root = smb_root_res if is_nas else media_root_res
+        try:
+            src_res.unlink()
+            if lrc_cand.is_file() and not lrc_cand.is_symlink():
+                lrc_cand.unlink(missing_ok=True)
+            # Hvis dette var siste sang i en albummappe og kun cover.jpg står igjen, fjern cover.jpg så tom mappe ryddes rent
+            remaining = [p for p in src_res.parent.iterdir()] if src_res.parent.is_dir() else []
+            if len(remaining) == 1 and remaining[0].is_file() and remaining[0].name.lower() in {"cover.jpg", "folder.jpg"}:
+                remaining[0].unlink(missing_ok=True)
+            self._cleanup_empty_music_dirs(src_res.parent, stop_root)
+        except PermissionError:
+            return {
+                "ok": False,
+                "error": "Tilgang avvist ved sletting. Sjekk at NAS-delingen tillater skriving og sletting.",
+            }
+        except OSError as exc:
+            return {"ok": False, "error": f"Kunne ikke slette lydfilen: {exc}"}
+
+        self.airplay_sender.rescan_local_library()
+        self.bump_library_rev()
+        return {"ok": True, "deleted_name": src_res.name, "was_nas": is_nas}
+
+    def move_library_track(self, raw_path: str, target_storage: str) -> dict[str, Any]:
+        dest_kind = str(target_storage or "").strip().lower()
+        if dest_kind not in {"local", "nas"}:
+            return {"ok": False, "error": "Målplassering må være 'local' eller 'nas'."}
+        try:
+            src_res, media_root_res, smb_root_res, is_nas = self._resolve_managed_music_file(raw_path)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        src_kind = "nas" if is_nas else "local"
+        if src_kind == dest_kind:
+            return {"ok": False, "error": "Sangen ligger allerede på valgt lagringssted."}
+
+        smb_st = self.get_music_smb_status()
+        if not smb_st.get("mounted"):
+            return {
+                "ok": False,
+                "error": "NAS-musikkmappe er ikke tilkoblet. Koble til delt mappe under Innstillinger → Lagring først.",
+            }
+        if not smb_st.get("writable") or not os.access(smb_root_res, os.W_OK):
+            return {
+                "ok": False,
+                "error": "NAS-musikkmappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
+            }
+
+        src_base = smb_root_res if is_nas else media_root_res
+        dst_base = smb_root_res if dest_kind == "nas" else media_root_res
+        rel_path = src_res.relative_to(src_base)
+        if any(p.startswith(".") or p == ".." for p in rel_path.parts):
+            return {"ok": False, "error": "Ugyldig relativ filsti."}
+        if dest_kind == "local" and rel_path.parts and rel_path.parts[0].upper() == "SMB":
+            rel_path = Path(*rel_path.parts[1:]) if len(rel_path.parts) > 1 else Path(src_res.name)
+
+        dst_path = (dst_base / rel_path).resolve(strict=False)
+        if not dst_path.is_relative_to(dst_base) or (dest_kind == "local" and dst_path.is_relative_to(smb_root_res)):
+            return {"ok": False, "error": "Ugyldig målsti."}
+        if dst_path.exists():
+            suf = 2
+            while True:
+                cand = dst_path.with_name(f"{dst_path.stem} ({suf}){dst_path.suffix}")
+                if not cand.exists():
+                    dst_path = cand
+                    break
+                suf += 1
+
+        try:
+            src_size = src_res.stat().st_size
+            free_dst = shutil.disk_usage(dst_base).free
+            reserve_b = 64 * 1024 * 1024 if not self.backend.is_simulator else 512 * 1024
+            if free_dst < src_size + reserve_b:
+                where_lbl = "NAS" if dest_kind == "nas" else "lokal lagring"
+                return {"ok": False, "error": f"For lite ledig plass på {where_lbl} til å flytte sangen."}
+        except OSError as exc:
+            return {"ok": False, "error": f"Kunne ikke sjekke lagringsplass: {exc}"}
+
+        with self._lock:
+            is_cur = self.playing and self.source in {"library", "nas"} and self.current_library_path == str(src_res)
+        if is_cur:
+            self.stop_all()
+
+        tmp_dst = dst_path.parent / f".{dst_path.name}.moving.midio_part"
+        try:
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst.unlink(missing_ok=True)
+            with src_res.open("rb") as f_in, tmp_dst.open("wb") as f_out:
+                shutil.copyfileobj(f_in, f_out, length=512 * 1024)
+                f_out.flush()
+                os.fsync(f_out.fileno())
+            if tmp_dst.stat().st_size != src_size:
+                tmp_dst.unlink(missing_ok=True)
+                return {"ok": False, "error": "Størrelseskontroll feilet under kopiering – originalfilen er urørt."}
+            os.replace(tmp_dst, dst_path)
+
+            # Kopier/flytt medfølgende .lrc og cover.jpg i samme albummappe
+            lrc_src = src_res.with_suffix(".lrc")
+            if lrc_src.is_file() and not lrc_src.is_symlink():
+                lrc_dst = dst_path.with_suffix(".lrc")
+                if not lrc_dst.exists():
+                    shutil.copyfile(lrc_src, lrc_dst)
+                lrc_src.unlink(missing_ok=True)
+            cov_src = src_res.parent / "cover.jpg"
+            cov_dst = dst_path.parent / "cover.jpg"
+            if cov_src.is_file() and not cov_src.is_symlink() and not cov_dst.exists():
+                try:
+                    shutil.copyfile(cov_src, cov_dst)
+                except OSError:
+                    pass
+
+            src_res.unlink()
+            remaining = [p for p in src_res.parent.iterdir()] if src_res.parent.is_dir() else []
+            if len(remaining) == 1 and remaining[0].is_file() and remaining[0].name.lower() in {"cover.jpg", "folder.jpg"}:
+                remaining[0].unlink(missing_ok=True)
+            self._cleanup_empty_music_dirs(src_res.parent, src_base)
+        except PermissionError:
+            tmp_dst.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "error": "Tilgang avvist på NAS-mappen. Sjekk at NAS-delingen har skrivetilgang (Read/Write).",
+            }
+        except OSError as exc:
+            tmp_dst.unlink(missing_ok=True)
+            return {"ok": False, "error": f"Flytting av sang feilet: {exc}"}
+
+        self.airplay_sender.rescan_local_library()
+        self.bump_library_rev()
+        return {
+            "ok": True,
+            "moved_name": dst_path.name,
+            "new_path": str(dst_path),
+            "target_storage": dest_kind,
+        }
 
     def _load_media_scan_config(self) -> None:
         if not self._media_scan_cfg_file.is_file():
@@ -3219,6 +3565,7 @@ class MidioStateEngine:
         tm = self._active_tv_movie
         self._active_tv_movie = None
         self.movies.set_dvd_tv_playing(False)
+        self.movies.set_tv_movie_playing(False)
         self.atmosphere.set_cinema_override(False)
         if isinstance(tm, dict) and tm.get("kind") == "movie" and tm.get("movie_uid"):
             pos = int(tm.get("position_sec") or self.media_position_sec or 0)
@@ -3236,18 +3583,39 @@ class MidioStateEngine:
     def _apply_tv_movie_cinema_lights(self, *, paused: bool = False) -> None:
         with self._lock:
             tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
-        if not tm or not tm.get("cinema_lights"):
+        if not tm:
             self.atmosphere.set_cinema_override(False)
             return
         m_cfg = self.movies.get_config()
-        bri = int(m_cfg.get("pause_brightness_pct", 38) if paused else m_cfg.get("cinema_brightness_pct", 18))
-        self.atmosphere.set_cinema_override(True, bri_pct=bri)
+        c_on = bool(tm.get("cinema_lights", False))
+        fx_on = bool(tm.get("cinema_fx", m_cfg.get("cinema_fx_enabled", True)))
+        if not c_on and not fx_on:
+            self.atmosphere.set_cinema_override(False)
+            return
+        bri = int(
+            m_cfg.get("pause_brightness_pct", 38)
+            if paused
+            else (m_cfg.get("cinema_brightness_pct", 18) if c_on else 35)
+        )
+        fx_int = int(m_cfg.get("cinema_fx_intensity_pct", 85))
+        self.atmosphere.set_cinema_override(
+            True,
+            bri_pct=bri,
+            fx_enabled=fx_on,
+            fx_intensity_pct=fx_int,
+            paused=paused,
+        )
 
     def _tv_movie_monitor_loop(self) -> None:
         while True:
             time.sleep(2.5)
             with self._lock:
-                is_tv_mov = self.source == "video" and self.playing and isinstance(self._active_tv_movie, dict)
+                is_tv_mov = (
+                    not self._tv_movie_starting
+                    and self.source == "video"
+                    and self.playing
+                    and isinstance(self._active_tv_movie, dict)
+                )
             if not is_tv_mov:
                 continue
             prog = self.video.get_playback_progress()
@@ -3285,6 +3653,8 @@ class MidioStateEngine:
                         save_snap = dict(self._active_tv_movie)
             if paused != prev_paused:
                 self._apply_tv_movie_cinema_lights(paused=paused)
+            if not paused:
+                self._tick_inbound_bridge_watchdog()
             if need_save and save_snap:
                 self.movies.save_progress(
                     profile_slug=str(save_snap.get("profile_slug") or "felles"),
@@ -3294,6 +3664,21 @@ class MidioStateEngine:
                     audio_idx=int(save_snap.get("audio_idx") or 0),
                     sub_key=str(save_snap.get("sub_key") or ""),
                 )
+
+    def _compute_effective_tv_audio_delay(self, tv_audio_mode: str) -> tuple[float, bool, float]:
+        """Returnerer (effektiv_mpv_audio_delay_sec, airplay_er_aktiv, lagret_lipsync_delay_sec)."""
+        m_cfg = self.movies.get_config()
+        cfg_delay = float(m_cfg.get("airplay_lipsync_delay_sec", -2.20))
+        has_ap = bool(self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers())
+        if tv_audio_mode == "airplay_lipsync" and has_ap:
+            return cfg_delay, True, cfg_delay
+        return 0.0, False, cfg_delay
+
+    def _flush_tv_airplay_bridge_if_active(self) -> None:
+        with self._lock:
+            bridge_on = bool(self.inbound_airplay_bridge_active)
+        if bridge_on and hasattr(self.backend, "flush_inbound_pipe_feeder"):
+            self.backend.flush_inbound_pipe_feeder()
 
     def play_movie_or_dvd_on_tv(self, req: dict[str, Any]) -> dict[str, Any]:
         pin = str(req.get("pin") or "")
@@ -3309,10 +3694,11 @@ class MidioStateEngine:
         prof_slug = str(req.get("profile_slug") or "felles").strip().lower() or "felles"
         m_cfg = self.movies.get_config()
         cinema_lights = bool(req.get("cinema_lights", m_cfg.get("cinema_lights_enabled", True)))
-        tv_audio_mode = str(req.get("tv_audio_mode") or m_cfg.get("tv_audio_mode") or "hdmi").strip().lower()
+        cinema_fx = bool(req.get("cinema_fx", m_cfg.get("cinema_fx_enabled", True)))
+        tv_audio_mode = str(req.get("tv_audio_mode") or m_cfg.get("tv_audio_mode") or "airplay_lipsync").strip().lower()
         if tv_audio_mode not in {"hdmi", "airplay_lipsync"}:
-            tv_audio_mode = "hdmi"
-        audio_delay = float(m_cfg.get("airplay_lipsync_delay_sec", -2.15)) if tv_audio_mode == "airplay_lipsync" else 0.0
+            tv_audio_mode = "airplay_lipsync"
+        audio_delay, ap_active, cfg_delay = self._compute_effective_tv_audio_delay(tv_audio_mode)
 
         audio_idx = max(0, int(req.get("audio_idx") or 0))
         sub_key = str(req.get("sub_key") or "").strip()
@@ -3334,6 +3720,7 @@ class MidioStateEngine:
         if kind == "dvd":
             if self.movies.get_dvd_rip_status().get("active"):
                 return {"ok": False, "error": "Kan ikke spille DVD mens ripping pågår."}
+            self.movies.stop_all_dvd_browser_streams()
             dvd_st = self.movies.get_dvd_status()
             disc = dvd_st.get("disc") or {}
             dvd_title_num = max(1, int(req.get("dvd_title") or disc.get("main_title_num") or 1))
@@ -3387,8 +3774,9 @@ class MidioStateEngine:
 
         if self.backend.cec_auto_wake:
             self.backend.cec_power(True)
-        # Sørg for at lokal HDMI-lyd på TV-en er aktiv når film spilles i HDMI-modus
-        if tv_audio_mode == "hdmi":
+        # Sørg alltid for at lokal HDMI-lyd på TV-en er på når film eller DVD spilles på selve HDMI-TV-en
+        # (med mindre en lokal Bluetooth-lydplanke/hodetelefon er valgt), selv om AirPlay-høyttalere i andre rom står på!
+        if not self.backend.has_selected_bluetooth_speakers():
             self.backend.set_hdmi_speaker_state(selected=True)
 
         tv_movie_meta = {
@@ -3408,12 +3796,35 @@ class MidioStateEngine:
             "chapter": 0,
             "chapters": chapters_cnt,
             "cinema_lights": cinema_lights,
+            "cinema_fx": cinema_fx,
             "tv_audio_mode": tv_audio_mode,
+            "airplay_active": ap_active,
             "audio_delay_sec": audio_delay,
+            "configured_delay_sec": cfg_delay,
         }
+
+        # Slå automatisk av ev. aktiv bakgrunns-soundscape (peis/regn) når film eller DVD startes
+        if bool(self.atmosphere.soundscape.status().get("active")):
+            self.atmosphere.set_soundscape("off")
+
+        # Kopier film- eller DVD-cover til /run/midio/movie_cover.jpg så Spiller-bunnlinje, Fullskjerm og Hjem-temaer viser plakaten
+        art_token = ""
+        src_poster = (
+            self.movies.get_dvd_poster_path()
+            if kind == "dvd"
+            else self.movies.get_poster_path(movie_uid)
+        )
+        if src_poster is not None and src_poster.is_file():
+            try:
+                dst_cov = self.run_dir / "movie_cover.jpg"
+                shutil.copyfile(src_poster, dst_cov)
+                art_token = f"movie_cover.jpg:{int(src_poster.stat().st_mtime)}"
+            except OSError:
+                art_token = ""
 
         with self._lock:
             self._interrupt_previous_locked("video")
+            self._tv_movie_starting = True
             self.source = "video"
             self.playing = True
             self.active_stream_url = ""
@@ -3424,26 +3835,38 @@ class MidioStateEngine:
             self.track_artist = "Midio Kino (HDMI)"
             self.track_title = title[:200]
             self.track_album = subtitle[:200]
-            self.artwork_file = ""
+            self.artwork_file = art_token
             self._active_tv_movie = tv_movie_meta
             self._last_tv_movie_save_mono = time.monotonic()
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
+        self.movies.set_tv_movie_playing(True)
         if kind == "dvd":
             self.movies.set_dvd_tv_playing(True)
 
-        ok = self.video.play_movie_target(
-            target,
-            dvd_device=dvd_device,
-            start_sec=start_sec,
-            mpv_aid=mpv_aid,
-            mpv_sid=mpv_sid,
-            ext_sub_path=ext_sub_path,
-            audio_delay_sec=audio_delay,
-            volume=vol,
-            muted=muted,
-        )
+        # Sikre at lokal PipeWire-buss (midio_input_bus -> midio_eq_hdmi -> TV) og HDMI-volum er aktivert FØR første filmrute spilles
+        self._active_engine_targets()
+        self.backend.set_master_volume(vol, muted)
+        bus_unity = self._is_video_bus_unity_gain()
+        bus_comp = -0.075 if (bus_unity and not ap_active) else 0.0
+
+        try:
+            ok = self.video.play_movie_target(
+                target,
+                dvd_device=dvd_device,
+                start_sec=start_sec,
+                mpv_aid=mpv_aid,
+                mpv_sid=mpv_sid,
+                ext_sub_path=ext_sub_path,
+                audio_delay_sec=audio_delay,
+                bus_latency_comp_sec=bus_comp,
+                volume=(100 if bus_unity else vol),
+                muted=(False if bus_unity else muted),
+            )
+        finally:
+            with self._lock:
+                self._tv_movie_starting = False
         if not ok:
             with self._lock:
                 self._finalize_active_tv_movie_locked()
@@ -3463,6 +3886,8 @@ class MidioStateEngine:
             return self.stop_all()
         if action == "toggle_pause":
             paused = self.video.toggle_pause()
+            if paused:
+                self._flush_tv_airplay_bridge_if_active()
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
                     self._active_tv_movie["paused"] = paused
@@ -3472,6 +3897,7 @@ class MidioStateEngine:
         if action == "seek_rel":
             delta = max(-3600, min(3600, int(req.get("delta_sec") or 0)))
             ok = self.video.seek_relative(delta)
+            self._flush_tv_airplay_bridge_if_active()
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
                     new_p = max(0, int(self._active_tv_movie.get("position_sec") or 0) + delta)
@@ -3482,6 +3908,7 @@ class MidioStateEngine:
         if action == "seek_abs":
             pos = max(0.0, float(req.get("position_sec") or 0.0))
             ok = self.video.seek_absolute(pos)
+            self._flush_tv_airplay_bridge_if_active()
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
                     self._active_tv_movie["position_sec"] = int(round(pos))
@@ -3489,9 +3916,13 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             return {"ok": ok, "status": self.get_status()}
         if action == "chapter_prev":
-            return {"ok": self.video.step_chapter(-1), "status": self.get_status()}
+            ok_ch = self.video.step_chapter(-1)
+            self._flush_tv_airplay_bridge_if_active()
+            return {"ok": ok_ch, "status": self.get_status()}
         if action == "chapter_next":
-            return {"ok": self.video.step_chapter(1), "status": self.get_status()}
+            ok_ch = self.video.step_chapter(1)
+            self._flush_tv_airplay_bridge_if_active()
+            return {"ok": ok_ch, "status": self.get_status()}
         if action == "set_audio":
             a_idx = max(0, int(req.get("audio_idx") or 0))
             ok = self.video.set_audio_track(a_idx + 1)
@@ -3536,29 +3967,56 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             self._apply_tv_movie_cinema_lights(paused=paused_now)
             return {"ok": True, "status": self.get_status()}
+        if action == "set_cinema_fx":
+            fx_en = bool(req.get("enabled", True))
+            upd_fx: dict[str, Any] = {"cinema_fx_enabled": fx_en}
+            if "intensity_pct" in req and req.get("intensity_pct") is not None:
+                upd_fx["cinema_fx_intensity_pct"] = int(req["intensity_pct"])
+            self.movies.update_config(upd_fx)
+            paused_now = False
+            with self._lock:
+                if isinstance(self._active_tv_movie, dict):
+                    self._active_tv_movie["cinema_fx"] = fx_en
+                    paused_now = bool(self._active_tv_movie.get("paused", False))
+                self._bump_rev_locked()
+            self._apply_tv_movie_cinema_lights(paused=paused_now)
+            return {"ok": True, "status": self.get_status()}
         if action == "set_tv_audio_mode":
-            mode = str(req.get("tv_audio_mode") or "hdmi").strip().lower()
+            mode = str(req.get("tv_audio_mode") or "airplay_lipsync").strip().lower()
             if mode not in {"hdmi", "airplay_lipsync"}:
-                mode = "hdmi"
-            cfg = self.movies.update_config({"tv_audio_mode": mode})
-            delay = float(cfg.get("airplay_lipsync_delay_sec", -2.15)) if mode == "airplay_lipsync" else 0.0
-            if mode == "hdmi":
+                mode = "airplay_lipsync"
+            self.movies.update_config({"tv_audio_mode": mode})
+            delay, ap_on, cfg_d = self._compute_effective_tv_audio_delay(mode)
+            if mode == "hdmi" or (not ap_on and not self.backend.has_selected_bluetooth_speakers()):
                 self.backend.set_hdmi_speaker_state(selected=True)
-            self.video.set_audio_delay(delay)
+            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            self.video.set_audio_delay(delay, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
                     self._active_tv_movie["tv_audio_mode"] = mode
+                    self._active_tv_movie["airplay_active"] = ap_on
                     self._active_tv_movie["audio_delay_sec"] = delay
+                    self._active_tv_movie["configured_delay_sec"] = cfg_d
                 self._bump_rev_locked()
             threading.Thread(target=self._reconcile_live_output_engines, name="movie-audio-switch", daemon=True).start()
             return {"ok": True, "status": self.get_status()}
         if action == "set_audio_delay":
             delay = max(-4.5, min(2.0, round(float(req.get("delay_sec") or 0.0), 2)))
             self.movies.update_config({"airplay_lipsync_delay_sec": delay})
-            ok = self.video.set_audio_delay(delay)
+            with self._lock:
+                cur_mode = (
+                    str(self._active_tv_movie.get("tv_audio_mode") or "airplay_lipsync")
+                    if isinstance(self._active_tv_movie, dict)
+                    else "airplay_lipsync"
+                )
+            eff_d, ap_on, _ = self._compute_effective_tv_audio_delay(cur_mode)
+            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            ok = self.video.set_audio_delay(eff_d, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
-                    self._active_tv_movie["audio_delay_sec"] = delay
+                    self._active_tv_movie["airplay_active"] = ap_on
+                    self._active_tv_movie["audio_delay_sec"] = eff_d
+                    self._active_tv_movie["configured_delay_sec"] = delay
                 self._bump_rev_locked()
             return {"ok": ok, "status": self.get_status()}
         return {"ok": False, "error": "Ukjent filmhandling."}
@@ -3577,6 +4035,8 @@ class MidioStateEngine:
                 self._invalidate_aux_cache()
                 self._bump_rev_locked()
                 need_reconcile = True
+        if getattr(self.video, "_active_media_kind", "") == "video":
+            self.video.stop()
         if need_reconcile:
             threading.Thread(target=self._reconcile_live_output_engines, name="video-stop-bridge", daemon=True).start()
 
@@ -4002,7 +4462,10 @@ class MidioStateEngine:
         scale_ratio: float | None = None,
     ) -> None:
         self.backend.set_master_volume(vol, is_muted)
-        self.video.set_volume(vol, is_muted)
+        if self._is_video_bus_unity_gain():
+            self.video.set_volume(100, False)
+        else:
+            self.video.set_volume(vol, is_muted)
         with self._lock:
             use_multi = bool(self.using_airplay_sender)
         if use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()):
@@ -4314,10 +4777,12 @@ class MidioStateEngine:
         )
         if not any_light:
             return False
+        if self.atmosphere.is_cinema_fx_active():
+            return True
         return bool(cfg_atm.get("wled_bass_reactive") or cfg_atm.get("active_mood") in {"album_glow", "party_pulse"})
 
     def _get_live_audio_lead_sec(self) -> float:
-        """Hvor mange sekunder VU-tappet PipeWire-buss ligger foran de faktiske AirPlay 2-høyttalerne (låsefri)."""
+        """Hvor mange sekunder VU-tappet PipeWire-buss ligger foran de faktiske AirPlay 2-høyttalerne / TV-bildet (låsefri)."""
         if not self.playing:
             return 0.0
         if getattr(self.backend, "_use_owntone_sync_bus", False):
@@ -4328,6 +4793,11 @@ class MidioStateEngine:
                     return round(max(0.0, min(1.8, (-off_ms - 45) / 1000.0)), 3)
             except Exception:
                 pass
+            return 0.0
+        if self.source == "video" and isinstance(self._active_tv_movie, dict):
+            vid_d = float(self._active_tv_movie.get("audio_delay_sec") or 0.0)
+            if vid_d < -0.05:
+                return round(min(3.2, abs(vid_d)), 3)
             return 0.0
         if not self.inbound_airplay_bridge_active or self.using_local_backend:
             return 0.0
@@ -4890,7 +5360,8 @@ class MidioStateEngine:
         with self._state_cond:
             if since_rev > 0 and self.state_rev == since_rev:
                 self._state_cond.wait(timeout=wait_max)
-            return self.get_status()
+        # Frigi _state_cond (_lock) FØR get_status() kalles, slik at OwnTone/lyd/TV-spørringer aldri blokkerer andre RPC-er!
+        return self.get_status()
 
     def _invalidate_aux_cache(self) -> None:
         self._aux_cache_ts = 0.0
@@ -4941,6 +5412,25 @@ class MidioStateEngine:
         has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth", "HDMI TV"} for sp in speakers)
         aux = self._get_cached_aux_status()
         atm_st = self.atmosphere.status()
+        dsp_st = self.backend.get_dsp_status()
+        sync_st = self.backend.get_audio_sync_config()
+        cec_st = {**self.backend.get_cec_status(), **self.cec_remote.status()}
+        line_in_st = self.line_in.status()
+        vinyl_id_st = self.vinyl_id.status()
+        vinyl_studio_st = self.vinyl_ripper.status()
+        usb_cd_st = self.usb_cd.status()
+        rtlsdr_st = self.rtlsdr.status()
+        squeezelite_st = self.squeezelite.status()
+        wireguard_st = self.wireguard.status(refresh=False)
+        homekit_st = self.homekit.status()
+        follow_me_st = self.follow_me.status()
+        mqtt_st = self.mqtt.status()
+        hw_knob_st = self.hw_controls.status()
+        movie_nas_st = self.movies.get_nas_mount_status(include_free=False)
+        music_smb_st = self.get_music_smb_status(include_free=False)
+        dvd_st = self.movies.get_dvd_status()
+        dvd_rip_st = self.movies.get_dvd_rip_status()
+        ab_cd_rip_st = self.audiobooks.get_cd_rip_status()
         with self._lock:
             return {
                 "state_rev": self.state_rev,
@@ -4955,7 +5445,7 @@ class MidioStateEngine:
                 "podcast": self.current_podcast,
                 "audiobook": self.current_audiobook,
                 "last_stopped_audiobook": self.last_stopped_audiobook,
-                "audiobook_cd_rip": self.audiobooks.get_cd_rip_status(),
+                "audiobook_cd_rip": ab_cd_rip_st,
                 "media_position_sec": self.media_position_sec,
                 "media_duration_sec": self.media_duration_sec,
                 "track": {
@@ -4971,13 +5461,13 @@ class MidioStateEngine:
                 "sleep_remaining_sec": self._sleep_remaining_sec(),
                 "multiroom_active": self.using_airplay_sender or has_extra,
                 "airplay_speakers": speakers,
-                "dsp": self.backend.get_dsp_status(),
-                "audio_sync": self.backend.get_audio_sync_config(),
+                "dsp": dsp_st,
+                "audio_sync": sync_st,
                 "tv_now_playing_viz": self.video.tv_widgets.get_now_playing_viz(),
                 "tv_night_dim_mode": str(self.video.tv_widgets._cfg.get("night_dim_mode", "auto")),
                 "tv_auto_cec_standby_min": int(self.video.tv_widgets.get_auto_cec_standby_min()),
                 "track_history_count": len(self._track_history),
-                "cec": {**self.backend.get_cec_status(), **self.cec_remote.status()},
+                "cec": cec_st,
                 "device_identity": {
                     "hostname": socket.gethostname().split(".")[0].strip().lower() or "midio",
                     "hostname_local": f"{socket.gethostname().split('.')[0].strip().lower() or 'midio'}.local",
@@ -4985,25 +5475,29 @@ class MidioStateEngine:
                 },
                 "tv": aux["tv"],
                 "tv_movie": dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None,
-                "dvd": self.movies.get_dvd_status(),
-                "dvd_rip": self.movies.get_dvd_rip_status(),
-                "hardware_knob": self.hw_controls.status(),
+                "dvd": dvd_st,
+                "dvd_rip": dvd_rip_st,
+                "movie_nas_mount": movie_nas_st,
+                "music_smb_mount": music_smb_st,
+                "library_rev": self.library_rev,
+                "hardware_knob": hw_knob_st,
                 "audio_outputs": aux["audio_outputs"],
                 "bluetooth": aux["bluetooth"],
-                "homekit": self.homekit.status(),
-                "line_in": self.line_in.status(),
-                "vinyl_id": self.vinyl_id.status(),
-                "vinyl_studio": self.vinyl_ripper.status(),
-                "usb_cd": self.usb_cd.status(),
-                "rtlsdr": self.rtlsdr.status(),
-                "squeezelite": self.squeezelite.status(),
+                "homekit": homekit_st,
+                "line_in": line_in_st,
+                "vinyl_id": vinyl_id_st,
+                "vinyl_studio": vinyl_studio_st,
+                "usb_cd": usb_cd_st,
+                "rtlsdr": rtlsdr_st,
+                "squeezelite": squeezelite_st,
+                "wireguard": wireguard_st,
                 "jukebox": self.jukebox_status(),
                 "atmosphere": atm_st,
-                "follow_me": self.follow_me.status(),
+                "follow_me": follow_me_st,
                 "announcement_banner": self._get_active_web_banner_locked(),
                 "track_elapsed_sec": self._current_lyrics_elapsed_sec_locked(),
                 "lyrics_offset_sec": round(float(self.lyrics_offset_sec), 2),
-                "mqtt": self.mqtt.status(),
+                "mqtt": mqtt_st,
             }
 
     # --- Platespiller / USB Line-In, TrueRoom Romkorreksjon, Flåte-synkgruppe & MQTT ---
@@ -5422,6 +5916,10 @@ class MidioStateEngine:
         if stop_cd_now:
             threading.Thread(target=self.stop_all, name="cd-hot-eject-stop", daemon=True).start()
 
+    def _on_movie_or_optical_state_changed(self) -> None:
+        self.bump_library_rev()
+        self._on_cd_state_changed()
+
     def _on_cd_rip_finished(self, info: dict[str, Any]) -> None:
         logger.info("CD-ripping til FLAC fullført: %s", info.get("dest_dir"))
         # Be OwnTone oppdatere lokalt FLAC-bibliotek slik at den rippede CD-en er spillbar med det samme
@@ -5432,8 +5930,7 @@ class MidioStateEngine:
             ).close()
         except Exception:
             pass
-        with self._lock:
-            self._bump_rev_locked()
+        self.bump_library_rev()
 
     def play_cd_disc(
         self,
@@ -6707,7 +7204,7 @@ class MidioStateEngine:
                 if found_p and isinstance(found_p.get("speakers_json"), list):
                     self.apply_room_preset(list(found_p["speakers_json"]))
         elif act == "eq_preset":
-            if val.lower() in {"flat", "warm", "voice", "night", "bass", "custom"}:
+            if val.lower() in {"flat", "warm", "voice", "action", "night", "bass", "custom"}:
                 self.backend.set_eq_config(preset=val.lower())
         elif act == "linein":
             self.start_line_in()
@@ -7189,7 +7686,13 @@ class MidioStateEngine:
                     routes = json.loads(rres.stdout)
                     if isinstance(routes, list) and routes:
                         routes_sorted = sorted(
-                            (r for r in routes if isinstance(r, dict) and r.get("dev")),
+                            (
+                                r
+                                for r in routes
+                                if isinstance(r, dict)
+                                and r.get("dev")
+                                and not str(r.get("dev")).startswith(("midio-wg", "wg"))
+                            ),
                             key=lambda r: int(r.get("metric", 0) or 0),
                         )
                         if routes_sorted:
@@ -7308,11 +7811,21 @@ class MidioStateEngine:
         if cmd == "seek_media":
             return self.seek_media(int(req.get("delta_sec", 0)))
         if cmd == "library_list":
+            smb_st = self.get_music_smb_status()
+            if smb_st.get("stale"):
+                self._heal_stale_nas_mount_async("music")
             return {
                 "ok": True,
                 "tracks": self.airplay_sender.list_local_library(str(req.get("query", ""))),
-                "smb_mount": self.get_music_smb_status(),
+                "smb_mount": smb_st,
             }
+        if cmd == "library_delete":
+            return self.delete_library_track(str(req.get("path") or ""))
+        if cmd == "library_move":
+            return self.move_library_track(
+                str(req.get("path") or ""),
+                str(req.get("target_storage") or ""),
+            )
         if cmd == "library_rescan":
             self.trigger_media_scan(target="music", reason="manual")
             return {"ok": True, "media_scan": self.get_media_scan_status()}
@@ -7783,8 +8296,26 @@ class MidioStateEngine:
                 self._bump_rev_locked()
             return {"ok": True, "night_dim_mode": next_m, "widgets": cfg_out, "status": self.get_status()}
         if cmd == "cd_rip":
-            ok_rip, msg_rip = self.usb_cd.start_rip_to_flac()
-            return {"ok": ok_rip, "message": msg_rip, "usb_cd": self.usb_cd.status()}
+            req_storage = "nas" if str(req.get("storage") or "local").strip().lower() == "nas" else "local"
+            if req_storage == "nas":
+                smb_st = self.get_music_smb_status()
+                if not smb_st.get("mounted"):
+                    return {
+                        "ok": False,
+                        "error": "NAS-musikkmappe er ikke tilkoblet. Koble til delt mappe under Innstillinger → Lagring først.",
+                        "usb_cd": self.usb_cd.status(),
+                    }
+                if not smb_st.get("writable"):
+                    return {
+                        "ok": False,
+                        "error": "NAS-musikkmappen er skrivebeskyttet på nettverksserveren.",
+                        "usb_cd": self.usb_cd.status(),
+                    }
+            ok_rip, msg_rip = self.usb_cd.start_rip_to_flac(
+                storage=req_storage,
+                target_root=self._music_smb_root if req_storage == "nas" else self.usb_cd.library_root,
+            )
+            return {"ok": ok_rip, "message": msg_rip, "error": "" if ok_rip else msg_rip, "usb_cd": self.usb_cd.status()}
         if cmd == "cd_cancel_rip":
             return {"ok": True, "usb_cd": self.usb_cd.cancel_rip()}
         if cmd == "cd_eject":
@@ -8010,10 +8541,16 @@ class MidioStateEngine:
             return {"ok": True, "cd_rip": self.audiobooks.cancel_cd_rip()}
         if cmd == "movies_catalog":
             if req.get("force_rescan"):
-                self.movies.scan_now(reason="manual")
+                if self.backend.is_simulator:
+                    self.movies.scan_now(reason="manual", blocking=True)
+                else:
+                    self.movies.start_background_scan(force=True, reason="manual")
             snap = self.movies.get_catalog_snapshot(profile_slug=str(req.get("profile_slug") or "felles"))
+            if isinstance(snap.get("nas_mount"), dict) and snap["nas_mount"].get("stale"):
+                self._heal_stale_nas_mount_async("movies")
             with self._lock:
                 snap["tv_movie"] = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+                snap["library_rev"] = self.library_rev
             return snap
         if cmd == "movies_rescan":
             started = self.movies.start_background_scan(force=True, reason="manual")
@@ -8045,7 +8582,66 @@ class MidioStateEngine:
             )
         if cmd == "movies_update_config":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
-            return {"ok": True, "config": self.movies.update_config(cfg_in)}
+            saved_cfg = self.movies.update_config(cfg_in)
+            paused_now = False
+            has_tv_mov = False
+            with self._lock:
+                if isinstance(self._active_tv_movie, dict):
+                    has_tv_mov = True
+                    if "cinema_lights_enabled" in cfg_in:
+                        self._active_tv_movie["cinema_lights"] = bool(saved_cfg.get("cinema_lights_enabled"))
+                    if "cinema_fx_enabled" in cfg_in:
+                        self._active_tv_movie["cinema_fx"] = bool(saved_cfg.get("cinema_fx_enabled"))
+                    paused_now = bool(self._active_tv_movie.get("paused", False))
+                    self._bump_rev_locked()
+            if has_tv_mov:
+                self._apply_tv_movie_cinema_lights(paused=paused_now)
+            return {"ok": True, "config": saved_cfg}
+        if cmd == "movies_prepare_browser_stream":
+            b_kind = str(req.get("kind") or "").strip().lower()
+            should_stop = False
+            with self._lock:
+                if self.playing:
+                    if self.source != "video":
+                        should_stop = True
+                    elif (
+                        b_kind == "dvd"
+                        and isinstance(self._active_tv_movie, dict)
+                        and self._active_tv_movie.get("kind") == "dvd"
+                    ):
+                        should_stop = True
+            if should_stop or bool(self.atmosphere.soundscape.status().get("active")):
+                self.stop_all()
+            return {"ok": True}
+        if cmd == "movies_hls_playlist":
+            b_kind = str(req.get("kind") or "").strip().lower()
+            should_stop = False
+            with self._lock:
+                if self.playing:
+                    if self.source != "video":
+                        should_stop = True
+                    elif (
+                        b_kind == "dvd"
+                        and isinstance(self._active_tv_movie, dict)
+                        and self._active_tv_movie.get("kind") == "dvd"
+                    ):
+                        should_stop = True
+            if should_stop or bool(self.atmosphere.soundscape.status().get("active")):
+                self.stop_all()
+            return self.movies.ensure_hls_playlist(req)
+        if cmd == "movies_hls_touch":
+            ok_t = self.movies.touch_hls_segment(str(req.get("sid") or ""), str(req.get("seg_name") or ""))
+            return {"ok": ok_t}
+        if cmd == "movies_hls_stop":
+            self.movies.stop_hls_session(str(req.get("sid") or ""))
+            return {"ok": True}
+        if cmd == "movies_fx_pulse":
+            fx_snap = self.atmosphere.trigger_cinema_fx_impulse(
+                fx_kind=str(req.get("fx_kind") or "explosion"),
+                strength=float(req.get("strength") or 0.85),
+                color_hex=str(req.get("color_hex") or ""),
+            )
+            return {"ok": True, "fx": fx_snap}
         if cmd == "movies_play_tv":
             return self.play_movie_or_dvd_on_tv(req)
         if cmd == "movies_control_tv":
@@ -8057,21 +8653,54 @@ class MidioStateEngine:
             res_m = self.movies.mount_nas_share(cfg_in)
             if res_m.get("ok"):
                 self.save_movie_nas_boot_cache({**cfg_in, "enabled": True})
+                self.bump_library_rev()
             return res_m
         if cmd == "movie_nas_unmount":
             self.save_movie_nas_boot_cache(None)
-            return self.movies.unmount_nas_share()
+            res_u = self.movies.unmount_nas_share()
+            self.bump_library_rev()
+            return res_u
         if cmd == "dvd_status":
             return {"ok": True, "dvd": self.movies.get_dvd_status(), "dvd_rip": self.movies.get_dvd_rip_status()}
         if cmd == "dvd_eject":
             if self.source == "video" and isinstance(self._active_tv_movie, dict) and self._active_tv_movie.get("kind") == "dvd":
                 self.stop_all()
             return self.movies.eject_dvd()
+        if cmd == "movies_delete":
+            m_uid = str(req.get("movie_uid") or "").strip()
+            with self._lock:
+                is_cur_tv = (
+                    self.source == "video"
+                    and isinstance(self._active_tv_movie, dict)
+                    and self._active_tv_movie.get("movie_uid") == m_uid
+                )
+            if is_cur_tv:
+                self.stop_all()
+            res_del = self.movies.delete_movie(m_uid)
+            if res_del.get("ok"):
+                self.bump_library_rev()
+            return res_del
+        if cmd == "movies_move":
+            m_uid = str(req.get("movie_uid") or "").strip()
+            with self._lock:
+                is_cur_tv = (
+                    self.source == "video"
+                    and isinstance(self._active_tv_movie, dict)
+                    and self._active_tv_movie.get("movie_uid") == m_uid
+                )
+            if is_cur_tv:
+                self.stop_all()
+            res_mv = self.movies.move_movie(m_uid, str(req.get("target_storage") or ""))
+            if res_mv.get("ok"):
+                self.bump_library_rev()
+            return res_mv
         if cmd == "dvd_rip_start":
             if self.source == "video" and isinstance(self._active_tv_movie, dict) and self._active_tv_movie.get("kind") == "dvd":
                 self.stop_all()
             return self.movies.start_dvd_rip(
                 title_num=req.get("title_num"),
+                rip_mode=str(req.get("rip_mode") or "main"),
+                storage=str(req.get("storage") or "local"),
                 custom_title=str(req.get("custom_title") or ""),
             )
         if cmd == "dvd_rip_cancel":
@@ -8285,6 +8914,54 @@ class MidioStateEngine:
             return {"ok": True, "follow_me": st_fm}
         if cmd == "follow_me_peer_rssi":
             return {"ok": True, **self.follow_me.get_rssi_for_hash(str(req.get("mac_hash") or ""))}
+        if cmd == "wireguard_status":
+            return {"ok": True, "wireguard": self.wireguard.status(refresh=bool(req.get("refresh", True)))}
+        if cmd == "wireguard_upload":
+            try:
+                ok_wg, err_wg, st_wg = self.wireguard.upload_config(
+                    raw_conf_text=str(req.get("conf_text") or ""),
+                    profile_name=str(req.get("profile_name") or ""),
+                    connect_now=bool(req.get("connect_now", True)),
+                    gateway_enabled=req.get("gateway_enabled"),
+                    routing_mode=req.get("routing_mode"),
+                    kill_switch=req.get("kill_switch"),
+                    auto_connect=req.get("auto_connect"),
+                    allow_vpn_inbound=req.get("allow_vpn_inbound"),
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
+        if cmd == "wireguard_config":
+            opts_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            try:
+                ok_wg, err_wg, st_wg = self.wireguard.update_options(opts_in)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
+        if cmd == "wireguard_connect":
+            ok_wg, err_wg, st_wg = self.wireguard.connect()
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
+        if cmd == "wireguard_disconnect":
+            ok_wg, err_wg, st_wg = self.wireguard.disconnect()
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
+        if cmd == "wireguard_delete":
+            ok_wg, err_wg, st_wg = self.wireguard.delete_profile()
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
         return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
 
     def shutdown(self) -> None:
@@ -8303,6 +8980,7 @@ class MidioStateEngine:
         self.usb_cd.shutdown()
         self.rtlsdr.stop()
         self.squeezelite.shutdown()
+        self.wireguard.shutdown()
         self.line_in.shutdown()
         self.mqtt.shutdown()
         self.cec_remote.stop()

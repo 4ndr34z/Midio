@@ -155,10 +155,43 @@ class UsbHotspotManager:
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             return {"ok": False, "error": f"Kunne ikke kjøre hotspot-hook: {exc}"}
 
+    @staticmethod
+    def _has_usb_wireless_sysfs() -> bool:
+        """Lynrask sysfs-sjekk (0 prosess-fork / 0 sudo) for om en USB Wi-Fi-dongle er tilkoblet verten."""
+        net_root = Path("/sys/class/net")
+        if not net_root.is_dir():
+            return False
+        try:
+            for iface_dir in net_root.iterdir():
+                name = iface_dir.name
+                if name == "lo" or name.startswith(("docker", "br-", "veth", "virbr", "eth", "end", "enp")):
+                    continue
+                if not ((iface_dir / "wireless").is_dir() or (iface_dir / "phy80211").exists()):
+                    continue
+                dev_link = iface_dir / "device"
+                if not dev_link.exists():
+                    continue
+                real_dev = str(dev_link.resolve())
+                if "/usb" in real_dev:
+                    return True
+        except OSError:
+            return True
+        return False
+
     def _refresh_hw_status(self) -> dict[str, Any]:
         if self.is_simulator:
             with self._lock:
                 self._hw_state["active"] = bool(self._enabled)
+                return dict(self._hw_state)
+
+        with self._lock:
+            was_active = bool(self._hw_state.get("active"))
+            was_present = bool(self._hw_state.get("dongle_present"))
+
+        # Unngå å kjøre sudo manage_hotspot.py hvert 15. sekund når ingen USB Wi-Fi-dongle er plugget i
+        if not was_active and not was_present and not self._has_usb_wireless_sysfs():
+            self._last_probe_ts = time.monotonic()
+            with self._lock:
                 return dict(self._hw_state)
 
         resp = self._invoke_hook(["status"], timeout=6.0)

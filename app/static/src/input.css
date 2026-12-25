@@ -65,12 +65,68 @@
 
   /* Sikre at fullskjerm-spiller, modaler og toasts aldri skjules bak iOS statuslinje / Dynamic Island */
   #fullscreen-player-modal,
+  #movie-cinema-modal,
   #admin-modal,
   #login-modal,
   #mic-sync-modal,
   #customize-home-modal {
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  #movie-video-stage {
+    --mfx-r: 245;
+    --mfx-g: 158;
+    --mfx-b: 11;
+    --mfx-alpha: 0;
+    --mfx-spread: 36px;
+    transition: box-shadow 110ms ease-out, border-color 110ms ease-out;
+  }
+
+  #movie-video-stage.movie-fx-glow {
+    box-shadow:
+      0 0 var(--mfx-spread) rgba(var(--mfx-r), var(--mfx-g), var(--mfx-b), var(--mfx-alpha)),
+      0 20px 50px rgba(0, 0, 0, 0.85);
+    border-color: rgba(var(--mfx-r), var(--mfx-g), var(--mfx-b), calc(var(--mfx-alpha) * 0.75 + 0.12));
+  }
+
+  /* Kant-til-kant fullskjerm i kinospilleren (fungerer både med Fullscreen API og som iOS/PWA-fullskjerm) */
+  #movie-cinema-modal.cinema-immersive-fs {
+    padding: 0 !important;
+    background-color: #000 !important;
+  }
+
+  #movie-cinema-modal.cinema-immersive-fs #movie-cinema-card,
+  #movie-cinema-card:fullscreen,
+  #movie-cinema-card:-webkit-full-screen {
+    width: 100vw !important;
+    max-width: none !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+    border-width: 0 !important;
+    background-color: #000 !important;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  #movie-cinema-modal.cinema-immersive-fs #movie-video-stage,
+  #movie-cinema-card:fullscreen #movie-video-stage,
+  #movie-cinema-card:-webkit-full-screen #movie-video-stage {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+  }
+
+  #movie-cinema-modal.cinema-immersive-fs #movie-browser-video,
+  #movie-cinema-card:fullscreen #movie-browser-video,
+  #movie-cinema-card:-webkit-full-screen #movie-browser-video {
+    max-height: calc(100dvh - 12.5rem) !important;
+    height: 100%;
   }
 
   details > summary::-webkit-details-marker {
@@ -507,6 +563,8 @@ html[data-theme="nordic"] #close-fullscreen-player-btn,
 html[data-theme="nordic"] #fs-native-fullscreen-btn,
 html[data-theme="nordic"] #fs-tv-viz-btn,
 html[data-theme="nordic"] #fs-open-speakers-btn,
+html[data-theme="nordic"] #fs-open-mood-btn,
+html[data-theme="nordic"] #fs-open-eq-btn,
 html[data-theme="nordic"] #fs-open-sound-btn,
 html[data-theme="nordic"] #fs-btn-mute,
 html[data-theme="nordic"] #fs-btn-back60,
@@ -521,6 +579,8 @@ html[data-theme="nordic"] #fullscreen-player-modal [data-vol-step] {
 }
 
 html[data-theme="nordic"] #fs-open-speakers-btn svg,
+html[data-theme="nordic"] #fs-open-mood-btn svg,
+html[data-theme="nordic"] #fs-open-eq-btn svg,
 html[data-theme="nordic"] #fs-open-sound-btn svg,
 html[data-theme="nordic"] #close-fullscreen-player-btn svg {
   color: #e3b973 !important;

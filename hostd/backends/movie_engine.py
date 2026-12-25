@@ -22,12 +22,14 @@ from __future__ import annotations
 import errno
 import fcntl
 import hashlib
+import html
 import ipaddress
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -36,6 +38,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+
+from hostd.backends.dvd_nav_pipe import (
+    has_libdvdnav,
+    resolve_dvd_audio_stream_hex,
+    resolve_dvd_sub_stream_int,
+    spawn_dvd_nav_pipe_process,
+)
+from hostd.backends.video_player import _lock_optical_dvd_speed
 
 logger = logging.getLogger("midio.movies")
 
@@ -124,6 +134,9 @@ _GENERIC_MOVIE_DIRS = {
 _CDROM_DRIVE_STATUS = 0x5326
 _CDROM_DISC_STATUS = 0x5327
 _CDROMEJECT = 0x5309
+_CDS_NO_DISC = 1
+_CDS_TRAY_OPEN = 2
+_CDS_DRIVE_NOT_READY = 3
 _CDS_DISC_OK = 4
 _CDS_AUDIO = 100
 _CDS_DATA_1 = 101
@@ -171,7 +184,105 @@ _LANG_NAMES: dict[str, str] = {
     "pol": "Polsk",
     "ru": "Russisk",
     "rus": "Russisk",
+    "cs": "Tsjekkisk",
+    "cze": "Tsjekkisk",
+    "ces": "Tsjekkisk",
+    "ar": "Arabisk",
+    "ara": "Arabisk",
+    "bg": "Bulgarsk",
+    "bul": "Bulgarsk",
+    "hr": "Kroatisk",
+    "hrv": "Kroatisk",
+    "el": "Gresk",
+    "gre": "Gresk",
+    "ell": "Gresk",
+    "hi": "Hindi",
+    "hin": "Hindi",
+    "is": "Islandsk",
+    "ice": "Islandsk",
+    "isl": "Islandsk",
+    "sr": "Serbisk",
+    "srp": "Serbisk",
+    "sl": "Slovensk",
+    "slv": "Slovensk",
+    "tr": "Tyrkisk",
+    "tur": "Tyrkisk",
+    "hu": "Ungarsk",
+    "hun": "Ungarsk",
+    "he": "Hebraisk",
+    "heb": "Hebraisk",
+    "pt": "Portugisisk",
+    "por": "Portugisisk",
+    "ro": "Rumensk",
+    "ron": "Rumensk",
+    "rum": "Rumensk",
+    "th": "Thai",
+    "tha": "Thai",
+    "uk": "Ukrainsk",
+    "ukr": "Ukrainsk",
 }
+
+_GENERIC_DVD_LABELS = {
+    "",
+    "dvd",
+    "dvd_video",
+    "dvdvideo",
+    "dvd_rom",
+    "dvdrom",
+    "dvdvolume",
+    "video_ts",
+    "disc",
+    "disc1",
+    "disc_1",
+    "disc2",
+    "disc_2",
+    "cdrom",
+    "untitled",
+    "unknown",
+    "logical_volume_id",
+    "new",
+}
+
+
+def _is_generic_dvd_label(raw_label: str) -> bool:
+    norm = re.sub(r"[\s\-]+", "_", (raw_label or "").strip().lower()).strip("_")
+    return norm in _GENERIC_DVD_LABELS
+
+
+def _fmt_dur_human(dur_sec: int) -> str:
+    s = max(0, int(dur_sec or 0))
+    if s >= 3600:
+        hrs = s // 3600
+        mins = (s % 3600) // 60
+        return f"{hrs} t {mins} min" if mins > 0 else f"{hrs} t"
+    if s >= 180:
+        return f"{s // 60} min"
+    if s >= 60:
+        mins = s // 60
+        rem = s % 60
+        return f"{mins} min {rem} s" if rem > 0 else f"{mins} min"
+    return f"{max(1, s)} sek"
+
+
+def _safe_is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
+def _safe_exists(p: Path) -> bool:
+    try:
+        return p.exists()
+    except OSError:
+        return False
 
 _SERIES_SXXEYY_RE = re.compile(
     r"(?:^|[\s._\-(\[])[Ss](\d{1,2})[\s._\-]?[Ee](\d{1,3})(?:[\s._\-]?[Ee]\d{1,3})?(?=$|[\s._\-)\]])"
@@ -207,7 +318,111 @@ _LSDVD_TITLE_RE = re.compile(
 _LSDVD_LONGEST_RE = re.compile(r"Longest track:\s*(\d+)", re.IGNORECASE)
 _LSDVD_DISC_TITLE_RE = re.compile(r"Disc Title:\s*(.+)", re.IGNORECASE)
 _MOVIE_UID_SAFE_RE = re.compile(r"^[a-zA-Z0-9_-]{6,80}$")
+_HLS_SID_SAFE_RE = re.compile(r"^[a-zA-Z0-9_-]{8,48}$")
+_HLS_SEG_SAFE_RE = re.compile(r"^seg_(\d{5})\.ts$")
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_IMDB_ID_RE = re.compile(r"^tt\d{6,10}$")
+_DISC_PART_SUFFIX_RE = re.compile(
+    r"(?:\s*[-–—._(\[]*\b(?:cd|disc|disk|dvd|part|pt|del)\s*[1-9]\b[\])]*)+$",
+    re.IGNORECASE,
+)
+_SPAM_CONTAINER_COMMENT_RE = re.compile(
+    r"(?:\brarbg\b|\byts\b|\byify\b|\betrg\b|\btorrent\b|https?://|www\.|encoded\s+by|ripped\s+by|mkvmerge|handbrake)",
+    re.IGNORECASE,
+)
+_WIKIMEDIA_UA = (
+    "MidioHomeCinema/2.3 (https://github.com/midio-audio/midio; local-home-cinema) Python-urllib/3"
+)
+
+
+def _normalize_movie_lookup_title(title: str) -> str:
+    """Fjerner CD1/CD2/Disc 1/Part 1-endelser ved oppslag mot IMDb slik at flerdelte filmer får treff."""
+    cleaned = re.sub(r"\s+", " ", (title or "").replace("_", " ").strip())
+    stripped = _DISC_PART_SUFFIX_RE.sub("", cleaned).strip(" -–—._([")
+    return stripped if len(stripped) >= 2 else cleaned
+
+
+def _movie_meta_cache_key(title: str, year: int | None = None) -> str:
+    norm = _normalize_movie_lookup_title(title).lower()
+    slug = re.sub(r"[^a-z0-9æøå]+", " ", norm).strip()
+    yr_str = str(int(year)) if year and str(year).isdigit() else ""
+    return f"{slug}::{yr_str}"
+
+
+def _truncate_synopsis_cleanly(text: str, max_chars: int = 560) -> str:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if len(clean) <= max_chars:
+        return clean
+    window = clean[: max_chars + 1]
+    best_cut = -1
+    for sep in (". ", "! ", "? "):
+        idx = window.rfind(sep)
+        if idx >= int(max_chars * 0.52) and idx > best_cut:
+            best_cut = idx + 1
+    if best_cut > 0:
+        return window[:best_cut].strip()
+    sp = window.rfind(" ")
+    return (window[:sp] if sp > 40 else window[:max_chars]).rstrip(" ,;:-") + "…"
+
+
+def _clean_wikitext_paragraph(wt: str) -> str:
+    s = re.sub(r"<!--.*?-->", "", wt or "", flags=re.S)
+    s = re.sub(r"<ref[^>]*>.*?</ref>", "", s, flags=re.S | re.I)
+    s = re.sub(r"<ref[^/>]*/\s*>", "", s, flags=re.I)
+    s = re.sub(r"\{\|.*?\|\}", "", s, flags=re.S)
+    for _ in range(6):
+        ns = re.sub(r"\{\{[^{}]*\}\}", "", s)
+        if ns == s:
+            break
+        s = ns
+    s = re.sub(
+        r"\[\[(?:File|Fil|Bilde|Image|Media|Category|Kategori):[^\]]*\]\]",
+        "",
+        s,
+        flags=re.I,
+    )
+    s = re.sub(r"\[\[([^|\]]+\|)?([^\]]+)\]\]", r"\2", s)
+    s = re.sub(r"\[https?://[^\s\]]+\s+([^\]]+)\]", r"\1", s)
+    s = re.sub(r"\[https?://[^\]]+\]", "", s)
+    s = re.sub(r"'{2,5}", "", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s)
+    s = re.sub(r"\(\s*[;,]\s*", "(", s)
+    s = re.sub(r"\(\s*\)", "", s)
+    s = re.sub(r"[ \t]+", " ", s)
+    return s.strip()
+
+
+def _extract_wikipedia_synopsis(wikitext: str, section_names: tuple[str, ...]) -> str:
+    if not wikitext:
+        return ""
+    pat = r"==\s*(?:" + "|".join(re.escape(n) for n in section_names) + r")\s*==\s*\n(.*?)(?:\n==[^=]|\Z)"
+    m = re.search(pat, wikitext, flags=re.S | re.I)
+    candidates: list[str] = []
+    if m:
+        candidates.append(m.group(1))
+    lead = wikitext.split("\n==")[0]
+    if lead:
+        candidates.append(lead)
+
+    for block in candidates:
+        paras: list[str] = []
+        for raw_p in re.split(r"\n\s*\n", block.strip()):
+            lines = [
+                ln.strip()
+                for ln in raw_p.splitlines()
+                if ln.strip() and not ln.lstrip().startswith(("=", "*", "{", "|", "!", ":"))
+            ]
+            if not lines:
+                continue
+            cp = _clean_wikitext_paragraph(" ".join(lines))
+            if len(cp) >= 42:
+                paras.append(cp)
+                if sum(len(x) for x in paras) >= 340 or len(paras) >= 2:
+                    break
+        if paras:
+            return _truncate_synopsis_cleanly(" ".join(paras), max_chars=560)
+    return ""
 
 
 def _human_lang(code: str) -> str:
@@ -244,7 +459,7 @@ def _is_public_https_url(url: str) -> bool:
 
 def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict[str, Any]:
     """Rydder filnavn og mappenavn til lesbar tittel, årstall, oppløsning og ev. TV-serie (S01E02)."""
-    is_dvd_folder = file_path.is_dir()
+    is_dvd_folder = _safe_is_dir(file_path)
     if is_dvd_folder:
         raw_stem = file_path.parent.name if file_path.name.upper() == "VIDEO_TS" else file_path.name
         ext_badge = "DVD"
@@ -527,6 +742,7 @@ class MovieEngine:
         enable_dvd_poller: bool = True,
         is_cd_busy_cb: Callable[[], bool] | None = None,
         on_state_change_cb: Callable[[], None] | None = None,
+        optical_io_lock: threading.Lock | threading.RLock | None = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
@@ -544,6 +760,7 @@ class MovieEngine:
         self.is_simulator = is_simulator
         self._is_cd_busy_cb = is_cd_busy_cb
         self._on_state_change_cb = on_state_change_cb
+        self._optical_io_lock = optical_io_lock or threading.RLock()
 
         self.local_root.mkdir(parents=True, exist_ok=True)
         self.nas_root.mkdir(parents=True, exist_ok=True)
@@ -552,15 +769,24 @@ class MovieEngine:
         self.run_dir.mkdir(parents=True, exist_ok=True)
 
         self.index_cache_path = self.state_dir / "movie_index_cache.json"
+        self.meta_cache_path = self.state_dir / "movie_metadata_cache.json"
         self.progress_path = self.state_dir / "movie_progress.json"
         self.config_path = self.state_dir / "movie_config.json"
         self.stream_sock_path = self.run_dir / "movie_stream.sock"
+        self.hls_root = self.run_dir / "movie_hls"
+        self.hls_root.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.hls_root, 0o755)
+        except OSError:
+            pass
 
         self._lock = threading.RLock()
         self._scan_lock = threading.Lock()
+        self._enrich_lock = threading.Lock()
         self._scanning = False
         self._last_scan_ts = 0.0
         self._probe_cache: dict[str, dict[str, Any]] = {}
+        self._meta_cache: dict[str, dict[str, Any]] = {}
         self._movies_by_uid: dict[str, dict[str, Any]] = {}
         self._catalog_list: list[dict[str, Any]] = []
         self._series_list: list[dict[str, Any]] = []
@@ -569,10 +795,12 @@ class MovieEngine:
 
         self._cfg: dict[str, Any] = {
             "cinema_lights_enabled": True,
+            "cinema_fx_enabled": True,
+            "cinema_fx_intensity_pct": 85,
             "cinema_brightness_pct": 18,
             "pause_brightness_pct": 38,
-            "tv_audio_mode": "hdmi",  # "hdmi" | "airplay_lipsync"
-            "airplay_lipsync_delay_sec": -2.15,
+            "tv_audio_mode": "airplay_lipsync",  # "airplay_lipsync" (Multirom + TV synk) | "hdmi" (Kun TV)
+            "airplay_lipsync_delay_sec": -2.20,
             "online_posters_enabled": False if is_simulator else True,
         }
 
@@ -580,8 +808,12 @@ class MovieEngine:
         self._dvd_lock = threading.Lock()
         self._dvd_drive_present = False
         self._dvd_probing = False
+        self._dvd_data_disc_detected = False
+        self._dvd_missing_ticks = 0
+        self._dvd_empty_ticks = 0
         self._dvd_disc: dict[str, Any] | None = None
         self._dvd_playing_tv = False
+        self._tv_movie_playing = False
         self._dvd_active_streams = 0
         self._rip_cancel_ev = threading.Event()
         self._rip_proc: subprocess.Popen[str] | None = None
@@ -599,15 +831,22 @@ class MovieEngine:
         }
 
         self._stop_ev = threading.Event()
+        self._hls_spawn_lock = threading.Lock()
         self._active_stream_procs: list[subprocess.Popen[bytes]] = []
+        self._active_dvd_stream_procs: list[subprocess.Popen[bytes]] = []
+        self._hls_sessions: dict[str, dict[str, Any]] = {}
         self._stream_srv_sock: socket.socket | None = None
 
         self._load_config()
         self._load_progress()
+        self._load_meta_cache()
         self._load_index_cache()
+        if not self.is_simulator:
+            self._schedule_missing_enrichment()
 
         if enable_stream_server:
             self._start_stream_socket_server()
+            threading.Thread(target=self._hls_housekeeping_loop, name="movie-hls-gc", daemon=True).start()
         if enable_dvd_poller and not self.is_simulator:
             threading.Thread(target=self._dvd_poll_loop, name="midio-dvd-poll", daemon=True).start()
 
@@ -617,6 +856,9 @@ class MovieEngine:
         with self._lock:
             procs = list(self._active_stream_procs)
             self._active_stream_procs.clear()
+            hls_sids = list(self._hls_sessions.keys())
+        for sid in hls_sids:
+            self.stop_hls_session(sid)
         for p in procs:
             try:
                 p.terminate()
@@ -645,6 +887,13 @@ class MovieEngine:
         with self._lock:
             if "cinema_lights_enabled" in updates:
                 self._cfg["cinema_lights_enabled"] = bool(updates["cinema_lights_enabled"])
+            if "cinema_fx_enabled" in updates:
+                self._cfg["cinema_fx_enabled"] = bool(updates["cinema_fx_enabled"])
+            if "cinema_fx_intensity_pct" in updates:
+                try:
+                    self._cfg["cinema_fx_intensity_pct"] = max(25, min(100, int(updates["cinema_fx_intensity_pct"])))
+                except (TypeError, ValueError):
+                    pass
             if "cinema_brightness_pct" in updates:
                 self._cfg["cinema_brightness_pct"] = max(5, min(70, int(updates["cinema_brightness_pct"])))
             if "pause_brightness_pct" in updates:
@@ -750,31 +999,79 @@ class MovieEngine:
             return cand
         return Path(__file__).resolve().parent.parent / "hooks" / "manage_audiobook_nas.py"
 
-    def get_nas_mount_status(self) -> dict[str, Any]:
+    def get_nas_mount_status(self, *, include_free: bool = True) -> dict[str, Any]:
         if self.is_simulator:
-            has_files = self.nas_root.is_dir() and any(self.nas_root.iterdir())
+            try:
+                has_files = _safe_is_dir(self.nas_root) and any(self.nas_root.iterdir())
+            except OSError:
+                has_files = False
+            mounted = bool(self._sim_nas_mounted or has_files)
+            free_b = 0
+            if include_free and mounted and _safe_is_dir(self.nas_root):
+                try:
+                    free_b = int(shutil.disk_usage(self.nas_root).free)
+                except OSError:
+                    free_b = 0
             return {
                 "ok": True,
-                "mounted": bool(self._sim_nas_mounted or has_files),
-                "source": "//nas.local/movies" if self._sim_nas_mounted else "",
+                "mounted": mounted,
+                "writable": mounted,
+                "free_bytes": free_b,
+                "source": "//nas.local/movies" if mounted else "",
                 "target": str(self.nas_root),
-                "fstype": "cifs" if self._sim_nas_mounted else "",
+                "fstype": "cifs" if mounted else "",
             }
         target = str(self.nas_root)
         try:
             for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
                 parts = ln.split()
                 if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
+                    opts_list = parts[3].split(",") if len(parts) >= 4 else []
+                    writable = "rw" in opts_list
+                    stale = False
+                    free_b = 0
+                    if include_free:
+                        try:
+                            os.stat(self.nas_root)
+                            if writable:
+                                writable = os.access(self.nas_root, os.W_OK)
+                            free_b = int(shutil.disk_usage(self.nas_root).free)
+                        except OSError as exc:
+                            stale = True
+                            writable = False
+                            free_b = 0
+                            logger.warning("Film-NAS %s svarer med OSError (%s) – merker mount som stale.", target, exc)
                     return {
                         "ok": True,
-                        "mounted": True,
+                        "mounted": not stale,
+                        "stale": stale,
+                        "writable": writable,
+                        "free_bytes": free_b,
                         "source": parts[0].replace("\\040", " "),
                         "target": target,
                         "fstype": parts[2],
                     }
         except OSError:
             pass
-        return {"ok": True, "mounted": False, "source": "", "target": target, "fstype": ""}
+        return {"ok": True, "mounted": False, "stale": False, "writable": False, "free_bytes": 0, "source": "", "target": target, "fstype": ""}
+
+    def get_storage_summary(self) -> dict[str, Any]:
+        local_free = 0
+        try:
+            self.local_root.mkdir(parents=True, exist_ok=True)
+            local_free = int(shutil.disk_usage(self.local_root).free)
+        except OSError:
+            local_free = 0
+        nas_st = self.get_nas_mount_status()
+        return {
+            "local": {
+                "available": True,
+                "writable": True,
+                "free_bytes": local_free,
+                "target": str(self.local_root),
+            },
+            "nas": nas_st,
+        }
 
     def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
         if self.is_simulator:
@@ -870,10 +1167,11 @@ class MovieEngine:
             ("nas", self.nas_root),
         ]
         for idx, extra in enumerate(self.extra_roots):
-            if extra.is_dir():
+            if _safe_is_dir(extra):
                 out.append((f"extra_{idx}", extra))
         for idx, usb_p in enumerate(self._discover_usb_roots()):
-            out.append((f"usb_{idx}", usb_p))
+            if _safe_is_dir(usb_p):
+                out.append((f"usb_{idx}", usb_p))
         return out
 
     def is_safe_media_path(self, candidate: Path) -> bool:
@@ -889,6 +1187,99 @@ class MovieEngine:
                 continue
         return False
 
+    def _load_meta_cache(self) -> None:
+        if not self.meta_cache_path.is_file():
+            return
+        try:
+            raw = json.loads(self.meta_cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                with self._lock:
+                    self._meta_cache = {
+                        str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)
+                    }
+        except (OSError, ValueError):
+            pass
+
+    def _save_meta_cache(self) -> None:
+        with self._lock:
+            payload = dict(self._meta_cache)
+        try:
+            tmp = self.meta_cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.meta_cache_path)
+        except OSError:
+            pass
+
+    def _lookup_cached_meta_record(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        base_title = str(entry.get("clean_name") or entry.get("title") or "").strip()
+        if not base_title:
+            return None
+        yr_val = entry.get("year")
+        yr = int(yr_val) if isinstance(yr_val, int) or str(yr_val or "").isdigit() else None
+        key_exact = _movie_meta_cache_key(base_title, yr)
+        key_any = _movie_meta_cache_key(base_title, None)
+        uid = str(entry.get("uid") or "")
+        with self._lock:
+            if uid and isinstance(self._meta_cache.get(f"uid::{uid}"), dict):
+                return dict(self._meta_cache[f"uid::{uid}"])
+            if isinstance(self._meta_cache.get(key_exact), dict):
+                return dict(self._meta_cache[key_exact])
+            if isinstance(self._meta_cache.get(key_any), dict):
+                return dict(self._meta_cache[key_any])
+        return None
+
+    def _apply_cached_metadata_to_entry(self, entry: dict[str, Any]) -> bool:
+        """Fyller inn beskrivelse, skuespillere, sjanger, regissør og IMDb-ID fra lokal cache."""
+        entry.setdefault("description", "")
+        entry.setdefault("starring", "")
+        entry.setdefault("director", "")
+        entry.setdefault("genre", "")
+        entry.setdefault("imdb_id", "")
+        entry.setdefault("official_title", "")
+        rec = self._lookup_cached_meta_record(entry)
+        if not rec:
+            return False
+        changed = False
+        for field in ("description", "starring", "director", "genre", "imdb_id", "official_title"):
+            val = str(rec.get(field) or "").strip()
+            if val and not entry.get(field):
+                entry[field] = val
+                changed = True
+        if not entry.get("year") and rec.get("year") and str(rec.get("year")).isdigit():
+            entry["year"] = int(rec["year"])
+            changed = True
+        return changed
+
+    def _should_try_online_meta(self, entry: dict[str, Any], *, force_retry: bool = False) -> bool:
+        if entry.get("is_series") or entry.get("description"):
+            return False
+        rec = self._lookup_cached_meta_record(entry)
+        if not rec or force_retry:
+            return True
+        if rec.get("description"):
+            return False
+        checked_at = int(rec.get("checked_at") or 0)
+        # Vent 7 dager før nytt forsøk på ukjente hjemmevideoer som ikke ga treff på IMDb/Wikipedia
+        return (time.time() - checked_at) > 7 * 86400
+
+    def _schedule_missing_enrichment(self, *, force_retry: bool = False) -> None:
+        online_ok = bool(self.get_config().get("online_posters_enabled"))
+        with self._lock:
+            candidates = [
+                dict(m)
+                for m in self._catalog_list
+                if (not m.get("has_poster"))
+                or (online_ok and self._should_try_online_meta(m, force_retry=force_retry))
+            ]
+        if not candidates:
+            return
+        threading.Thread(
+            target=self._enrich_metadata_and_posters_worker,
+            args=(candidates[:120],),
+            name="movie-meta-enrich",
+            daemon=True,
+        ).start()
+
     def _load_index_cache(self) -> None:
         if not self.index_cache_path.is_file():
             return
@@ -898,6 +1289,9 @@ class MovieEngine:
                 self._probe_cache = dict(raw.get("probes") or {})
                 items = raw.get("movies") or []
                 if isinstance(items, list):
+                    for m in items:
+                        if isinstance(m, dict):
+                            self._apply_cached_metadata_to_entry(m)
                     self._apply_scanned_movies(items, last_scan_ts=float(raw.get("scanned_at") or 0.0))
         except (OSError, ValueError):
             pass
@@ -930,8 +1324,13 @@ class MovieEngine:
         t.start()
         return True
 
-    def scan_now(self, *, reason: str = "manual") -> list[dict[str, Any]]:
-        if not self._scan_lock.acquire(blocking=False):
+    def scan_now(self, *, reason: str = "manual", blocking: bool = False) -> list[dict[str, Any]]:
+        acquired = (
+            self._scan_lock.acquire(blocking=True, timeout=15.0)
+            if blocking
+            else self._scan_lock.acquire(blocking=False)
+        )
+        if not acquired:
             with self._lock:
                 return list(self._catalog_list)
         self._scanning = True
@@ -940,23 +1339,38 @@ class MovieEngine:
             seen_resolved: set[str] = set()
 
             for source_kind, root_dir in self.get_allowed_roots():
-                if not root_dir.is_dir():
+                if not _safe_is_dir(root_dir):
                     continue
                 try:
-                    resolved_root = root_dir.resolve()
-                except OSError:
+                    resolved_root = root_dir.resolve(strict=True)
+                    self._walk_movie_tree(source_kind, resolved_root, resolved_root, discovered, seen_resolved)
+                except OSError as exc:
+                    logger.warning("Hopper over utilgjengelig filmmappe %s under skanning: %s", root_dir, exc)
                     continue
-                self._walk_movie_tree(source_kind, resolved_root, resolved_root, discovered, seen_resolved)
 
             movies: list[dict[str, Any]] = []
-            missing_posters: list[dict[str, Any]] = []
+            needs_enrichment: list[dict[str, Any]] = []
+            online_ok = bool(self.get_config().get("online_posters_enabled"))
+            force_meta_retry = reason == "manual"
 
-            for source_kind, root_dir, media_path in discovered:
-                entry = self._build_movie_entry(source_kind, root_dir, media_path)
+            for idx_d, (source_kind, root_dir, media_path) in enumerate(discovered, start=1):
+                try:
+                    entry = self._build_movie_entry(source_kind, root_dir, media_path)
+                except OSError:
+                    continue
                 if entry is not None:
                     movies.append(entry)
-                    if not entry.get("has_poster"):
-                        missing_posters.append(entry)
+                    if (not entry.get("has_poster")) or (
+                        online_ok and self._should_try_online_meta(entry, force_retry=force_meta_retry)
+                    ):
+                        needs_enrichment.append(entry)
+                if not self.is_simulator and idx_d % 8 == 0 and movies:
+                    live_batch = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
+                    self._apply_scanned_movies(live_batch, last_scan_ts=time.time())
+                    self._notify_state_changed()
+
+            # Filtrer bort filer som evt. ble slettet eller flyttet mens bakgrunnsskanningen pågikk!
+            movies = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
 
             movies.sort(
                 key=lambda m: (
@@ -969,11 +1383,12 @@ class MovieEngine:
             now_ts = time.time()
             self._apply_scanned_movies(movies, last_scan_ts=now_ts)
             self._save_index_cache()
+            self._notify_state_changed()
 
-            if missing_posters:
+            if needs_enrichment:
                 threading.Thread(
-                    target=self._generate_posters_worker,
-                    args=(missing_posters[:80],),
+                    target=self._enrich_metadata_and_posters_worker,
+                    args=(needs_enrichment[:120],),
                     name="movie-posters",
                     daemon=True,
                 ).start()
@@ -1000,14 +1415,14 @@ class MovieEngine:
             return
 
         # Sjekk om cur_dir selv er en DVD-mappe (inneholder VIDEO_TS.IFO eller VIDEO_TS/VIDEO_TS.IFO)
-        if (cur_dir / "VIDEO_TS.IFO").is_file() or (cur_dir / "video_ts.ifo").is_file():
+        if _safe_is_file(cur_dir / "VIDEO_TS.IFO") or _safe_is_file(cur_dir / "video_ts.ifo"):
             r_str = str(cur_dir)
             if r_str not in seen:
                 seen.add(r_str)
                 out.append((source_kind, root_dir, cur_dir))
             return
         vts_sub = cur_dir / "VIDEO_TS"
-        if vts_sub.is_dir() and ((vts_sub / "VIDEO_TS.IFO").is_file() or (vts_sub / "video_ts.ifo").is_file()):
+        if _safe_is_dir(vts_sub) and (_safe_is_file(vts_sub / "VIDEO_TS.IFO") or _safe_is_file(vts_sub / "video_ts.ifo")):
             r_str = str(cur_dir)
             if r_str not in seen:
                 seen.add(r_str)
@@ -1024,19 +1439,28 @@ class MovieEngine:
                 resolved_item = item.resolve(strict=True)
                 if not resolved_item.is_relative_to(root_dir):
                     continue
+                is_d = resolved_item.is_dir()
+                is_f = (not is_d) and resolved_item.is_file()
             except OSError:
                 continue
 
-            if resolved_item.is_dir():
+            if is_d:
                 if name_low in {"subs", "subtitles", "undertekster", "sample", "extras", "featurettes"}:
                     continue
                 self._walk_movie_tree(source_kind, root_dir, resolved_item, out, seen, depth + 1)
-            elif resolved_item.is_file() and resolved_item.suffix.lower() in MOVIE_EXTS:
+            elif is_f and resolved_item.suffix.lower() in MOVIE_EXTS:
                 if _VTS_CHUNK_RE.match(name_low) and name_low.endswith("_0.vob"):
                     continue
                 local_videos.append(resolved_item)
 
-        has_large_main = any((p.stat().st_size > 150 * 1024 * 1024) for p in local_videos if p.exists())
+        has_large_main = False
+        for p in local_videos:
+            try:
+                if p.stat().st_size > 150 * 1024 * 1024:
+                    has_large_main = True
+                    break
+            except OSError:
+                continue
         for vp in local_videos:
             stem_low = vp.stem.lower()
             try:
@@ -1068,18 +1492,22 @@ class MovieEngine:
         poster_file = self.posters_dir / f"{uid}.jpg"
         if not poster_file.is_file():
             self._copy_local_poster_if_present(media_path, poster_file)
+        nfo_meta = self._read_local_nfo_metadata(media_path)
 
         v_codec = str(probe.get("video_codec") or "").lower()
+        v_level = int(probe.get("video_level") or 0)
         a_tracks = list(probe.get("audio_tracks") or [])
         first_acodec = str(a_tracks[0].get("codec") or "").lower() if a_tracks else ""
+        first_achannels = int(a_tracks[0].get("channels") or 2) if a_tracks else 2
         pix_fmt = str(probe.get("pix_fmt") or "").lower()
         ext_low = "" if media_path.is_dir() else media_path.suffix.lower()
         browser_direct_ok = bool(
             not media_path.is_dir()
             and ext_low in {".mp4", ".m4v"}
             and v_codec == "h264"
+            and (v_level <= 0 or v_level <= 42)
             and pix_fmt in {"yuv420p", "yuvj420p", ""}
-            and (not first_acodec or first_acodec in {"aac", "mp3"})
+            and (not first_acodec or (first_acodec in {"aac", "mp3"} and first_achannels <= 2))
         )
 
         height = int(probe.get("height") or 0)
@@ -1094,7 +1522,7 @@ class MovieEngine:
             elif height > 0:
                 q_badge = f"{height}p"
 
-        return {
+        entry = {
             "uid": uid,
             "source_kind": kind_prefix,
             "path": str(media_path),
@@ -1104,7 +1532,7 @@ class MovieEngine:
             "mtime": int(st.st_mtime),
             "title": parsed["title"],
             "clean_name": parsed["clean_name"],
-            "year": parsed["year"],
+            "year": parsed["year"] or nfo_meta.get("year"),
             "is_series": parsed["is_series"],
             "series_key": parsed["series_key"],
             "series_title": parsed["series_title"],
@@ -1115,6 +1543,7 @@ class MovieEngine:
             "quality_badge": q_badge,
             "duration_sec": int(probe.get("duration_sec") or 0),
             "video_codec": v_codec,
+            "video_level": v_level,
             "pix_fmt": pix_fmt,
             "width": int(probe.get("width") or 0),
             "height": height,
@@ -1123,7 +1552,15 @@ class MovieEngine:
             "chapters": list(probe.get("chapters") or []),
             "browser_direct_ok": browser_direct_ok,
             "has_poster": poster_file.is_file(),
+            "description": str(nfo_meta.get("description") or probe.get("container_description") or "").strip(),
+            "starring": str(nfo_meta.get("starring") or "").strip(),
+            "director": str(nfo_meta.get("director") or "").strip(),
+            "genre": str(nfo_meta.get("genre") or "").strip(),
+            "imdb_id": str(nfo_meta.get("imdb_id") or "").strip(),
+            "official_title": str(nfo_meta.get("official_title") or "").strip(),
         }
+        self._apply_cached_metadata_to_entry(entry)
+        return entry
 
     def _probe_media_cached(self, media_path: Path, size: int, mtime_ns: int) -> dict[str, Any]:
         cache_key = str(media_path)
@@ -1175,12 +1612,20 @@ class MovieEngine:
             data = {}
 
         fmt = data.get("format") or {}
+        fmt_tags = fmt.get("tags") if isinstance(fmt.get("tags"), dict) else {}
+        container_description = ""
+        for tkey in ("synopsis", "SYNOPSIS", "description", "DESCRIPTION", "comment", "COMMENT"):
+            raw_desc = str(fmt_tags.get(tkey) or "").strip()
+            if len(raw_desc) >= 32 and not _SPAM_CONTAINER_COMMENT_RE.search(raw_desc):
+                container_description = _truncate_synopsis_cleanly(raw_desc, max_chars=560)
+                break
         try:
             duration_sec = max(0, int(round(float(fmt.get("duration") or 0.0))))
         except (TypeError, ValueError):
             duration_sec = 0
 
         v_codec = ""
+        v_level = 0
         pix_fmt = ""
         width = 0
         height = 0
@@ -1200,6 +1645,10 @@ class MovieEngine:
 
             if stype == "video" and not v_codec and cname not in {"mjpeg", "png", "webp"}:
                 v_codec = cname
+                try:
+                    v_level = max(0, int(stream.get("level") or 0))
+                except (TypeError, ValueError):
+                    v_level = 0
                 pix_fmt = str(stream.get("pix_fmt") or "").lower()
                 width = int(stream.get("width") or 0)
                 height = int(stream.get("height") or 0)
@@ -1221,6 +1670,7 @@ class MovieEngine:
                         "idx": a_pos,
                         "mpv_aid": a_pos + 1,
                         "ff_stream_index": int(stream.get("index") or 0),
+                        "stream_id": str(stream.get("id") or "").strip().lower(),
                         "codec": cname,
                         "channels": ch,
                         "lang": raw_lang.lower() or "und",
@@ -1245,6 +1695,7 @@ class MovieEngine:
                             "kind": "embedded_bitmap" if is_bmp else "embedded_text",
                             "ff_sub_pos": s_pos,
                             "ff_stream_index": int(stream.get("index") or 0),
+                            "stream_id": str(stream.get("id") or "").strip().lower(),
                             "mpv_sid": s_pos + 1,
                             "codec": cname,
                             "lang": raw_lang.lower() or "und",
@@ -1270,12 +1721,14 @@ class MovieEngine:
         return {
             "duration_sec": duration_sec,
             "video_codec": v_codec,
+            "video_level": v_level,
             "pix_fmt": pix_fmt,
             "width": width,
             "height": height,
             "audio_tracks": audio_tracks,
             "embedded_subtitles": embedded_subs,
             "chapters": chapters,
+            "container_description": container_description,
         }
 
     def _discover_external_subtitles(self, media_path: Path) -> list[dict[str, Any]]:
@@ -1345,102 +1798,601 @@ class MovieEngine:
                     continue
         return False
 
+    def _read_local_nfo_metadata(self, media_path: Path) -> dict[str, Any]:
+        """Leser eventuell lokal Kodi/Jellyfin/Plex .nfo-fil uten ekstern XML-entitetsekspansjon (XXE-sikker)."""
+        search_dir = media_path if media_path.is_dir() else media_path.parent
+        candidates: list[Path] = []
+        if not media_path.is_dir():
+            candidates.append(search_dir / f"{media_path.stem}.nfo")
+        if search_dir not in {self.local_root, self.nas_root, *self.extra_roots}:
+            candidates.append(search_dir / "movie.nfo")
+
+        for cand in candidates:
+            if not cand.is_file() or not self.is_safe_media_path(cand):
+                continue
+            try:
+                raw_txt = _decode_subtitle_bytes(cand.read_bytes()[:131_072])
+            except OSError:
+                continue
+
+            def _tag(name: str) -> str:
+                m = re.search(rf"<{name}(?:\s[^>]*)?>(.*?)</{name}>", raw_txt, flags=re.S | re.I)
+                if not m:
+                    return ""
+                val = re.sub(r"<[^>]+>", " ", html.unescape(m.group(1)))
+                return re.sub(r"\s+", " ", val).strip()
+
+            plot = _tag("plot") or _tag("outline") or _tag("biography")
+            genres = [
+                re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", g))).strip()
+                for g in re.findall(r"<genre(?:\s[^>]*)?>(.*?)</genre>", raw_txt, flags=re.S | re.I)
+            ]
+            actors = [
+                re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", a))).strip()
+                for a in re.findall(r"<actor\b[^>]*>.*?<name>(.*?)</name>.*?</actor>", raw_txt, flags=re.S | re.I)
+            ]
+            m_tt = re.search(r"\b(tt\d{6,10})\b", raw_txt)
+            yr_str = _tag("year")
+            out: dict[str, Any] = {}
+            if plot:
+                out["description"] = _truncate_synopsis_cleanly(plot, max_chars=560)
+            if actors:
+                out["starring"] = ", ".join([a for a in actors if a][:4])[:140]
+            director = _tag("director")
+            if director:
+                out["director"] = director[:100]
+            if genres:
+                out["genre"] = ", ".join([g for g in genres if g][:3])[:90]
+            if m_tt:
+                out["imdb_id"] = m_tt.group(1)
+            off_t = _tag("title")
+            if off_t:
+                out["official_title"] = off_t[:160]
+            if yr_str.isdigit() and 1900 <= int(yr_str) <= 2099:
+                out["year"] = int(yr_str)
+            if out:
+                return out
+        return {}
+
     def _generate_posters_worker(self, entries: list[dict[str, Any]]) -> None:
-        ffmpeg_bin = shutil.which("ffmpeg")
-        online_ok = bool(self.get_config().get("online_posters_enabled"))
-        updated_any = False
+        self._enrich_metadata_and_posters_worker(entries)
 
-        for entry in entries:
-            if self._stop_ev.is_set():
+    def _wait_if_playback_busy(self) -> bool:
+        """Gir vikeplikt under aktiv TV-film eller DVD-avspilling. Returnerer True hvis motor stoppes."""
+        wait_loops = 0
+        while (
+            not self._stop_ev.is_set()
+            and (self._tv_movie_playing or self.is_dvd_drive_busy())
+            and wait_loops < 600
+        ):
+            wait_loops += 1
+            if self._stop_ev.wait(2.0):
                 break
-            uid = str(entry.get("uid") or "")
-            poster_file = self.posters_dir / f"{uid}.jpg"
-            if poster_file.is_file():
-                continue
+        return self._stop_ev.is_set()
 
-            # 1. Valgfritt HTTPS-plakatoppslag for spillefilmer (kun offentlig IP, kort tidsavbrudd)
-            if online_ok and not entry.get("is_series") and self._fetch_online_poster(entry, poster_file):
-                self._mark_poster_ready(uid)
-                updated_any = True
-                continue
+    def _enrich_metadata_and_posters_worker(self, entries: list[dict[str, Any]]) -> None:
+        if not self._enrich_lock.acquire(blocking=True, timeout=60.0):
+            return
+        try:
+            ffmpeg_bin = shutil.which("ffmpeg")
+            online_ok = bool(self.get_config().get("online_posters_enabled"))
+            updated_any = False
 
-            # 2. Automatisk bildeutsnitt fra selve videofilen med FFmpeg (~15 % inn i filmen)
-            if ffmpeg_bin and not entry.get("is_dvd_folder"):
-                dur = int(entry.get("duration_sec") or 0)
-                seek_t = min(max(2, int(dur * 0.15)), 180) if dur > 12 else 0
-                src = str(entry.get("path") or "")
-                tmp_jpg = poster_file.with_suffix(".tmp.jpg")
-                cmd = [
-                    ffmpeg_bin,
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
+            # Steg 1: Hent IMDb-forslag (tt-ID, offisiell tittel, årstall, skuespillere og ev. manglende filmplakat)
+            pending_wiki: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+            for entry in entries:
+                if self._wait_if_playback_busy():
+                    break
+                uid = str(entry.get("uid") or "")
+                if not uid:
+                    continue
+                with self._lock:
+                    live_cur = self._movies_by_uid.get(uid)
+                    cur_desc = str((live_cur or entry).get("description") or "").strip()
+                poster_file = self.posters_dir / f"{uid}.jpg"
+                need_poster = not poster_file.is_file()
+                need_meta = online_ok and not entry.get("is_series") and not cur_desc
+
+                if not need_poster and not need_meta:
+                    continue
+
+                if online_ok and not entry.get("is_series"):
+                    title = str(entry.get("clean_name") or entry.get("title") or "").strip()
+                    year_val = entry.get("year")
+                    yr_int = int(year_val) if isinstance(year_val, int) or str(year_val or "").isdigit() else None
+                    imdb_hit = self._lookup_online_movie_metadata(
+                        title,
+                        year=yr_int,
+                        need_image=need_poster,
+                        need_description=False,
+                    )
+                    if imdb_hit:
+                        if need_poster and imdb_hit.get("image_bytes"):
+                            try:
+                                tmp = poster_file.with_suffix(".dl.tmp")
+                                tmp.write_bytes(imdb_hit["image_bytes"])
+                                tmp.replace(poster_file)
+                                self._mark_poster_ready(uid)
+                                need_poster = False
+                                updated_any = True
+                            except OSError:
+                                pass
+                        pending_wiki.append((entry, imdb_hit))
+                    elif need_meta:
+                        # Negativ cache slik at vi ikke spør på nytt ved hver oppstart for lokale klipp uten IMDb-treff
+                        neg_rec = {"checked_at": int(time.time())}
+                        with self._lock:
+                            self._meta_cache[_movie_meta_cache_key(title, yr_int)] = neg_rec
+
+                # FFmpeg-bildeutsnitt (~15 % inn i filmen) dersom vi fortsatt mangler plakat
+                if need_poster and ffmpeg_bin and not entry.get("is_dvd_folder"):
+                    if self._wait_if_playback_busy():
+                        break
+                    dur = int(entry.get("duration_sec") or 0)
+                    seek_t = min(max(2, int(dur * 0.15)), 180) if dur > 12 else 0
+                    src = str(entry.get("path") or "")
+                    if src:
+                        tmp_jpg = poster_file.with_suffix(".tmp.jpg")
+                        cmd = [
+                            ffmpeg_bin,
+                            "-nostdin",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                        ]
+                        if seek_t > 0:
+                            cmd.extend(["-ss", str(seek_t)])
+                        cmd.extend(
+                            [
+                                "-i",
+                                src,
+                                "-frames:v",
+                                "1",
+                                "-vf",
+                                "scale='min(480,iw)':-2",
+                                "-q:v",
+                                "4",
+                                "-y",
+                                str(tmp_jpg),
+                            ]
+                        )
+                        try:
+                            subprocess.run(cmd, capture_output=True, timeout=10.0, check=False)
+                            if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
+                                tmp_jpg.replace(poster_file)
+                                self._mark_poster_ready(uid)
+                                updated_any = True
+                            else:
+                                tmp_jpg.unlink(missing_ok=True)
+                        except (OSError, subprocess.SubprocessError):
+                            tmp_jpg.unlink(missing_ok=True)
+
+            # Steg 2: Hent filmbeskrivelse (norsk først, engelsk fallback), sjanger og regissør i lynraske batcher á 15 filmer
+            batch_size = 15
+            for b_start in range(0, len(pending_wiki), batch_size):
+                if self._wait_if_playback_busy():
+                    break
+                chunk = pending_wiki[b_start : b_start + batch_size]
+                tt_ids = [
+                    str(hit.get("imdb_id") or "")
+                    for _, hit in chunk
+                    if _IMDB_ID_RE.match(str(hit.get("imdb_id") or ""))
                 ]
-                if seek_t > 0:
-                    cmd.extend(["-ss", str(seek_t)])
-                cmd.extend(
-                    [
-                        "-i",
-                        src,
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        "scale='min(480,iw)':-2",
-                        "-q:v",
-                        "4",
-                        "-y",
-                        str(tmp_jpg),
-                    ]
-                )
-                try:
-                    subprocess.run(cmd, capture_output=True, timeout=10.0, check=False)
-                    if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
-                        tmp_jpg.replace(poster_file)
-                        self._mark_poster_ready(uid)
-                        updated_any = True
-                    else:
-                        tmp_jpg.unlink(missing_ok=True)
-                except (OSError, subprocess.SubprocessError):
-                    tmp_jpg.unlink(missing_ok=True)
+                wiki_by_tt = self._batch_fetch_wikidata_wikipedia_metadata(tt_ids) if tt_ids else {}
 
-        if updated_any:
-            self._save_index_cache()
+                batch_changed = False
+                now_int = int(time.time())
+                for entry, hit in chunk:
+                    uid = str(entry.get("uid") or "")
+                    tt = str(hit.get("imdb_id") or "").strip()
+                    w_info = wiki_by_tt.get(tt) or {}
+                    rec = {
+                        "imdb_id": tt,
+                        "official_title": str(hit.get("title") or "").strip()[:160],
+                        "year": hit.get("year"),
+                        "starring": str(hit.get("starring") or "").strip()[:140],
+                        "director": str(w_info.get("director") or hit.get("director") or "").strip()[:100],
+                        "genre": str(w_info.get("genre") or hit.get("genre") or "").strip()[:90],
+                        "description": str(w_info.get("description") or hit.get("description") or "").strip()[:600],
+                        "desc_lang": str(w_info.get("desc_lang") or ""),
+                        "checked_at": now_int,
+                    }
+                    base_title = str(entry.get("clean_name") or entry.get("title") or "").strip()
+                    yr_val = entry.get("year") or rec.get("year")
+                    yr_int = int(yr_val) if isinstance(yr_val, int) or str(yr_val or "").isdigit() else None
+                    with self._lock:
+                        self._meta_cache[_movie_meta_cache_key(base_title, yr_int)] = rec
+                        self._meta_cache[_movie_meta_cache_key(base_title, None)] = rec
+                        live_mov = self._movies_by_uid.get(uid)
+                        if live_mov is not None:
+                            if self._apply_cached_metadata_to_entry(live_mov):
+                                batch_changed = True
+
+                self._save_meta_cache()
+                if batch_changed:
+                    updated_any = True
+                    self._save_index_cache()
+                    self._notify_state_changed()
+
+            if updated_any:
+                self._save_index_cache()
+                self._notify_state_changed()
+        finally:
+            self._enrich_lock.release()
+
+    def _batch_fetch_wikidata_wikipedia_metadata(
+        self,
+        imdb_ids: list[str],
+    ) -> dict[str, dict[str, str]]:
+        """Slår opp norske/engelske filmbeskrivelser, sjangre og regissører i batch via offisielt IMDb-ID (P345)."""
+        unique_tts: list[str] = []
+        for raw_tt in imdb_ids:
+            clean_tt = (raw_tt or "").strip()
+            if _IMDB_ID_RE.match(clean_tt) and clean_tt not in unique_tts:
+                unique_tts.append(clean_tt)
+        if not unique_tts:
+            return {}
+
+        out: dict[str, dict[str, str]] = {tt: {} for tt in unique_tts}
+        no_title_to_tts: dict[str, list[str]] = {}
+        nn_title_to_tts: dict[str, list[str]] = {}
+        en_title_to_tts: dict[str, list[str]] = {}
+
+        # 1. Ett samlet Wikidata SPARQL-kall for alle IMDb-ID-er i batchen
+        try:
+            values_clause = " ".join(f'"{tt}"' for tt in unique_tts[:25])
+            sparql = (
+                "SELECT ?imdb "
+                "(SAMPLE(?noT) AS ?noTitle) "
+                "(SAMPLE(?nnT) AS ?nnTitle) "
+                "(SAMPLE(?enT) AS ?enTitle) "
+                '(GROUP_CONCAT(DISTINCT ?gNb; separator=", ") AS ?genresNb) '
+                '(GROUP_CONCAT(DISTINCT ?gEn; separator=", ") AS ?genresEn) '
+                '(GROUP_CONCAT(DISTINCT ?dirLbl; separator=", ") AS ?directors) '
+                "(SAMPLE(?descNb) AS ?wdDescNb) "
+                "(SAMPLE(?descEn) AS ?wdDescEn) "
+                "WHERE { "
+                f"VALUES ?imdb {{ {values_clause} }} "
+                "?item wdt:P345 ?imdb . "
+                "OPTIONAL { ?noA schema:about ?item ; schema:isPartOf <https://no.wikipedia.org/> ; schema:name ?noT . } "
+                "OPTIONAL { ?nnA schema:about ?item ; schema:isPartOf <https://nn.wikipedia.org/> ; schema:name ?nnT . } "
+                "OPTIONAL { ?enA schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?enT . } "
+                'OPTIONAL { ?item wdt:P136 ?g . ?g rdfs:label ?gNb . FILTER(LANG(?gNb) = "nb") } '
+                'OPTIONAL { ?item wdt:P136 ?g2 . ?g2 rdfs:label ?gEn . FILTER(LANG(?gEn) = "en") } '
+                'OPTIONAL { ?item wdt:P57 ?d . ?d rdfs:label ?dirLbl . FILTER(LANG(?dirLbl) = "en") } '
+                'OPTIONAL { ?item schema:description ?descNb . FILTER(LANG(?descNb) = "nb") } '
+                'OPTIONAL { ?item schema:description ?descEn . FILTER(LANG(?descEn) = "en") } '
+                "} GROUP BY ?imdb"
+            )
+            sq_url = "https://query.wikidata.org/sparql?" + urllib.parse.urlencode(
+                {"query": sparql, "format": "json"}
+            )
+            if _is_public_https_url(sq_url):
+                req = urllib.request.Request(
+                    sq_url,
+                    headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=7.5) as resp:
+                    sq_data = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
+                for row in (sq_data.get("results") or {}).get("bindings") or []:
+                    tt = str((row.get("imdb") or {}).get("value") or "").strip()
+                    if tt not in out:
+                        continue
+                    g_raw = str(
+                        (row.get("genresNb") or {}).get("value")
+                        or (row.get("genresEn") or {}).get("value")
+                        or ""
+                    ).strip()
+                    if g_raw:
+                        g_parts = [p.strip().strip("«»\"'").capitalize() for p in g_raw.split(",") if p.strip()]
+                        seen_g: list[str] = []
+                        for gp in g_parts:
+                            if gp.lower() not in {x.lower() for x in seen_g}:
+                                seen_g.append(gp)
+                        out[tt]["genre"] = ", ".join(seen_g[:3])[:90]
+                    d_raw = str((row.get("directors") or {}).get("value") or "").strip()
+                    if d_raw:
+                        d_parts = [p.strip() for p in d_raw.split(",") if p.strip()]
+                        out[tt]["director"] = ", ".join(d_parts[:2])[:100]
+                    wd_fallback = str(
+                        (row.get("wdDescNb") or {}).get("value")
+                        or (row.get("wdDescEn") or {}).get("value")
+                        or ""
+                    ).strip()
+                    if wd_fallback:
+                        out[tt]["_wd_desc"] = wd_fallback[:1].upper() + wd_fallback[1:]
+
+                    no_t = str((row.get("noTitle") or {}).get("value") or "").strip()
+                    nn_t = str((row.get("nnTitle") or {}).get("value") or "").strip()
+                    en_t = str((row.get("enTitle") or {}).get("value") or "").strip()
+                    if no_t:
+                        no_title_to_tts.setdefault(no_t, []).append(tt)
+                    elif nn_t:
+                        nn_title_to_tts.setdefault(nn_t, []).append(tt)
+                    if en_t:
+                        en_title_to_tts.setdefault(en_t, []).append(tt)
+        except Exception as exc:
+            logger.debug("Wikidata batch-oppslag feilet: %s", exc)
+
+        def _fetch_wiki_batch(
+            host: str,
+            title_map: dict[str, list[str]],
+            section_names: tuple[str, ...],
+            lang_code: str,
+        ) -> None:
+            req_titles = [t for t in title_map.keys() if t]
+            if not req_titles:
+                return
+            for idx in range(0, len(req_titles), 20):
+                sub_titles = req_titles[idx : idx + 20]
+                q = urllib.parse.urlencode(
+                    {
+                        "action": "query",
+                        "prop": "revisions",
+                        "rvprop": "content",
+                        "rvslots": "main",
+                        "redirects": "1",
+                        "titles": "|".join(sub_titles),
+                        "format": "json",
+                    }
+                )
+                api_url = f"https://{host}/w/api.php?{q}"
+                if not _is_public_https_url(api_url):
+                    continue
+                try:
+                    req = urllib.request.Request(
+                        api_url,
+                        headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"},
+                    )
+                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                        w_data = json.loads(resp.read(1_800_000).decode("utf-8", errors="replace"))
+                except Exception as exc:
+                    logger.debug("Wikipedia batch (%s) feilet: %s", host, exc)
+                    continue
+
+                q_obj = w_data.get("query") or {}
+                norm_map = {
+                    str(n.get("from") or ""): str(n.get("to") or "")
+                    for n in (q_obj.get("normalized") or [])
+                    if isinstance(n, dict)
+                }
+                redir_map = {
+                    str(r.get("from") or ""): str(r.get("to") or "")
+                    for r in (q_obj.get("redirects") or [])
+                    if isinstance(r, dict)
+                }
+                pages_by_title: dict[str, str] = {}
+                for page in (q_obj.get("pages") or {}).values():
+                    if not isinstance(page, dict):
+                        continue
+                    p_title = str(page.get("title") or "")
+                    revs = page.get("revisions") or []
+                    wt = (
+                        (((revs[0].get("slots") or {}).get("main") or {}).get("*"))
+                        if revs and isinstance(revs[0], dict)
+                        else ""
+                    )
+                    if p_title and isinstance(wt, str) and wt:
+                        pages_by_title[p_title] = wt
+
+                for orig_t in sub_titles:
+                    cur_t = norm_map.get(orig_t, orig_t)
+                    visited = 0
+                    while cur_t in redir_map and visited < 5:
+                        cur_t = redir_map[cur_t]
+                        visited += 1
+                    wt_body = pages_by_title.get(cur_t) or pages_by_title.get(orig_t) or ""
+                    synopsis = _extract_wikipedia_synopsis(wt_body, section_names)
+                    if synopsis:
+                        for target_tt in title_map.get(orig_t, []):
+                            if not out[target_tt].get("description"):
+                                out[target_tt]["description"] = synopsis
+                                out[target_tt]["desc_lang"] = lang_code
+
+        # 2. Prioriter norsk omtale (Bokmål -> Nynorsk -> Engelsk fallback)
+        _fetch_wiki_batch(
+            "no.wikipedia.org",
+            no_title_to_tts,
+            ("Handling", "Handlingsreferat", "Sammendrag", "Plott", "Historie"),
+            "no",
+        )
+        if nn_title_to_tts:
+            _fetch_wiki_batch(
+                "nn.wikipedia.org",
+                nn_title_to_tts,
+                ("Handling", "Samandrag", "Plott", "Historie"),
+                "no",
+            )
+        missing_en_map = {
+            en_t: [tt for tt in tts if not out[tt].get("description")]
+            for en_t, tts in en_title_to_tts.items()
+        }
+        missing_en_map = {k: v for k, v in missing_en_map.items() if v}
+        if missing_en_map:
+            _fetch_wiki_batch(
+                "en.wikipedia.org",
+                missing_en_map,
+                ("Plot", "Premise", "Synopsis", "Story", "Plot summary"),
+                "en",
+            )
+
+        for tt, info in out.items():
+            wd_desc = info.pop("_wd_desc", "")
+            if not info.get("description") and wd_desc:
+                info["description"] = wd_desc
+        return out
+
+    def _lookup_online_movie_metadata(
+        self,
+        title: str,
+        year: int | None = None,
+        *,
+        need_image: bool = True,
+        need_description: bool = True,
+    ) -> dict[str, Any] | None:
+        """Slår opp IMDb-ID, offisiell tittel, årstall, skuespillere, omtale og plakat via offentlig HTTPS (SSRF-sikret)."""
+        clean_t = _normalize_movie_lookup_title(title)
+        if len(clean_t) < 2:
+            return None
+
+        def _download_checked_image(img_url: str) -> bytes:
+            if not need_image or not img_url or not _is_public_https_url(img_url):
+                return b""
+            req_img = urllib.request.Request(img_url, headers={"User-Agent": "Midio-Cinema/2.3"})
+            with urllib.request.urlopen(req_img, timeout=3.5) as aresp:
+                raw_b = aresp.read(1_600_000)
+            if len(raw_b) > 1500 and (raw_b[:3] == b"\xff\xd8\xff" or raw_b[:4] == b"\x89PNG"):
+                return raw_b
+            return b""
+
+        result: dict[str, Any] | None = None
+
+        # 1. IMDb offentlig JSON-oppslag (fungerer på både internasjonale og nordiske DVD-/kinotitler uten API-nøkkel)
+        try:
+            q_slug = urllib.parse.quote(clean_t.lower()[:80])
+            imdb_url = f"https://v3.sg.media-imdb.com/suggestion/x/{q_slug}.json"
+            if _is_public_https_url(imdb_url):
+                req = urllib.request.Request(
+                    imdb_url,
+                    headers={"User-Agent": "Midio-Cinema/2.3", "Accept": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=3.5) as resp:
+                    data = json.loads(resp.read(98304).decode("utf-8", errors="replace"))
+                candidates = [
+                    d
+                    for d in (data.get("d") or [])
+                    if isinstance(d, dict)
+                    and _IMDB_ID_RE.match(str(d.get("id") or ""))
+                    and str(d.get("qid") or d.get("q") or "").lower()
+                    in {"movie", "feature", "tvmovie", "tvseries", "tvminiseries", "video", ""}
+                    and str(d.get("qid") or "").lower()
+                    not in {"videogame", "podcastseries", "podcastepisode", "musicvideo"}
+                ]
+                if year:
+                    yr_exact = [d for d in candidates if int(d.get("y") or 0) == int(year)]
+                    yr_near = [d for d in candidates if d.get("y") and abs(int(d.get("y") or 0) - int(year)) <= 1]
+                    if yr_exact:
+                        candidates = yr_exact
+                    elif yr_near:
+                        candidates = yr_near
+                for item in candidates[:4]:
+                    art_raw = str(((item.get("i") or {}).get("imageUrl")) or "").strip()
+                    img_bytes = b""
+                    if need_image and art_raw:
+                        hi_art = re.sub(
+                            r"\._V1_.*?\.(jpg|jpeg|png)$",
+                            r"._V1_QL85_UX600_.\1",
+                            art_raw,
+                            flags=re.IGNORECASE,
+                        )
+                        try:
+                            img_bytes = _download_checked_image(hi_art)
+                        except Exception:
+                            img_bytes = b""
+                    found_title = str(item.get("l") or "").strip() or clean_t
+                    found_year = int(item["y"]) if str(item.get("y") or "").isdigit() else year
+                    starring = str(item.get("s") or "").strip()[:140]
+                    imdb_id = str(item.get("id") or "").strip()
+                    if img_bytes or not need_image:
+                        result = {
+                            "imdb_id": imdb_id,
+                            "title": found_title,
+                            "year": found_year,
+                            "starring": starring,
+                            "image_bytes": img_bytes,
+                            "description": "",
+                            "genre": "",
+                            "director": "",
+                        }
+                        break
+                    if result is None:
+                        result = {
+                            "imdb_id": imdb_id,
+                            "title": found_title,
+                            "year": found_year,
+                            "starring": starring,
+                            "image_bytes": b"",
+                            "description": "",
+                            "genre": "",
+                            "director": "",
+                        }
+        except Exception:
+            pass
+
+        # 2. Sekundær fallback for bilde/tittel: Apple iTunes Movie Search
+        if result is None or (need_image and not result.get("image_bytes")):
+            try:
+                term = f"{clean_t} {year}" if year else clean_t
+                q = urllib.parse.urlencode({"term": term, "media": "movie", "entity": "movie", "limit": "3"})
+                api_url = f"https://itunes.apple.com/search?{q}"
+                if _is_public_https_url(api_url):
+                    req = urllib.request.Request(api_url, headers={"User-Agent": "Midio-Cinema/2.3"})
+                    with urllib.request.urlopen(req, timeout=2.8) as resp:
+                        data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+                    for res_item in (data.get("results") or [])[:3]:
+                        art_url = str(res_item.get("artworkUrl100") or "").strip()
+                        img_bytes = b""
+                        if need_image and art_url:
+                            hi_url = re.sub(r"/\d+x\d+bb\.", "/600x900bb.", art_url)
+                            img_bytes = _download_checked_image(hi_url)
+                        rel_date = str(res_item.get("releaseDate") or "")[:4]
+                        found_yr = int(rel_date) if rel_date.isdigit() else year
+                        it_desc = _truncate_synopsis_cleanly(
+                            str(res_item.get("longDescription") or res_item.get("shortDescription") or ""),
+                            max_chars=560,
+                        )
+                        it_genre = str(res_item.get("primaryGenreName") or "").strip()[:90]
+                        if result is None:
+                            result = {
+                                "imdb_id": "",
+                                "title": str(res_item.get("trackName") or clean_t).strip(),
+                                "year": found_yr,
+                                "starring": str(res_item.get("artistName") or "").strip()[:140],
+                                "image_bytes": img_bytes,
+                                "description": it_desc,
+                                "genre": it_genre,
+                                "director": str(res_item.get("artistName") or "").strip()[:100],
+                            }
+                            break
+                        if img_bytes and not result.get("image_bytes"):
+                            result["image_bytes"] = img_bytes
+                        if it_desc and not result.get("description"):
+                            result["description"] = it_desc
+                        if it_genre and not result.get("genre"):
+                            result["genre"] = it_genre
+                        break
+            except Exception:
+                pass
+
+        if result and need_description and not result.get("description") and result.get("imdb_id"):
+            wiki_map = self._batch_fetch_wikidata_wikipedia_metadata([str(result["imdb_id"])])
+            w_info = wiki_map.get(str(result["imdb_id"])) or {}
+            if w_info.get("description"):
+                result["description"] = w_info["description"]
+            if w_info.get("genre") and not result.get("genre"):
+                result["genre"] = w_info["genre"]
+            if w_info.get("director") and not result.get("director"):
+                result["director"] = w_info["director"]
+
+        return result
 
     def _fetch_online_poster(self, entry: dict[str, Any], dest_jpg: Path) -> bool:
         title = str(entry.get("clean_name") or "").strip()
         if len(title) < 2:
             return False
-        year = entry.get("year")
-        term = f"{title} {year}" if year else title
-        q = urllib.parse.urlencode({"term": term, "media": "movie", "limit": "3"})
-        api_url = f"https://itunes.apple.com/search?{q}"
-        if not _is_public_https_url(api_url):
+        year_val = entry.get("year")
+        yr_int = int(year_val) if isinstance(year_val, int) or str(year_val or "").isdigit() else None
+        meta = self._lookup_online_movie_metadata(title, year=yr_int, need_image=True, need_description=False)
+        if not meta or not meta.get("image_bytes"):
             return False
         try:
-            req = urllib.request.Request(api_url, headers={"User-Agent": "Midio-Cinema/2.1"})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
-            results = data.get("results") or []
-            if not results:
-                return False
-            art_url = str(results[0].get("artworkUrl100") or "").strip()
-            if not art_url:
-                return False
-            hi_url = re.sub(r"/\d+x\d+bb\.", "/600x900bb.", art_url)
-            if not _is_public_https_url(hi_url):
-                return False
-            art_req = urllib.request.Request(hi_url, headers={"User-Agent": "Midio-Cinema/2.1"})
-            with urllib.request.urlopen(art_req, timeout=3.0) as aresp:
-                img_bytes = aresp.read(1_500_000)
-            if len(img_bytes) > 1500 and img_bytes[:3] in {b"\xff\xd8\xff", b"\x89PN"}:
-                tmp = dest_jpg.with_suffix(".dl.tmp")
-                tmp.write_bytes(img_bytes)
-                tmp.replace(dest_jpg)
-                return True
-        except Exception:
+            tmp = dest_jpg.with_suffix(".dl.tmp")
+            tmp.write_bytes(meta["image_bytes"])
+            tmp.replace(dest_jpg)
+            return True
+        except OSError:
             return False
-        return False
 
     def _mark_poster_ready(self, uid: str) -> None:
         with self._lock:
@@ -1474,6 +2426,8 @@ class MovieEngine:
                 grp["episodes"].append(
                     {
                         "uid": uid,
+                        "source_kind": m.get("source_kind"),
+                        "size_bytes": m.get("size_bytes"),
                         "title": m.get("title"),
                         "episode_title": m.get("episode_title"),
                         "season_num": m.get("season_num"),
@@ -1511,7 +2465,10 @@ class MovieEngine:
 
     def get_catalog_snapshot(self, *, profile_slug: str = "felles") -> dict[str, Any]:
         if not self._catalog_list and self._last_scan_ts == 0.0 and not self._scanning:
-            self.scan_now(reason="initial")
+            if self.is_simulator:
+                self.scan_now(reason="initial")
+            else:
+                self.start_background_scan(force=True, reason="initial")
         prof_prog = self.get_profile_progress(profile_slug)
         with self._lock:
             public_movies: list[dict[str, Any]] = []
@@ -1548,6 +2505,7 @@ class MovieEngine:
                 "dvd": self.get_dvd_status(),
                 "dvd_rip": self.get_dvd_rip_status(),
                 "nas_mount": self.get_nas_mount_status(),
+                "storage_info": self.get_storage_summary(),
                 "config": dict(self._cfg),
             }
 
@@ -1622,6 +2580,7 @@ class MovieEngine:
                 or self._dvd_active_streams > 0
                 or self._rip_state.get("active")
                 or self._dvd_probing
+                or self._dvd_data_disc_detected
                 or self._dvd_disc is not None
             )
 
@@ -1631,6 +2590,23 @@ class MovieEngine:
             self._dvd_playing_tv = bool(active)
         if changed:
             self._notify_state_changed()
+
+    def set_tv_movie_playing(self, active: bool) -> None:
+        with self._dvd_lock:
+            self._tv_movie_playing = bool(active)
+
+    def get_dvd_poster_path(self) -> Path | None:
+        with self._dvd_lock:
+            poster_id = str((self._dvd_disc or {}).get("poster_id") or "").strip()
+        if not poster_id or not _MOVIE_UID_SAFE_RE.match(poster_id):
+            return None
+        p = (self.posters_dir / f"{poster_id}.jpg").resolve()
+        try:
+            if p.is_file() and p.is_relative_to(self.posters_dir.resolve()):
+                return p
+        except OSError:
+            pass
+        return None
 
     def get_dvd_status(self) -> dict[str, Any]:
         with self._dvd_lock:
@@ -1666,18 +2642,23 @@ class MovieEngine:
 
             dev_path = Path(self.dvd_device)
             if not dev_path.exists():
+                self._dvd_missing_ticks += 1
+                if self._dvd_missing_ticks < 3:
+                    continue
                 changed = False
                 with self._dvd_lock:
-                    if self._dvd_drive_present or self._dvd_disc is not None or self._dvd_probing:
+                    if self._dvd_drive_present or self._dvd_disc is not None or self._dvd_probing or self._dvd_data_disc_detected:
                         changed = True
                     self._dvd_drive_present = False
                     self._dvd_probing = False
+                    self._dvd_data_disc_detected = False
                     self._dvd_disc = None
                 last_sig = ""
                 if changed:
                     self._notify_state_changed()
                 continue
 
+            self._dvd_missing_ticks = 0
             drive_st, disc_st = self._query_optical_ioctl(dev_path)
             drv_changed = False
             with self._dvd_lock:
@@ -1685,32 +2666,50 @@ class MovieEngine:
                     self._dvd_drive_present = True
                     drv_changed = True
 
-            if drive_st != _CDS_DISC_OK:
+            # Merk: CDS_DRIVE_NOT_READY (3) eller midlertidig EBUSY (0) når ffmpeg/mpv nettopp lukket /dev/sr0
+            # betyr IKKE at platen er tatt ut! Nullstill kun når skuffen faktisk er tom/åpen i >= 2 sykluser.
+            if drive_st in {_CDS_NO_DISC, _CDS_TRAY_OPEN}:
+                self._dvd_empty_ticks += 1
+                if self._dvd_empty_ticks < 2:
+                    continue
                 cleared = False
                 with self._dvd_lock:
-                    if self._dvd_disc is not None or self._dvd_probing:
+                    if self._dvd_disc is not None or self._dvd_probing or self._dvd_data_disc_detected:
                         cleared = True
                     self._dvd_probing = False
+                    self._dvd_data_disc_detected = False
                     self._dvd_disc = None
                 last_sig = ""
                 if drv_changed or cleared:
                     self._notify_state_changed()
                 continue
 
+            if drive_st != _CDS_DISC_OK:
+                if drv_changed:
+                    self._notify_state_changed()
+                continue
+
+            self._dvd_empty_ticks = 0
             # Lyd-CD og Mixed-CD eies 100 % av UsbCdController
             if disc_st in {_CDS_AUDIO, _CDS_MIXED}:
                 cleared = False
                 with self._dvd_lock:
-                    if self._dvd_disc is not None or self._dvd_probing:
+                    if self._dvd_disc is not None or self._dvd_probing or self._dvd_data_disc_detected:
                         cleared = True
                     self._dvd_probing = False
+                    self._dvd_data_disc_detected = False
                     self._dvd_disc = None
                 last_sig = "audio_cd"
                 if drv_changed or cleared:
                     self._notify_state_changed()
                 continue
 
-            vol_label = self._read_iso_volume_label(dev_path)
+            with self._dvd_lock:
+                self._dvd_data_disc_detected = True
+
+            with self._optical_io_lock:
+                _lock_optical_dvd_speed(str(dev_path), rate_kb=2077)
+                vol_label = self._read_iso_volume_label(dev_path)
             cur_sig = f"data:{disc_st}:{vol_label}"
             if cur_sig == last_sig and self._dvd_disc is not None:
                 if drv_changed:
@@ -1721,31 +2720,35 @@ class MovieEngine:
                 self._dvd_probing = True
             self._notify_state_changed()
 
-            probed = self.probe_dvd_source(dev_path, fallback_label=vol_label)
-            last_sig = cur_sig
+            with self._optical_io_lock:
+                _lock_optical_dvd_speed(str(dev_path), rate_kb=2077)
+                probed = self.probe_dvd_source(dev_path, fallback_label=vol_label)
+            if probed is not None:
+                last_sig = cur_sig
             with self._dvd_lock:
                 self._dvd_probing = False
-                self._dvd_disc = probed
+                if probed is not None:
+                    self._dvd_disc = probed
             self._notify_state_changed()
 
-    @staticmethod
-    def _query_optical_ioctl(dev_path: Path) -> tuple[int, int]:
-        fd = -1
-        try:
-            fd = os.open(str(dev_path), os.O_RDONLY | os.O_NONBLOCK)
-            drive_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-            if drive_st != _CDS_DISC_OK:
-                return drive_st, 0
-            disc_st = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
-            return drive_st, disc_st
-        except OSError:
-            return 0, 0
-        finally:
-            if fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+    def _query_optical_ioctl(self, dev_path: Path) -> tuple[int, int]:
+        with self._optical_io_lock:
+            fd = -1
+            try:
+                fd = os.open(str(dev_path), os.O_RDONLY | os.O_NONBLOCK)
+                drive_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
+                if drive_st != _CDS_DISC_OK:
+                    return drive_st, 0
+                disc_st = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
+                return drive_st, disc_st
+            except OSError:
+                return 0, 0
+            finally:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
 
     @staticmethod
     def _read_iso_volume_label(dev_path: Path) -> str:
@@ -1795,7 +2798,7 @@ class MovieEngine:
                             "chapters": chaps,
                             "audio_count": auds,
                             "subtitle_count": subs,
-                            "label": f"Tittel {t_num} ({dur // 60} min · {chaps} kap.)",
+                            "label": f"Tittel {t_num} ({_fmt_dur_human(dur)} · {chaps} kap.)",
                         }
                     )
 
@@ -1809,10 +2812,26 @@ class MovieEngine:
             if disc_label and disc_label.isupper()
             else (disc_label.replace("_", " ").strip() or "DVD-Film")
         )
+        bonus_idx = 0
+        for t in titles:
+            is_main = int(t["title_num"]) == int(longest_num)
+            t["is_main"] = is_main
+            if is_main:
+                t["name"] = pretty_title
+                t["label"] = f"{pretty_title} ({_fmt_dur_human(t['duration_sec'])} · {t['chapters']} kap.)"
+            else:
+                bonus_idx += 1
+                t["name"] = f"Bonusspor {bonus_idx} (Tittel {t['title_num']})"
+                t["label"] = f"Bonusspor {bonus_idx} – Tittel {t['title_num']} ({_fmt_dur_human(t['duration_sec'])} · {t['chapters']} kap.)"
+
         main_t = next((t for t in titles if t["title_num"] == longest_num), titles[0])
         return {
             "raw_label": disc_label or "DVD_VIDEO",
             "title": pretty_title,
+            "year": None,
+            "starring": "",
+            "has_poster": False,
+            "poster_id": "",
             "main_title_num": longest_num,
             "main_duration_sec": main_t["duration_sec"],
             "titles": titles,
@@ -1832,6 +2851,7 @@ class MovieEngine:
                 parsed = self.parse_lsdvd_output(res.stdout, fallback_label=fallback_label)
                 if parsed:
                     self._enrich_dvd_main_tracks(source_path, parsed)
+                    self._enrich_dvd_metadata_and_poster(source_path, parsed)
                     return parsed
             except (OSError, subprocess.SubprocessError):
                 pass
@@ -1866,24 +2886,31 @@ class MovieEngine:
             dur = max(1, int(round(float((data.get("format") or {}).get("duration") or 0.0))))
             chaps = len(data.get("chapters") or []) or 1
             raw_lbl = fallback_label or (source_path.name if source_path.is_dir() else "DVD_VIDEO")
-            pretty = raw_lbl.replace("_", " ").strip().title() if raw_lbl.isupper() else (raw_lbl or "DVD-Film")
+            pretty = raw_lbl.replace("_", " ").strip().title() if raw_lbl.isupper() else (raw_lbl.replace("_", " ").strip() or "DVD-Film")
             info: dict[str, Any] = {
                 "raw_label": raw_lbl,
                 "title": pretty,
+                "year": None,
+                "starring": "",
+                "has_poster": False,
+                "poster_id": "",
                 "main_title_num": 1,
                 "main_duration_sec": dur,
                 "titles": [
                     {
                         "title_num": 1,
+                        "is_main": True,
+                        "name": pretty,
                         "duration_sec": dur,
                         "chapters": chaps,
                         "audio_count": 1,
                         "subtitle_count": 0,
-                        "label": f"Hovedfilm ({max(1, dur // 60)} min · {chaps} kap.)",
+                        "label": f"{pretty} ({_fmt_dur_human(dur)} · {chaps} kap.)",
                     }
                 ],
             }
             self._enrich_dvd_main_tracks(source_path, info, preloaded_ffprobe=data)
+            self._enrich_dvd_metadata_and_poster(source_path, info)
             return info
         except (OSError, subprocess.SubprocessError, ValueError):
             return None
@@ -1900,6 +2927,7 @@ class MovieEngine:
             if not ffprobe_bin:
                 dvd_info["audio_tracks"] = []
                 dvd_info["subtitle_tracks"] = []
+                dvd_info["chapters"] = []
                 return
             try:
                 res = subprocess.run(
@@ -1914,11 +2942,12 @@ class MovieEngine:
                         "-print_format",
                         "json",
                         "-show_streams",
+                        "-show_chapters",
                         str(source_path),
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=15.0,
+                    timeout=18.0,
                     check=False,
                 )
                 data = json.loads(res.stdout or "{}") if res.returncode == 0 else {}
@@ -1943,6 +2972,7 @@ class MovieEngine:
                     {
                         "idx": a_i,
                         "mpv_aid": a_i + 1,
+                        "stream_id": str(st.get("id") or "").strip().lower(),
                         "codec": cname,
                         "lang": lang.lower() or "und",
                         "label": f"{_human_lang(lang) or f'Lydspor {a_i + 1}'} ({cname.upper()} {ch_l})",
@@ -1955,6 +2985,7 @@ class MovieEngine:
                         "key": f"bmp_{s_i}",
                         "kind": "embedded_bitmap",
                         "ff_sub_pos": s_i,
+                        "stream_id": str(st.get("id") or "").strip().lower(),
                         "mpv_sid": s_i + 1,
                         "codec": cname,
                         "lang": lang.lower() or "und",
@@ -1963,8 +2994,181 @@ class MovieEngine:
                     }
                 )
                 s_i += 1
+
+        chaps_out: list[dict[str, Any]] = []
+        for idx, ch_obj in enumerate(data.get("chapters") or []):
+            if not isinstance(ch_obj, dict):
+                continue
+            try:
+                st_sec = max(0, int(round(float(ch_obj.get("start_time") or 0.0))))
+                en_sec = max(st_sec, int(round(float(ch_obj.get("end_time") or st_sec))))
+            except (TypeError, ValueError):
+                st_sec, en_sec = 0, 0
+            c_tags = ch_obj.get("tags") if isinstance(ch_obj.get("tags"), dict) else {}
+            raw_ct = str(c_tags.get("title") or "").strip()
+            if not raw_ct or re.match(r"^(chapter|scene|kapittel|track)\s*0*\d+$", raw_ct, re.IGNORECASE):
+                c_title = f"Kapittel {idx + 1}"
+            else:
+                c_title = raw_ct[:90]
+            chaps_out.append(
+                {
+                    "num": idx + 1,
+                    "index": idx,
+                    "title": c_title,
+                    "start_sec": st_sec,
+                    "end_sec": en_sec,
+                    "duration_sec": max(1, en_sec - st_sec),
+                }
+            )
+        if not chaps_out:
+            main_dur = max(1, int(dvd_info.get("main_duration_sec") or 0))
+            main_num = int(dvd_info.get("main_title_num") or 1)
+            main_t = next((t for t in (dvd_info.get("titles") or []) if int(t.get("title_num") or 0) == main_num), None)
+            chap_cnt = max(1, int((main_t or {}).get("chapters") or 1))
+            step = max(1, main_dur // chap_cnt)
+            for idx in range(chap_cnt):
+                st_sec = min(main_dur - 1, idx * step) if idx > 0 else 0
+                en_sec = main_dur if idx == chap_cnt - 1 else min(main_dur, (idx + 1) * step)
+                chaps_out.append(
+                    {
+                        "num": idx + 1,
+                        "index": idx,
+                        "title": f"Kapittel {idx + 1}",
+                        "start_sec": st_sec,
+                        "end_sec": en_sec,
+                        "duration_sec": max(1, en_sec - st_sec),
+                    }
+                )
+
         dvd_info["audio_tracks"] = auds
         dvd_info["subtitle_tracks"] = subs
+        dvd_info["chapters"] = chaps_out
+
+    def _enrich_dvd_metadata_and_poster(self, source_path: Path, dvd_info: dict[str, Any]) -> None:
+        raw_lbl = str(dvd_info.get("raw_label") or "DVD_VIDEO").strip()
+        main_dur = int(dvd_info.get("main_duration_sec") or 0)
+        disc_key = f"{raw_lbl.upper()}::{main_dur}"
+        poster_id = "dvd_" + hashlib.sha256(disc_key.encode("utf-8")).hexdigest()[:16]
+        dvd_info["poster_id"] = poster_id
+
+        try:
+            self.posters_dir.mkdir(parents=True, exist_ok=True)
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+
+        poster_path = self.posters_dir / f"{poster_id}.jpg"
+        cache_file = self.state_dir / "dvd_meta_cache.json"
+        meta_cache: dict[str, Any] = {}
+        try:
+            if cache_file.is_file():
+                loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta_cache = loaded
+        except (OSError, ValueError):
+            meta_cache = {}
+
+        cached_entry = meta_cache.get(disc_key) if isinstance(meta_cache.get(disc_key), dict) else None
+        lookup_seed = str(dvd_info.get("title") or raw_lbl).replace("_", " ").strip()
+
+        need_dvd_img = not poster_path.is_file()
+        need_dvd_desc = not cached_entry or not cached_entry.get("description")
+        if (need_dvd_img or need_dvd_desc) and not self.is_simulator and not _is_generic_dvd_label(raw_lbl):
+            online = self._lookup_online_movie_metadata(
+                lookup_seed,
+                need_image=need_dvd_img,
+                need_description=True,
+            )
+            if online:
+                img_bytes = online.get("image_bytes")
+                if need_dvd_img and isinstance(img_bytes, (bytes, bytearray)) and len(img_bytes) > 800:
+                    try:
+                        tmp_p = poster_path.with_suffix(".dl.tmp")
+                        tmp_p.write_bytes(bytes(img_bytes))
+                        tmp_p.replace(poster_path)
+                    except OSError:
+                        pass
+                cached_entry = {
+                    "title": str(online.get("title") or dvd_info.get("title") or lookup_seed).strip()[:160],
+                    "year": online.get("year"),
+                    "starring": str(online.get("starring") or "").strip()[:140],
+                    "director": str(online.get("director") or "").strip()[:100],
+                    "genre": str(online.get("genre") or "").strip()[:90],
+                    "imdb_id": str(online.get("imdb_id") or "").strip()[:20],
+                    "description": str(online.get("description") or "").strip()[:600],
+                    "updated_at": int(time.time()),
+                }
+                meta_cache[disc_key] = cached_entry
+                try:
+                    tmp_c = cache_file.with_suffix(".json.tmp")
+                    tmp_c.write_text(json.dumps(meta_cache, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_c.replace(cache_file)
+                except OSError:
+                    pass
+
+        if cached_entry:
+            if cached_entry.get("title"):
+                dvd_info["title"] = str(cached_entry["title"]).strip()
+            if cached_entry.get("year"):
+                try:
+                    dvd_info["year"] = int(cached_entry["year"])
+                except (TypeError, ValueError):
+                    pass
+            for dvd_fld in ("starring", "director", "genre", "imdb_id", "description"):
+                if cached_entry.get(dvd_fld):
+                    dvd_info[dvd_fld] = str(cached_entry[dvd_fld]).strip()
+
+        # Oppdater hovedfilmens tittel/visningsetikett dersom full filmtittel ble beriket
+        full_title = str(dvd_info.get("title") or "DVD-Film").strip()
+        main_num = int(dvd_info.get("main_title_num") or 1)
+        for t in dvd_info.get("titles") or []:
+            if int(t.get("title_num") or 0) == main_num:
+                t["name"] = full_title
+                t["label"] = f"{full_title} ({_fmt_dur_human(int(t.get('duration_sec') or main_dur))} · {int(t.get('chapters') or 1)} kap.)"
+
+        # Offline fallback: trekk ut ett representativt filmbilde fra DVD-en lokalt hvis vi mangler cover-JPEG
+        if not poster_path.is_file() and not self.is_simulator and source_path.exists():
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                seek_pt = min(180, max(12, main_dur // 10)) if main_dur > 25 else 3
+                tmp_frame = poster_path.with_suffix(".frame.jpg")
+                try:
+                    subprocess.run(
+                        [
+                            ffmpeg_bin,
+                            "-nostdin",
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-f",
+                            "dvdvideo",
+                            "-title",
+                            str(main_num),
+                            "-ss",
+                            str(seek_pt),
+                            "-i",
+                            str(source_path),
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            "yadif=0:-1:0,scale=480:-2",
+                            "-q:v",
+                            "4",
+                            str(tmp_frame),
+                        ],
+                        capture_output=True,
+                        timeout=16.0,
+                        check=False,
+                    )
+                    if tmp_frame.is_file() and tmp_frame.stat().st_size > 800:
+                        tmp_frame.replace(poster_path)
+                    elif tmp_frame.exists():
+                        tmp_frame.unlink(missing_ok=True)
+                except (OSError, subprocess.SubprocessError):
+                    tmp_frame.unlink(missing_ok=True)
+
+        dvd_info["has_poster"] = poster_path.is_file()
 
     def eject_dvd(self) -> dict[str, Any]:
         if self.is_dvd_drive_busy():
@@ -1972,6 +3176,7 @@ class MovieEngine:
         if self.is_simulator:
             with self._dvd_lock:
                 self._dvd_probing = False
+                self._dvd_data_disc_detected = False
                 self._dvd_disc = None
             self._notify_state_changed()
             return {"ok": True}
@@ -1981,6 +3186,7 @@ class MovieEngine:
             if res.returncode == 0:
                 with self._dvd_lock:
                     self._dvd_probing = False
+                    self._dvd_data_disc_detected = False
                     self._dvd_disc = None
                 self._notify_state_changed()
                 return {"ok": True}
@@ -1990,6 +3196,7 @@ class MovieEngine:
             fcntl.ioctl(fd, _CDROMEJECT, 0)
             with self._dvd_lock:
                 self._dvd_probing = False
+                self._dvd_data_disc_detected = False
                 self._dvd_disc = None
             self._notify_state_changed()
             return {"ok": True}
@@ -2006,6 +3213,8 @@ class MovieEngine:
         self,
         *,
         title_num: int | None = None,
+        rip_mode: str = "main",
+        storage: str = "local",
         custom_title: str = "",
         source_override: Path | None = None,
         duration_override_sec: int | None = None,
@@ -2021,51 +3230,141 @@ class MovieEngine:
         if source_override is None and not disc:
             return {"ok": False, "error": "Ingen DVD-film funnet i DVD-spilleren."}
 
-        t_num = max(1, int(title_num or (disc.get("main_title_num") if disc else 1) or 1))
-        dur_sec = int(duration_override_sec or 0)
-        if not dur_sec and disc:
-            for t in disc.get("titles") or []:
-                if int(t.get("title_num") or 0) == t_num:
-                    dur_sec = int(t.get("duration_sec") or 0)
-                    break
-            if not dur_sec:
-                dur_sec = int(disc.get("main_duration_sec") or 0)
+        clean_storage = "nas" if str(storage or "local").strip().lower() == "nas" else "local"
+        if clean_storage == "nas":
+            nas_st = self.get_nas_mount_status()
+            if not nas_st.get("mounted"):
+                return {
+                    "ok": False,
+                    "error": "Film-NAS er ikke tilkoblet. Koble til NAS-mappen først, eller velg Lokal lagring.",
+                }
+            if not nas_st.get("writable") or not os.access(self.nas_root, os.W_OK):
+                return {
+                    "ok": False,
+                    "error": "NAS-mappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
+                }
+            target_root = self.nas_root
+        else:
+            self.local_root.mkdir(parents=True, exist_ok=True)
+            target_root = self.local_root
 
-        base_name = (custom_title or (disc.get("title") if disc else "") or f"DVD_Film_{t_num}").strip()
+        clean_mode = str(rip_mode or "main").strip().lower()
+        if clean_mode not in {"main", "all_titles", "title"}:
+            clean_mode = "title" if title_num is not None else "main"
+
+        main_num = max(1, int((disc.get("main_title_num") if disc else 1) or 1))
+        if clean_mode == "main":
+            t_num = main_num
+        else:
+            t_num = max(1, int(title_num or main_num))
+
+        raw_default_title = ""
+        if disc:
+            yr = disc.get("year")
+            base_t = str(disc.get("title") or "").strip()
+            raw_default_title = f"{base_t} ({yr})" if (base_t and yr and str(yr) not in base_t) else base_t
+        base_name = (custom_title or raw_default_title or f"DVD_Film_{t_num}").strip()
         safe_name = _UNSAFE_FILENAME_RE.sub(" ", base_name).strip(" ._-")[:120] or f"DVD_Film_{t_num}"
+        safe_name = re.sub(r"\s{2,}", " ", safe_name)
 
+        def _alloc_dest(stem_str: str, reserved: set[Path]) -> Path:
+            cand = target_root / f"{stem_str}.mkv"
+            if cand.exists() or cand in reserved:
+                suffix = 2
+                while (target_root / f"{stem_str} ({suffix}).mkv").exists() or (target_root / f"{stem_str} ({suffix}).mkv") in reserved:
+                    suffix += 1
+                cand = target_root / f"{stem_str} ({suffix}).mkv"
+            reserved.add(cand)
+            return cand
+
+        jobs: list[dict[str, Any]] = []
+        reserved_paths: set[Path] = set()
+        if clean_mode == "all_titles" and disc and isinstance(disc.get("titles"), list) and len(disc["titles"]) > 1:
+            ordered_titles = sorted(
+                disc["titles"],
+                key=lambda item: (0 if int(item.get("title_num") or 0) == main_num else 1, int(item.get("title_num") or 0)),
+            )
+            b_idx = 0
+            for item in ordered_titles:
+                it_num = max(1, int(item.get("title_num") or 1))
+                it_dur = max(1, int(item.get("duration_sec") or 0))
+                is_m = it_num == main_num
+                if is_m:
+                    it_stem = safe_name
+                else:
+                    b_idx += 1
+                    it_stem = f"{safe_name} - Bonusspor {b_idx} (Tittel {it_num})"[:135]
+                jobs.append(
+                    {
+                        "title_num": it_num,
+                        "duration_sec": it_dur,
+                        "dest_path": _alloc_dest(it_stem, reserved_paths),
+                        "is_main": is_m,
+                    }
+                )
+        else:
+            dur_sec = int(duration_override_sec or 0)
+            if not dur_sec and disc:
+                for t in disc.get("titles") or []:
+                    if int(t.get("title_num") or 0) == t_num:
+                        dur_sec = int(t.get("duration_sec") or 0)
+                        break
+                if not dur_sec:
+                    dur_sec = int(disc.get("main_duration_sec") or 0)
+            is_m = bool(disc and t_num == main_num)
+            if not is_m and disc and not custom_title:
+                safe_name = f"{safe_name} - Tittel {t_num}"[:135]
+            jobs.append(
+                {
+                    "title_num": t_num,
+                    "duration_sec": dur_sec,
+                    "dest_path": _alloc_dest(safe_name, reserved_paths),
+                    "is_main": is_m,
+                }
+            )
+
+        total_dur_sec = sum(int(j["duration_sec"] or 0) for j in jobs)
+        min_required_bytes = 700 * 1024 * 1024 if source_override is None else 16 * 1024 * 1024
         try:
-            free_bytes = shutil.disk_usage(self.local_root).free
-            if free_bytes < 700 * 1024 * 1024:
-                return {"ok": False, "error": "For lite ledig lagringsplass (krever minst 700 MB ledig)."}
+            free_bytes = shutil.disk_usage(target_root).free
+            if free_bytes < min_required_bytes:
+                where_lbl = "NAS-mappen" if clean_storage == "nas" else "lokal lagring"
+                return {"ok": False, "error": f"For lite ledig plass på {where_lbl} (krever minst 700 MB ledig)."}
         except OSError:
             pass
 
-        dest_path = self.local_root / f"{safe_name}.mkv"
-        if dest_path.exists():
-            suffix = 2
-            while (self.local_root / f"{safe_name} ({suffix}).mkv").exists():
-                suffix += 1
-            dest_path = self.local_root / f"{safe_name} ({suffix}).mkv"
-
+        first_dest: Path = jobs[0]["dest_path"]
         self._rip_cancel_ev.clear()
         with self._dvd_lock:
             self._rip_state = {
                 "active": True,
-                "title_num": t_num,
+                "storage": clean_storage,
+                "rip_mode": clean_mode,
+                "title_num": int(jobs[0]["title_num"]),
+                "job_index": 1,
+                "job_total": len(jobs),
                 "disc_title": safe_name,
-                "output_name": dest_path.name,
-                "dest_path": str(dest_path),
+                "output_name": first_dest.name,
+                "dest_path": str(first_dest),
                 "percent": 1,
                 "elapsed_sec": 0,
-                "duration_sec": dur_sec,
+                "duration_sec": total_dur_sec,
                 "error": "",
                 "completed_at": 0.0,
             }
 
+        dvd_poster_src = self.get_dvd_poster_path()
         threading.Thread(
             target=self._dvd_rip_worker,
-            args=(src_device, t_num, dur_sec, dest_path, source_override is not None and source_override.is_file()),
+            args=(
+                src_device,
+                jobs,
+                disc,
+                clean_storage,
+                target_root,
+                dvd_poster_src,
+                source_override is not None and source_override.is_file(),
+            ),
             name="midio-dvd-rip",
             daemon=True,
         ).start()
@@ -2082,12 +3381,52 @@ class MovieEngine:
                 pass
         return {"ok": True}
 
+    @staticmethod
+    def _write_ffmetadata_chapters_file(
+        meta_path: Path,
+        *,
+        movie_title: str,
+        year: int | None,
+        chapters: list[dict[str, Any]],
+    ) -> bool:
+        def _esc(val: str) -> str:
+            out = str(val or "").replace("\\", "\\\\")
+            for ch in ("=", ";", "#", "\n", "\r"):
+                out = out.replace(ch, f"\\{ch}")
+            return out
+
+        lines = [";FFMETADATA1"]
+        if movie_title:
+            lines.append(f"title={_esc(movie_title)}")
+        if year:
+            lines.append(f"date={int(year)}")
+        for idx, ch_obj in enumerate(chapters):
+            st_ms = max(0, int(round(float(ch_obj.get("start_sec") or 0) * 1000)))
+            en_ms = max(st_ms + 1000, int(round(float(ch_obj.get("end_sec") or (st_ms / 1000 + 60)) * 1000)))
+            c_title = str(ch_obj.get("title") or f"Kapittel {idx + 1}").strip()
+            lines.extend(
+                [
+                    "[CHAPTER]",
+                    "TIMEBASE=1/1000",
+                    f"START={st_ms}",
+                    f"END={en_ms}",
+                    f"title={_esc(c_title)}",
+                ]
+            )
+        try:
+            meta_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
     def _dvd_rip_worker(
         self,
         src_device: str,
-        title_num: int,
-        dur_sec: int,
-        dest_path: Path,
+        jobs: list[dict[str, Any]],
+        disc: dict[str, Any] | None,
+        storage: str,
+        target_root: Path,
+        dvd_poster_src: Path | None,
         is_plain_file_fixture: bool = False,
     ) -> None:
         ffmpeg_bin = shutil.which("ffmpeg")
@@ -2097,100 +3436,588 @@ class MovieEngine:
                 self._rip_state["error"] = "FFmpeg mangler på systemet."
             return
 
-        part_path = dest_path.with_suffix(".part.mkv")
-        part_path.unlink(missing_ok=True)
         started = time.monotonic()
+        if not is_plain_file_fixture and str(src_device).startswith("/dev/"):
+            _lock_optical_dvd_speed(str(src_device), rate_kb=2077)
 
-        def _build_cmd(flac_audio_fallback: bool = False) -> list[str]:
-            cmd = [
-                ffmpeg_bin,
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-progress",
-                "pipe:1",
-                "-fflags",
-                "+genpts+igndts",
-            ]
-            if not is_plain_file_fixture:
-                cmd.extend(["-f", "dvdvideo", "-title", str(title_num)])
-            cmd.extend(["-i", src_device, "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?"])
-            if flac_audio_fallback:
-                cmd.extend(["-c:v", "copy", "-c:a", "flac", "-c:s", "copy"])
-            else:
-                cmd.extend(["-c", "copy"])
-            cmd.extend(["-avoid_negative_ts", "make_zero", "-f", "matroska", "-y", str(part_path)])
-            return cmd
+        use_nav_pipe = bool(not is_plain_file_fixture and has_libdvdnav())
+        total_dur_all = max(1, sum(int(j.get("duration_sec") or 0) for j in jobs))
+        done_dur_before = 0
+        completed_paths: list[Path] = []
 
-        rc, err_msg = self._run_rip_ffmpeg(_build_cmd(False), dur_sec, started)
-        if rc != 0 and not self._rip_cancel_ev.is_set() and ("pcm_dvd" in err_msg.lower() or "codec not currently supported" in err_msg.lower()):
-            part_path.unlink(missing_ok=True)
-            rc, err_msg = self._run_rip_ffmpeg(_build_cmd(True), dur_sec, started)
+        for j_idx, job in enumerate(jobs, start=1):
+            if self._rip_cancel_ev.is_set():
+                break
+            title_num = int(job["title_num"])
+            dur_sec = int(job.get("duration_sec") or 0)
+            dest_path: Path = job["dest_path"]
+            is_main = bool(job.get("is_main"))
+            part_path = dest_path.with_name(f".{dest_path.stem}.part.mkv")
+            meta_path = self.run_dir / f".dvd_rip_meta_{os.getpid()}_{j_idx}.txt"
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError as exc:
+                with self._dvd_lock:
+                    self._rip_state["active"] = False
+                    self._rip_state["error"] = f"Kunne ikke skrive til lagringsmappen: {exc}"[:220]
+                    self._rip_proc = None
+                return
 
-        if self._rip_cancel_ev.is_set():
-            part_path.unlink(missing_ok=True)
             with self._dvd_lock:
-                self._rip_state["active"] = False
-                self._rip_state["error"] = "Ripping ble avbrutt."
-                self._rip_proc = None
-            return
+                self._rip_state["title_num"] = title_num
+                self._rip_state["job_index"] = j_idx
+                self._rip_state["output_name"] = dest_path.name
+                self._rip_state["dest_path"] = str(dest_path)
 
-        if rc == 0 and part_path.is_file() and part_path.stat().st_size > 1024:
-            part_path.replace(dest_path)
-            with self._dvd_lock:
-                self._rip_state["active"] = False
-                self._rip_state["percent"] = 100
-                self._rip_state["completed_at"] = time.time()
-                self._rip_proc = None
+            has_meta_file = False
+            if is_main and disc and isinstance(disc.get("chapters"), list) and disc["chapters"]:
+                self.run_dir.mkdir(parents=True, exist_ok=True)
+                has_meta_file = self._write_ffmetadata_chapters_file(
+                    meta_path,
+                    movie_title=str(disc.get("title") or dest_path.stem),
+                    year=disc.get("year") if isinstance(disc.get("year"), int) else None,
+                    chapters=disc["chapters"],
+                )
+
+            def _build_cmd(flac_audio_fallback: bool = False) -> list[str]:
+                cmd = [
+                    ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-progress",
+                    "pipe:1",
+                    "-fflags",
+                    "+genpts",
+                ]
+                if use_nav_pipe:
+                    cmd.extend(["-f", "mpeg", "-probesize", "20M", "-analyzeduration", "20M", "-i", "pipe:0"])
+                else:
+                    if not is_plain_file_fixture:
+                        cmd.extend(["-f", "dvdvideo", "-title", str(title_num)])
+                    cmd.extend(["-i", src_device])
+                if has_meta_file:
+                    cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+                cmd.extend(["-map", "0:v:0", "-map", "0:a?", "-map", "0:s?"])
+                if has_meta_file:
+                    cmd.extend(["-map_metadata", "1", "-map_chapters", "1"])
+                if flac_audio_fallback:
+                    cmd.extend(["-c:v", "copy", "-c:a", "flac", "-c:s", "copy"])
+                else:
+                    cmd.extend(["-c", "copy"])
+                if is_main and disc:
+                    for a_i, atr in enumerate(disc.get("audio_tracks") or []):
+                        lang_c = str(atr.get("lang") or "").strip().lower()
+                        if lang_c and lang_c != "und" and re.match(r"^[a-z]{2,3}$", lang_c):
+                            cmd.extend([f"-metadata:s:a:{a_i}", f"language={lang_c}"])
+                    for s_i, strk in enumerate(disc.get("subtitle_tracks") or []):
+                        lang_c = str(strk.get("lang") or "").strip().lower()
+                        if lang_c and lang_c != "und" and re.match(r"^[a-z]{2,3}$", lang_c):
+                            cmd.extend([f"-metadata:s:s:{s_i}", f"language={lang_c}"])
+                cmd.extend(["-avoid_negative_ts", "make_zero", "-f", "matroska", "-y", str(part_path)])
+                return cmd
+
+            try:
+                rc, nav_rc, max_out_s, err_msg = self._run_rip_ffmpeg(
+                    _build_cmd(False),
+                    dur_sec=dur_sec,
+                    done_dur_before=done_dur_before,
+                    total_dur_all=total_dur_all,
+                    started_mono=started,
+                    nav_source=src_device if use_nav_pipe else "",
+                    nav_title=title_num,
+                )
+                if (
+                    rc != 0
+                    and not self._rip_cancel_ev.is_set()
+                    and ("pcm_dvd" in err_msg.lower() or "codec not currently supported" in err_msg.lower())
+                ):
+                    part_path.unlink(missing_ok=True)
+                    rc, nav_rc, max_out_s, err_msg = self._run_rip_ffmpeg(
+                        _build_cmd(True),
+                        dur_sec=dur_sec,
+                        done_dur_before=done_dur_before,
+                        total_dur_all=total_dur_all,
+                        started_mono=started,
+                        nav_source=src_device if use_nav_pipe else "",
+                        nav_title=title_num,
+                    )
+            finally:
+                meta_path.unlink(missing_ok=True)
+
+            if self._rip_cancel_ev.is_set():
+                part_path.unlink(missing_ok=True)
+                with self._dvd_lock:
+                    self._rip_state["active"] = False
+                    self._rip_state["error"] = "Ripping ble avbrutt."
+                    self._rip_proc = None
+                return
+
+            # Sikkerhetskontroll: avvis ufullstendige opptak dersom DVD-drevet mistet lesingen midt i filmen!
+            incomplete_rip = bool(
+                not is_plain_file_fixture
+                and dur_sec >= 60
+                and max_out_s < (dur_sec * 0.85)
+            )
+            if rc != 0 or (use_nav_pipe and nav_rc not in (0, None)) or incomplete_rip or not part_path.is_file() or part_path.stat().st_size <= 1024:
+                part_path.unlink(missing_ok=True)
+                if incomplete_rip or (use_nav_pipe and nav_rc not in (0, None)):
+                    got_min = max(0, int(round(max_out_s / 60.0)))
+                    exp_min = max(1, int(round(dur_sec / 60.0)))
+                    human_err = (
+                        f"DVD-lesingen ble avbrutt for tidlig ({got_min} av {exp_min} min lest). "
+                        "Sjekk at platen er ren og at USB DVD-spilleren har stabil strøm, og prøv på nytt."
+                    )
+                else:
+                    human_err = (err_msg or "DVD-ripping feilet. Sjekk at platen er ren og lesbar.")[:220]
+                with self._dvd_lock:
+                    self._rip_state["active"] = False
+                    self._rip_state["error"] = human_err
+                    self._rip_proc = None
+                return
+
+            try:
+                part_path.replace(dest_path)
+            except OSError as exc:
+                part_path.unlink(missing_ok=True)
+                with self._dvd_lock:
+                    self._rip_state["active"] = False
+                    self._rip_state["error"] = f"Kunne ikke fullføre lagring av .mkv: {exc}"[:220]
+                    self._rip_proc = None
+                return
+
+            completed_paths.append(dest_path)
+            done_dur_before += max(1, dur_sec)
+
+            # Kopier DVD-plakat direkte til den nye filmens UID slik at den har cover umiddelbart
+            if dvd_poster_src is not None and dvd_poster_src.is_file():
+                try:
+                    rel_new = str(dest_path.resolve().relative_to(target_root.resolve()))
+                    kind_pfx = "nas" if storage == "nas" else "local"
+                    new_uid = "mov_" + hashlib.sha256(f"{kind_pfx}::{rel_new}".encode("utf-8")).hexdigest()[:20]
+                    self.posters_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(dvd_poster_src, self.posters_dir / f"{new_uid}.jpg")
+                except OSError:
+                    pass
+
+        with self._dvd_lock:
+            self._rip_state["active"] = False
+            self._rip_state["percent"] = 100
+            self._rip_state["completed_at"] = time.time()
+            self._rip_proc = None
+        if completed_paths:
             self.start_background_scan(force=True, reason="dvd_rip_done")
-        else:
-            part_path.unlink(missing_ok=True)
-            with self._dvd_lock:
-                self._rip_state["active"] = False
-                self._rip_state["error"] = (err_msg or "DVD-ripping feilet. Sjekk at platen er ren og lesbar.")[:220]
-                self._rip_proc = None
 
-    def _run_rip_ffmpeg(self, cmd: list[str], dur_sec: int, started_mono: float) -> tuple[int, str]:
+    def _run_rip_ffmpeg(
+        self,
+        cmd: list[str],
+        *,
+        dur_sec: int,
+        done_dur_before: int = 0,
+        total_dur_all: int = 0,
+        started_mono: float,
+        nav_source: str = "",
+        nav_title: int = 1,
+    ) -> tuple[int, int | None, float, str]:
+        nav_proc: subprocess.Popen[bytes] | None = None
+        r_fd: int | None = None
         try:
+            if nav_source:
+                # Lås lesehastighet til rolig ~1.85 MB/s (~1.35x DVD-fart, <300 mA) så USB-broen aldri overbelastes!
+                nav_proc, r_fd = spawn_dvd_nav_pipe_process(
+                    source_path=nav_source,
+                    title_num=nav_title,
+                    start_sec=0.0,
+                    max_rate_kb=1850,
+                )
             proc = subprocess.Popen(
                 cmd,
+                stdin=r_fd if r_fd is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
             )
         except OSError as exc:
-            return 1, str(exc)
+            if r_fd is not None:
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
+            if nav_proc is not None and nav_proc.poll() is None:
+                try:
+                    nav_proc.terminate()
+                except OSError:
+                    pass
+            return 1, 1, 0.0, str(exc)
+        finally:
+            if r_fd is not None:
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
 
         with self._dvd_lock:
             self._rip_proc = proc
 
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            if self._rip_cancel_ev.is_set():
+        max_out_sec = 0.0
+        denom_dur = max(1, total_dur_all or dur_sec)
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    if self._rip_cancel_ev.is_set():
+                        for p_kill in (nav_proc, proc):
+                            if p_kill is not None:
+                                try:
+                                    p_kill.terminate()
+                                except OSError:
+                                    pass
+                        break
+                    if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                        raw_val = line.split("=", 1)[1].strip()
+                        if raw_val.lstrip("-").isdigit():
+                            cur_s = max(0.0, int(raw_val) / 1_000_000.0)
+                            if cur_s > max_out_sec:
+                                max_out_sec = cur_s
+                            agg_s = done_dur_before + min(float(max(1, dur_sec)), cur_s)
+                            pct = min(99, max(1, int(round((agg_s / denom_dur) * 100)))) if denom_dur > 0 else 50
+                            with self._dvd_lock:
+                                self._rip_state["percent"] = pct
+                                self._rip_state["elapsed_sec"] = int(time.monotonic() - started_mono)
+
+            stderr_txt = ""
+            if proc.stderr is not None:
                 try:
-                    proc.terminate()
+                    stderr_txt = proc.stderr.read()
                 except OSError:
                     pass
-                break
-            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
-                raw_val = line.split("=", 1)[1].strip()
-                if raw_val.lstrip("-").isdigit():
-                    cur_s = max(0.0, int(raw_val) / 1_000_000.0)
-                    pct = min(99, max(1, int(round((cur_s / max(1, dur_sec)) * 100)))) if dur_sec > 0 else 50
-                    with self._dvd_lock:
-                        self._rip_state["percent"] = pct
-                        self._rip_state["elapsed_sec"] = int(time.monotonic() - started_mono)
+        finally:
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
 
-        stderr_txt = ""
-        if proc.stderr is not None:
+        rc = proc.wait()
+        nav_rc: int | None = None
+        if nav_proc is not None:
+            if nav_proc.poll() is None:
+                try:
+                    nav_proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        nav_proc.terminate()
+                        nav_proc.wait(timeout=1.0)
+                    except (OSError, subprocess.TimeoutExpired):
+                        try:
+                            nav_proc.kill()
+                        except OSError:
+                            pass
+            nav_rc = nav_proc.returncode
+        return rc, nav_rc, max_out_sec, stderr_txt.strip()
+
+    # -------------------------------------------------------------------------
+    # Sletting og Flytting av Videoer mellom Lokal lagring og NAS
+    # -------------------------------------------------------------------------
+    def _stop_hls_sessions_for_movie(self, movie_uid: str) -> None:
+        sids_to_stop: list[str] = []
+        with self._lock:
+            for sid, sess in self._hls_sessions.items():
+                if str(sess.get("spec_sig") or "").startswith(f"movie:{movie_uid}:"):
+                    sids_to_stop.append(sid)
+        for sid in sids_to_stop:
+            self.stop_hls_session(sid)
+
+    @staticmethod
+    def _cleanup_empty_parents(child_dir: Path, stop_root: Path) -> None:
+        try:
+            stop_res = stop_root.resolve()
+            cur = child_dir.resolve()
+            while cur != stop_res and cur.is_relative_to(stop_res):
+                if any(cur.iterdir()):
+                    break
+                cur.rmdir()
+                cur = cur.parent
+        except OSError:
+            pass
+
+    def _find_companion_subtitles(self, video_path: Path, allowed_root: Path) -> list[Path]:
+        out: list[Path] = []
+        if not video_path.is_file():
+            return out
+        parent = video_path.parent
+        stem_low = video_path.stem.lower()
+        try:
+            root_res = allowed_root.resolve(strict=True)
+            for p in parent.iterdir():
+                if p.is_symlink() or not p.is_file():
+                    continue
+                if p.suffix.lower() not in SUBTITLE_EXTS:
+                    continue
+                p_stem = p.stem.lower()
+                if p_stem == stem_low or p_stem.startswith(stem_low + "."):
+                    p_res = p.resolve(strict=True)
+                    if p_res.is_relative_to(root_res):
+                        out.append(p_res)
+        except OSError:
+            pass
+        return out
+
+    def _evict_movie_from_memory(self, uid: str, *, clear_progress: bool = True) -> None:
+        with self._lock:
+            remaining = [m for m in self._catalog_list if str(m.get("uid") or "") != uid]
+            if clear_progress:
+                for prof_map in self._progress_by_profile.values():
+                    prof_map.pop(uid, None)
+        self._apply_scanned_movies(remaining, last_scan_ts=time.time())
+        self._save_index_cache()
+        if clear_progress:
+            self._persist_progress()
+        self._notify_state_changed()
+
+    def delete_movie(self, movie_uid: str) -> dict[str, Any]:
+        uid = (movie_uid or "").strip()
+        if not _MOVIE_UID_SAFE_RE.match(uid):
+            return {"ok": False, "error": "Ugyldig film-ID."}
+        mov = self.get_movie(uid)
+        if not mov:
+            return {"ok": True, "deleted_uid": uid, "already_deleted": True, "title": ""}
+
+        src_kind = str(mov.get("source_kind") or "")
+        if src_kind not in {"local", "nas"}:
+            return {"ok": False, "error": "Kun filmer på lokal lagring eller tilkoblet NAS kan slettes herfra."}
+
+        allowed_root = self.nas_root if src_kind == "nas" else self.local_root
+        raw_path = Path(str(mov.get("path") or ""))
+        try:
+            is_sym = raw_path.is_symlink()
+        except OSError:
+            is_sym = False
+        if is_sym:
+            return {"ok": False, "error": "Symlinker kan ikke slettes."}
+
+        try:
+            root_res = allowed_root.resolve(strict=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"Lagringsmappen er midlertidig utilgjengelig: {exc}"}
+
+        try:
+            src_res = raw_path.resolve(strict=True)
+        except FileNotFoundError:
+            # Filen er allerede slettet på disken – fjern oppføringen fra katalogen slik at sanntidsbildet stemmer!
             try:
-                stderr_txt = proc.stderr.read()
+                (self.posters_dir / f"{uid}.jpg").unlink(missing_ok=True)
             except OSError:
                 pass
-        rc = proc.wait()
-        return rc, stderr_txt.strip()
+            self._evict_movie_from_memory(uid, clear_progress=True)
+            return {
+                "ok": True,
+                "deleted_uid": uid,
+                "already_deleted": True,
+                "title": mov.get("title") or raw_path.name,
+            }
+        except OSError as exc:
+            return {"ok": False, "error": f"Kunne ikke lese videofilen ({exc})."}
+
+        if src_res == root_res or not src_res.is_relative_to(root_res):
+            return {"ok": False, "error": "Ugyldig filsti utenfor filmbiblioteket."}
+
+        if src_kind == "nas" and not os.access(src_res.parent, os.W_OK):
+            return {
+                "ok": False,
+                "error": "NAS-mappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen for å slette.",
+            }
+
+        self._stop_hls_sessions_for_movie(uid)
+        sidecars = self._find_companion_subtitles(src_res, root_res)
+
+        try:
+            if src_res.is_dir():
+                shutil.rmtree(src_res)
+            else:
+                src_res.unlink()
+            for sc in sidecars:
+                try:
+                    sc.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._cleanup_empty_parents(src_res.parent, root_res)
+        except FileNotFoundError:
+            pass
+        except PermissionError:
+            return {
+                "ok": False,
+                "error": "Tilgang avvist ved sletting. Sjekk at NAS-delingen tillater skriving/sletting.",
+            }
+        except OSError as exc:
+            return {"ok": False, "error": f"Kunne ikke slette videofilen: {exc}"}
+
+        # Rydd tilhørende plakat, oppdater minnekatalogen umiddelbart (< 1 ms) og kjør deretter feilsikker bakgrunnssynk
+        try:
+            (self.posters_dir / f"{uid}.jpg").unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._evict_movie_from_memory(uid, clear_progress=True)
+        self.start_background_scan(force=True, reason="movie_delete")
+        return {"ok": True, "deleted_uid": uid, "title": mov.get("title") or src_res.name}
+
+    def move_movie(self, movie_uid: str, target_storage: str) -> dict[str, Any]:
+        uid = (movie_uid or "").strip()
+        if not _MOVIE_UID_SAFE_RE.match(uid):
+            return {"ok": False, "error": "Ugyldig film-ID."}
+        dest_kind = str(target_storage or "").strip().lower()
+        if dest_kind not in {"local", "nas"}:
+            return {"ok": False, "error": "Målplassering må være 'local' eller 'nas'."}
+
+        mov = self.get_movie(uid)
+        if not mov:
+            return {"ok": False, "error": "Fant ikke filmen i biblioteket."}
+        src_kind = str(mov.get("source_kind") or "")
+        if src_kind not in {"local", "nas"}:
+            return {"ok": False, "error": "Kun videoer på lokal lagring eller NAS kan flyttes."}
+        if src_kind == dest_kind:
+            return {"ok": False, "error": "Videoen ligger allerede på valgt lagringssted."}
+        if mov.get("is_dvd_folder"):
+            return {"ok": False, "error": "Rå VIDEO_TS-mapper støtter ikke direkte flytting (lagre som .mkv først)."}
+
+        if dest_kind == "nas":
+            nas_st = self.get_nas_mount_status()
+            if not nas_st.get("mounted"):
+                return {"ok": False, "error": "Film-NAS er ikke tilkoblet. Koble til NAS under Innstillinger → Lagring først."}
+            if not nas_st.get("writable") or not os.access(self.nas_root, os.W_OK):
+                return {
+                    "ok": False,
+                    "error": "NAS-mappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
+                }
+
+        src_root = self.nas_root if src_kind == "nas" else self.local_root
+        dst_root = self.nas_root if dest_kind == "nas" else self.local_root
+        dst_root.mkdir(parents=True, exist_ok=True)
+
+        raw_src = Path(str(mov.get("path") or ""))
+        if raw_src.is_symlink():
+            return {"ok": False, "error": "Symlinker kan ikke flyttes."}
+        try:
+            src_root_res = src_root.resolve(strict=True)
+            dst_root_res = dst_root.resolve(strict=True)
+            src_res = raw_src.resolve(strict=True)
+        except OSError:
+            return {"ok": False, "error": "Videofilen ble ikke funnet på kildeplasseringen."}
+
+        if not src_res.is_file() or not src_res.is_relative_to(src_root_res):
+            return {"ok": False, "error": "Ugyldig kildesti."}
+        if src_kind == "nas" and not os.access(src_res.parent, os.W_OK):
+            return {
+                "ok": False,
+                "error": "Kildemappen på NAS er skrivebeskyttet, så filen kan ikke flyttes bort fra NAS.",
+            }
+
+        rel_path = src_res.relative_to(src_root_res)
+        if any(part.startswith(".") or part in {".."} for part in rel_path.parts):
+            return {"ok": False, "error": "Ugyldig relativ filsti."}
+
+        dst_path = (dst_root_res / rel_path).resolve(strict=False)
+        if not dst_path.is_relative_to(dst_root_res):
+            return {"ok": False, "error": "Ugyldig målsti."}
+        if dst_path.exists():
+            suf = 2
+            while True:
+                cand = dst_path.with_name(f"{dst_path.stem} ({suf}){dst_path.suffix}")
+                if not cand.exists():
+                    dst_path = cand
+                    break
+                suf += 1
+
+        try:
+            src_size = src_res.stat().st_size
+            free_dst = shutil.disk_usage(dst_root_res).free
+            reserve_b = 128 * 1024 * 1024 if not self.is_simulator else 1024 * 1024
+            if free_dst < src_size + reserve_b:
+                where_lbl = "NAS" if dest_kind == "nas" else "lokal lagring"
+                return {"ok": False, "error": f"For lite ledig plass på {where_lbl} til å flytte videofilen."}
+        except OSError as exc:
+            return {"ok": False, "error": f"Kunne ikke kontrollere ledig lagringsplass: {exc}"}
+
+        self._stop_hls_sessions_for_movie(uid)
+        sidecars = self._find_companion_subtitles(src_res, src_root_res)
+        tmp_dst = dst_path.parent / f".{dst_path.name}.moving.part"
+
+        try:
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst.unlink(missing_ok=True)
+            with src_res.open("rb") as f_in, tmp_dst.open("wb") as f_out:
+                shutil.copyfileobj(f_in, f_out, length=1024 * 1024)
+                f_out.flush()
+                os.fsync(f_out.fileno())
+            if tmp_dst.stat().st_size != src_size:
+                tmp_dst.unlink(missing_ok=True)
+                return {"ok": False, "error": "Størrelseskontroll feilet under kopiering – originalfilen er urørt."}
+            os.replace(tmp_dst, dst_path)
+
+            # Flytt eventuelle tilhørende undertekstfiler (.srt/.vtt/.ass)
+            for sc in sidecars:
+                sc_dst = dst_path.parent / sc.name
+                try:
+                    if not sc_dst.exists():
+                        shutil.copyfile(sc, sc_dst)
+                    sc.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+            # Kun etter 100 % verifisert målfil slettes kildefilen
+            src_res.unlink()
+            self._cleanup_empty_parents(src_res.parent, src_root_res)
+        except PermissionError:
+            tmp_dst.unlink(missing_ok=True)
+            return {
+                "ok": False,
+                "error": "Tilgang avvist på NAS-mappen. Sjekk at NAS-delingen har skrivetilgang (Read/Write).",
+            }
+        except OSError as exc:
+            tmp_dst.unlink(missing_ok=True)
+            return {"ok": False, "error": f"Flytting feilet: {exc}"}
+
+        # Migrer plakat og seerfremdrift til ny UID slik at cover og avspillingsposisjon beholdes
+        new_rel_str = str(dst_path.resolve().relative_to(dst_root_res))
+        new_uid = "mov_" + hashlib.sha256(f"{dest_kind}::{new_rel_str}".encode("utf-8")).hexdigest()[:20]
+        old_poster = self.posters_dir / f"{uid}.jpg"
+        new_poster = self.posters_dir / f"{new_uid}.jpg"
+        if _safe_is_file(old_poster):
+            try:
+                old_poster.replace(new_poster)
+            except OSError:
+                pass
+        with self._lock:
+            for prof_map in self._progress_by_profile.values():
+                if uid in prof_map:
+                    entry = dict(prof_map.pop(uid))
+                    entry["movie_uid"] = new_uid
+                    prof_map[new_uid] = entry
+        self._persist_progress()
+
+        # Oppdater minnekatalogen direkte slik at sanntidsbildet alltid er oppdatert umiddelbart
+        new_entry = self._build_movie_entry(dest_kind, dst_root_res, dst_path.resolve())
+        with self._lock:
+            updated_list = [m for m in self._catalog_list if str(m.get("uid") or "") != uid]
+            if new_entry is not None:
+                updated_list.append(new_entry)
+        self._apply_scanned_movies(updated_list, last_scan_ts=time.time())
+        self._save_index_cache()
+        self._notify_state_changed()
+        self.start_background_scan(force=True, reason="movie_move")
+        return {
+            "ok": True,
+            "old_uid": uid,
+            "new_uid": new_uid,
+            "target_storage": dest_kind,
+            "title": mov.get("title") or dst_path.name,
+        }
 
     # -------------------------------------------------------------------------
     # Nettleserstrømming over UNIX-socket (/run/midio/movie_stream.sock)
@@ -2232,53 +4059,80 @@ class MovieEngine:
         start_sec: float = 0.0,
         audio_idx: int = 0,
         burn_sub_key: str = "",
+        force_transcode: bool = False,
+        use_dvd_pipe: bool = False,
     ) -> tuple[list[str], str]:
         """Bygger optimalisert FFmpeg-kommando for remux eller sanntids transkoding til fragmentert MP4."""
         ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
         seek = max(0.0, float(start_sec or 0.0))
         a_idx = max(0, int(audio_idx or 0))
+        fmp4_flags = "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets"
 
         cmd = [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts"]
 
         if kind == "dvd":
-            if seek > 0.5:
-                cmd.extend(["-ss", f"{seek:.2f}"])
-            cmd.extend(["-f", "dvdvideo", "-title", str(max(1, int(dvd_title or 1))), "-i", self.dvd_device])
+            with self._dvd_lock:
+                disc_snap = dict(self._dvd_disc) if self._dvd_disc else None
+            burn_sub_id = resolve_dvd_sub_stream_int(disc_snap, burn_sub_key)
             burn_pos: int | None = None
             if burn_sub_key.startswith("bmp_"):
                 try:
                     burn_pos = int(burn_sub_key.split("_", 1)[1])
                 except ValueError:
                     burn_pos = None
-            if burn_pos is not None:
+
+            if use_dvd_pipe:
+                cmd.extend(["-f", "mpeg", "-probesize", "6M", "-analyzeduration", "6M", "-i", "pipe:0"])
+                audio_map_spec = f"0:#{resolve_dvd_audio_stream_hex(disc_snap, a_idx)}?"
+                sub_filter_spec = f"[0:#0x{burn_sub_id:02x}]" if burn_sub_id is not None else None
+            else:
+                if seek > 0.5:
+                    cmd.extend(["-ss", f"{seek:.2f}"])
+                cmd.extend(["-f", "dvdvideo", "-title", str(max(1, int(dvd_title or 1))), "-i", self.dvd_device])
+                audio_map_spec = f"0:a:{a_idx}?"
+                sub_filter_spec = f"[0:s:{burn_pos}]" if burn_pos is not None else None
+
+            dvd_base_vf = "yadif=0:-1:0,scale=trunc(iw*sar/2)*2:ih,setsar=1"
+            if sub_filter_spec is not None:
                 cmd.extend(
                     [
                         "-filter_complex",
-                        f"[0:v:0][0:s:{burn_pos}]overlay,scale='min(1280,iw)':-2,format=yuv420p[v]",
+                        f"[0:v:0]{dvd_base_vf}[base];{sub_filter_spec}[base]scale2ref[sub][base_ref];"
+                        f"[base_ref][sub]overlay=eof_action=pass:repeatlast=0,scale='min(1280,iw)':-2,format=yuv420p[v]",
                         "-map",
                         "[v]",
                     ]
                 )
             else:
-                cmd.extend(["-map", "0:v:0", "-vf", "scale='min(1280,iw)':-2,format=yuv420p"])
+                cmd.extend(["-map", "0:v:0", "-vf", f"{dvd_base_vf},scale='min(1280,iw)':-2,format=yuv420p"])
             cmd.extend(
                 [
                     "-map",
-                    f"0:a:{a_idx}?",
+                    audio_map_spec,
                     "-c:v",
                     "libx264",
                     "-preset",
                     "ultrafast",
+                    "-profile:v",
+                    "main",
+                    "-level:v",
+                    "4.1",
+                    "-pix_fmt",
+                    "yuv420p",
                     "-crf",
                     "22",
                     "-maxrate",
-                    "4500k",
+                    "4200k",
                     "-bufsize",
-                    "9000k",
+                    "8400k",
                     "-g",
-                    "48",
+                    "50",
+                    "-af",
+                    "aresample=async=1:min_hard_comp=0.100",
                     "-c:a",
                     "aac",
+                    "-ar",
+                    "48000",
                     "-ac",
                     "2",
                     "-b:a",
@@ -2286,7 +4140,7 @@ class MovieEngine:
                     "-f",
                     "mp4",
                     "-movflags",
-                    "frag_keyframe+empty_moov+default_base_moof",
+                    fmp4_flags,
                     "pipe:1",
                 ]
             )
@@ -2296,6 +4150,7 @@ class MovieEngine:
         src_path = str(movie["path"])
         is_dvd_folder = bool(movie.get("is_dvd_folder"))
         v_codec = str(movie.get("video_codec") or "").lower()
+        v_level = int(movie.get("video_level") or 0)
         pix_fmt = str(movie.get("pix_fmt") or "").lower()
 
         burn_sub_pos: int | None = None
@@ -2306,18 +4161,33 @@ class MovieEngine:
                     break
 
         can_remux_video = bool(
-            not is_dvd_folder
+            not force_transcode
+            and not is_dvd_folder
             and v_codec == "h264"
+            and (v_level <= 0 or v_level <= 42)
             and pix_fmt in {"yuv420p", "yuvj420p", ""}
             and burn_sub_pos is None
         )
 
-        if seek > 0.5:
-            cmd.extend(["-ss", f"{seek:.2f}"])
-        if is_dvd_folder:
-            cmd.extend(["-f", "dvdvideo", "-i", src_path])
+        folder_pipe = bool(is_dvd_folder and use_dvd_pipe)
+        folder_sub_id = resolve_dvd_sub_stream_int(movie, burn_sub_key) if folder_pipe else None
+        if folder_pipe:
+            cmd.extend(["-f", "mpeg", "-probesize", "6M", "-analyzeduration", "6M", "-i", "pipe:0"])
+            audio_map_spec = f"0:#{resolve_dvd_audio_stream_hex(movie, a_idx)}?"
+            sub_filter_spec = f"[0:#0x{folder_sub_id:02x}]" if folder_sub_id is not None else None
         else:
-            cmd.extend(["-i", src_path])
+            if seek > 0.5:
+                cmd.extend(["-ss", f"{seek:.2f}"])
+            if burn_sub_pos is not None and not is_dvd_folder:
+                mw = max(720, int(movie.get("width") or 1280))
+                mh = max(480, int(movie.get("height") or 720))
+                cmd.extend(["-canvas_size", f"{mw}x{mh}"])
+            if is_dvd_folder:
+                cmd.extend(["-f", "dvdvideo", "-i", src_path])
+            else:
+                cmd.extend(["-i", src_path])
+            audio_map_spec = f"0:a:{a_idx}?"
+            sub_filter_spec = f"[0:s:{burn_sub_pos}]" if burn_sub_pos is not None else None
 
         if can_remux_video:
             cmd.extend(
@@ -2325,11 +4195,15 @@ class MovieEngine:
                     "-map",
                     "0:v:0",
                     "-map",
-                    f"0:a:{a_idx}?",
+                    audio_map_spec,
                     "-c:v",
                     "copy",
+                    "-af",
+                    "aresample=async=1:min_hard_comp=0.100",
                     "-c:a",
                     "aac",
+                    "-ar",
+                    "48000",
                     "-ac",
                     "2",
                     "-b:a",
@@ -2337,42 +4211,56 @@ class MovieEngine:
                     "-f",
                     "mp4",
                     "-movflags",
-                    "frag_keyframe+empty_moov+default_base_moof",
+                    fmp4_flags,
                     "pipe:1",
                 ]
             )
             return cmd, "remux"
 
-        if burn_sub_pos is not None:
+        pre_vf = "yadif=0:-1:0,scale=trunc(iw*sar/2)*2:ih,setsar=1" if is_dvd_folder else "null"
+        if sub_filter_spec is not None:
             cmd.extend(
                 [
                     "-filter_complex",
-                    f"[0:v:0][0:s:{burn_sub_pos}]overlay,scale='min(1280,iw)':-2,format=yuv420p[v]",
+                    f"[0:v:0]{pre_vf}[base];{sub_filter_spec}[base]scale2ref[sub][base_ref];"
+                    f"[base_ref][sub]overlay=eof_action=pass:repeatlast=0,scale='min(1280,iw)':-2,format=yuv420p[v]",
                     "-map",
                     "[v]",
                 ]
             )
+        elif is_dvd_folder:
+            cmd.extend(["-map", "0:v:0", "-vf", f"{pre_vf},scale='min(1280,iw)':-2,format=yuv420p"])
         else:
             cmd.extend(["-map", "0:v:0", "-vf", "scale='min(1280,iw)':-2,format=yuv420p"])
 
         cmd.extend(
             [
                 "-map",
-                f"0:a:{a_idx}?",
+                audio_map_spec,
                 "-c:v",
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-profile:v",
+                "main",
+                "-level:v",
+                "4.1",
+                "-pix_fmt",
+                "yuv420p",
                 "-crf",
                 "22",
                 "-maxrate",
-                "4500k",
+                "4200k",
                 "-bufsize",
-                "9000k",
+                "8400k",
                 "-g",
-                "48",
+                "50",
+                "-af",
+                "aresample=async=1:min_hard_comp=0.100",
                 "-c:a",
                 "aac",
+                "-ar",
+                "48000",
                 "-ac",
                 "2",
                 "-b:a",
@@ -2380,14 +4268,559 @@ class MovieEngine:
                 "-f",
                 "mp4",
                 "-movflags",
-                "frag_keyframe+empty_moov+default_base_moof",
+                fmp4_flags,
                 "pipe:1",
             ]
         )
         return cmd, "transcode"
 
+    def build_ffmpeg_hls_command(
+        self,
+        *,
+        out_dir: Path,
+        kind: str,
+        movie: dict[str, Any] | None = None,
+        dvd_title: int = 1,
+        start_sec: float = 0.0,
+        audio_idx: int = 0,
+        burn_sub_key: str = "",
+        force_transcode: bool = False,
+        use_dvd_pipe: bool = False,
+    ) -> tuple[list[str], str]:
+        """Bygger mobilvennlig FFmpeg HLS-strøm (.m3u8 + 3s MPEG-TS-segmenter) for iPhone/iOS Safari og Android."""
+        ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+        seek = max(0.0, float(start_sec or 0.0))
+        a_idx = max(0, int(audio_idx or 0))
+        seg_tmpl = str(out_dir / "seg_%05d.ts")
+        m3u8_path = str(out_dir / "index.m3u8")
+
+        cmd = [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "+genpts"]
+        hls_tail = [
+            "-af",
+            "aresample=async=1:min_hard_comp=0.100",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-b:a",
+            "160k",
+            "-max_muxing_queue_size",
+            "1024",
+            "-f",
+            "hls",
+            "-hls_time",
+            "3",
+            "-hls_list_size",
+            "0",
+            "-hls_playlist_type",
+            "event",
+            "-hls_flags",
+            "independent_segments+temp_file",
+            "-hls_segment_filename",
+            seg_tmpl,
+            m3u8_path,
+        ]
+
+        if kind == "dvd":
+            with self._dvd_lock:
+                disc_snap = dict(self._dvd_disc) if self._dvd_disc else None
+            burn_sub_id = resolve_dvd_sub_stream_int(disc_snap, burn_sub_key)
+            burn_pos: int | None = None
+            if burn_sub_key.startswith("bmp_"):
+                try:
+                    burn_pos = int(burn_sub_key.split("_", 1)[1])
+                except ValueError:
+                    burn_pos = None
+
+            if use_dvd_pipe:
+                cmd.extend(["-f", "mpeg", "-probesize", "6M", "-analyzeduration", "6M", "-i", "pipe:0"])
+                audio_map_spec = f"0:#{resolve_dvd_audio_stream_hex(disc_snap, a_idx)}?"
+                sub_filter_spec = f"[0:#0x{burn_sub_id:02x}]" if burn_sub_id is not None else None
+            else:
+                if seek > 0.5:
+                    cmd.extend(["-ss", f"{seek:.2f}"])
+                cmd.extend(["-f", "dvdvideo", "-title", str(max(1, int(dvd_title or 1))), "-i", self.dvd_device])
+                audio_map_spec = f"0:a:{a_idx}?"
+                sub_filter_spec = f"[0:s:{burn_pos}]" if burn_pos is not None else None
+
+            dvd_base_vf = "yadif=0:-1:0,scale=trunc(iw*sar/2)*2:ih,setsar=1"
+            if sub_filter_spec is not None:
+                cmd.extend(
+                    [
+                        "-filter_complex",
+                        f"[0:v:0]{dvd_base_vf}[base];{sub_filter_spec}[base]scale2ref[sub][base_ref];"
+                        f"[base_ref][sub]overlay=eof_action=pass:repeatlast=0,scale='min(1280,iw)':-2,format=yuv420p[v]",
+                        "-map",
+                        "[v]",
+                    ]
+                )
+            else:
+                cmd.extend(["-map", "0:v:0", "-vf", f"{dvd_base_vf},scale='min(1280,iw)':-2,format=yuv420p"])
+            cmd.extend(
+                [
+                    "-map",
+                    audio_map_spec,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-profile:v",
+                    "main",
+                    "-level:v",
+                    "4.1",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-crf",
+                    "23",
+                    "-maxrate",
+                    "3600k",
+                    "-bufsize",
+                    "7200k",
+                    "-g",
+                    "75",
+                    "-keyint_min",
+                    "75",
+                    "-sc_threshold",
+                    "0",
+                    *hls_tail,
+                ]
+            )
+            return cmd, "transcode"
+
+        assert movie is not None
+        src_path = str(movie["path"])
+        is_dvd_folder = bool(movie.get("is_dvd_folder"))
+        v_codec = str(movie.get("video_codec") or "").lower()
+        v_level = int(movie.get("video_level") or 0)
+        pix_fmt = str(movie.get("pix_fmt") or "").lower()
+
+        burn_sub_pos: int | None = None
+        if burn_sub_key:
+            for s in movie.get("subtitle_tracks") or []:
+                if str(s.get("key")) == burn_sub_key and s.get("is_bitmap"):
+                    burn_sub_pos = int(s.get("ff_sub_pos") or 0)
+                    break
+
+        can_remux_video = bool(
+            not force_transcode
+            and not is_dvd_folder
+            and v_codec == "h264"
+            and (v_level <= 0 or v_level <= 42)
+            and pix_fmt in {"yuv420p", "yuvj420p", ""}
+            and burn_sub_pos is None
+        )
+
+        folder_pipe = bool(is_dvd_folder and use_dvd_pipe)
+        folder_sub_id = resolve_dvd_sub_stream_int(movie, burn_sub_key) if folder_pipe else None
+        if folder_pipe:
+            cmd.extend(["-f", "mpeg", "-probesize", "6M", "-analyzeduration", "6M", "-i", "pipe:0"])
+            audio_map_spec = f"0:#{resolve_dvd_audio_stream_hex(movie, a_idx)}?"
+            sub_filter_spec = f"[0:#0x{folder_sub_id:02x}]" if folder_sub_id is not None else None
+        else:
+            if seek > 0.5:
+                cmd.extend(["-ss", f"{seek:.2f}"])
+            if burn_sub_pos is not None and not is_dvd_folder:
+                mw = max(720, int(movie.get("width") or 1280))
+                mh = max(480, int(movie.get("height") or 720))
+                cmd.extend(["-canvas_size", f"{mw}x{mh}"])
+            if is_dvd_folder:
+                cmd.extend(["-f", "dvdvideo", "-i", src_path])
+            else:
+                cmd.extend(["-i", src_path])
+            audio_map_spec = f"0:a:{a_idx}?"
+            sub_filter_spec = f"[0:s:{burn_sub_pos}]" if burn_sub_pos is not None else None
+
+        if can_remux_video:
+            cmd.extend(
+                [
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    audio_map_spec,
+                    "-c:v",
+                    "copy",
+                    "-bsf:v",
+                    "h264_mp4toannexb",
+                    *hls_tail,
+                ]
+            )
+            return cmd, "remux"
+
+        pre_vf = "yadif=0:-1:0,scale=trunc(iw*sar/2)*2:ih,setsar=1" if is_dvd_folder else "null"
+        if sub_filter_spec is not None:
+            cmd.extend(
+                [
+                    "-filter_complex",
+                    f"[0:v:0]{pre_vf}[base];{sub_filter_spec}[base]scale2ref[sub][base_ref];"
+                    f"[base_ref][sub]overlay=eof_action=pass:repeatlast=0,scale='min(1280,iw)':-2,format=yuv420p[v]",
+                    "-map",
+                    "[v]",
+                ]
+            )
+        elif is_dvd_folder:
+            cmd.extend(["-map", "0:v:0", "-vf", f"{pre_vf},scale='min(1280,iw)':-2,format=yuv420p"])
+        else:
+            cmd.extend(["-map", "0:v:0", "-vf", "scale='min(1280,iw)':-2,format=yuv420p"])
+
+        cmd.extend(
+            [
+                "-map",
+                audio_map_spec,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-profile:v",
+                "main",
+                "-level:v",
+                "4.1",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                "23",
+                "-maxrate",
+                "3600k",
+                "-bufsize",
+                "7200k",
+                "-g",
+                "75",
+                "-keyint_min",
+                "75",
+                "-sc_threshold",
+                "0",
+                *hls_tail,
+            ]
+        )
+        return cmd, "transcode"
+
+    def _resume_proc_if_stopped(self, sess: dict[str, Any]) -> None:
+        proc = sess.get("proc")
+        if sess.get("sigstopped") and proc is not None and proc.poll() is None:
+            try:
+                os.kill(proc.pid, signal.SIGCONT)
+            except OSError:
+                pass
+            sess["sigstopped"] = False
+
+    def stop_all_dvd_browser_streams(self, except_hls_sid: str = "") -> None:
+        """Frigjør fysisk DVD-stasjon (/dev/sr0) umiddelbart før ny DVD-strøm i nettleser eller på HDMI-TV."""
+        with self._lock:
+            dvd_hls_sids = [
+                k for k, v in self._hls_sessions.items()
+                if v.get("is_dvd") and k != except_hls_sid
+            ]
+            dvd_procs = list(self._active_dvd_stream_procs)
+            self._active_dvd_stream_procs.clear()
+        for d_sid in dvd_hls_sids:
+            self.stop_hls_session(d_sid)
+        for p in dvd_procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+
+    def stop_hls_session(self, sid: str) -> None:
+        clean_sid = (sid or "").strip()
+        if not _HLS_SID_SAFE_RE.match(clean_sid):
+            return
+        with self._lock:
+            sess = self._hls_sessions.pop(clean_sid, None)
+        if not sess:
+            return
+        self._resume_proc_if_stopped(sess)
+        nav_proc = sess.get("nav_proc")
+        if nav_proc is not None and nav_proc.poll() is None:
+            try:
+                nav_proc.terminate()
+                nav_proc.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    nav_proc.kill()
+                except OSError:
+                    pass
+        proc = sess.get("proc")
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.2)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+            for pipe_s in (proc.stdout, proc.stderr):
+                if pipe_s is not None:
+                    try:
+                        pipe_s.close()
+                    except OSError:
+                        pass
+        if sess.get("is_dvd"):
+            with self._dvd_lock:
+                self._dvd_active_streams = max(0, self._dvd_active_streams - 1)
+        out_dir = sess.get("dir")
+        if isinstance(out_dir, Path):
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+    def touch_hls_segment(self, sid: str, seg_name: str) -> bool:
+        clean_sid = (sid or "").strip()
+        m_seg = _HLS_SEG_SAFE_RE.match((seg_name or "").strip())
+        if not _HLS_SID_SAFE_RE.match(clean_sid) or not m_seg:
+            return False
+        seg_idx = int(m_seg.group(1))
+        with self._lock:
+            sess = self._hls_sessions.get(clean_sid)
+            if not sess:
+                return False
+            sess["last_access_mono"] = time.monotonic()
+            if seg_idx > int(sess.get("last_seg_idx", 0)):
+                sess["last_seg_idx"] = seg_idx
+            if int(sess.get("highest_seg_idx", 0)) - seg_idx <= 12:
+                self._resume_proc_if_stopped(sess)
+        return True
+
+    def _hls_housekeeping_loop(self) -> None:
+        """Strupe- og oppryddingstråd for HLS: holder RAM-bruk i /run/midio/movie_hls under ~25 MB uansett filmlengde."""
+        while not self._stop_ev.wait(0.75):
+            now = time.monotonic()
+            expired_sids: list[str] = []
+            with self._lock:
+                sids = list(self._hls_sessions.keys())
+            for sid in sids:
+                with self._lock:
+                    sess = self._hls_sessions.get(sid)
+                    if not sess:
+                        continue
+                    age = now - float(sess.get("last_access_mono") or now)
+                    if age > 900.0:
+                        expired_sids.append(sid)
+                        continue
+                    out_dir: Path = sess["dir"]
+                    last_req = int(sess.get("last_seg_idx") or 0)
+                    proc = sess.get("proc")
+
+                seg_nums: list[int] = []
+                try:
+                    for p in out_dir.iterdir():
+                        m = _HLS_SEG_SAFE_RE.match(p.name)
+                        if m:
+                            seg_nums.append(int(m.group(1)))
+                except OSError:
+                    continue
+
+                highest = max(seg_nums) if seg_nums else 0
+                evict_before = last_req - 6
+                if evict_before > 0:
+                    for s_num in seg_nums:
+                        if s_num < evict_before:
+                            try:
+                                (out_dir / f"seg_{s_num:05d}.ts").unlink(missing_ok=True)
+                            except OSError:
+                                pass
+
+                with self._lock:
+                    cur_sess = self._hls_sessions.get(sid)
+                    if not cur_sess or proc is None or proc.poll() is not None:
+                        continue
+                    cur_sess["highest_seg_idx"] = highest
+                    ahead = highest - int(cur_sess.get("last_seg_idx") or 0)
+                    if ahead >= 16 and not cur_sess.get("sigstopped"):
+                        try:
+                            os.kill(proc.pid, signal.SIGSTOP)
+                            cur_sess["sigstopped"] = True
+                        except OSError:
+                            pass
+                    elif ahead <= 12 and cur_sess.get("sigstopped"):
+                        self._resume_proc_if_stopped(cur_sess)
+
+            for exp_sid in expired_sids:
+                self.stop_hls_session(exp_sid)
+
+    def ensure_hls_playlist(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Starter eller gjenbruker sanntids HLS-økt og returnerer klar .m3u8 så snart første segment er skrevet."""
+        sid = str(req.get("sid") or "").strip()
+        if not _HLS_SID_SAFE_RE.match(sid):
+            return {"ok": False, "error": "Ugyldig HLS-sesjons-ID."}
+        prev_sid = str(req.get("prev_sid") or "").strip()
+        if prev_sid and prev_sid != sid and _HLS_SID_SAFE_RE.match(prev_sid):
+            self.stop_hls_session(prev_sid)
+
+        kind = str(req.get("kind") or "movie").strip().lower()
+        movie_uid = str(req.get("movie_uid") or "").strip()
+        dvd_title = max(1, int(req.get("dvd_title") or 1))
+        start_sec = max(0.0, float(req.get("start_sec") or 0.0))
+        audio_idx = max(0, int(req.get("audio_idx") or 0))
+        burn_sub_key = str(req.get("burn_sub_key") or "").strip()[:32]
+        force_transcode = bool(req.get("force_transcode", False))
+        spec_sig = f"{kind}:{movie_uid}:{dvd_title}:{start_sec:.1f}:{audio_idx}:{burn_sub_key}:{int(force_transcode)}"
+
+        with self._hls_spawn_lock:
+            need_spawn = False
+            evict_sids: list[str] = []
+            with self._lock:
+                existing = self._hls_sessions.get(sid)
+                existing_proc = existing.get("proc") if existing else None
+                if existing and existing.get("spec_sig") == spec_sig and existing_proc is not None and existing_proc.poll() is None:
+                    existing["last_access_mono"] = time.monotonic()
+                    out_dir = existing["dir"]
+                else:
+                    if existing:
+                        evict_sids.append(sid)
+                    need_spawn = True
+                    while len(self._hls_sessions) - len(evict_sids) >= 2:
+                        oldest_sid = min(
+                            (k for k in self._hls_sessions if k not in evict_sids),
+                            key=lambda k: float(self._hls_sessions[k].get("last_access_mono") or 0.0),
+                        )
+                        evict_sids.append(oldest_sid)
+                    out_dir = self.hls_root / sid
+
+            for esid in evict_sids:
+                self.stop_hls_session(esid)
+
+            if need_spawn:
+                mov: dict[str, Any] | None = None
+                is_dvd_stream = False
+                disc_snap: dict[str, Any] | None = None
+                if kind == "dvd":
+                    self.stop_all_dvd_browser_streams(except_hls_sid=sid)
+                    with self._dvd_lock:
+                        if self._rip_state.get("active"):
+                            return {"ok": False, "error": "DVD-platen rippes akkurat nå."}
+                        if not self._dvd_disc and not Path(self.dvd_device).exists():
+                            return {"ok": False, "error": "Ingen DVD-plate tilgjengelig."}
+                        disc_snap = dict(self._dvd_disc) if self._dvd_disc else None
+                        self._dvd_active_streams += 1
+                        is_dvd_stream = True
+                    _lock_optical_dvd_speed(self.dvd_device, rate_kb=2077)
+                else:
+                    mov = self.get_movie(movie_uid)
+                    if not mov or not self.is_safe_media_path(Path(mov["path"])):
+                        return {"ok": False, "error": "Fant ikke filmen."}
+
+                shutil.rmtree(out_dir, ignore_errors=True)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(self.hls_root, 0o755)
+                    os.chmod(out_dir, 0o755)
+                except OSError:
+                    pass
+
+                use_dvd_pipe = bool(
+                    not self.is_simulator
+                    and has_libdvdnav()
+                    and (kind == "dvd" or bool(mov and mov.get("is_dvd_folder")))
+                )
+                cmd, mode = self.build_ffmpeg_hls_command(
+                    out_dir=out_dir,
+                    kind=kind,
+                    movie=mov,
+                    dvd_title=dvd_title,
+                    start_sec=start_sec,
+                    audio_idx=audio_idx,
+                    burn_sub_key=burn_sub_key,
+                    force_transcode=force_transcode,
+                    use_dvd_pipe=use_dvd_pipe,
+                )
+                nav_proc: subprocess.Popen[bytes] | None = None
+                r_fd: int | None = None
+                try:
+                    if use_dvd_pipe:
+                        sub_meta = disc_snap if kind == "dvd" else mov
+                        dummy_sub = resolve_dvd_sub_stream_int(sub_meta, burn_sub_key)
+                        nav_src = self.dvd_device if kind == "dvd" else str(mov["path"])  # type: ignore[index]
+                        nav_proc, r_fd = spawn_dvd_nav_pipe_process(
+                            source_path=nav_src,
+                            title_num=dvd_title if kind == "dvd" else 1,
+                            start_sec=start_sec,
+                            dummy_sub_id=dummy_sub,
+                        )
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdin=r_fd if r_fd is not None else subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        umask=0o022,
+                    )
+                except OSError as exc:
+                    if nav_proc is not None and nav_proc.poll() is None:
+                        try:
+                            nav_proc.terminate()
+                        except OSError:
+                            pass
+                    if is_dvd_stream:
+                        with self._dvd_lock:
+                            self._dvd_active_streams = max(0, self._dvd_active_streams - 1)
+                    shutil.rmtree(out_dir, ignore_errors=True)
+                    return {"ok": False, "error": f"Kunne ikke starte HLS-motor: {exc}"}
+                finally:
+                    if r_fd is not None:
+                        try:
+                            os.close(r_fd)
+                        except OSError:
+                            pass
+
+                with self._lock:
+                    self._hls_sessions[sid] = {
+                        "sid": sid,
+                        "spec_sig": spec_sig,
+                        "mode": mode,
+                        "dir": out_dir,
+                        "proc": proc,
+                        "nav_proc": nav_proc,
+                        "is_dvd": is_dvd_stream,
+                        "sigstopped": False,
+                        "last_seg_idx": 0,
+                        "highest_seg_idx": 0,
+                        "last_access_mono": time.monotonic(),
+                    }
+
+        m3u8_file = out_dir / "index.m3u8"
+        wait_limit = 24.0 if kind == "dvd" else 12.0
+        deadline = time.monotonic() + wait_limit
+        while time.monotonic() < deadline and not self._stop_ev.is_set():
+            if m3u8_file.is_file():
+                try:
+                    txt = m3u8_file.read_text(encoding="utf-8", errors="replace")
+                    if "#EXTM3U" in txt and (
+                        "seg_00001.ts" in txt
+                        or "#EXT-X-ENDLIST" in txt
+                        or (".ts" in txt and (deadline - time.monotonic()) < 3.0)
+                    ):
+                        return {"ok": True, "sid": sid, "m3u8": txt}
+                except OSError:
+                    pass
+            with self._lock:
+                cur_s = self._hls_sessions.get(sid)
+                cur_p = cur_s.get("proc") if cur_s else None
+            if cur_p is not None and cur_p.poll() is not None:
+                err_txt = ""
+                if cur_p.stderr is not None:
+                    try:
+                        err_txt = cur_p.stderr.read().decode("utf-8", errors="replace").strip()[-220:]
+                    except OSError:
+                        pass
+                # Automatisk fallback til full transkoding dersom H.264-remux feilet på sær MKV/MP4-bitstrøm
+                if not force_transcode and cur_s and cur_s.get("mode") == "remux":
+                    self.stop_hls_session(sid)
+                    return self.ensure_hls_playlist({**req, "force_transcode": True})
+                self.stop_hls_session(sid)
+                return {"ok": False, "error": err_txt or "FFmpeg kunne ikke klargjøre HLS-strømmen."}
+            time.sleep(0.08)
+
+        return {"ok": False, "error": "Tidsavbrudd under oppstart av mobilvideostrøm."}
+
     def _handle_stream_client(self, conn: socket.socket) -> None:
         proc: subprocess.Popen[bytes] | None = None
+        nav_proc: subprocess.Popen[bytes] | None = None
+        r_fd: int | None = None
         is_dvd_stream = False
         try:
             conn.settimeout(8.0)
@@ -2403,11 +4836,14 @@ class MovieEngine:
             start_sec = max(0.0, float(req.get("start_sec") or 0.0))
             audio_idx = max(0, int(req.get("audio_idx") or 0))
             burn_sub_key = str(req.get("burn_sub_key") or "").strip()[:32]
+            force_transcode = bool(req.get("force_transcode", False))
 
             mov: dict[str, Any] | None = None
+            disc_snap: dict[str, Any] | None = None
             dvd_title = max(1, int(req.get("dvd_title") or 1))
 
             if kind == "dvd":
+                self.stop_all_dvd_browser_streams()
                 with self._dvd_lock:
                     if self._rip_state.get("active"):
                         conn.sendall(b'{"ok":false,"error":"DVD-platen rippes akkurat na."}\n')
@@ -2415,8 +4851,10 @@ class MovieEngine:
                     if not self._dvd_disc and not Path(self.dvd_device).exists():
                         conn.sendall(b'{"ok":false,"error":"Ingen DVD-plate tilgjengelig."}\n')
                         return
+                    disc_snap = dict(self._dvd_disc) if self._dvd_disc else None
                     self._dvd_active_streams += 1
                     is_dvd_stream = True
+                _lock_optical_dvd_speed(self.dvd_device, rate_kb=2077)
             else:
                 uid = str(req.get("movie_uid") or "").strip()
                 mov = self.get_movie(uid)
@@ -2424,6 +4862,11 @@ class MovieEngine:
                     conn.sendall(b'{"ok":false,"error":"Fant ikke filmen."}\n')
                     return
 
+            use_dvd_pipe = bool(
+                not self.is_simulator
+                and has_libdvdnav()
+                and (kind == "dvd" or bool(mov and mov.get("is_dvd_folder")))
+            )
             cmd, mode = self.build_ffmpeg_stream_command(
                 kind=kind,
                 movie=mov,
@@ -2431,6 +4874,8 @@ class MovieEngine:
                 start_sec=start_sec,
                 audio_idx=audio_idx,
                 burn_sub_key=burn_sub_key,
+                force_transcode=force_transcode,
+                use_dvd_pipe=use_dvd_pipe,
             )
 
             # Høyst 2 samtidige FFmpeg-strømmer (frigjør umiddelbart forrige ved spoling)
@@ -2442,44 +4887,74 @@ class MovieEngine:
                     except OSError:
                         pass
 
+            if use_dvd_pipe:
+                sub_meta = disc_snap if kind == "dvd" else mov
+                dummy_sub = resolve_dvd_sub_stream_int(sub_meta, burn_sub_key)
+                nav_src = self.dvd_device if kind == "dvd" else str(mov["path"])  # type: ignore[index]
+                nav_proc, r_fd = spawn_dvd_nav_pipe_process(
+                    source_path=nav_src,
+                    title_num=dvd_title if kind == "dvd" else 1,
+                    start_sec=start_sec,
+                    dummy_sub_id=dummy_sub,
+                )
             proc = subprocess.Popen(
                 cmd,
+                stdin=r_fd if r_fd is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                bufsize=65536,
+                bufsize=0,
             )
+            if r_fd is not None:
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
+                r_fd = None
             with self._lock:
                 self._active_stream_procs.append(proc)
+                if is_dvd_stream:
+                    self._active_dvd_stream_procs.append(proc)
+                    if nav_proc is not None:
+                        self._active_dvd_stream_procs.append(nav_proc)
 
             conn.settimeout(30.0)
             hdr = json.dumps({"ok": True, "mode": mode, "content_type": "video/mp4"}) + "\n"
             conn.sendall(hdr.encode("utf-8"))
 
             assert proc.stdout is not None
+            out_fd = proc.stdout.fileno()
             while not self._stop_ev.is_set():
-                data = proc.stdout.read(65536)
+                data = os.read(out_fd, 65536)
                 if not data:
                     break
                 conn.sendall(data)
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError, ValueError):
             pass
         finally:
+            if r_fd is not None:
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
             if is_dvd_stream:
                 with self._dvd_lock:
                     self._dvd_active_streams = max(0, self._dvd_active_streams - 1)
-            if proc is not None:
-                with self._lock:
-                    if proc in self._active_stream_procs:
-                        self._active_stream_procs.remove(proc)
-                if proc.poll() is None:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=1.5)
-                    except (OSError, subprocess.TimeoutExpired):
+            for p_clean in (nav_proc, proc):
+                if p_clean is not None:
+                    with self._lock:
+                        if p_clean in self._active_stream_procs:
+                            self._active_stream_procs.remove(p_clean)
+                        if p_clean in self._active_dvd_stream_procs:
+                            self._active_dvd_stream_procs.remove(p_clean)
+                    if p_clean.poll() is None:
                         try:
-                            proc.kill()
-                        except OSError:
-                            pass
+                            p_clean.terminate()
+                            p_clean.wait(timeout=1.5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            try:
+                                p_clean.kill()
+                            except OSError:
+                                pass
             try:
                 conn.close()
             except OSError:

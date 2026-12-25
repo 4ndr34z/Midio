@@ -19,10 +19,15 @@ logger = logging.getLogger("midio.usb_linein")
 
 _SAFE_DEV_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{2,140}$")
 _ARECORD_CARD_RE = re.compile(r"^card\s+(\d+):\s*([^\[]+)\[([^\]]+)\],\s*device\s+(\d+):\s*([^\[]+)\[([^\]]+)\]", re.IGNORECASE)
+_CAPTURE_CACHE_TTL_SEC = 12.0
+_capture_cache_lock = threading.Lock()
+_capture_cache_ts = 0.0
+_capture_cache_items: list[dict[str, Any]] | None = None
 
 
-def list_physical_capture_inputs(is_simulator: bool = False) -> list[dict[str, Any]]:
+def list_physical_capture_inputs(is_simulator: bool = False, *, force_refresh: bool = False) -> list[dict[str, Any]]:
     """Oppdager fysiske USB-platespillere, USB-lydkort, optiske S/PDIF-innganger og ADC HAT-er."""
+    global _capture_cache_ts, _capture_cache_items
     if is_simulator:
         return [
             {
@@ -39,75 +44,86 @@ def list_physical_capture_inputs(is_simulator: bool = False) -> list[dict[str, A
             },
         ]
 
-    inputs: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    uid = os.getuid()
-    env = dict(os.environ)
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    now_m = time.monotonic()
+    if not force_refresh and _capture_cache_items is not None and (now_m - _capture_cache_ts) < _CAPTURE_CACHE_TTL_SEC:
+        return [dict(d) for d in _capture_cache_items]
 
-    # 1. PipeWire Audio/Source-noder (ekskluder virtuelle .monitor- og loopback-kilder)
-    pw_dump = shutil.which("pw-dump")
-    if pw_dump:
-        try:
-            res = subprocess.run([pw_dump], capture_output=True, text=True, timeout=2.5, env=env, check=False)
-            if res.returncode == 0 and res.stdout:
-                objs = json.loads(res.stdout)
-                if isinstance(objs, list):
-                    for obj in objs:
-                        if not isinstance(obj, dict):
-                            continue
-                        props = (obj.get("info") or {}).get("props") or {}
-                        if props.get("media.class") != "Audio/Source":
-                            continue
-                        node_name = str(props.get("node.name") or "").strip()
-                        if not node_name or ".monitor" in node_name or node_name.startswith("midio_"):
-                            continue
-                        if not _SAFE_DEV_ID_RE.match(node_name):
-                            continue
-                        desc = str(
-                            props.get("node.description")
-                            or props.get("alsa.card_name")
-                            or props.get("device.product.name")
-                            or node_name
-                        ).strip()
-                        is_usb = "usb" in node_name.lower() or "usb" in str(props.get("device.bus") or "").lower()
-                        inputs.append({
-                            "id": node_name,
-                            "name": desc[:80],
-                            "driver": "pipewire",
-                            "is_usb": is_usb,
-                        })
-                        seen_ids.add(node_name)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+    with _capture_cache_lock:
+        now_m = time.monotonic()
+        if not force_refresh and _capture_cache_items is not None and (now_m - _capture_cache_ts) < _CAPTURE_CACHE_TTL_SEC:
+            return [dict(d) for d in _capture_cache_items]
 
-    # 2. ALSA capture-fallback (`arecord -l`) dersom PipeWire ikke har profilert USB-kortet som Source ennå
-    arec = shutil.which("arecord")
-    if arec and not inputs:
-        try:
-            res = subprocess.run([arec, "-l"], capture_output=True, text=True, timeout=2.5, check=False)
-            for ln in (res.stdout or "").splitlines():
-                m = _ARECORD_CARD_RE.match(ln.strip())
-                if not m:
-                    continue
-                card_idx, _short, card_label, dev_idx, _dshort, dev_label = m.groups()
-                alsa_id = f"plughw:{card_idx},{dev_idx}"
-                if alsa_id in seen_ids:
-                    continue
-                full_label = f"{card_label.strip()} ({dev_label.strip()})"
-                inputs.append({
-                    "id": alsa_id,
-                    "name": full_label[:80],
-                    "driver": "alsa",
-                    "is_usb": "usb" in full_label.lower(),
-                })
-                seen_ids.add(alsa_id)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        inputs: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        uid = os.getuid()
+        env = dict(os.environ)
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
 
-    # Prioriter USB-lydkort / platespillere øverst
-    inputs.sort(key=lambda d: (0 if d.get("is_usb") else 1, str(d.get("name") or "")))
-    return inputs
+        # 1. PipeWire Audio/Source-noder (ekskluder virtuelle .monitor- og loopback-kilder)
+        pw_dump = shutil.which("pw-dump")
+        if pw_dump:
+            try:
+                res = subprocess.run([pw_dump, "Node"], capture_output=True, text=True, timeout=2.5, env=env, check=False)
+                if res.returncode == 0 and res.stdout:
+                    objs = json.loads(res.stdout)
+                    if isinstance(objs, list):
+                        for obj in objs:
+                            if not isinstance(obj, dict):
+                                continue
+                            props = (obj.get("info") or {}).get("props") or {}
+                            if props.get("media.class") != "Audio/Source":
+                                continue
+                            node_name = str(props.get("node.name") or "").strip()
+                            if not node_name or ".monitor" in node_name or node_name.startswith("midio_"):
+                                continue
+                            if not _SAFE_DEV_ID_RE.match(node_name):
+                                continue
+                            desc = str(
+                                props.get("node.description")
+                                or props.get("alsa.card_name")
+                                or props.get("device.product.name")
+                                or node_name
+                            ).strip()
+                            is_usb = "usb" in node_name.lower() or "usb" in str(props.get("device.bus") or "").lower()
+                            inputs.append({
+                                "id": node_name,
+                                "name": desc[:80],
+                                "driver": "pipewire",
+                                "is_usb": is_usb,
+                            })
+                            seen_ids.add(node_name)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+
+        # 2. ALSA capture-fallback (`arecord -l`) dersom PipeWire ikke har profilert USB-kortet som Source ennå
+        arec = shutil.which("arecord")
+        if arec and not inputs:
+            try:
+                res = subprocess.run([arec, "-l"], capture_output=True, text=True, timeout=2.5, check=False)
+                for ln in (res.stdout or "").splitlines():
+                    m = _ARECORD_CARD_RE.match(ln.strip())
+                    if not m:
+                        continue
+                    card_idx, _short, card_label, dev_idx, _dshort, dev_label = m.groups()
+                    alsa_id = f"plughw:{card_idx},{dev_idx}"
+                    if alsa_id in seen_ids:
+                        continue
+                    full_label = f"{card_label.strip()} ({dev_label.strip()})"
+                    inputs.append({
+                        "id": alsa_id,
+                        "name": full_label[:80],
+                        "driver": "alsa",
+                        "is_usb": "usb" in full_label.lower(),
+                    })
+                    seen_ids.add(alsa_id)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        # Prioriter USB-lydkort / platespillere øverst
+        inputs.sort(key=lambda d: (0 if d.get("is_usb") else 1, str(d.get("name") or "")))
+        _capture_cache_items = inputs
+        _capture_cache_ts = time.monotonic()
+        return [dict(d) for d in inputs]
 
 
 class UsbLineInController:
@@ -201,21 +217,21 @@ class UsbLineInController:
                 pass
         return self.status()
 
-    def resolve_active_input(self) -> dict[str, Any] | None:
-        devices = list_physical_capture_inputs(self.is_simulator)
-        if not devices:
+    def resolve_active_input(self, devices: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        devs = devices if devices is not None else list_physical_capture_inputs(self.is_simulator)
+        if not devs:
             return None
         with self._lock:
             sel = str(self._cfg["selected_input"])
         if sel != "auto":
-            found = next((d for d in devices if d["id"] == sel), None)
+            found = next((d for d in devs if d["id"] == sel), None)
             if found:
                 return found
-        return devices[0]
+        return devs[0]
 
     def status(self) -> dict[str, Any]:
         devices = list_physical_capture_inputs(self.is_simulator)
-        chosen = self.resolve_active_input()
+        chosen = self.resolve_active_input(devices)
         with self._lock:
             return {
                 "available": len(devices) > 0,

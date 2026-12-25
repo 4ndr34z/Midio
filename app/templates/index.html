@@ -600,10 +600,12 @@
           <div id="dvd-home-banner" class="glass-panel hidden rounded-[1.75rem] border border-amber-400/35 p-3.5 sm:p-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div class="flex min-w-0 items-center gap-3">
-                <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-lg">💿</div>
+                <img id="dvd-home-poster" src="/api/player/dvd/poster" alt="DVD" class="hidden h-14 w-10 shrink-0 rounded-xl border border-white/15 bg-zinc-900 object-cover shadow" />
+                <div id="dvd-home-icon-box" class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-lg">💿</div>
                 <div class="min-w-0">
                   <p id="dvd-home-badge" class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">DVD-film i spilleren</p>
                   <p id="dvd-home-title" class="truncate text-sm font-black text-white">DVD-Video</p>
+                  <p id="dvd-home-sub" class="truncate text-[11px] font-semibold text-zinc-300"></p>
                 </div>
               </div>
               <div id="dvd-home-actions" class="flex flex-wrap items-center gap-2">
@@ -679,6 +681,17 @@
                 </button>
                 <button type="button" id="nordic-fs-btn" class="nordic-icon-btn flex h-9 w-9 items-center justify-center text-zinc-400 hover:text-white" title="Fullskjerm">
                   <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>
+                </button>
+              </div>
+              <!-- Hurtigvalg til Stemninger og EQ fra Now Playing -->
+              <div class="mt-3.5 flex items-center justify-center gap-2">
+                <button type="button" data-open-mood-sheet="1" class="nordic-icon-btn inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:border-[#d4a359]/55 hover:text-[#e6be7a]">
+                  <span aria-hidden="true">✨</span>
+                  <span data-i18n="fs_moods_btn">{{ t.fs_moods_btn }}</span>
+                </button>
+                <button type="button" data-open-eq-sheet="1" class="nordic-icon-btn inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:border-[#d4a359]/55 hover:text-[#e6be7a]">
+                  <span aria-hidden="true">🎚</span>
+                  <span data-i18n="fs_eq_btn">{{ t.fs_eq_btn }}</span>
                 </button>
               </div>
             </div>
@@ -770,26 +783,22 @@
             </div>
 
             <div id="nordic-favorites-section">
-              <div class="mb-3.5 flex items-center justify-between">
+              <div class="mb-3 flex items-center justify-between">
                 <h2 class="text-base font-extrabold tracking-tight text-white">Radio Favoritter</h2>
                 <button type="button" data-jump-view="radio" class="midio-text-link text-xs font-bold text-zinc-400 hover:text-[#e6be7a]">Alle {{ stations|length }} kanaler &rarr;</button>
               </div>
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <div id="nordic-favorites-grid" class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
                 {% for st in favorites %}
                 <button
                   type="button"
                   data-action="play-station"
                   data-slug="{{ st.slug }}"
                   data-theme-fav-slug="{{ st.slug }}"
-                  class="nordic-surface nordic-fav-card group flex min-h-[4.8rem] items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:border-[#d4a359]/60"
+                  title="{{ st.name }}"
+                  class="nordic-surface nordic-fav-card group flex items-center gap-2.5 px-3 py-2 text-left transition hover:border-[#d4a359]/60"
                 >
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-extrabold text-white group-hover:text-[#e6be7a]">{{ st.name }}</p>
-                    <p class="mt-1 truncate text-[11px] text-zinc-400">{{ st.subtitle or st.region }}</p>
-                  </div>
-                  <span class="shrink-0 text-zinc-400 transition group-hover:text-[#e6be7a]">
-                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="7 5 19 12 7 19 7 5" /></svg>
-                  </span>
+                  <img src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}" alt="{{ st.name }}" loading="lazy" class="h-8 w-8 shrink-0 rounded-lg bg-zinc-950 object-cover ring-1 ring-white/10" />
+                  <span class="min-w-0 flex-1 truncate text-xs font-extrabold text-white group-hover:text-[#e6be7a]">{{ st.name }}</span>
                 </button>
                 {% endfor %}
               </div>
@@ -1044,43 +1053,11 @@
                 <h2 id="spatial-fav-heading" class="text-sm font-extrabold tracking-tight text-white/95">Favoritter</h2>
                 <button type="button" data-jump-view="radio" class="midio-text-link text-xs font-semibold text-white/60 transition hover:text-white">Alle ({{ stations|length }}) &rarr;</button>
               </div>
-              <div id="spatial-favorites-row" class="midio-scroll flex snap-x gap-3 overflow-x-auto pb-1.5 md:grid md:grid-cols-3 md:gap-3.5 md:overflow-visible">
-                {% for st in favorites[:6] %}
-                <div
-                  data-station-card="{{ st.slug }}"
-                  data-station-id="{{ st.id }}"
-                  data-station-name="{{ st.name }}"
-                  data-category="{{ st.category }}"
-                  data-nrk-channel="{{ st.nrk_channel_id or '' }}"
-                  class="station-card spatial-fav-item group w-[27.5vw] min-w-[5.75rem] max-w-[7.6rem] shrink-0 snap-start md:w-auto md:max-w-none"
-                >
-                  <button
-                    type="button"
-                    data-action="play-station"
-                    data-slug="{{ st.slug }}"
-                    title="{{ st.name }} – {{ st.subtitle or st.region }}"
-                    aria-label="{{ st.name }}"
-                    class="block w-full text-left focus:outline-none"
-                  >
-                    <span class="spatial-cover-tile relative block w-full">
-                      <img
-                        src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
-                        alt="{{ st.name }}"
-                        loading="lazy"
-                        class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                      />
-                      <span data-playing-dot="{{ st.slug }}" class="eq-playing absolute right-2 top-2 hidden h-5 items-end gap-0.5 rounded-full bg-black/65 px-1.5 py-1 backdrop-blur-md">
-                        <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400"></span>
-                        <span class="eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"></span>
-                        <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-400"></span>
-                      </span>
-                    </span>
-                    <span class="mt-1.5 block truncate px-0.5 text-[11px] font-semibold text-white/90 group-hover:text-white">{{ st.name }}</span>
-                    <span class="nrk-card-program hidden truncate px-0.5 text-[10px] font-medium text-amber-300/90"></span>
-                  </button>
-                </div>
+              <div id="spatial-favorites-row" class="midio-scroll flex snap-x gap-2.5 overflow-x-auto pb-1.5 md:grid md:grid-cols-4 md:gap-3 md:overflow-visible">
+                {% for st in favorites %}
+                  {{ spatial_favorite_tile(st, t) }}
                 {% else %}
-                <p class="glass-card col-span-full w-full rounded-2xl p-4 text-xs text-zinc-300" data-i18n="fav_empty">{{ t.fav_empty }}</p>
+                <p class="glass-card col-span-full w-full rounded-2xl p-3.5 text-xs text-zinc-300" data-i18n="fav_empty">{{ t.fav_empty }}</p>
                 {% endfor %}
               </div>
             </section>
@@ -1650,9 +1627,19 @@
                         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
                       </button>
                     </div>
-                    <button type="button" id="spatial-hero-fs-btn" class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-xs font-bold text-zinc-100 hover:bg-white/15">
-                      <span>Fullskjerm</span>
-                    </button>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button type="button" data-open-mood-sheet="1" class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/15">
+                        <span aria-hidden="true">✨</span>
+                        <span data-i18n="fs_moods_btn">{{ t.fs_moods_btn }}</span>
+                      </button>
+                      <button type="button" data-open-eq-sheet="1" class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-xs font-bold text-zinc-100 transition hover:border-amber-400/50 hover:bg-white/15">
+                        <span aria-hidden="true">🎚</span>
+                        <span data-i18n="fs_eq_btn">{{ t.fs_eq_btn }}</span>
+                      </button>
+                      <button type="button" id="spatial-hero-fs-btn" class="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-xs font-bold text-zinc-100 hover:bg-white/15">
+                        <span>Fullskjerm</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1814,7 +1801,7 @@
             <span class="text-[11px] font-medium text-zinc-400" data-i18n="fav_hint">{{ t.fav_hint }}</span>
           </div>
         </div>
-        <div id="favorites-grid" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div id="favorites-grid" class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
           {% for st in favorites %}
             {{ favorite_card(st, t) }}
           {% else %}
@@ -1882,12 +1869,19 @@
       <!-- VISNING 2: Podkaster -->
       <div id="view-podcasts" class="hidden space-y-6">
         <section id="podcast-continue-section" class="hidden">
-          <div class="mb-3 flex items-center justify-between px-1">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
             <div class="flex items-center gap-2">
               <span class="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
               <h2 class="text-xs font-extrabold uppercase tracking-[0.16em] text-zinc-200" data-i18n="pod_continue_heading">{{ t.pod_continue_heading }}</h2>
             </div>
-            <span class="text-[11px] text-zinc-400" data-i18n="pod_continue_sync">{{ t.pod_continue_sync }}</span>
+            <div class="flex items-center gap-2.5">
+              <span class="text-[11px] text-zinc-400" data-i18n="pod_continue_sync">{{ t.pod_continue_sync }}</span>
+              <button
+                type="button"
+                id="podcast-continue-clear-btn"
+                class="hidden rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+              >Tøm liste</button>
+            </div>
           </div>
           <div id="podcast-continue-list" class="grid grid-cols-1 gap-3 sm:grid-cols-2"></div>
         </section>
@@ -2516,19 +2510,25 @@
             <div id="cd-disc-box" class="glass-inset hidden rounded-2xl border border-sky-400/25 p-4 sm:p-5">
               <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex items-center gap-4">
-                  <img id="cd-cover-img" src="{{ url_for('static', filename='icons/icon-192.png', v='7.9') }}" alt="CD" class="h-20 w-20 rounded-2xl border border-white/15 object-cover" />
-                  <div>
-                    <p class="font-mono text-[10px] font-black uppercase tracking-widest text-sky-300">RED BOOK AUDIO CD • 16-BIT / 44.1 KHZ</p>
-                    <h3 id="cd-album-title" class="text-lg font-black text-white">—</h3>
+                  <img id="cd-cover-img" src="{{ url_for('static', filename='icons/icon-192.png', v='7.9') }}" alt="CD" class="h-20 w-20 shrink-0 rounded-2xl border border-white/15 bg-zinc-900 object-cover" />
+                  <div class="min-w-0">
+                    <p id="cd-disc-format-badge" class="font-mono text-[10px] font-black uppercase tracking-widest text-sky-300">RED BOOK AUDIO CD • 16-BIT / 44.1 KHZ</p>
+                    <h3 id="cd-album-title" class="truncate text-lg font-black text-white">—</h3>
                     <p id="cd-album-artist" class="text-xs font-semibold text-zinc-300">—</p>
                   </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="button" id="cd-resume-btn" class="hidden rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/30">▶ Fortsett</button>
                   <button type="button" id="cd-play-all-btn" data-i18n="cd_play_all_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400">{{ t.cd_play_all_btn }}</button>
+                  <button type="button" id="cd-dvd-web-btn" class="hidden rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/15">📱 Se i nettleser</button>
+                  <button type="button" id="cd-dvd-rip-btn" class="hidden rounded-xl border border-sky-400/40 bg-sky-500/20 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/30">💾 Lagre til .mkv</button>
                   <button type="button" id="cd-shuffle-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10">🔀 Shuffle: Av</button>
                   <button type="button" id="cd-repeat-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10">🔁 Gjenta: Av</button>
                   <button type="button" id="cd-share-fleet-btn" class="rounded-xl border border-sky-400/45 bg-sky-500/15 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25">🔗 Del CD til flåte</button>
+                  <select id="cd-rip-storage-select" aria-label="Velg lagringsplassering for CD-ripping" class="rounded-xl border border-emerald-400/35 bg-zinc-900 px-2.5 py-2 text-xs font-bold text-emerald-200 focus:border-amber-400 focus:outline-none">
+                    <option value="local">💾 Lokal lagring</option>
+                    <option value="nas">🌐 NAS (Delt mappe)</option>
+                  </select>
                   <button type="button" id="cd-rip-btn" data-i18n="cd_rip_btn" class="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25">{{ t.cd_rip_btn }}</button>
                   <button type="button" id="cd-eject-btn" data-i18n="cd_eject_btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">{{ t.cd_eject_btn }}</button>
                 </div>
@@ -2697,13 +2697,17 @@
             <!-- Aktiv HDMI-TV Kinofjernkontroll (vises automatisk når en film eller DVD spilles på TV) -->
             <div id="movies-tv-remote-card" class="glass-inset hidden rounded-2xl border border-amber-400/35 bg-amber-500/[0.06] p-4 sm:p-5">
               <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
-                    <span class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">Spilles nå på HDMI-TV</span>
+                <div class="flex min-w-0 items-center gap-3">
+                  <img id="movies-tv-now-poster" src="/api/player/dvd/poster" alt="Film" class="hidden h-16 w-11 shrink-0 rounded-xl border border-white/15 bg-zinc-900 object-cover shadow" />
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
+                      <span class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">Spilles nå på HDMI-TV</span>
+                    </div>
+                    <h3 id="movies-tv-now-title" class="mt-0.5 truncate text-base font-black text-white">Film</h3>
+                    <p id="movies-tv-now-sub" class="text-xs text-zinc-400">HDMI Kino</p>
+                    <p id="movies-tv-now-description" class="mt-1.5 hidden line-clamp-2 max-w-2xl text-xs leading-relaxed text-zinc-300"></p>
                   </div>
-                  <h3 id="movies-tv-now-title" class="mt-0.5 truncate text-base font-black text-white">Film</h3>
-                  <p id="movies-tv-now-sub" class="text-xs text-zinc-400">HDMI Kino</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button
@@ -2713,9 +2717,24 @@
                   >🕯️ Kinomodus: På</button>
                   <button
                     type="button"
+                    id="movies-tv-fx-btn"
+                    title="Fremhev eksplosjoner, drønn, skudd og lyn med smartlys under filmen"
+                    class="rounded-xl border border-orange-400/45 bg-orange-500/20 px-3 py-1.5 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
+                  >💥 Eksplosjonslys: På</button>
+                  <button
+                    type="button"
                     id="movies-tv-audiomode-btn"
                     class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
-                  >🔊 TV-lyd (HDMI)</button>
+                  >🔊 AirPlay 2 + TV (Synk)</button>
+                  <div
+                    id="movies-tv-lipsync-wrap"
+                    class="hidden items-center gap-1 rounded-xl border border-sky-400/30 bg-sky-500/10 px-2 py-1 text-[11px] font-bold text-sky-200"
+                    title="Finjuster leppesynk mellom TV-bilde og AirPlay 2-romhøyttalere"
+                  >
+                    <button type="button" id="movies-tv-lipsync-minus-btn" class="rounded-lg bg-white/10 px-1.5 py-0.5 font-extrabold text-white hover:bg-white/20" aria-label="Mer forsinkelse på TV-bilde">&minus;</button>
+                    <span id="movies-tv-lipsync-val" class="min-w-[54px] text-center font-mono">-2.20s</span>
+                    <button type="button" id="movies-tv-lipsync-plus-btn" class="rounded-lg bg-white/10 px-1.5 py-0.5 font-extrabold text-white hover:bg-white/20" aria-label="Mindre forsinkelse på TV-bilde">+</button>
+                  </div>
                   <button
                     type="button"
                     id="movies-tv-stop-btn"
@@ -2749,15 +2768,19 @@
             <!-- Fysisk USB DVD-ROM-kort (vises automatisk når en DVD står i spilleren eller rippes) -->
             <div id="movies-dvd-card" class="glass-inset hidden rounded-2xl border border-sky-400/30 bg-sky-500/[0.06] p-4 sm:p-5">
               <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div class="flex min-w-0 items-center gap-3">
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/35 bg-sky-500/20 text-2xl">💿</div>
+                <div class="flex min-w-0 items-center gap-3.5">
+                  <img id="movies-dvd-poster" src="/api/player/dvd/poster" alt="DVD-cover" class="hidden h-24 w-16 shrink-0 rounded-xl border border-white/15 bg-zinc-900 object-cover shadow-md sm:h-28 sm:w-20" />
+                  <div id="movies-dvd-icon-box" class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/35 bg-sky-500/20 text-2xl">💿</div>
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">Fysisk DVD-ROM</span>
+                      <span id="movies-dvd-year-badge" class="hidden rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200"></span>
                       <span id="movies-dvd-css-badge" class="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">Kryptert DVD støttet</span>
                     </div>
-                    <h3 id="movies-dvd-title" class="truncate text-base font-black text-white">DVD-Film</h3>
-                    <p id="movies-dvd-meta" class="text-xs text-zinc-400">Klar til avspilling på TV, i nettleser eller tapsfri .mkv-kopiering</p>
+                    <h3 id="movies-dvd-title" class="mt-0.5 truncate text-base font-black text-white sm:text-lg">DVD-Film</h3>
+                    <p id="movies-dvd-meta" class="text-xs text-zinc-300">Klar til avspilling på TV, i nettleser eller tapsfri .mkv-kopiering</p>
+                    <p id="movies-dvd-description" class="mt-1.5 hidden max-w-2xl text-xs leading-relaxed text-zinc-300"></p>
+                    <p id="movies-dvd-tracks-summary" class="mt-1 hidden text-[11px] font-semibold text-zinc-400"></p>
                   </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
@@ -2766,6 +2789,47 @@
                   <button type="button" id="movies-dvd-play-web-btn" class="rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/15">📱 Se i nettleser</button>
                   <button type="button" id="movies-dvd-rip-btn" class="rounded-xl border border-sky-400/40 bg-sky-500/20 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/30">💾 Lagre til .mkv</button>
                   <button type="button" id="movies-dvd-eject-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-300 hover:bg-white/10">⏏ Løs ut</button>
+                </div>
+              </div>
+
+              <!-- Klikkbar kapittel- og sporliste for DVD -->
+              <details id="movies-dvd-chapters-wrap" class="mt-3.5 hidden rounded-xl border border-white/10 bg-black/35 p-3">
+                <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-extrabold text-zinc-200">
+                  <span id="movies-dvd-chapters-heading">🎬 Kapitler &amp; spor på DVD-platen</span>
+                  <span class="text-[11px] font-semibold text-amber-300">Velg kapittel &darr;</span>
+                </summary>
+                <div id="movies-dvd-chapters-list" class="mt-2.5 grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3"></div>
+              </details>
+
+              <!-- DVD -> .mkv Valgpanel (Lagringssted Lokal / NAS + Hovedfilm med alle kapitler / Hele platen) -->
+              <div id="movies-dvd-rip-options" class="mt-3.5 hidden rounded-xl border border-sky-400/35 bg-zinc-950/85 p-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs font-extrabold text-sky-200">💾 Lagre tapsfri DVD til .mkv (beholder alle kapitler, lydspor og undertekster)</p>
+                  <button type="button" id="movies-dvd-rip-opt-close-btn" class="text-xs font-bold text-zinc-400 hover:text-white">&times; Lukk</button>
+                </div>
+                <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <label class="flex flex-col gap-1 text-[11px] font-bold text-zinc-300">
+                    <span>Filmtittel (.mkv)</span>
+                    <input id="movies-dvd-rip-name-input" type="text" maxlength="120" class="rounded-xl border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-bold text-white focus:border-amber-400 focus:outline-none" />
+                  </label>
+                  <label class="flex flex-col gap-1 text-[11px] font-bold text-zinc-300">
+                    <span>Innhold som skal rippes</span>
+                    <select id="movies-dvd-rip-mode-select" class="rounded-xl border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-bold text-white focus:border-amber-400 focus:outline-none"></select>
+                  </label>
+                  <label class="flex flex-col gap-1 text-[11px] font-bold text-zinc-300">
+                    <span>Lagringsplassering</span>
+                    <select id="movies-dvd-rip-storage-select" class="rounded-xl border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-bold text-white focus:border-amber-400 focus:outline-none">
+                      <option value="local">💾 Lokal lagring på Midio</option>
+                      <option value="nas">🌐 NAS – Nettverkslagring</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <span id="movies-dvd-rip-nas-hint" class="text-[11px] text-zinc-400">Tapsfri kopi i rolig 1.4× lesefart slik at alle kapitler leses feilfritt.</span>
+                  <div class="flex items-center gap-2">
+                    <button type="button" id="movies-dvd-rip-setup-nas-btn" class="hidden rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/12">⚙️ Koble til Film-NAS</button>
+                    <button type="button" id="movies-dvd-rip-confirm-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">▶ Start .mkv-ripping</button>
+                  </div>
                 </div>
               </div>
 
@@ -2795,6 +2859,8 @@
                   <button type="button" data-movie-filter="continue" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Fortsett</button>
                   <button type="button" data-movie-filter="movies" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Filmer</button>
                   <button type="button" data-movie-filter="series" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Serier</button>
+                  <button type="button" data-movie-filter="local" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">💾 Lokal</button>
+                  <button type="button" data-movie-filter="nas" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">🌐 NAS</button>
                 </div>
               </div>
 
@@ -2812,6 +2878,12 @@
                   title="Demp smartlys automatisk i Kinomodus når film spilles på TV"
                   class="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
                 >🕯️ Kinomodus</button>
+                <button
+                  type="button"
+                  id="movies-default-fx-btn"
+                  title="La smartlys reagere på eksplosjoner, skudd og torden når film spilles"
+                  class="rounded-xl border border-orange-400/40 bg-orange-500/15 px-3 py-2 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/25"
+                >💥 Eksplosjonslys</button>
                 <button
                   type="button"
                   id="movies-rescan-btn"
@@ -3533,10 +3605,27 @@
     >&times;</button>
   </div>
 
+  <!-- Hurtigveksler øverst i arket: Stemninger & Timer <-> 10-Bånds EQ -->
+  <div class="mt-3 grid grid-cols-2 gap-1 rounded-2xl border border-white/10 bg-black/45 p-1">
+    <button
+      type="button"
+      id="back-from-studio-eq-btn"
+      data-sound-tab="atm"
+      data-i18n="snd_tab_atm"
+      class="sound-tab-btn rounded-xl bg-amber-500 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
+    >{{ t.snd_tab_atm }}</button>
+    <button
+      type="button"
+      data-sound-tab="eq"
+      data-i18n="snd_tab_eq"
+      class="sound-tab-btn rounded-xl py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white"
+    >{{ t.snd_tab_eq }}</button>
+  </div>
+
   <!-- HVERDAGSARK (STANDARD): 1) Sovetimer & Vekkerklokke  2) Lydprofil  3) Stemning & Romlys  4) Studio-EQ › -->
-  <div id="sound-pane-atm" class="mt-3.5 space-y-3">
+  <div id="sound-pane-atm" class="mt-3 space-y-3">
     <!-- 1. Sovetimer & Vekkerklokke-snarvei -->
-    <div class="glass-inset rounded-2xl p-3">
+    <div id="sound-sleep-card" class="glass-inset rounded-2xl p-3">
       <div class="flex items-center justify-between px-0.5">
         <span class="text-[11px] font-extrabold uppercase tracking-wider text-zinc-200" data-i18n="sleep_title">{{ t.sleep_title }}</span>
         <button
@@ -3567,10 +3656,11 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-5 gap-1 rounded-xl bg-black/40 p-1">
+      <div class="grid grid-cols-3 gap-1 rounded-xl bg-black/40 p-1 sm:grid-cols-6">
         <button type="button" data-dsp-profile="flat" data-i18n="dsp_flat" class="dsp-btn rounded-lg bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950">{{ t.dsp_flat }}</button>
         <button type="button" data-dsp-profile="warm" data-i18n="dsp_warm" class="dsp-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_warm }}</button>
         <button type="button" data-dsp-profile="voice" data-i18n="dsp_voice" class="dsp-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_voice }}</button>
+        <button type="button" data-dsp-profile="action" data-i18n="dsp_action" class="dsp-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_action }}</button>
         <button type="button" data-dsp-profile="night" data-i18n="dsp_night" class="dsp-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_night }}</button>
         <button type="button" data-dsp-profile="bass" data-i18n="dsp_bass" class="dsp-btn rounded-lg py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_bass }}</button>
       </div>
@@ -3588,7 +3678,7 @@
     </div>
 
     <!-- 3. Stemning & Romlys (kun ren bruk – oppsett av lamper skjer i Innstillinger → Smarthjem) -->
-    <div class="glass-inset space-y-2.5 rounded-2xl p-3">
+    <div id="sound-mood-card" class="glass-inset space-y-2.5 rounded-2xl p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <p class="text-xs font-extrabold text-amber-200" data-i18n="mood_sheet_title">{{ t.mood_sheet_title }}</p>
@@ -3742,16 +3832,15 @@
   </div>
 
   <!-- STUDIO-UNDERVISNING: 10-bånds Grafisk EQ, Lydutgang, TrueRoom & 2.1 Subwoofer-delefilter -->
-  <div id="sound-pane-eq" class="mt-3.5 hidden space-y-2.5">
-    <button
-      type="button"
-      id="back-from-studio-eq-btn"
-      data-sound-tab="atm"
-      class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-white/15"
-    >
-      <span>&lsaquo;</span>
-      <span data-i18n="snd_back_btn">{{ t.snd_back_btn }}</span>
-    </button>
+  <div id="sound-pane-eq" class="mt-3 hidden space-y-2.5">
+    <div class="grid grid-cols-3 gap-1 rounded-xl bg-black/40 p-1 sm:grid-cols-6">
+      <button type="button" data-dsp-profile="flat" data-i18n="dsp_flat" class="dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow">{{ t.dsp_flat }}</button>
+      <button type="button" data-dsp-profile="warm" data-i18n="dsp_warm" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_warm }}</button>
+      <button type="button" data-dsp-profile="voice" data-i18n="dsp_voice" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_voice }}</button>
+      <button type="button" data-dsp-profile="action" data-i18n="dsp_action" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_action }}</button>
+      <button type="button" data-dsp-profile="night" data-i18n="dsp_night" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_night }}</button>
+      <button type="button" data-dsp-profile="bass" data-i18n="dsp_bass" class="dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white">{{ t.dsp_bass }}</button>
+    </div>
 
     <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
       <div class="flex min-w-0 flex-1 items-center gap-1.5">
@@ -4097,10 +4186,16 @@
     </div>
   </div>
 
-  <!-- Høyre: Romknapp + Volumglider + Kvalitetsmerke -->
+  <!-- Høyre: Romknapp + Stemninger + EQ + Volumglider + Kvalitetsmerke -->
   <div class="hidden shrink-0 items-center justify-end gap-2.5 md:flex sm:max-w-xs">
     <button type="button" id="roon-bar-rooms-btn" title="Rom & høyttalere" class="text-stone-300 transition hover:text-white">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H3v6h3l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07" /></svg>
+    </button>
+    <button type="button" data-open-mood-sheet="1" title="Stemninger" class="text-stone-300 transition hover:text-amber-300">
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 4.8L19 9.7l-4.8 1.9L12 16.5l-2.2-4.9L5 9.7l5.1-1.9L12 3z" /></svg>
+    </button>
+    <button type="button" data-open-eq-sheet="1" title="10-bånds EQ" class="text-stone-300 transition hover:text-amber-300">
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></svg>
     </button>
     <input id="roon-bar-vol" type="range" min="0" max="100" value="55" aria-label="Mastervolum" class="hifi-range w-24" />
     <span id="roon-bar-tech" class="rounded border border-white/15 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-stone-300">PCM 16/44.1</span>
@@ -4383,6 +4478,53 @@
           >📱 Enhet</button>
         </div>
       </div>
+
+      <!-- Dedikert Kino/DVD-verktøylinje i Fullskjerm («Hva spiller»): Pause, Språk/Lydspor, Undertekst og Lydutgang -->
+      <div id="fs-cinema-toolbar" class="mx-auto mt-4 hidden w-full max-w-lg flex-col items-center gap-2">
+        <div class="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+          <select
+            id="fs-tv-audio-select"
+            aria-label="Velg språk og lydspor"
+            class="w-full rounded-2xl border border-white/15 bg-zinc-900/90 px-3.5 py-2.5 text-xs font-extrabold text-zinc-100 shadow focus:border-amber-400 focus:outline-none"
+          ></select>
+          <select
+            id="fs-tv-sub-select"
+            aria-label="Velg undertekst"
+            class="w-full rounded-2xl border border-white/15 bg-zinc-900/90 px-3.5 py-2.5 text-xs font-extrabold text-zinc-100 shadow focus:border-amber-400 focus:outline-none"
+          ></select>
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-1.5">
+          <button
+            type="button"
+            id="fs-tv-pause-btn"
+            class="rounded-full border border-white/15 bg-white/[0.08] px-3.5 py-1.5 text-xs font-extrabold text-white transition hover:bg-white/15"
+          >⏸ Pause</button>
+          <button
+            type="button"
+            id="fs-tv-action-eq-btn"
+            title="Slå på Actionlyd (dyp kinobass + krystallklar dialog)"
+            class="rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/12"
+          >🎬 Actionlyd</button>
+          <button
+            type="button"
+            id="fs-tv-fx-btn"
+            title="Synkroniser romlys med eksplosjoner og dypbass i filmen"
+            class="rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-orange-400/50 hover:bg-white/12"
+          >💥 Eksplosjonslys</button>
+          <button
+            type="button"
+            id="fs-tv-cinema-btn"
+            title="Demp romlys automatisk under filmen"
+            class="rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/12"
+          >🕯️ Kinolys</button>
+          <button
+            type="button"
+            id="fs-tv-audiomode-btn"
+            title="Bytt mellom kun TV-lyd (HDMI) og synkronisert Multirom + TV"
+            class="rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/12"
+          >🔊 Kun TV (HDMI)</button>
+        </div>
+      </div>
     </div>
 
     <!-- Bunn i fullskjerm: Mastervolum + Direkteknapper til Høyttalere & Lydprofil -->
@@ -4420,11 +4562,11 @@
         <span id="fs-volume-value" class="w-11 shrink-0 text-right font-mono text-xs font-black text-amber-400">55 %</span>
       </div>
 
-      <div class="flex flex-wrap items-center justify-center gap-2.5">
+      <div class="flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
           id="fs-open-speakers-btn"
-          class="inline-flex items-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25"
+          class="inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3.5 py-2.5 text-xs font-extrabold text-amber-200 shadow-md transition hover:border-amber-400 hover:bg-amber-500/25"
         >
           <svg class="h-4 w-4 shrink-0 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1" />
@@ -4435,8 +4577,21 @@
 
         <button
           type="button"
-          id="fs-open-sound-btn"
-          class="inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
+          id="fs-open-mood-btn"
+          class="relative inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
+        >
+          <svg class="h-4 w-4 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l1.9 4.8L19 9.7l-4.8 1.9L12 16.5l-2.2-4.9L5 9.7l5.1-1.9L12 3z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19 16l.8 2 2.2.8-2.2.8-.8 2-.8-2-2.2-.8 2.2-.8.8-2z" />
+          </svg>
+          <span id="fs-mood-label" data-i18n="fs_moods_btn">{{ t.fs_moods_btn }}</span>
+          <span id="fs-mood-dot" class="pointer-events-none hidden h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]"></span>
+        </button>
+
+        <button
+          type="button"
+          id="fs-open-eq-btn"
+          class="relative inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
         >
           <svg class="h-4 w-4 shrink-0 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <line x1="4" y1="21" x2="4" y2="14" />
@@ -4449,7 +4604,20 @@
             <line x1="9" y1="8" x2="15" y2="8" />
             <line x1="17" y1="16" x2="23" y2="16" />
           </svg>
-          <span data-i18n="bar_sound_btn">{{ t.bar_sound_btn }}</span>
+          <span id="fs-eq-label" data-i18n="fs_eq_btn">{{ t.fs_eq_btn }}</span>
+          <span id="fs-eq-dot" class="pointer-events-none hidden h-2 w-2 shrink-0 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.95)]"></span>
+        </button>
+
+        <button
+          type="button"
+          id="fs-open-sound-btn"
+          class="relative inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10"
+        >
+          <svg class="h-4 w-4 shrink-0 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <span id="fs-timer-label" data-i18n="fs_timer_btn">{{ t.fs_timer_btn }}</span>
+          <span id="fs-timer-dot" class="pointer-events-none hidden h-2 w-2 shrink-0 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.95)]"></span>
         </button>
       </div>
     </div>
@@ -4594,6 +4762,7 @@
             <path stroke-linecap="round" d="M8 11V7a4 4 0 0 1 8 0v4" />
           </svg>
           <span data-i18n="tab_security">{{ t.tab_security }}</span>
+          <span id="wg-tab-dot" class="ml-auto hidden h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
         </button>
       </nav>
 
@@ -6093,7 +6262,211 @@
             </form>
           </section>
 
-          <!-- 3. Avansert: Eget domene & Let's Encrypt HTTPS (sammenleggbar så det ikke overvelder vanlige brukere) -->
+          <!-- 3. WireGuard VPN-klient & LAN-Gateway -->
+          <section id="wg-admin-section" class="glass-inset rounded-2xl border border-emerald-400/25 p-4 sm:p-5">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-extrabold text-white" data-i18n="wg_title">{{ t.wg_title }}</h3>
+                  <span id="wg-status-badge" class="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-extrabold text-zinc-300" data-i18n="wg_status_unconfigured">{{ t.wg_status_unconfigured }}</span>
+                </div>
+                <p class="mt-1 text-xs leading-relaxed text-zinc-400" data-i18n="wg_sub">{{ t.wg_sub }}</p>
+              </div>
+
+              <div id="wg-quick-actions" class="hidden flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  id="btn-wg-connect"
+                  data-i18n="wg_btn_connect"
+                  class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition hover:bg-emerald-400"
+                >{{ t.wg_btn_connect }}</button>
+                <button
+                  type="button"
+                  id="btn-wg-disconnect"
+                  data-i18n="wg_btn_disconnect"
+                  class="hidden rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+                >{{ t.wg_btn_disconnect }}</button>
+                <button
+                  type="button"
+                  id="btn-wg-refresh"
+                  data-i18n="wg_btn_refresh"
+                  class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10"
+                >{{ t.wg_btn_refresh }}</button>
+                <button
+                  type="button"
+                  id="btn-wg-delete"
+                  data-i18n="wg_btn_delete"
+                  class="rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20"
+                >{{ t.wg_btn_delete }}</button>
+              </div>
+            </div>
+
+            <div id="wg-error-box" class="mt-3 hidden rounded-xl border border-rose-400/45 bg-rose-500/12 px-3.5 py-2.5 text-xs font-semibold text-rose-200"></div>
+            <div id="wg-stripped-notice" class="mt-3 hidden rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-100"></div>
+
+            <!-- Live tunnel- og trafikkoversikt -->
+            <div id="wg-live-stats-grid" class="mt-4 hidden grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="wg_stat_tunnel_lbl">{{ t.wg_stat_tunnel_lbl }}</span>
+                <p id="wg-stat-profile" class="mt-1 truncate text-xs font-extrabold text-white">—</p>
+                <p id="wg-stat-tunnel-ip" class="mt-0.5 truncate font-mono text-[11px] text-emerald-300">—</p>
+              </div>
+              <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="wg_stat_endpoint_lbl">{{ t.wg_stat_endpoint_lbl }}</span>
+                <p id="wg-stat-endpoint" class="mt-1 truncate font-mono text-xs font-bold text-white">—</p>
+                <p id="wg-stat-scope" class="mt-0.5 truncate text-[11px] text-zinc-400">—</p>
+              </div>
+              <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="wg_stat_handshake_lbl">{{ t.wg_stat_handshake_lbl }}</span>
+                <p id="wg-stat-handshake" class="mt-1 truncate text-xs font-extrabold text-white">—</p>
+                <p id="wg-stat-pubkey" class="mt-0.5 truncate font-mono text-[10px] text-zinc-500">—</p>
+              </div>
+              <div class="rounded-xl border border-white/[0.06] bg-zinc-900/80 p-3">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400" data-i18n="wg_stat_traffic_lbl">{{ t.wg_stat_traffic_lbl }}</span>
+                <p id="wg-stat-traffic" class="mt-1 truncate font-mono text-xs font-extrabold text-sky-300">↓ 0 B • ↑ 0 B</p>
+                <p id="wg-stat-dns" class="mt-0.5 truncate font-mono text-[10px] text-zinc-400"></p>
+              </div>
+            </div>
+
+            <!-- LAN-Gateway & Ruting-innstillinger -->
+            <form id="wg-options-form" class="mt-4 space-y-3.5 rounded-xl border border-white/[0.07] bg-zinc-900/65 p-4">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-xs font-extrabold uppercase tracking-wider text-emerald-300" data-i18n="wg_gateway_title">{{ t.wg_gateway_title }}</h4>
+              </div>
+
+              <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-white/[0.06] bg-black/30 p-3 transition hover:border-emerald-400/35">
+                <input type="checkbox" id="wg-gateway-cb" class="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500" />
+                <div>
+                  <span class="block text-xs font-bold text-white" data-i18n="wg_gateway_cb">{{ t.wg_gateway_cb }}</span>
+                  <span class="mt-0.5 block text-[11px] leading-relaxed text-zinc-400" data-i18n="wg_gateway_sub">{{ t.wg_gateway_sub }}</span>
+                </div>
+              </label>
+
+              <div>
+                <label for="wg-routing-mode" class="block text-xs font-semibold text-zinc-300" data-i18n="wg_routing_lbl">{{ t.wg_routing_lbl }}</label>
+                <select
+                  id="wg-routing-mode"
+                  class="mt-1.5 w-full rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2.5 text-xs font-semibold text-white focus:border-emerald-400 focus:outline-none sm:text-sm"
+                >
+                  <option value="all" data-i18n="wg_routing_all">{{ t.wg_routing_all }}</option>
+                  <option value="gateway_only" data-i18n="wg_routing_gw_only">{{ t.wg_routing_gw_only }}</option>
+                </select>
+              </div>
+
+              <div class="space-y-2 pt-0.5">
+                <label class="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-200">
+                  <input type="checkbox" id="wg-killswitch-cb" checked class="h-4 w-4 accent-emerald-500" />
+                  <span data-i18n="wg_killswitch_cb">{{ t.wg_killswitch_cb }}</span>
+                </label>
+                <label class="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-200">
+                  <input type="checkbox" id="wg-autoconnect-cb" checked class="h-4 w-4 accent-emerald-500" />
+                  <span data-i18n="wg_autoconnect_cb">{{ t.wg_autoconnect_cb }}</span>
+                </label>
+                <label class="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-300">
+                  <input type="checkbox" id="wg-allow-inbound-cb" class="h-4 w-4 accent-amber-500" />
+                  <span data-i18n="wg_inbound_cb">{{ t.wg_inbound_cb }}</span>
+                </label>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  id="btn-wg-save-options"
+                  data-i18n="wg_save_opts_btn"
+                  class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition hover:bg-amber-400"
+                >{{ t.wg_save_opts_btn }}</button>
+              </div>
+            </form>
+
+            <!-- Gateway-oppsettveiledning for andre enheter på lokalnettet -->
+            <div id="wg-gateway-guide-box" class="mt-3.5 hidden rounded-xl border border-emerald-400/35 bg-emerald-500/[0.08] p-3.5 text-xs text-zinc-200">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="font-extrabold text-emerald-300" data-i18n="wg_guide_title">{{ t.wg_guide_title }}</p>
+                <button
+                  type="button"
+                  id="btn-wg-copy-ip"
+                  data-i18n="wg_copy_ip_btn"
+                  class="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/25"
+                >{{ t.wg_copy_ip_btn }}</button>
+              </div>
+              <p class="mt-1 text-[11px] leading-relaxed text-zinc-300" data-i18n="wg_guide_body">{{ t.wg_guide_body }}</p>
+              <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div class="rounded-lg border border-white/10 bg-black/45 px-3 py-2">
+                  <span class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="wg_guide_gw_lbl">{{ t.wg_guide_gw_lbl }}</span>
+                  <span id="wg-guide-gw-ip" class="mt-0.5 block font-mono text-sm font-black text-white">—</span>
+                </div>
+                <div class="rounded-lg border border-white/10 bg-black/45 px-3 py-2">
+                  <span class="block text-[10px] font-bold uppercase tracking-wider text-zinc-400" data-i18n="wg_guide_dns_lbl">{{ t.wg_guide_dns_lbl }}</span>
+                  <span id="wg-guide-dns-ip" class="mt-0.5 block font-mono text-sm font-black text-emerald-300">—</span>
+                </div>
+              </div>
+              <p id="wg-guide-scope-note" class="mt-2 text-[11px] text-zinc-300"></p>
+            </div>
+
+            <!-- Last opp eller lim inn ferdig WireGuard .conf-fil -->
+            <details id="wg-upload-details" open class="mt-4 rounded-xl border border-white/[0.08] bg-zinc-900/75 p-4">
+              <summary class="flex cursor-pointer select-none items-center justify-between gap-2 text-xs font-extrabold text-white">
+                <span data-i18n="wg_upload_summary">{{ t.wg_upload_summary }}</span>
+                <span class="rounded-lg border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-zinc-300">.conf</span>
+              </summary>
+
+              <form id="wg-upload-form" class="mt-3.5 space-y-3.5">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label for="wg-profile-name" class="block text-xs font-semibold text-zinc-300" data-i18n="wg_profile_name_lbl">{{ t.wg_profile_name_lbl }}</label>
+                    <input
+                      id="wg-profile-name"
+                      type="text"
+                      maxlength="48"
+                      autocomplete="off"
+                      data-i18n-placeholder="wg_profile_name_ph"
+                      placeholder="{{ t.wg_profile_name_ph }}"
+                      class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2 text-xs text-white placeholder-zinc-500 focus:border-emerald-400 focus:outline-none sm:text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label for="wg-conf-file" class="block text-xs font-semibold text-zinc-300" data-i18n="wg_file_lbl">{{ t.wg_file_lbl }}</label>
+                    <input
+                      id="wg-conf-file"
+                      type="file"
+                      accept=".conf,text/plain"
+                      class="mt-1 block w-full cursor-pointer rounded-xl border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-300 file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-emerald-500/20 file:px-3 file:py-1 file:text-xs file:font-bold file:text-emerald-200 hover:file:bg-emerald-500/30"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label for="wg-conf-textarea" class="block text-xs font-semibold text-zinc-300" data-i18n="wg_paste_lbl">{{ t.wg_paste_lbl }}</label>
+                  <textarea
+                    id="wg-conf-textarea"
+                    rows="6"
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.8.0.2/24&#10;DNS = 1.1.1.1&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = vpn.eksempel.no:51820&#10;AllowedIPs = 0.0.0.0/0, ::/0"
+                    class="midio-scroll mt-1 w-full rounded-xl border border-white/10 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:border-emerald-400 focus:outline-none"
+                  ></textarea>
+                </div>
+
+                <label class="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-200">
+                  <input type="checkbox" id="wg-connect-immediately-cb" checked class="h-4 w-4 accent-emerald-500" />
+                  <span data-i18n="wg_connect_now_cb">{{ t.wg_connect_now_cb }}</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="submit"
+                    id="btn-wg-upload"
+                    data-i18n="wg_upload_btn"
+                    class="rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-500 px-5 py-2.5 text-xs font-extrabold text-zinc-950 shadow transition hover:from-emerald-300 hover:to-emerald-400"
+                  >{{ t.wg_upload_btn }}</button>
+                </div>
+              </form>
+            </details>
+          </section>
+
+          <!-- 4. Avansert: Eget domene & Let's Encrypt HTTPS (sammenleggbar så det ikke overvelder vanlige brukere) -->
           <details class="glass-inset rounded-2xl p-4 sm:p-5">
             <summary class="flex cursor-pointer select-none items-center justify-between gap-2 text-sm font-extrabold text-white">
               <span data-i18n="tls_title">{{ t.tls_title }}</span>
@@ -6935,17 +7308,27 @@
   aria-label="Midio Kinospiller"
   class="fixed inset-0 z-[85] hidden items-center justify-center bg-black/85 p-2.5 backdrop-blur-xl sm:p-5"
 >
-  <div class="relative flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-950/95 shadow-2xl">
+  <div id="movie-cinema-card" class="relative flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-[2rem] border border-white/15 bg-zinc-950/95 shadow-2xl">
     <!-- Topplinje -->
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 sm:px-6">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-2">
-          <span id="movie-modal-badge" class="rounded-md bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">MKV</span>
-          <span id="movie-modal-year" class="text-xs font-bold text-zinc-400"></span>
+      <div class="flex min-w-0 items-center gap-3">
+        <img id="movie-modal-poster" src="/api/player/dvd/poster" alt="Cover" class="hidden h-12 w-8 shrink-0 rounded-lg border border-white/15 bg-zinc-900 object-cover shadow" />
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="movie-modal-badge" class="rounded-md bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">MKV</span>
+            <span id="movie-modal-imdb-badge" class="hidden rounded-md border border-amber-400/40 bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-black text-amber-300">IMDb</span>
+            <span id="movie-modal-year" class="text-xs font-bold text-zinc-400"></span>
+          </div>
+          <h3 id="movie-modal-title" class="truncate text-base font-black text-white sm:text-lg">Film</h3>
         </div>
-        <h3 id="movie-modal-title" class="truncate text-base font-black text-white sm:text-lg">Film</h3>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          id="movie-modal-fx-btn"
+          title="Aktiver skjermglød og eksplosjonslys på smartlys i rommet"
+          class="rounded-xl border border-orange-400/40 bg-orange-500/15 px-3 py-2 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/25"
+        >💥 Effektlys: På</button>
         <button
           type="button"
           id="movie-modal-send-tv-btn"
@@ -6962,13 +7345,27 @@
 
     <!-- Videolerret -->
     <div class="relative flex-1 overflow-y-auto p-3 sm:p-5">
-      <div id="movie-video-stage" class="relative overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+      <div id="movie-video-stage" class="movie-fx-glow relative overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
         <video
           id="movie-browser-video"
           playsinline
-          preload="metadata"
-          class="aspect-video max-h-[62dvh] w-full bg-black object-contain"
+          webkit-playsinline
+          x-webkit-airplay="allow"
+          preload="auto"
+          class="aspect-video max-h-[62dvh] w-full cursor-pointer bg-black object-contain"
         ></video>
+        <div
+          id="movie-browser-overlay"
+          class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-black/45 p-4 text-center transition"
+        >
+          <button
+            type="button"
+            id="movie-browser-bigplay-btn"
+            aria-label="Start avspilling"
+            class="pointer-events-auto hidden h-16 w-16 items-center justify-center rounded-full border border-amber-300/60 bg-amber-500/95 text-2xl font-black text-zinc-950 shadow-2xl transition hover:scale-105 hover:bg-amber-400"
+          >▶</button>
+          <p id="movie-browser-status-msg" class="rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-bold text-amber-200 backdrop-blur-md">Klargjør videostrøm...</p>
+        </div>
       </div>
 
       <!-- Transkode-sikker tidslinje og kinokontroller -->
@@ -6988,10 +7385,17 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <select id="movie-browser-chapter-select" aria-label="Velg kapittel" class="hidden rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 focus:border-amber-400 focus:outline-none"></select>
             <select id="movie-browser-audio-select" aria-label="Lydspor i nettleser" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 focus:border-amber-400 focus:outline-none"></select>
             <select id="movie-browser-sub-select" aria-label="Undertekst i nettleser" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 focus:border-amber-400 focus:outline-none"></select>
           </div>
         </div>
+      </div>
+
+      <!-- Filmomtale, sjanger og medvirkende i kinomodalen -->
+      <div id="movie-modal-synopsis-box" class="mt-3 hidden rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3">
+        <p id="movie-modal-credits" class="hidden text-[11px] font-semibold text-amber-200/90"></p>
+        <p id="movie-modal-description" class="text-xs leading-relaxed text-zinc-300"></p>
       </div>
     </div>
   </div>

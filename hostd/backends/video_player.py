@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime as dt
+import fcntl
 import json
 import logging
 import mmap
@@ -19,6 +20,7 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -51,6 +53,106 @@ _PROBE_HDMI_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "probe_hdm
 _WEBRTC_RECEIVER_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "webrtc_receiver.py"
 _last_hdmi_probe_ts = 0.0
 _hdmi_probe_lock = threading.Lock()
+
+
+def _lock_optical_dvd_speed(dev_path: str, rate_kb: int = 2077) -> None:
+    """Låser fysisk USB DVD-drev til stillegående ~1.5x (2077 kB/s = 16.6 Mbps) via SCSI MMC SET STREAMING (0xB6) og SET CD SPEED (0xBB).
+
+    Forhindrer både 8x spin-up strømsjokk (>1.2 A) som utløser USB over-current på Raspberry Pi 4,
+    og unngår Linux CDROM_SELECT_SPEED (0x5322) som feilaktig multipliserer med 177 kB/s (CD 1x = 354 kB/s -> hakking på DVD!).
+    Bruker 4096-byte sidejustert mmap-buffer for SG_IO så USB/PATA-broer (f.eks. Super Top 14cd:6600) aldri fryser ved sidegrenser.
+    """
+    if not dev_path or not dev_path.startswith("/dev/"):
+        return
+    clamped_kb = max(1385, min(2770, int(rate_kb or 2077)))
+
+    class _DvdSgIoHdr(ctypes.Structure):
+        _fields_ = [
+            ("interface_id", ctypes.c_int),
+            ("dxfer_direction", ctypes.c_int),
+            ("cmd_len", ctypes.c_ubyte),
+            ("mx_sb_len", ctypes.c_ubyte),
+            ("iovec_count", ctypes.c_ushort),
+            ("dxfer_len", ctypes.c_uint),
+            ("dxferp", ctypes.c_void_p),
+            ("cmdp", ctypes.c_void_p),
+            ("sbp", ctypes.c_void_p),
+            ("timeout", ctypes.c_uint),
+            ("flags", ctypes.c_uint),
+            ("pack_id", ctypes.c_int),
+            ("usr_ptr", ctypes.c_void_p),
+            ("status", ctypes.c_ubyte),
+            ("masked_status", ctypes.c_ubyte),
+            ("msg_status", ctypes.c_ubyte),
+            ("sb_len_wr", ctypes.c_ubyte),
+            ("host_status", ctypes.c_ushort),
+            ("driver_status", ctypes.c_ushort),
+            ("resid", ctypes.c_int),
+            ("duration", ctypes.c_uint),
+            ("info", ctypes.c_uint),
+        ]
+
+    fd = -1
+    mm_buf: mmap.mmap | None = None
+    c_desc: Any = None
+    try:
+        try:
+            fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
+        except OSError:
+            fd = os.open(dev_path, os.O_RDONLY | os.O_NONBLOCK)
+
+        # 1) SCSI MMC SET CD SPEED (0xBB) med eksplisitt kB/s i big-endian (2077 kB/s = 16.6 Mbps)
+        try:
+            hi_b = (clamped_kb >> 8) & 0xFF
+            lo_b = clamped_kb & 0xFF
+            cdb_spd = (ctypes.c_ubyte * 12)(0xBB, 0x00, hi_b, lo_b, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0)
+            sense_spd = (ctypes.c_ubyte * 32)()
+            hdr_spd = _DvdSgIoHdr()
+            hdr_spd.interface_id = ord("S")
+            hdr_spd.dxfer_direction = -1  # SG_DXFER_NONE
+            hdr_spd.cmd_len = 12
+            hdr_spd.mx_sb_len = 32
+            hdr_spd.dxfer_len = 0
+            hdr_spd.dxferp = 0
+            hdr_spd.cmdp = ctypes.addressof(cdb_spd)
+            hdr_spd.sbp = ctypes.addressof(sense_spd)
+            hdr_spd.timeout = 3500
+            fcntl.ioctl(fd, 0x2285, hdr_spd)
+        except OSError:
+            pass
+
+        # 2) SCSI MMC SET STREAMING (0xB6) i 4096-byte sidejustert mmap-buffer (phys_seg=1)
+        mm_buf = mmap.mmap(-1, 4096)
+        mm_buf[:28] = b"\x00" * 28
+        mm_buf[4:28] = struct.pack(">IIIIII", 0, 0x7FFFFFFF, clamped_kb, 1000, clamped_kb, 1000)
+        c_desc = (ctypes.c_ubyte * 28).from_buffer(mm_buf)
+        cdb = (ctypes.c_ubyte * 12)(0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0)
+        sense = (ctypes.c_ubyte * 32)()
+        hdr = _DvdSgIoHdr()
+        hdr.interface_id = ord("S")
+        hdr.dxfer_direction = -2  # SG_DXFER_TO_DEV
+        hdr.cmd_len = 12
+        hdr.mx_sb_len = 32
+        hdr.dxfer_len = 28
+        hdr.dxferp = ctypes.addressof(c_desc)
+        hdr.cmdp = ctypes.addressof(cdb)
+        hdr.sbp = ctypes.addressof(sense)
+        hdr.timeout = 4000
+        fcntl.ioctl(fd, 0x2285, hdr)
+    except OSError:
+        pass
+    finally:
+        del c_desc
+        if mm_buf is not None:
+            try:
+                mm_buf.close()
+            except (OSError, BufferError):
+                pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def probe_hdmi_hotplug(force: bool = False) -> None:
@@ -193,6 +295,15 @@ def _is_low_memory_board() -> bool:
     except (OSError, ValueError):
         pass
     return False
+
+
+def _is_bcm2712_board() -> bool:
+    """Sjekker om verten er Raspberry Pi 5 (BCM2712 med dedikert rpi-hevc-dec uten eldre v4l2m2m-feil)."""
+    try:
+        compat = Path("/proc/device-tree/compatible").read_bytes().lower()
+        return b"bcm2712" in compat
+    except OSError:
+        return False
 
 
 def _has_established_tcp_on_port(local_port: int) -> bool:
@@ -496,6 +607,11 @@ class VideoController:
         self._hdmi_was_connected = False
         self._webrtc_started_mono = 0.0
         self._video_started_mono = 0.0
+        self._video_ever_loaded = False
+        self._video_is_dvd = False
+        self._dvd_audio_idx: int | None = None
+        self._dvd_audio_synced = False
+        self._play_seq = 0
         self._public_cast_url = os.environ.get("MIDIO_PUBLIC_CAST_URL", "").strip()
         self._cast_display_url = os.environ.get("MIDIO_CAST_DISPLAY_URL", "").strip()
         self._channel_strip: dict[str, Any] | None = None
@@ -1496,7 +1612,7 @@ class VideoController:
         if not shutil.which("mpv"):
             return False
 
-        if not static_image and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             self._pause_uxplay_for_exclusive_drm()
 
         with self._lock:
@@ -1546,19 +1662,38 @@ class VideoController:
                 drm_mode = str(hdmi_info.get("safe_drm_mode") or "").strip()
 
             def _build_mpv_cmd(force_plain_drm: bool = False) -> list[str]:
-                # På RPi vc4 (Linux 6.12+/6.18) unngår --hwdec=no v4l2m2m DMA_DRM-krasj under Miracast/H.264
-                hwdec_arg = "--hwdec=no" if (headless_drm and is_vc4) else "--hwdec=auto-safe"
+                # På RPi 4 vc4 (BCM2711) unngår --hwdec=no v4l2m2m DMA_DRM-krasj under lav-latens Miracast/RTP,
+                # mens vanlige filmer (.mkv/.mp4) bruker Broadcom V4L2 M2M H.264-maskinvaredekoder (v4l2m2m-copy,
+                # ~31 % CPU mot >200 % i software!) og RPi 5 (BCM2712) bruker drm-copy for HEVC.
+                extra_hwdec_args: list[str] = []
+                if headless_drm and is_vc4:
+                    if low_latency:
+                        hwdec_arg = "--hwdec=no"
+                    elif _is_bcm2712_board():
+                        hwdec_arg = "--hwdec=drm-copy"
+                    else:
+                        hwdec_arg = "--hwdec=v4l2m2m-copy"
+                        extra_hwdec_args.append("--hwdec-codecs=h264")
+                else:
+                    hwdec_arg = "--hwdec=auto-safe"
                 vo_arg = "--vo=drm" if force_plain_drm else "--vo=gpu,drm"
                 built = [
                     "mpv",
                     "--no-config",
-                    "--no-terminal",
+                    "--input-terminal=no",
+                    "--msg-level=all=warn",
                     "--idle=yes",
                     "--fs",
                     hwdec_arg,
+                    *extra_hwdec_args,
                     vo_arg,
                     f"--input-ipc-server={self.ipc_sock}",
                 ]
+                if not static_image:
+                    built.extend([
+                        "--ao=pipewire,pulse,alsa",
+                        "--audio-channels=stereo",
+                    ])
                 if headless_drm and drm_dev and drm_conn:
                     if not force_plain_drm:
                         built.append("--gpu-context=drm")
@@ -1609,10 +1744,30 @@ class VideoController:
                             "--untimed",
                         ])
                 else:
+                    # Jevn film- og DVD-avspilling på HDMI-TV (spesielt store Blu-ray-rip .mkv over Wi-Fi/SMB NAS):
+                    # - --profile=fast fjerner tunge GLSL-oppskalerings-/dithering-shadere på RPi V3D GPU (<3 ms VO).
+                    # - 1 MiB sekvensiell lesebuffer + 30s / 160 MiB demuxer-cache + cache-pause-initial forhåndsbufrer
+                    #   1.5s før start/etter hopp så Wi-Fi/SMB-topper og DTS 5.1 + ASS-undertekster aldri sulter dekoderen.
+                    # - --autosync=30 + --audio-pitch-correction=yes låser bilde-PTS tett til PipeWire-lydklokken.
                     built.extend([
                         "--keep-open=no",
+                        "--profile=fast",
+                        "--vd-lavc-threads=2" if self._low_mem else "--vd-lavc-threads=4",
+                        "--vd-lavc-dr=yes",
+                        "--framedrop=vo",
+                        "--hr-seek-framedrop=yes",
+                        "--autosync=30",
+                        "--audio-pitch-correction=yes",
+                        "--audio-buffer=0.20",
+                        "--stream-buffer-size=256KiB" if self._low_mem else "--stream-buffer-size=1MiB",
                         "--cache=yes",
-                        "--demuxer-max-bytes=12MiB" if self._low_mem else "--demuxer-max-bytes=32MiB",
+                        "--cache-secs=10" if self._low_mem else "--cache-secs=30",
+                        "--demuxer-readahead-secs=8" if self._low_mem else "--demuxer-readahead-secs=30",
+                        "--demuxer-max-bytes=32MiB" if self._low_mem else "--demuxer-max-bytes=160MiB",
+                        "--demuxer-max-back-bytes=8MiB" if self._low_mem else "--demuxer-max-back-bytes=32MiB",
+                        "--cache-pause=yes",
+                        "--cache-pause-initial=yes",
+                        "--cache-pause-wait=1.5",
                         f"--ytdl-format={ytdl_fmt}",
                     ])
                     ytdlp_bin = self._find_ytdlp()
@@ -1775,6 +1930,48 @@ class VideoController:
             return {"error": str(exc)}
         return {"error": "empty"}
 
+    def _video_startup_grace_sec(self) -> float:
+        return 28.0 if self._video_is_dvd else 12.0
+
+    def _apply_dvd_audio_idx_from_tracklist(self, audio_idx: int) -> bool:
+        """Velger riktig DVD-lydspor via MPEG-PS substream src-id (0x80=128 er hovedfilm, 0x83/0x84 er kommentarspor).
+
+        mpv sin MPEG-PS-demukser nummererer aid (1..N) i den tilfeldige rekkefølgen pakkene dukker opp i VOB-strømmen
+        (ofte baklengs: 132, 131, 130, 129, 128), mens DVD IFO og ffprobe sorterer stigende på substream-ID (128..).
+        """
+        tr_res = self._ipc_cmd(["get_property", "track-list"])
+        if tr_res.get("error") != "success" or not isinstance(tr_res.get("data"), list):
+            return False
+        audio_tracks = [
+            t
+            for t in tr_res["data"]
+            if isinstance(t, dict) and t.get("type") == "audio" and isinstance(t.get("id"), int)
+        ]
+        if not audio_tracks:
+            return False
+        has_src_ids = any(isinstance(t.get("src-id"), int) for t in audio_tracks)
+        if has_src_ids:
+            audio_tracks.sort(
+                key=lambda t: (
+                    int(t["src-id"]) if isinstance(t.get("src-id"), int) else 99999,
+                    int(t["id"]),
+                )
+            )
+        idx_clamped = max(0, min(int(audio_idx), len(audio_tracks) - 1))
+        chosen = audio_tracks[idx_clamped]
+        target_aid = int(chosen["id"])
+        if not chosen.get("selected"):
+            ok_set = self._ipc_cmd(["set_property", "aid", target_aid]).get("error") == "success"
+            if ok_set and len(audio_tracks) > idx_clamped:
+                with self._lock:
+                    self._dvd_audio_synced = True
+                    self._dvd_audio_synced_count = len(audio_tracks)
+            return ok_set
+        with self._lock:
+            self._dvd_audio_synced = True
+            self._dvd_audio_synced_count = len(audio_tracks)
+        return True
+
     def play_video(self, target: str, volume: int = 65, muted: bool = False) -> bool:
         """Starter avspilling av offentlig video-URL eller lokal filmfil på HDMI."""
         return self.play_movie_target(target, volume=volume, muted=muted)
@@ -1789,6 +1986,7 @@ class VideoController:
         mpv_sid: int | str | None = None,
         ext_sub_path: str = "",
         audio_delay_sec: float = 0.0,
+        bus_latency_comp_sec: float = 0.0,
         volume: int = 75,
         muted: bool = False,
     ) -> bool:
@@ -1799,6 +1997,8 @@ class VideoController:
         self._paused = False
         seek_start = max(0, int(start_sec or 0))
         a_delay = max(-5.0, min(3.0, round(float(audio_delay_sec or 0.0), 3)))
+        bus_comp = max(-0.5, min(0.5, round(float(bus_latency_comp_sec or 0.0), 3)))
+        self._bus_latency_comp_sec = bus_comp
 
         if self.is_simulator:
             with self._lock:
@@ -1811,27 +2011,72 @@ class VideoController:
                 self._sim_audio_delay = a_delay
             return True
 
+        eff_mpv_delay = round(a_delay + (bus_comp if abs(a_delay) < 0.01 else 0.0), 3)
+
+        is_dvd = target.startswith("dvd://")
+        want_a_idx = max(0, int(mpv_aid) - 1) if (mpv_aid is not None and int(mpv_aid) >= 1) else 0
         with self._lock:
             self._active_cast_token = ""
             if not self._ensure_mpv_video(low_latency=False):
                 return False
             self._active_media_kind = "video"
             self._video_started_mono = time.monotonic()
+            self._video_ever_loaded = False
+            self._video_is_dvd = is_dvd
+            self._dvd_audio_idx = want_a_idx if is_dvd else None
+            self._dvd_audio_synced = False
+            self._dvd_audio_synced_count = 0
+            self._dvd_track_recheck_tick = 0
+            self._play_seq += 1
+            cur_seq = self._play_seq
 
         if dvd_device:
+            if str(dvd_device).startswith("/dev/"):
+                _lock_optical_dvd_speed(str(dvd_device), rate_kb=2077)
             self._ipc_cmd(["set_property", "dvd-device", str(dvd_device)])
         if seek_start > 0:
             self._ipc_cmd(["set_property", "start", f"+{seek_start}"])
         else:
             self._ipc_cmd(["set_property", "start", "none"])
 
-        res = self._ipc_cmd(["loadfile", target, "replace"])
+        if is_dvd and str(dvd_device).startswith("/dev/"):
+            # Skånsom 24 MiB / 12s lesebuffer + 1.5x (2077 kB/s = 16.6 Mbps, <350 mA) SET STREAMING for fysisk USB DVD-ROM
+            dvd_opts = {
+                "cache-secs": "12",
+                "demuxer-readahead-secs": "10",
+                "demuxer-max-bytes": "24MiB",
+                "cache-pause-initial": "no",
+            }
+            res = self._ipc_cmd(["loadfile", target, "replace", -1, dvd_opts])
+            if res.get("error") != "success":
+                res = self._ipc_cmd(["loadfile", target, "replace"])
+        else:
+            res = self._ipc_cmd(["loadfile", target, "replace"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
-        self._ipc_cmd(["set_property", "audio-delay", a_delay])
+        self._ipc_cmd(["set_property", "audio-delay", eff_mpv_delay])
         self._ipc_cmd(["set_property", "pause", False])
 
-        if mpv_aid is not None and int(mpv_aid) >= 1:
+        if is_dvd:
+            def _sync_dvd_tracks_worker(seq_expected: int) -> None:
+                # Når libdvdcss/libdvdnav åpner VOB-strømmen dukker AC3-undersporene (0x80..0x84) opp asynkront
+                for wait_s in (0.4, 0.7, 1.0, 1.3, 1.8, 2.5, 3.5):
+                    if self._stop_event.wait(wait_s):
+                        return
+                    with self._lock:
+                        if self._play_seq != seq_expected or self._active_media_kind != "video":
+                            return
+                        a_idx_now = self._dvd_audio_idx
+                    if a_idx_now is not None:
+                        self._apply_dvd_audio_idx_from_tracklist(a_idx_now)
+
+            threading.Thread(
+                target=_sync_dvd_tracks_worker,
+                args=(cur_seq,),
+                name="midio-dvd-aid-sync",
+                daemon=True,
+            ).start()
+        elif mpv_aid is not None and int(mpv_aid) >= 1:
             self._ipc_cmd(["set_property", "aid", int(mpv_aid)])
         if ext_sub_path:
             # Liten pause så mpv rekker å åpne beholderen før ekstern .srt/.vtt legges til
@@ -2276,31 +2521,36 @@ class VideoController:
             if self._active_media_kind not in {"idle", "hud"} or self._uxplay_client_connected:
                 return
 
-        # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7050
+        # Primærvei på Raspberry Pi (KMS/fbdev): skriv direkte til /dev/fb0 slik at UxPlay kan beholde DRM Master på :7050.
+        # Unntak: Dersom kjernens /dev/fb0 står låst i ustabil 4K (> 1920x1080, f.eks. 4096x2160@24 før reboot med cmdline video=),
+        # bruk mpv DRM i safe_drm_mode (1920x1080@60) så TV-en garantert får stabilt 1080p60-bilde med én gang!
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-            if self._render_hud_to_fb0(hdmi):
-                reblit_strip = False
-                with self._lock:
-                    self._last_hud_signature = sig
-                    if self._active_media_kind in {"idle", "hud"}:
-                        self._active_media_kind = "hud"
-                    latest_viz = dict(self._live_viz_snapshot)
-                    if self._channel_strip and time.monotonic() < self._channel_strip_until:
-                        self._pending_strip_blit = dict(self._channel_strip)
-                        reblit_strip = True
-                if reblit_strip:
-                    self._strip_blit_event.set()
-                if show_now_playing and is_live_viz and latest_viz:
-                    self._fast_blit_viz_card_to_fb0(
-                        np_viz_mode,
-                        latest_viz,
-                        accent_color=str(np_display.get("accent_color") or ""),
-                        source=str(np_display.get("source") or "radio"),
-                    )
-                return
-            if self._read_fb0_geometry() is not None:
-                # /dev/fb0 er tilgjengelig, men ffmpeg feilet midlertidig – ikke start konkurrerende mpv over UxPlay DRM
-                return
+            fb_geom = self._read_fb0_geometry()
+            fb_oversized_4k = bool(fb_geom is not None and (fb_geom[0] > 1920 or fb_geom[1] > 1080))
+            if not fb_oversized_4k:
+                if self._render_hud_to_fb0(hdmi):
+                    reblit_strip = False
+                    with self._lock:
+                        self._last_hud_signature = sig
+                        if self._active_media_kind in {"idle", "hud"}:
+                            self._active_media_kind = "hud"
+                        latest_viz = dict(self._live_viz_snapshot)
+                        if self._channel_strip and time.monotonic() < self._channel_strip_until:
+                            self._pending_strip_blit = dict(self._channel_strip)
+                            reblit_strip = True
+                    if reblit_strip:
+                        self._strip_blit_event.set()
+                    if show_now_playing and is_live_viz and latest_viz:
+                        self._fast_blit_viz_card_to_fb0(
+                            np_viz_mode,
+                            latest_viz,
+                            accent_color=str(np_display.get("accent_color") or ""),
+                            source=str(np_display.get("source") or "radio"),
+                        )
+                    return
+                if fb_geom is not None:
+                    # /dev/fb0 (<=1080p) er tilgjengelig, men ffmpeg feilet midlertidig – ikke start konkurrerende mpv over UxPlay DRM
+                    return
 
         with self._lock:
             if not self._ensure_mpv_video(static_image=True):
@@ -2331,10 +2581,12 @@ class VideoController:
             if ann_expired:
                 self._refresh_standby_hud_if_idle(force=True)
 
-            # 0. Oppdag nylig tilkoblet HDMI-TV ved oppstart (tick 3) og hvert 15. sekund ved manglende HPD
-            if ticks == 3 or (ticks % 60 == 0 and not self._hdmi_was_connected):
+            # 0. Oppdag nylig tilkoblet HDMI-TV passivt via sysfs hvert 5. sekund, og kjør aktiv DDC/EDID-vekking
+            #    kun ved oppstart (tick 3 / 120) og hvert 10. minutt ved manglende HPD (unngår sudo/ELD-støy hvert 15. sek på headless Pi).
+            if ticks == 3 or (ticks % 20 == 0 and not self._hdmi_was_connected):
                 try:
-                    hdmi = detect_hdmi_displays(allow_probe=not self.is_simulator)
+                    do_active_probe = (not self.is_simulator) and (ticks in (3, 120) or ticks % 2400 == 0)
+                    hdmi = detect_hdmi_displays(allow_probe=do_active_probe)
                     now_conn = bool(hdmi.get("connected") or self.is_simulator)
                     if now_conn and not self._hdmi_was_connected:
                         self._hdmi_was_connected = True
@@ -2430,8 +2682,17 @@ class VideoController:
                             check_video_idle = True
                 if check_video_idle:
                     idle_res = self._ipc_cmd(["get_property", "idle-active"])
-                    if idle_res.get("error") == "success" and idle_res.get("data") is True:
-                        video_finished = True
+                    if idle_res.get("error") == "success":
+                        if idle_res.get("data") is False:
+                            with self._lock:
+                                self._video_ever_loaded = True
+                        elif idle_res.get("data") is True:
+                            with self._lock:
+                                grace_expired = self._video_ever_loaded or (
+                                    (time.monotonic() - self._video_started_mono) >= self._video_startup_grace_sec()
+                                )
+                            if grace_expired:
+                                video_finished = True
                 if video_finished:
                     cleaned_video = False
                     with self._lock:
@@ -2440,6 +2701,7 @@ class VideoController:
                             self._active_media_kind = "idle"
                             self._paused = False
                             self._video_started_mono = 0.0
+                            self._video_ever_loaded = False
                             cleaned_video = True
                     if cleaned_video:
                         logger.info("TV-video ferdigspilt – gjenoppretter møteromsvisning på HDMI")
@@ -2572,6 +2834,13 @@ class VideoController:
         if self.is_simulator:
             self._sim_aid = aid_i
             return True
+        with self._lock:
+            is_dvd = bool(self._video_is_dvd and self._active_media_kind == "video")
+            if is_dvd:
+                self._dvd_audio_idx = aid_i - 1
+                self._dvd_audio_synced = False
+        if is_dvd and self._apply_dvd_audio_idx_from_tracklist(aid_i - 1):
+            return True
         return self._ipc_cmd(["set_property", "aid", aid_i]).get("error") == "success"
 
     def set_subtitle_track(self, mpv_sid: int | str, ext_sub_path: str = "") -> bool:
@@ -2593,12 +2862,16 @@ class VideoController:
             return True
         return self._ipc_cmd(["add", "chapter", step]).get("error") == "success"
 
-    def set_audio_delay(self, delay_sec: float) -> bool:
+    def set_audio_delay(self, delay_sec: float, *, bus_latency_comp_sec: float | None = None) -> bool:
         clamped = max(-5.0, min(3.0, round(float(delay_sec or 0.0), 3)))
+        if bus_latency_comp_sec is not None:
+            self._bus_latency_comp_sec = max(-0.5, min(0.5, round(float(bus_latency_comp_sec), 3)))
         if self.is_simulator:
             self._sim_audio_delay = clamped
             return True
-        return self._ipc_cmd(["set_property", "audio-delay", clamped]).get("error") == "success"
+        bus_comp = float(getattr(self, "_bus_latency_comp_sec", 0.0) or 0.0)
+        eff_mpv_delay = round(clamped + (bus_comp if abs(clamped) < 0.01 else 0.0), 3)
+        return self._ipc_cmd(["set_property", "audio-delay", eff_mpv_delay]).get("error") == "success"
 
     def get_playback_progress(self) -> dict[str, Any]:
         """Henter sanntids avspillingsposisjon, varighet, kapittel og lyd-/tekstvalg fra mpv IPC."""
@@ -2632,8 +2905,26 @@ class VideoController:
             r = self._ipc_cmd(["get_property", name])
             return r.get("data", default) if r.get("error") == "success" else default
 
-        idle_active = bool(_prop("idle-active", False))
-        if idle_active and (time.monotonic() - self._video_started_mono) > 3.0:
+        idle_res = self._ipc_cmd(["get_property", "idle-active"])
+        idle_active = bool(idle_res.get("data") is True) if idle_res.get("error") == "success" else False
+        if idle_res.get("error") == "success" and idle_res.get("data") is False:
+            with self._lock:
+                self._video_ever_loaded = True
+        with self._lock:
+            grace_expired = self._video_ever_loaded or (
+                (time.monotonic() - self._video_started_mono) > self._video_startup_grace_sec()
+            )
+            dvd_a_idx = None
+            if self._video_is_dvd and self._dvd_audio_idx is not None:
+                self._dvd_track_recheck_tick = int(getattr(self, "_dvd_track_recheck_tick", 0)) + 1
+                # Sjekk også periodisk (hvert ~7.5s eller ved <2 spor) i tilfelle DVD gikk fra 1-spors studio-intro til 5-spors hovedfilm!
+                if (
+                    not self._dvd_audio_synced
+                    or int(getattr(self, "_dvd_audio_synced_count", 0)) <= 1
+                    or (self._dvd_track_recheck_tick % 3 == 0)
+                ):
+                    dvd_a_idx = self._dvd_audio_idx
+        if idle_active and grace_expired:
             return {
                 "active": False,
                 "eof": True,
@@ -2644,6 +2935,8 @@ class VideoController:
                 "chapters": 0,
                 "audio_delay_sec": 0.0,
             }
+        if not idle_active and dvd_a_idx is not None:
+            self._apply_dvd_audio_idx_from_tracklist(dvd_a_idx)
 
         pos_raw = _prop("time-pos", 0.0)
         dur_raw = _prop("duration", 0.0)

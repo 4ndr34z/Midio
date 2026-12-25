@@ -23,6 +23,7 @@ PRESET_CURVES_DB: dict[str, tuple[float, ...]] = {
     "flat": (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     "warm": (3.0, 3.5, 2.2, 0.8, -0.4, -0.5, 0.2, 1.2, 2.0, 1.6),
     "voice": (-3.5, -2.5, -1.0, 0.5, 1.8, 3.4, 4.5, 3.2, 1.2, 0.0),
+    "action": (5.2, 4.8, 2.6, -1.0, -0.8, 1.6, 2.8, 2.6, 1.8, 1.6),
     "night": (-2.0, 1.5, 2.2, 0.8, 0.5, 1.6, 2.4, 1.5, 1.0, 0.5),
     "bass": (5.0, 5.2, 3.4, 1.2, 0.0, -0.4, 0.0, 0.8, 1.4, 1.2),
 }
@@ -31,6 +32,7 @@ PRESET_LABELS: dict[str, str] = {
     "flat": "Direkte (Pure Hi-Fi)",
     "warm": "Varm Stue",
     "voice": "Tale & Podkast",
+    "action": "Actionlyd (Kino)",
     "night": "Nattmodus (Loudness)",
     "bass": "Ekstra Fylde",
     "custom": "Tilpasset 10-bånds EQ",

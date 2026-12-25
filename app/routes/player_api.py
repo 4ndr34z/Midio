@@ -33,6 +33,8 @@ from app.auth import (
     is_admin_authenticated,
     is_ip_rate_limited,
     issue_cast_session_token,
+    issue_media_stream_token,
+    lan_media_stream_required,
     lan_session_required,
     log_audit_event,
 )
@@ -72,7 +74,7 @@ from app.validators import (
 
 player_api_bp = Blueprint("player_api", __name__, url_prefix="/api/player")
 
-ALLOWED_DSP_PROFILES = {"flat", "warm", "voice", "night", "bass", "custom"}
+ALLOWED_DSP_PROFILES = {"flat", "warm", "voice", "action", "night", "bass", "custom"}
 _NRK_SERIES_RE = re.compile(r"^[a-zA-Z0-9_-]{2,95}$")
 _ARTWORK_CACHE_LOCK = threading.Lock()
 _ARTWORK_CACHE: collections.OrderedDict[str, tuple[float, bytes, str]] = collections.OrderedDict()
@@ -231,6 +233,8 @@ def _enrich_status(status: dict[str, Any]) -> dict[str, Any]:
         }
     status["ui_theme"] = _read_persisted_ui_theme()
     status["ui_build_id"] = str(current_app.config.get("UI_BUILD_ID") or "")
+    if session.get("csrf_token") or is_admin_authenticated() or extract_verified_cast_token():
+        status["stream_token"] = issue_media_stream_token()
     return status
 
 
@@ -314,7 +318,7 @@ def player_events_sse():
         # Hold hver SSE-forbindelse åpen i maks 24 sek før klientens EventSource automatisk ruller videre
         while (time.time() - started) < 24.0:
             if last_rev == 0:
-                resp = hostd_rpc({"cmd": "status"}, timeout=3.0)
+                resp = hostd_rpc({"cmd": "status"}, timeout=6.5)
             else:
                 resp = hostd_rpc(
                     {"cmd": "wait_status", "since_rev": last_rev, "timeout_sec": 10.0},
@@ -837,6 +841,56 @@ def player_list_podcasts():
             continue_listening = cur.fetchall()
 
     return jsonify({"ok": True, "feeds": feeds, "continue_listening": continue_listening})
+
+
+@player_api_bp.post("/podcasts/progress/delete")
+@lan_session_required
+def player_delete_podcast_progress():
+    """Fjerner én påbegynt podkastepisode (eller tømmer hele «Fortsett»-listen) fra podcast_progress."""
+    body = request.get_json(silent=True) or {}
+    clear_all = bool(body.get("clear_all"))
+    episode_uid = str(body.get("episode_uid") or "").strip()[:200]
+
+    if not clear_all and not episode_uid:
+        return jsonify({"ok": False, "error": "Mangler episode-ID."}), 400
+
+    # Stopp avspilling først dersom brukeren fjerner episoden som spilles akkurat nå, slik at den ikke lagres på nytt
+    st_resp = hostd_rpc({"cmd": "status"})
+    cur_st = st_resp.get("status") if isinstance(st_resp, dict) else None
+    stopped_status = None
+    if isinstance(cur_st, dict) and cur_st.get("source") == "podcast" and cur_st.get("playing"):
+        active_uid = str((cur_st.get("podcast") or {}).get("episode_uid") or "").strip()
+        if clear_all or (active_uid and active_uid == episode_uid):
+            stop_res = hostd_rpc({"cmd": "stop"})
+            if isinstance(stop_res, dict) and isinstance(stop_res.get("status"), dict):
+                stopped_status = stop_res["status"]
+
+    with get_db_conn() as conn:
+        with conn.cursor() as cur:
+            if clear_all:
+                cur.execute("DELETE FROM podcast_progress WHERE completed = FALSE")
+            else:
+                cur.execute("DELETE FROM podcast_progress WHERE episode_uid = %s", (episode_uid,))
+
+            cur.execute(
+                """
+                SELECT p.episode_uid, p.feed_id, p.episode_title, p.feed_title,
+                       p.audio_url, p.position_sec, p.duration_sec, p.completed,
+                       f.slug AS feed_slug, f.logo_filename
+                FROM podcast_progress p
+                LEFT JOIN podcast_feeds f ON f.id = p.feed_id
+                WHERE p.completed = FALSE AND p.position_sec >= 10
+                ORDER BY p.updated_at DESC
+                LIMIT 6
+                """
+            )
+            continue_listening = cur.fetchall()
+        conn.commit()
+
+    out: dict[str, Any] = {"ok": True, "continue_listening": continue_listening}
+    if stopped_status is not None:
+        out["status"] = _enrich_status(stopped_status)
+    return jsonify(out)
 
 
 @player_api_bp.get("/podcasts/artwork")
@@ -1585,6 +1639,73 @@ def player_complete_library_upload():
         "tracks": tracks,
         "folders": _library_folders_summary(tracks),
         "disk": _library_disk_summary(),
+    })
+
+
+@player_api_bp.post("/library/delete")
+@lan_session_required
+def player_delete_library_track():
+    from app.services.nas_music import load_music_smb_config, public_music_smb_view
+
+    body = request.get_json(silent=True) or {}
+    path = str(body.get("path") or "").strip()[:500]
+    if not path or ".." in path.split("/"):
+        return jsonify({"ok": False, "error": "Ugyldig filsti."}), 400
+    resp = hostd_rpc({"cmd": "library_delete", "path": path}, timeout=15.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke slette lydfilen.")}), 400
+    list_resp = hostd_rpc({"cmd": "library_list", "query": ""}, timeout=6.0)
+    tracks = list_resp.get("tracks", []) if list_resp.get("ok") else []
+    smb_mount = list_resp.get("smb_mount", {}) if isinstance(list_resp.get("smb_mount"), dict) else {"mounted": False}
+    try:
+        with get_db_conn() as conn:
+            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+    except Exception:
+        smb_pub = public_music_smb_view({})
+    smb_pub["mount"] = smb_mount
+    return jsonify({
+        "ok": True,
+        "deleted_name": resp.get("deleted_name", ""),
+        "tracks": tracks,
+        "folders": _library_folders_summary(tracks),
+        "disk": _library_disk_summary(),
+        "smb": smb_pub,
+    })
+
+
+@player_api_bp.post("/library/move")
+@lan_session_required
+def player_move_library_track():
+    from app.services.nas_music import load_music_smb_config, public_music_smb_view
+
+    body = request.get_json(silent=True) or {}
+    path = str(body.get("path") or "").strip()[:500]
+    target_storage = str(body.get("target_storage") or "").strip().lower()
+    if not path or ".." in path.split("/") or target_storage not in {"local", "nas"}:
+        return jsonify({"ok": False, "error": "Ugyldig filsti eller målplassering."}), 400
+    resp = hostd_rpc(
+        {"cmd": "library_move", "path": path, "target_storage": target_storage},
+        timeout=90.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke flytte lydfilen.")}), 400
+    list_resp = hostd_rpc({"cmd": "library_list", "query": ""}, timeout=6.0)
+    tracks = list_resp.get("tracks", []) if list_resp.get("ok") else []
+    smb_mount = list_resp.get("smb_mount", {}) if isinstance(list_resp.get("smb_mount"), dict) else {"mounted": False}
+    try:
+        with get_db_conn() as conn:
+            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+    except Exception:
+        smb_pub = public_music_smb_view({})
+    smb_pub["mount"] = smb_mount
+    return jsonify({
+        "ok": True,
+        "moved_name": resp.get("moved_name", ""),
+        "target_storage": target_storage,
+        "tracks": tracks,
+        "folders": _library_folders_summary(tracks),
+        "disk": _library_disk_summary(),
+        "smb": smb_pub,
     })
 
 
@@ -3488,9 +3609,11 @@ def player_cd_mode():
 @player_api_bp.post("/cd/rip")
 @lan_session_required
 def player_cd_rip():
-    resp = hostd_rpc({"cmd": "cd_rip"}, timeout=8.0)
+    body = request.get_json(silent=True) or {}
+    storage = "nas" if str(body.get("storage") or "local").strip().lower() == "nas" else "local"
+    resp = hostd_rpc({"cmd": "cd_rip", "storage": storage}, timeout=10.0)
     if not resp.get("ok"):
-        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke starte FLAC-ripping.")}), 400
+        return jsonify({"ok": False, "error": resp.get("error") or resp.get("message") or "Kunne ikke starte FLAC-ripping."}), 400
     return jsonify(resp)
 
 
@@ -4811,6 +4934,7 @@ def player_list_movies():
     resp["profiles"] = profiles
     resp["active_profile"] = active_profile
     resp["nas_config"] = nas_cfg_pub
+    resp["stream_token"] = issue_media_stream_token()
     return jsonify(resp)
 
 
@@ -4856,8 +4980,43 @@ def player_movie_poster(movie_uid: str):
     return resp
 
 
-@player_api_bp.get("/movies/<movie_uid>/subtitle/<sub_key>.vtt")
+@player_api_bp.get("/dvd/poster")
 @lan_session_required
+def player_dvd_poster():
+    from app.services.movies import resolve_web_poster_file
+
+    info = hostd_rpc({"cmd": "dvd_status"}, timeout=3.5)
+    dvd = info.get("dvd") if info.get("ok") and isinstance(info.get("dvd"), dict) else {}
+    disc = dvd.get("disc") if isinstance(dvd.get("disc"), dict) else {}
+    poster_id = str(disc.get("poster_id") or "").strip()
+    if re.match(r"^dvd_[0-9a-f]{12,40}$", poster_id):
+        poster_path = resolve_web_poster_file(poster_id)
+        if poster_path is not None:
+            mime = "image/jpeg"
+            try:
+                with poster_path.open("rb") as fh:
+                    hdr = fh.read(12)
+                if hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+                    mime = "image/png"
+                elif hdr[:4] == b"RIFF" and hdr[8:12] == b"WEBP":
+                    mime = "image/webp"
+            except OSError:
+                pass
+            resp = send_file(poster_path, mimetype=mime, conditional=True)
+            resp.headers["Cache-Control"] = "private, max-age=3600"
+            return resp
+
+    svg_bytes = _render_fallback_movie_poster_svg(
+        str(disc.get("title") or "DVD-Film"),
+        "DVD-ROM",
+    )
+    resp = Response(svg_bytes, mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@player_api_bp.get("/movies/<movie_uid>/subtitle/<sub_key>.vtt")
+@lan_media_stream_required
 def player_movie_subtitle_vtt(movie_uid: str, sub_key: str):
     if not _MOVIE_UID_ROUTE_RE.match(movie_uid or "") or not _SUB_KEY_ROUTE_RE.match(sub_key or ""):
         return Response("Ugyldig undertekst-ID", status=400)
@@ -4882,8 +5041,164 @@ def player_movie_subtitle_vtt(movie_uid: str, sub_key: str):
     return vtt_resp
 
 
-@player_api_bp.get("/movies/<movie_uid>/stream")
+@player_api_bp.get("/movies/<movie_uid>/hls.m3u8")
+@lan_media_stream_required
+def player_stream_movie_hls_playlist(movie_uid: str):
+    from app.services.movies import _HLS_SID_RE, rewrite_hls_playlist_urls
+
+    if not _MOVIE_UID_ROUTE_RE.match(movie_uid or ""):
+        return jsonify({"ok": False, "error": "Ugyldig film-ID."}), 400
+
+    sid = str(request.args.get("sid") or "").strip()
+    if not _HLS_SID_RE.match(sid):
+        return jsonify({"ok": False, "error": "Mangler gyldig HLS-sesjon."}), 400
+    prev_sid = str(request.args.get("prev_sid") or "").strip()
+    if prev_sid and not _HLS_SID_RE.match(prev_sid):
+        prev_sid = ""
+
+    try:
+        start_sec = max(0.0, float(request.args.get("start") or 0.0))
+    except ValueError:
+        start_sec = 0.0
+    try:
+        audio_idx = max(0, int(request.args.get("audio") or 0))
+    except ValueError:
+        audio_idx = 0
+    burn_sub = str(request.args.get("burn_sub") or "").strip()
+    if burn_sub and not _SUB_KEY_ROUTE_RE.match(burn_sub):
+        burn_sub = ""
+    force_transcode = str(request.args.get("transcode") or "") in {"1", "true"}
+    mt_tok = str(request.args.get("mt") or "").strip()
+
+    rpc = hostd_rpc(
+        {
+            "cmd": "movies_hls_playlist",
+            "kind": "movie",
+            "sid": sid,
+            "prev_sid": prev_sid,
+            "movie_uid": movie_uid,
+            "start_sec": start_sec,
+            "audio_idx": audio_idx,
+            "burn_sub_key": burn_sub,
+            "force_transcode": force_transcode,
+        },
+        timeout=18.0,
+    )
+    if not rpc.get("ok") or not isinstance(rpc.get("m3u8"), str):
+        return jsonify({"ok": False, "error": rpc.get("error", "Kunne ikke starte HLS-strøm.")}), 502
+
+    rewritten = rewrite_hls_playlist_urls(rpc["m3u8"], sid=sid, mt_token=mt_tok)
+    resp = Response(rewritten, mimetype="application/vnd.apple.mpegurl")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@player_api_bp.get("/dvd/<int:title_num>/hls.m3u8")
+@lan_media_stream_required
+def player_stream_dvd_hls_playlist(title_num: int):
+    from app.services.movies import _HLS_SID_RE, rewrite_hls_playlist_urls
+
+    sid = str(request.args.get("sid") or "").strip()
+    if not _HLS_SID_RE.match(sid):
+        return jsonify({"ok": False, "error": "Mangler gyldig HLS-sesjon."}), 400
+    prev_sid = str(request.args.get("prev_sid") or "").strip()
+    if prev_sid and not _HLS_SID_RE.match(prev_sid):
+        prev_sid = ""
+
+    try:
+        start_sec = max(0.0, float(request.args.get("start") or 0.0))
+    except ValueError:
+        start_sec = 0.0
+    try:
+        audio_idx = max(0, int(request.args.get("audio") or 0))
+    except ValueError:
+        audio_idx = 0
+    burn_sub = str(request.args.get("burn_sub") or "").strip()
+    if burn_sub and not _SUB_KEY_ROUTE_RE.match(burn_sub):
+        burn_sub = ""
+    mt_tok = str(request.args.get("mt") or "").strip()
+
+    rpc = hostd_rpc(
+        {
+            "cmd": "movies_hls_playlist",
+            "kind": "dvd",
+            "sid": sid,
+            "prev_sid": prev_sid,
+            "dvd_title": max(1, min(99, int(title_num))),
+            "start_sec": start_sec,
+            "audio_idx": audio_idx,
+            "burn_sub_key": burn_sub,
+        },
+        timeout=26.0,
+    )
+    if not rpc.get("ok") or not isinstance(rpc.get("m3u8"), str):
+        return jsonify({"ok": False, "error": rpc.get("error", "Kunne ikke starte DVD HLS-strøm.")}), 502
+
+    rewritten = rewrite_hls_playlist_urls(rpc["m3u8"], sid=sid, mt_token=mt_tok)
+    resp = Response(rewritten, mimetype="application/vnd.apple.mpegurl")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+@player_api_bp.get("/movies/hls/<sid>/<seg_name>")
+@lan_media_stream_required
+def player_stream_movie_hls_segment(sid: str, seg_name: str):
+    from app.services.movies import resolve_hls_segment_file
+
+    seg_file = resolve_hls_segment_file(sid, seg_name)
+    if seg_file is None:
+        return Response("Segment ikke funnet", status=404)
+    try:
+        hostd_rpc({"cmd": "movies_hls_touch", "sid": sid, "seg_name": seg_name}, timeout=1.5)
+    except Exception:
+        pass
+    dl = send_file(seg_file, mimetype="video/mp2t", conditional=True)
+    dl.headers["Cache-Control"] = "no-store"
+    dl.headers["X-Accel-Buffering"] = "no"
+    return dl
+
+
+@player_api_bp.post("/movies/hls/stop")
 @lan_session_required
+def player_stop_movie_hls():
+    from app.services.movies import _HLS_SID_RE
+
+    body = request.get_json(silent=True) or {}
+    sid = str(body.get("sid") or "").strip()
+    if sid and _HLS_SID_RE.match(sid):
+        hostd_rpc({"cmd": "movies_hls_stop", "sid": sid}, timeout=3.0)
+    return jsonify({"ok": True})
+
+
+@player_api_bp.post("/movies/fx-pulse")
+@lan_session_required
+def player_movie_fx_pulse():
+    """Utløser sanntids eksplosjons-/lynglimt på smartlys når film spilles i nettleser med Effektlys aktivert."""
+    body = request.get_json(silent=True) or {}
+    kind = str(body.get("fx_kind") or "explosion").strip().lower()
+    if kind not in {"explosion", "flash", "rumble"}:
+        kind = "explosion"
+    try:
+        strength = max(0.15, min(1.0, float(body.get("strength") or 0.85)))
+    except (TypeError, ValueError):
+        strength = 0.85
+    color_hex = str(body.get("color_hex") or "").strip()[:7]
+    resp = hostd_rpc(
+        {
+            "cmd": "movies_fx_pulse",
+            "fx_kind": kind,
+            "strength": strength,
+            "color_hex": color_hex,
+        },
+        timeout=2.0,
+    )
+    return jsonify(resp if resp.get("ok") else {"ok": False})
+
+
+@player_api_bp.get("/movies/<movie_uid>/stream")
+@lan_media_stream_required
 def player_stream_movie(movie_uid: str):
     from app.services.movies import open_hostd_movie_stream, resolve_direct_web_movie_file
 
@@ -4907,6 +5222,12 @@ def player_stream_movie(movie_uid: str):
     mov = info.get("movie") if info.get("ok") and isinstance(info.get("movie"), dict) else None
     if not mov:
         return jsonify({"ok": False, "error": "Fant ikke filmen."}), 404
+
+    if start_sec < 1.0:
+        try:
+            hostd_rpc({"cmd": "movies_prepare_browser_stream", "kind": "movie"}, timeout=2.5)
+        except Exception:
+            pass
 
     # Direkte 0%-CPU HTTP 206 Range-strømming for nettleser-native H.264/AAC .mp4 uten innbrent DVD-tekst
     if (
@@ -4932,6 +5253,7 @@ def player_stream_movie(movie_uid: str):
                 "start_sec": start_sec,
                 "audio_idx": audio_idx,
                 "burn_sub_key": burn_sub,
+                "force_transcode": force_transcode,
             }
         )
     except ValidationError as exc:
@@ -4944,7 +5266,7 @@ def player_stream_movie(movie_uid: str):
 
 
 @player_api_bp.get("/dvd/stream/<int:title_num>")
-@lan_session_required
+@lan_media_stream_required
 def player_stream_dvd(title_num: int):
     from app.services.movies import open_hostd_movie_stream
 
@@ -4959,6 +5281,12 @@ def player_stream_dvd(title_num: int):
     burn_sub = str(request.args.get("burn_sub") or "").strip()
     if burn_sub and not _SUB_KEY_ROUTE_RE.match(burn_sub):
         burn_sub = ""
+
+    if start_sec < 1.0:
+        try:
+            hostd_rpc({"cmd": "movies_prepare_browser_stream", "kind": "dvd"}, timeout=2.5)
+        except Exception:
+            pass
 
     try:
         _hdr, chunk_iter = open_hostd_movie_stream(
@@ -5044,7 +5372,7 @@ def player_play_movie_on_tv():
             "audio_idx": int(body.get("audio_idx") or 0),
             "sub_key": str(body.get("sub_key") or ""),
             "cinema_lights": body.get("cinema_lights", True),
-            "tv_audio_mode": str(body.get("tv_audio_mode") or "hdmi"),
+            "tv_audio_mode": str(body.get("tv_audio_mode") or ""),
             "pin": pin,
             "admin_bypass": is_adm,
         },
@@ -5069,6 +5397,33 @@ def player_control_movie_on_tv():
     return jsonify(resp), (200 if resp.get("ok") else 400)
 
 
+@player_api_bp.post("/movies/<movie_uid>/delete")
+@lan_session_required
+def player_delete_movie(movie_uid: str):
+    uid = (movie_uid or "").strip()
+    if not re.match(r"^mov_[0-9a-f]{12,40}$", uid):
+        return jsonify({"ok": False, "error": "Ugyldig film-ID."}), 400
+    resp = hostd_rpc({"cmd": "movies_delete", "movie_uid": uid}, timeout=20.0)
+    return jsonify(resp), (200 if resp.get("ok") else 400)
+
+
+@player_api_bp.post("/movies/<movie_uid>/move")
+@lan_session_required
+def player_move_movie(movie_uid: str):
+    uid = (movie_uid or "").strip()
+    if not re.match(r"^mov_[0-9a-f]{12,40}$", uid):
+        return jsonify({"ok": False, "error": "Ugyldig film-ID."}), 400
+    body = request.get_json(silent=True) or {}
+    target_storage = str(body.get("target_storage") or "").strip().lower()
+    if target_storage not in {"local", "nas"}:
+        return jsonify({"ok": False, "error": "Målplassering må være 'local' eller 'nas'."}), 400
+    resp = hostd_rpc(
+        {"cmd": "movies_move", "movie_uid": uid, "target_storage": target_storage},
+        timeout=300.0,
+    )
+    return jsonify(resp), (200 if resp.get("ok") else 400)
+
+
 @player_api_bp.post("/dvd/eject")
 @lan_session_required
 def player_dvd_eject():
@@ -5080,13 +5435,19 @@ def player_dvd_eject():
 @lan_session_required
 def player_dvd_rip_start():
     body = request.get_json(silent=True) or {}
+    storage = "nas" if str(body.get("storage") or "local").strip().lower() == "nas" else "local"
+    rip_mode = str(body.get("rip_mode") or "main").strip().lower()
+    if rip_mode not in {"main", "all_titles", "title"}:
+        rip_mode = "main"
     resp = hostd_rpc(
         {
             "cmd": "dvd_rip_start",
             "title_num": body.get("title_num"),
+            "rip_mode": rip_mode,
+            "storage": storage,
             "custom_title": str(body.get("custom_title") or "")[:120],
         },
-        timeout=10.0,
+        timeout=12.0,
     )
     return jsonify(resp), (200 if resp.get("ok") else 400)
 

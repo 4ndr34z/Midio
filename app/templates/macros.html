@@ -21,35 +21,30 @@
   data-station-name="{{ st.name }}"
   data-category="{{ st.category }}"
   data-nrk-channel="{{ st.nrk_channel_id or '' }}"
-  class="station-card glass-card group rounded-2xl transition-all duration-200 hover:-translate-y-0.5"
+  class="station-card spatial-fav-item group w-[20.5vw] min-w-[4.4rem] max-w-[5.4rem] shrink-0 snap-start md:w-auto md:max-w-none"
 >
   <button
     type="button"
     data-action="play-station"
     data-slug="{{ st.slug }}"
-    class="flex min-h-[4.25rem] w-full items-center gap-3 p-2.5 text-left active:scale-[0.98] focus:outline-none sm:p-3"
+    title="{{ st.name }}"
+    aria-label="{{ st.name }}"
+    class="block w-full text-center focus:outline-none"
   >
-    <div class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-md sm:h-12 sm:w-12">
+    <span class="spatial-cover-tile relative block w-full">
       <img
         src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
         alt="{{ st.name }}"
         loading="lazy"
         class="h-full w-full object-cover transition duration-500 group-hover:scale-105"
       />
-    </div>
-    <div class="min-w-0 flex-1">
-      <span class="block truncate text-xs font-extrabold tracking-tight text-white transition group-hover:text-amber-200 sm:text-sm">{{ st.name }}</span>
-      <p class="nrk-card-program mt-0.5 hidden truncate text-[11px] font-bold text-amber-300"></p>
-      <p class="nrk-card-sub mt-0.5 truncate text-[11px] font-medium text-zinc-400">{{ st.subtitle or st.region }}</p>
-    </div>
-    <div class="flex shrink-0 items-center gap-1.5">
-      {{ eq_indicator(st.slug, t) }}
-      <span class="hidden h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200 sm:flex">
-        <svg class="ml-0.5 h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <polygon points="6 4 20 12 6 20 6 4" />
-        </svg>
+      <span data-playing-dot="{{ st.slug }}" class="eq-playing absolute right-1.5 top-1.5 hidden h-5 items-end gap-0.5 rounded-full bg-black/65 px-1.5 py-1 backdrop-blur-md">
+        <span class="eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400"></span>
+        <span class="eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"></span>
+        <span class="eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-400"></span>
       </span>
-    </div>
+    </span>
+    <span class="mt-1 block truncate px-0.5 text-[11px] font-semibold text-white/90 group-hover:text-white">{{ st.name }}</span>
   </button>
 </div>
 {% endmacro %}
@@ -60,31 +55,27 @@
   data-station-card="{{ st.slug }}"
   data-station-id="{{ st.id }}"
   data-nrk-channel="{{ st.nrk_channel_id or '' }}"
-  class="station-card glass-card group relative flex flex-col justify-between rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5"
+  class="station-card glass-card group relative flex flex-col justify-between rounded-2xl p-2.5 transition-all duration-200 hover:-translate-y-0.5"
 >
   <div class="flex items-center gap-2">
     <button
       type="button"
       data-action="play-station"
       data-slug="{{ st.slug }}"
-      class="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+      title="{{ st.name }}"
+      class="flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none"
     >
       <div class="relative shrink-0">
         <img
           src="{{ url_for('web.serve_logo', filename=st.logo_filename, v='2') }}"
           alt="{{ st.name }}"
           loading="lazy"
-          class="h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
+          class="h-10 w-10 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]"
         />
       </div>
       <div class="min-w-0 flex-1">
-        <span class="block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]">{{ st.name }}</span>
-        <p class="nrk-card-program mt-0.5 hidden truncate text-[11px] font-bold text-amber-300/95"></p>
-        <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
-          <span class="nrk-card-sub truncate">{{ st.region }}</span>
-          <span class="text-zinc-600">&bull;</span>
-          <span class="shrink-0 font-mono text-[10px] text-zinc-400">{{ st.codec }}</span>
-        </div>
+        <span class="block truncate text-xs font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-sm">{{ st.name }}</span>
+        <p class="nrk-card-program mt-0.5 hidden truncate text-[10px] font-bold text-amber-300/95"></p>
       </div>
       {{ eq_indicator(st.slug, t) }}
     </button>
@@ -95,7 +86,7 @@
       data-station-id="{{ st.id }}"
       data-nrk-channel="{{ st.nrk_channel_id or '' }}"
       title="{{ t.nrk_restart_btn }}"
-      class="nrk-card-restart-btn hidden h-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/15 px-2 text-xs font-black text-sky-200 transition hover:bg-sky-500/25"
+      class="nrk-card-restart-btn hidden h-8 shrink-0 items-center justify-center rounded-lg border border-sky-400/35 bg-sky-500/15 px-1.5 text-[11px] font-black text-sky-200 transition hover:bg-sky-500/25"
     >⟲</button>
 
     <button
@@ -107,10 +98,10 @@
       data-i18n-aria="fav_remove_short"
       title="{{ t.fav_remove_title }}"
       aria-label="{{ t.fav_remove_short }}"
-      class="fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
+      class="fav-star-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/15 text-sm text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500"
     >&#9733;</button>
   </div>
-  <svg class="nrk-card-progress mt-2 hidden h-1 w-full overflow-hidden rounded-full bg-white/10" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+  <svg class="nrk-card-progress mt-1.5 hidden h-1 w-full overflow-hidden rounded-full bg-white/10" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
     <rect class="nrk-card-progress-fill fill-amber-400" x="0" y="0" width="0" height="4" rx="2"></rect>
   </svg>
 </div>

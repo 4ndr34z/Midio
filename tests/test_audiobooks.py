@@ -788,6 +788,22 @@ async function idbGet(_db, store, key) {{ return fakeStores[store].get(key); }}
             ["Avgrunnen 01001.mp3", "Avgrunnen 01002.mp3", "Avgrunnen 01003.mp3"],
         )
 
+    def test_audiobook_cover_conditional_caching_and_no_flicker_shelf_reconcile(self) -> None:
+        """Bokomslag bruker conditional send_file (ETag/304) og bokhyllen beholder eksisterende <img>-noder uten blinking."""
+        web_py = (REPO_ROOT / "app" / "routes" / "web.py").read_text(encoding="utf-8")
+        self.assertIn("send_file(art_path, mimetype=mime, max_age=86400, conditional=True)", web_py)
+        self.assertIn("'Cache-Control': 'private, max-age=3600'", web_py)
+
+        app_js_path = REPO_ROOT / "app" / "static" / "js" / "app.js"
+        app_js = app_js_path.read_text(encoding="utf-8")
+        self.assertIn("function reconcileAudiobookGrid(", app_js)
+        self.assertIn("function computeAudiobookCardSignature(", app_js)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            chk = subprocess.run([node_bin, "--check", str(app_js_path)], capture_output=True, text=True, check=False)
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

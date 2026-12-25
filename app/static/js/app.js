@@ -246,8 +246,8 @@
 
   function getDspLabel(prof) {
     const map = window.MidioI18n && window.MidioI18n.isEn()
-      ? { flat: "Direct", warm: "Warm", voice: "Voice", night: "Night", bass: "Bass", custom: "Custom" }
-      : { flat: "Direkte", warm: "Varm", voice: "Tale", night: "Nattmodus", bass: "Fylde", custom: "Tilpasset" };
+      ? { flat: "Direct", warm: "Warm", voice: "Voice", action: "Action", night: "Night", bass: "Bass", custom: "Custom" }
+      : { flat: "Direkte", warm: "Varm", voice: "Tale", action: "Actionlyd", night: "Nattmodus", bass: "Fylde", custom: "Tilpasset" };
     return map[prof] || prof;
   }
 
@@ -1175,6 +1175,48 @@
       if (nowAlbum) nowAlbum.textContent = ssSub;
       if (techBadge) techBadge.textContent = "24 kHz • PCM";
       applySafeArtwork(nowImg, nowPh, "", "");
+    } else if (movieState.modalOpen) {
+      const mDisc = movieState.dvd?.disc || null;
+      const mMov = movieState.modalMovie || null;
+      const isDvdModal = movieState.modalKind === "dvd";
+      const browserMovTitle = isDvdModal
+        ? (mDisc?.title || `DVD Tittel ${movieState.modalDvdTitle || 1}`)
+        : (mMov?.title || tx("Film", "Movie"));
+      const browserMovArtist = isDvdModal
+        ? tx("DVD-ROM • Nettleser-kino", "DVD-ROM • Browser Cinema")
+        : tx("Filmbibliotek • Nettleser-kino", "Movie Library • Browser Cinema");
+      const curSec = Math.floor(getBrowserMovieTruePosition());
+      const chapList = isDvdModal ? (mDisc?.chapters || []) : (mMov?.chapters || []);
+      let curChapLbl = "";
+      for (let i = chapList.length - 1; i >= 0; i -= 1) {
+        if (curSec >= Number(chapList[i].start_sec || 0)) {
+          curChapLbl = chapList[i].title || `${tx("Kapittel", "Chapter")} ${i + 1}`;
+          break;
+        }
+      }
+      const browserMovAlbum = [
+        isDvdModal ? (mDisc?.year || "") : (mMov?.year || ""),
+        curChapLbl,
+      ].filter(Boolean).join(" • ") || tx("Spilles i nettleseren på denne enheten", "Playing in browser on this device");
+      const posterUrl = isDvdModal
+        ? `/api/player/dvd/poster?v=${encodeURIComponent(mDisc?.poster_id || mDisc?.title || "dvd")}`
+        : (mMov?.uid ? `/api/player/movies/${encodeURIComponent(mMov.uid)}/poster` : "");
+
+      mediaArtist = browserMovArtist;
+      mediaTitle = browserMovTitle;
+      mediaAlbum = browserMovAlbum;
+      mediaArtUrl = posterUrl;
+      fallbackLogoUrl = posterUrl;
+      fsHeaderSourceText = browserMovArtist;
+      fsArtistText = browserMovArtist;
+      fsTitleText = browserMovTitle;
+      fsAlbumText = browserMovAlbum;
+
+      setMarqueeText(nowArtist, browserMovArtist);
+      setMarqueeText(nowTitle, browserMovTitle);
+      if (nowAlbum) nowAlbum.textContent = browserMovAlbum;
+      if (techBadge) techBadge.textContent = isDvdModal ? "DVD • HLS" : (mMov?.format_badge || "KINO");
+      applySafeArtwork(nowImg, nowPh, mediaArtUrl, fallbackLogoUrl);
     } else {
       const idleArtist = tx("Ingen aktiv avspilling", "Nothing playing");
       const idleTitle = tx("Velg radio, podkast eller lokalt bibliotek", "Choose radio, podcast, or local library");
@@ -1285,6 +1327,101 @@
       }
     }
     syncAudiobookLiveStatus(status);
+
+    // Synkroniser Kino/DVD-verktøylinje (Språk/Lydspor, Undertekst, Pause og Lydutgang) i «Hva spiller»-fullskjerm
+    const fsCinemaToolbar = document.getElementById("fs-cinema-toolbar");
+    if (fsCinemaToolbar) {
+      const tvMov = playing && source === "video" && status.tv_movie ? status.tv_movie : null;
+      const showFsCinema = Boolean(tvMov);
+      fsCinemaToolbar.classList.toggle("hidden", !showFsCinema);
+      fsCinemaToolbar.classList.toggle("flex", showFsCinema);
+      if (tvMov) {
+        const fsTvAudioSel = document.getElementById("fs-tv-audio-select");
+        if (fsTvAudioSel && document.activeElement !== fsTvAudioSel) {
+          const aTracks = Array.isArray(tvMov.audio_tracks) && tvMov.audio_tracks.length
+            ? tvMov.audio_tracks
+            : [{ idx: 0, label: tx("Standard lydspor", "Default audio track") }];
+          const aSig = aTracks.map((t) => `${t.idx}:${t.label}`).join("|");
+          if (fsTvAudioSel.dataset.sig !== aSig) {
+            fsTvAudioSel.dataset.sig = aSig;
+            clearChildren(fsTvAudioSel);
+            aTracks.forEach((t) => {
+              const opt = el("option", "", `🔊 ${t.label || `${tx("Lydspor", "Audio")} ${Number(t.idx || 0) + 1}`}`);
+              opt.value = String(t.idx);
+              fsTvAudioSel.appendChild(opt);
+            });
+          }
+          fsTvAudioSel.value = String(tvMov.audio_idx || 0);
+        }
+
+        const fsTvSubSel = document.getElementById("fs-tv-sub-select");
+        if (fsTvSubSel && document.activeElement !== fsTvSubSel) {
+          const sTracks = Array.isArray(tvMov.subtitle_tracks) ? tvMov.subtitle_tracks : [];
+          const sSig = sTracks.map((s) => `${s.key}:${s.label}`).join("|");
+          if (fsTvSubSel.dataset.sig !== sSig) {
+            fsTvSubSel.dataset.sig = sSig;
+            clearChildren(fsTvSubSel);
+            const offOpt = el("option", "", tx("💬 Undertekst: Av", "💬 Subtitles: Off"));
+            offOpt.value = "";
+            fsTvSubSel.appendChild(offOpt);
+            sTracks.forEach((s) => {
+              const opt = el("option", "", `💬 ${s.label || s.key}`);
+              opt.value = String(s.key);
+              fsTvSubSel.appendChild(opt);
+            });
+          }
+          fsTvSubSel.value = String(tvMov.sub_key || "");
+        }
+
+        const fsTvPauseBtn = document.getElementById("fs-tv-pause-btn");
+        if (fsTvPauseBtn) {
+          fsTvPauseBtn.textContent = tvMov.paused
+            ? tx("▶ Fortsett", "▶ Resume")
+            : tx("⏸ Pause", "⏸ Pause");
+        }
+
+        if (status.dsp && status.dsp.profile) {
+          latestDspProfile = String(status.dsp.profile);
+        }
+        syncFsActionEqButton(latestDspProfile);
+
+        const fsTvFxBtn = document.getElementById("fs-tv-fx-btn");
+        if (fsTvFxBtn) {
+          const fxOn = tvMov.cinema_fx !== undefined ? Boolean(tvMov.cinema_fx) : Boolean(movieState.config.cinema_fx_enabled);
+          fsTvFxBtn.textContent = fxOn
+            ? tx("💥 Eksplosjonslys: På", "💥 Explosion FX: On")
+            : tx("💥 Eksplosjonslys", "💥 Explosion FX");
+          fsTvFxBtn.dataset.active = fxOn ? "1" : "0";
+          fsTvFxBtn.className = fxOn
+            ? "rounded-full border border-orange-400/55 bg-orange-500/20 px-3.5 py-1.5 text-xs font-extrabold text-orange-100 shadow transition hover:bg-orange-500/30"
+            : "rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-orange-400/50 hover:bg-white/12";
+        }
+
+        const fsTvCinBtn = document.getElementById("fs-tv-cinema-btn");
+        if (fsTvCinBtn) {
+          const cOn = Boolean(tvMov.cinema_lights);
+          fsTvCinBtn.textContent = cOn
+            ? tx("🕯️ Kinolys: På", "🕯️ Cinema lights: On")
+            : tx("🕯️ Kinolys", "🕯️ Cinema lights");
+          fsTvCinBtn.dataset.active = cOn ? "1" : "0";
+          fsTvCinBtn.className = cOn
+            ? "rounded-full border border-amber-400/55 bg-amber-500/20 px-3.5 py-1.5 text-xs font-extrabold text-amber-100 shadow transition hover:bg-amber-500/30"
+            : "rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-amber-400/50 hover:bg-white/12";
+        }
+
+        const fsTvAmBtn = document.getElementById("fs-tv-audiomode-btn");
+        if (fsTvAmBtn) {
+          const isApMode = tvMov.tv_audio_mode !== "hdmi";
+          const apLive = Boolean(isApMode && tvMov.airplay_active);
+          fsTvAmBtn.textContent = isApMode
+            ? (apLive
+              ? tx("🔊 TV + Multirom (Synk)", "🔊 TV + Multiroom (Sync)")
+              : tx("🔊 Auto Multirom (HDMI)", "🔊 Auto Multiroom (HDMI)"))
+            : tx("🔊 Kun TV (HDMI)", "🔊 TV Only (HDMI)");
+          fsTvAmBtn.dataset.mode = isApMode ? "airplay_lipsync" : "hdmi";
+        }
+      }
+    }
 
     const lineinPill = document.getElementById("radio-linein-pill-btn");
     if (lineinPill && status.line_in) {
@@ -1448,6 +1585,14 @@
         sleepBadge.classList.remove("inline-flex");
       }
     }
+    const fsTimerLbl = document.getElementById("fs-timer-label");
+    const fsTimerDot = document.getElementById("fs-timer-dot");
+    if (fsTimerLbl) {
+      fsTimerLbl.textContent = sleepRem > 0 ? formatCountdown(sleepRem) : tx("Timer", "Timer");
+    }
+    if (fsTimerDot) {
+      fsTimerDot.classList.toggle("hidden", sleepRem <= 0);
+    }
 
     // Enhetsidentitet (.local) i topplinje og Flåte-meny
     if (status.device_identity) {
@@ -1488,6 +1633,22 @@
       }
     }
     renderTvMovieRemote(status.tv_movie || null);
+    if (status.movie_nas_mount) {
+      movieState.nasMount = { ...(movieState.nasMount || {}), ...status.movie_nas_mount };
+    }
+    if (status.music_smb_mount) {
+      musicSmbState.lastMount = { ...(musicSmbState.lastMount || {}), ...status.music_smb_mount };
+      syncCdRipStorageSelectorUi();
+    }
+    const incomingLibRev = Number(status.library_rev || 0);
+    if (incomingLibRev > 0) {
+      if (lastSeenLibraryRev > 0 && incomingLibRev !== lastSeenLibraryRev && !mediaMutationInFlight) {
+        loadMoviesOverview(false);
+        const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+        loadLocalLibrary(curQ);
+      }
+      lastSeenLibraryRev = incomingLibRev;
+    }
     if (status.dvd) {
       const prevHadDvd = Boolean(movieState.dvd?.disc_present);
       movieState.dvd = status.dvd;
@@ -1495,6 +1656,8 @@
         movieState.dvdRip = status.dvd_rip;
       }
       renderDvdCards(movieState.dvd, movieState.dvdRip);
+      syncDvdRipOptionsPanelUi();
+      refreshOpenCinemaModalMetadata();
       if (Boolean(status.dvd.disc_present) !== prevHadDvd) {
         renderMoviesCatalog();
       }
@@ -1698,7 +1861,9 @@
     if (!audioEl) return;
     audioEl.volume = Math.max(0, Math.min(1, currentVolume / 100));
 
-    if (browserAudioMode === "off") {
+    const cinemaModalEl = document.getElementById("movie-cinema-modal");
+    const cinemaOpenNow = Boolean(cinemaModalEl && !cinemaModalEl.classList.contains("hidden"));
+    if (browserAudioMode === "off" || cinemaOpenNow) {
       if (activeBrowserStreamKey || !audioEl.paused) {
         stopBrowserAudioElement();
       }
@@ -1810,6 +1975,7 @@
   let eqUserSelectedOutputKey = "";
   let eqPushDebounceTimer = null;
   let latestEqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let latestDspProfile = "flat";
   let latestLoudnessEnabled = true;
 
   function buildSmoothEqSvgPath(bands) {
@@ -1844,7 +2010,41 @@
     }
   }
 
+  function syncFullscreenEqButton(activeProfile, bands) {
+    const fsEqLbl = document.getElementById("fs-eq-label");
+    const fsEqDot = document.getElementById("fs-eq-dot");
+    const fsEqBtn = document.getElementById("fs-open-eq-btn");
+    const prof = String(activeProfile || "flat");
+    const hasCustomCurve = Array.isArray(bands) && bands.some((v) => Math.abs(Number(v) || 0) >= 0.2);
+    const eqActive = (prof && prof !== "flat") || hasCustomCurve;
+    if (fsEqLbl) {
+      fsEqLbl.textContent = prof && prof !== "flat" ? `${tx("EQ", "EQ")} · ${getDspLabel(prof)}` : tx("EQ", "EQ");
+    }
+    if (fsEqDot) {
+      fsEqDot.classList.toggle("hidden", !eqActive);
+    }
+    if (fsEqBtn) {
+      fsEqBtn.className = eqActive
+        ? "relative inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/55 bg-amber-500/15 px-3.5 py-2.5 text-xs font-extrabold text-amber-100 shadow transition hover:border-amber-300 hover:bg-amber-500/25"
+        : "relative inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10";
+    }
+  }
+
+  function syncFsActionEqButton(activeProfile) {
+    const btn = document.getElementById("fs-tv-action-eq-btn");
+    if (!btn) return;
+    const isAction = String(activeProfile || "flat") === "action";
+    btn.dataset.active = isAction ? "1" : "0";
+    btn.textContent = isAction
+      ? tx("🎬 Actionlyd: På", "🎬 Action Sound: On")
+      : tx("🎬 Actionlyd", "🎬 Action Sound");
+    btn.className = isAction
+      ? "rounded-full border border-amber-400/60 bg-amber-500/20 px-3.5 py-1.5 text-xs font-extrabold text-amber-100 shadow transition hover:bg-amber-500/30"
+      : "rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/12";
+  }
+
   function renderDspState(activeProfile) {
+    latestDspProfile = String(activeProfile || "flat");
     const label = document.getElementById("dsp-active-label");
     if (label) label.textContent = getDspLabel(activeProfile);
     document.querySelectorAll(".dsp-btn").forEach((btn) => {
@@ -1854,6 +2054,8 @@
         ? "dsp-btn rounded-xl bg-amber-500 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow"
         : "dsp-btn rounded-xl py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.07] hover:text-white";
     });
+    syncFullscreenEqButton(activeProfile, latestEqBands);
+    syncFsActionEqButton(activeProfile);
   }
 
   function renderEqAndDspState(dsp) {
@@ -1899,6 +2101,7 @@
         }
       });
       drawEqResponseSvg(latestEqBands, dsp.effective_bands_db || latestEqBands);
+      syncFullscreenEqButton(dsp.profile || "flat", latestEqBands);
     }
 
     const preampBadge = document.getElementById("eq-preamp-badge");
@@ -2630,6 +2833,9 @@
     if (srvStatus.ui_build_id && window.MidioI18n?.checkBuildId) {
       if (window.MidioI18n.checkBuildId(srvStatus.ui_build_id)) return;
     }
+    if (typeof srvStatus.stream_token === "string" && srvStatus.stream_token) {
+      movieState.streamToken = srvStatus.stream_token;
+    }
     const prevHomePlaying = Boolean(lastHomeServerStatus?.playing && (lastHomeServerStatus?.source || "idle") !== "idle");
     const nextHomePlaying = Boolean(srvStatus.playing && (srvStatus.source || "idle") !== "idle");
     lastHomeServerStatus = srvStatus;
@@ -2734,6 +2940,9 @@
   }
 
   function renderFavoritesGrid(favorites) {
+    renderSpatialFavoritesRow(favorites);
+    renderNordicFavoritesGrid(favorites);
+
     const grid = document.getElementById("favorites-grid");
     if (!grid) return;
     clearChildren(grid);
@@ -2756,36 +2965,35 @@
       const isPlayingNow = Boolean(currentPlayingSlug && currentPlayingSlug === st.slug);
       const card = el(
         "div",
-        `station-card glass-card group relative flex items-center gap-2.5 rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5${isPlayingNow ? " station-active-ring" : ""}`
+        `station-card glass-card group relative flex items-center gap-2 rounded-2xl p-2.5 transition-all duration-200 hover:-translate-y-0.5${isPlayingNow ? " station-active-ring" : ""}`
       );
       card.setAttribute("data-station-card", st.slug);
+      card.setAttribute("data-station-id", String(st.id || ""));
+      card.setAttribute("data-nrk-channel", st.nrk_channel_id || "");
 
-      const playBtn = el("button", "flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none");
+      const playBtn = el("button", "flex min-w-0 flex-1 items-center gap-2.5 text-left focus:outline-none");
       playBtn.type = "button";
       playBtn.setAttribute("data-action", "play-station");
       playBtn.setAttribute("data-slug", st.slug);
+      playBtn.title = st.name || "";
 
       const imgWrap = el("div", "relative shrink-0");
       const img = document.createElement("img");
       img.src = `/logos/${encodeURIComponent(st.logo_filename)}?v=2`;
       img.alt = st.name;
       img.loading = "lazy";
-      img.className = "h-14 w-14 rounded-2xl bg-zinc-950 object-cover shadow-lg ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]";
+      img.className = "h-10 w-10 rounded-xl bg-zinc-950 object-cover shadow-md ring-1 ring-white/10 transition duration-200 group-hover:scale-[1.03]";
       imgWrap.appendChild(img);
 
       const info = el("div", "min-w-0 flex-1");
       info.appendChild(
         el(
           "span",
-          "block truncate text-sm font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-[15px]",
+          "block truncate text-xs font-extrabold tracking-tight text-zinc-50 transition group-hover:text-amber-300 sm:text-sm",
           st.name
         )
       );
-      const meta = el("div", "mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400");
-      meta.appendChild(el("span", "truncate", st.region || tx("Norge", "Norway")));
-      meta.appendChild(el("span", "text-zinc-600", "•"));
-      meta.appendChild(el("span", "shrink-0 font-mono text-[10px] text-zinc-400", st.codec || "AAC"));
-      info.appendChild(meta);
+      info.appendChild(el("p", "nrk-card-program mt-0.5 hidden truncate text-[10px] font-bold text-amber-300/95"));
 
       playBtn.appendChild(imgWrap);
       playBtn.appendChild(info);
@@ -2793,7 +3001,7 @@
 
       const starBtn = el(
         "button",
-        "fav-star-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-base text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500",
+        "fav-star-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/15 text-sm text-amber-300 transition hover:border-amber-300 hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-500",
         "★"
       );
       starBtn.type = "button";
@@ -2811,8 +3019,30 @@
       card.appendChild(starBtn);
       grid.appendChild(card);
     });
+  }
 
-    renderSpatialFavoritesRow(favorites);
+  function renderNordicFavoritesGrid(favorites) {
+    const nGrid = document.getElementById("nordic-favorites-grid");
+    if (!nGrid) return;
+    clearChildren(nGrid);
+    (favorites || []).forEach((st) => {
+      const btn = el(
+        "button",
+        "nordic-surface nordic-fav-card group flex items-center gap-2.5 px-3 py-2 text-left transition hover:border-[#d4a359]/60"
+      );
+      btn.type = "button";
+      btn.setAttribute("data-action", "play-station");
+      btn.setAttribute("data-slug", st.slug);
+      btn.setAttribute("data-theme-fav-slug", st.slug);
+      btn.title = st.name || "";
+      const img = document.createElement("img");
+      img.src = `/logos/${encodeURIComponent(st.logo_filename)}?v=2`;
+      img.alt = st.name || "";
+      img.loading = "lazy";
+      img.className = "h-8 w-8 shrink-0 rounded-lg bg-zinc-950 object-cover ring-1 ring-white/10";
+      btn.append(img, el("span", "min-w-0 flex-1 truncate text-xs font-extrabold text-white group-hover:text-[#e6be7a]", st.name || ""));
+      nGrid.appendChild(btn);
+    });
   }
 
   function renderSpatialFavoritesRow(favorites) {
@@ -2822,7 +3052,7 @@
     if (!favorites || !favorites.length) {
       const emptyEl = el(
         "p",
-        "glass-card col-span-full w-full rounded-3xl p-5 text-sm text-zinc-300",
+        "glass-card col-span-full w-full rounded-2xl p-3.5 text-xs text-zinc-300",
         tx(
           "Ingen favoritter valgt akkurat nå. Klikk på ☆ ved en kanal i listen for å feste den her.",
           "No favorites pinned right now. Click ☆ next to any station to pin it here."
@@ -2837,7 +3067,7 @@
       const isPlayingNow = Boolean(currentPlayingSlug && currentPlayingSlug === st.slug);
       const tile = el(
         "div",
-        `station-card glass-card group rounded-2xl transition-all duration-200 hover:-translate-y-0.5${isPlayingNow ? " station-active-ring" : ""}`
+        `station-card spatial-fav-item group w-[20.5vw] min-w-[4.4rem] max-w-[5.4rem] shrink-0 snap-start md:w-auto md:max-w-none${isPlayingNow ? " station-active-ring" : ""}`
       );
       tile.setAttribute("data-station-card", st.slug);
       tile.setAttribute("data-station-id", String(st.id || ""));
@@ -2845,58 +3075,40 @@
       tile.setAttribute("data-category", st.category || "");
       tile.setAttribute("data-nrk-channel", st.nrk_channel_id || "");
 
-      const btn = el(
-        "button",
-        "flex min-h-[4.25rem] w-full items-center gap-3 p-2.5 text-left active:scale-[0.98] focus:outline-none sm:p-3"
-      );
+      const btn = el("button", "block w-full text-center focus:outline-none");
       btn.type = "button";
       btn.setAttribute("data-action", "play-station");
       btn.setAttribute("data-slug", st.slug);
+      btn.title = st.name || "";
+      btn.setAttribute("aria-label", st.name || "");
 
-      const artBox = el(
-        "div",
-        "relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-md sm:h-12 sm:w-12"
-      );
+      const coverTile = el("span", `spatial-cover-tile relative block w-full${isPlayingNow ? " is-playing" : ""}`);
       const img = document.createElement("img");
       img.src = `/logos/${encodeURIComponent(st.logo_filename)}?v=2`;
-      img.alt = st.name;
+      img.alt = st.name || "";
       img.loading = "lazy";
       img.className = "h-full w-full object-cover transition duration-500 group-hover:scale-105";
-      artBox.appendChild(img);
+      coverTile.appendChild(img);
 
-      const textWrap = el("div", "min-w-0 flex-1");
-      textWrap.appendChild(
-        el(
-          "span",
-          "block truncate text-xs font-extrabold tracking-tight text-white transition group-hover:text-amber-200 sm:text-sm",
-          st.name
-        )
-      );
-      textWrap.appendChild(el("p", "nrk-card-program mt-0.5 hidden truncate text-[11px] font-bold text-amber-300"));
-      textWrap.appendChild(
-        el("p", "nrk-card-sub mt-0.5 truncate text-[11px] font-medium text-zinc-400", st.subtitle || st.region || "")
-      );
-
-      const rightWrap = el("div", "flex shrink-0 items-center gap-1.5");
-      rightWrap.appendChild(createEqIndicatorNode(st.slug, isPlayingNow));
-      const playCircle = el(
+      const eqDot = el(
         "span",
-        "hidden h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 transition group-hover:border-amber-400/40 group-hover:bg-amber-500/20 group-hover:text-amber-200 sm:flex"
+        `${isPlayingNow ? "flex" : "hidden"} eq-playing absolute right-1.5 top-1.5 h-5 items-end gap-0.5 rounded-full bg-black/65 px-1.5 py-1 backdrop-blur-md`
       );
-      const triSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      triSvg.setAttribute("viewBox", "0 0 24 24");
-      triSvg.setAttribute("fill", "currentColor");
-      triSvg.setAttribute("aria-hidden", "true");
-      triSvg.setAttribute("class", "ml-0.5 h-3 w-3");
-      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-      poly.setAttribute("points", "6 4 20 12 6 20 6 4");
-      triSvg.appendChild(poly);
-      playCircle.appendChild(triSvg);
-      rightWrap.appendChild(playCircle);
+      eqDot.setAttribute("data-playing-dot", st.slug);
+      eqDot.append(
+        el("span", "eq-bar eq-bar-1 h-2.5 w-0.5 rounded-full bg-amber-400"),
+        el("span", "eq-bar eq-bar-2 h-3 w-0.5 rounded-full bg-emerald-400"),
+        el("span", "eq-bar eq-bar-3 h-2 w-0.5 rounded-full bg-amber-400")
+      );
+      coverTile.appendChild(eqDot);
 
-      btn.appendChild(artBox);
-      btn.appendChild(textWrap);
-      btn.appendChild(rightWrap);
+      const nameLbl = el(
+        "span",
+        "mt-1 block truncate px-0.5 text-[11px] font-semibold text-white/90 group-hover:text-white",
+        st.name || ""
+      );
+
+      btn.append(coverTile, nameLbl);
       tile.appendChild(btn);
       row.appendChild(tile);
     });
@@ -4353,20 +4565,58 @@
     }
   }
 
+  async function dismissPodcastContinueItem({ episodeUid = "", feedId = 0, clearAll = false } = {}) {
+    try {
+      const res = await apiRequest("/api/player/podcasts/progress/delete", "POST", {
+        episode_uid: episodeUid,
+        clear_all: Boolean(clearAll),
+      });
+      if (res?.status) {
+        renderStatus(res.status);
+      }
+      renderContinueListening(res?.continue_listening || []);
+      if (currentOpenPodcastFeedId && (clearAll || !feedId || Number(feedId) === Number(currentOpenPodcastFeedId))) {
+        const epPanel = document.getElementById("podcast-episodes-panel");
+        if (epPanel && !epPanel.classList.contains("hidden")) {
+          openPodcastFeed(currentOpenPodcastFeedId);
+        }
+      }
+      showToast(
+        clearAll
+          ? tx("Tømte «Fortsett»-listen for podkast", "Cleared podcast Continue list")
+          : tx("Fjernet fra «Fortsett»", "Removed from Continue")
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   function renderContinueListening(items) {
     const sec = document.getElementById("podcast-continue-section");
     const wrap = document.getElementById("podcast-continue-list");
+    const clearAllBtn = document.getElementById("podcast-continue-clear-btn");
     if (!sec || !wrap) return;
     clearChildren(wrap);
     if (!items.length) {
       sec.classList.add("hidden");
+      clearAllBtn?.classList.add("hidden");
       return;
     }
     sec.classList.remove("hidden");
+    if (clearAllBtn) {
+      clearAllBtn.textContent = tx("Tøm alle", "Clear all");
+      clearAllBtn.classList.toggle("hidden", items.length < 2);
+      if (!clearAllBtn.dataset.boundClear) {
+        clearAllBtn.dataset.boundClear = "1";
+        clearAllBtn.addEventListener("click", () => {
+          dismissPodcastContinueItem({ clearAll: true });
+        });
+      }
+    }
 
     items.forEach((item) => {
       const card = el("div", "glass-card flex flex-col justify-between gap-3 rounded-2xl p-4");
-      const top = el("div", "flex items-center gap-3");
+      const top = el("div", "flex items-start gap-3");
       if (item.logo_filename) {
         const img = document.createElement("img");
         img.src = `/logos/${encodeURIComponent(item.logo_filename)}`;
@@ -4378,6 +4628,26 @@
       txt.appendChild(el("p", "truncate text-[10px] font-extrabold uppercase tracking-wider text-emerald-400", item.feed_title || tx("Podkast", "Podcast")));
       txt.appendChild(el("p", "mt-0.5 truncate text-xs font-extrabold text-white", item.episode_title));
       top.appendChild(txt);
+
+      const delBtn = el(
+        "button",
+        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-sm font-bold text-zinc-400 transition hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-rose-200 focus:outline-none focus:ring-2 focus:ring-rose-400",
+        "×"
+      );
+      delBtn.type = "button";
+      const removeLbl = tx("Fjern fra Fortsett", "Remove from Continue");
+      delBtn.title = removeLbl;
+      delBtn.setAttribute("aria-label", `${removeLbl}: ${item.episode_title || ""}`);
+      delBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        card.classList.add("opacity-50", "pointer-events-none");
+        dismissPodcastContinueItem({
+          episodeUid: item.episode_uid,
+          feedId: item.feed_id || 0,
+        });
+      });
+      top.appendChild(delBtn);
+
       card.appendChild(top);
 
       const bottom = el("div", "space-y-2");
@@ -4667,6 +4937,10 @@
   function renderMusicSmbSummary(smb) {
     if (!smb || typeof smb !== "object") return;
     musicSmbState.lastInfo = smb;
+    if (smb.mount && typeof smb.mount === "object") {
+      musicSmbState.lastMount = smb.mount;
+    }
+    syncCdRipStorageSelectorUi();
     const mounted = Boolean(smb.mount?.mounted);
     const sharePath = smb.host
       ? `//${smb.host}/${smb.share || ""}${smb.subdir ? "/" + smb.subdir : ""}`
@@ -4755,21 +5029,135 @@
     }
   }
 
+  let lastSeenLibraryRev = 0;
+  let lastCdRipWasActive = false;
+  let mediaMutationInFlight = false;
+  let activeLocalLibraryStorageFilter = "all"; // all | local | nas
+
+  function syncCdRipStorageSelectorUi() {
+    const sel = document.getElementById("cd-rip-storage-select");
+    if (!sel) return;
+    const nasMounted = Boolean(musicSmbState?.lastMount?.mounted);
+    const nasOpt = sel.querySelector('option[value="nas"]');
+    if (nasOpt) {
+      nasOpt.textContent = nasMounted
+        ? tx("🌐 NAS (tilkoblet)", "🌐 NAS (mounted)")
+        : tx("🌐 NAS (ikke tilkoblet)", "🌐 NAS (not connected)");
+    }
+  }
+
+  async function moveMusicLibraryTrack(tr, targetStorage) {
+    if (!tr?.path || mediaMutationInFlight) return;
+    const destLbl = targetStorage === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+    if (targetStorage === "nas" && !musicSmbState?.lastMount?.mounted) {
+      showToast(
+        tx(
+          "NAS-musikkmappe er ikke tilkoblet ennå. Koble til delt mappe under Innstillinger → Lagring først.",
+          "Music NAS folder is not connected yet. Connect a shared folder under Settings → Storage first."
+        ),
+        true
+      );
+      openAdminSettingsTab("tab-storage", "#music-smb-host");
+      return;
+    }
+    mediaMutationInFlight = true;
+    try {
+      showToast(tx(`Flytter «${tr.title || "sang"}» til ${destLbl}...`, `Moving "${tr.title || "track"}" to ${destLbl}...`));
+      const res = await apiRequest("/api/player/library/move", "POST", {
+        path: tr.path,
+        target_storage: targetStorage,
+      });
+      localLibraryAllTracks = Array.isArray(res.tracks) ? res.tracks : [];
+      const folders = Array.isArray(res.folders) ? res.folders : [];
+      if (activeLocalLibraryFolder && !folders.some((f) => f.name === activeLocalLibraryFolder)) {
+        activeLocalLibraryFolder = "";
+      }
+      if (res.smb) renderMusicSmbSummary(res.smb);
+      updateLibraryDiskBadge(res.disk);
+      renderLocalLibraryList(localLibraryAllTracks, folders);
+      showToast(tx(`Flyttet «${tr.title || "sang"}» til ${destLbl}!`, `Moved "${tr.title || "track"}" to ${destLbl}!`));
+    } catch (err) {
+      showToast(err.message, true);
+      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      await loadLocalLibrary(curQ);
+    } finally {
+      mediaMutationInFlight = false;
+    }
+  }
+
+  async function deleteMusicLibraryTrack(tr) {
+    if (!tr?.path || mediaMutationInFlight) return;
+    const whereLbl = tr.is_smb ? "NAS" : tx("lokal lagring", "local storage");
+    const ok = window.confirm(
+      tx(
+        `Vil du slette «${tr.title || "denne sangen"}» permanent fra ${whereLbl}?`,
+        `Permanently delete "${tr.title || "this track"}" from ${whereLbl}?`
+      )
+    );
+    if (!ok) return;
+    mediaMutationInFlight = true;
+    try {
+      const res = await apiRequest("/api/player/library/delete", "POST", { path: tr.path });
+      localLibraryAllTracks = Array.isArray(res.tracks) ? res.tracks : [];
+      const folders = Array.isArray(res.folders) ? res.folders : [];
+      if (activeLocalLibraryFolder && !folders.some((f) => f.name === activeLocalLibraryFolder)) {
+        activeLocalLibraryFolder = "";
+      }
+      if (res.smb) renderMusicSmbSummary(res.smb);
+      updateLibraryDiskBadge(res.disk);
+      renderLocalLibraryList(localLibraryAllTracks, folders);
+      showToast(tx(`Slettet «${tr.title || "sang"}».`, `Deleted "${tr.title || "track"}".`));
+    } catch (err) {
+      showToast(err.message, true);
+      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      await loadLocalLibrary(curQ);
+    } finally {
+      mediaMutationInFlight = false;
+    }
+  }
+
   function renderLocalLibraryList(tracks, folders) {
     const wrap = document.getElementById("library-tracks-list");
     const foldersBar = document.getElementById("library-folders-bar");
     const playAllBtn = document.getElementById("lib-play-all-btn");
     if (!wrap) return;
+    syncCdRipStorageSelectorUi();
 
     const cleanFolderDisplay = (rawFolder) => {
       const fStr = String(rawFolder || "").trim();
-      if (fStr === "SMB") return tx("Delt mappe", "Shared folder");
-      if (fStr.startsWith("SMB/")) return fStr.slice(4);
+      if (fStr === "SMB") return tx("NAS / Delt mappe", "NAS / Shared folder");
+      if (fStr.startsWith("SMB/")) return `NAS / ${fStr.slice(4)}`;
       return fStr;
     };
 
+    const localCnt = tracks.filter((t) => !t.is_smb).length;
+    const nasCnt = tracks.filter((t) => Boolean(t.is_smb)).length;
+
     if (foldersBar) {
       clearChildren(foldersBar);
+      const makeStorageChip = (stVal, labelText) => {
+        const act = activeLocalLibraryStorageFilter === stVal && !activeLocalLibraryFolder;
+        const chip = el(
+          "button",
+          act
+            ? "rounded-full bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950 shadow transition"
+            : "rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs font-semibold text-zinc-300 transition hover:bg-white/10 hover:text-white",
+          labelText
+        );
+        chip.type = "button";
+        chip.addEventListener("click", () => {
+          activeLocalLibraryStorageFilter = stVal;
+          activeLocalLibraryFolder = "";
+          renderLocalLibraryList(localLibraryAllTracks, folders);
+        });
+        return chip;
+      };
+      if (tracks.length > 0) {
+        foldersBar.appendChild(makeStorageChip("all", `${tx("Alle", "All")} (${tracks.length})`));
+        foldersBar.appendChild(makeStorageChip("local", `💾 ${tx("Lokal", "Local")} (${localCnt})`));
+        foldersBar.appendChild(makeStorageChip("nas", `🌐 NAS (${nasCnt})`));
+      }
+
       if (Array.isArray(folders) && folders.length > 0) {
         const makeFolderChip = (folderVal, labelText) => {
           const act = activeLocalLibraryFolder === folderVal;
@@ -4787,7 +5175,6 @@
           });
           return chip;
         };
-        foldersBar.appendChild(makeFolderChip("", `${tx("Alle", "All")} (${tracks.length})`));
         (folders || []).forEach((f) => {
           foldersBar.appendChild(makeFolderChip(f.name, `📁 ${cleanFolderDisplay(f.name)} (${f.count})`));
         });
@@ -4795,9 +5182,14 @@
     }
 
     clearChildren(wrap);
-    const filtered = activeLocalLibraryFolder
+    let filtered = activeLocalLibraryFolder
       ? tracks.filter((t) => (t.folder || "") === activeLocalLibraryFolder)
       : tracks;
+    if (!activeLocalLibraryFolder && activeLocalLibraryStorageFilter === "local") {
+      filtered = filtered.filter((t) => !t.is_smb);
+    } else if (!activeLocalLibraryFolder && activeLocalLibraryStorageFilter === "nas") {
+      filtered = filtered.filter((t) => Boolean(t.is_smb));
+    }
 
     if (playAllBtn) {
       playAllBtn.classList.toggle("hidden", filtered.length === 0);
@@ -4810,8 +5202,8 @@
           "p",
           "glass-inset rounded-2xl p-5 text-center text-xs text-zinc-400",
           tx(
-            "Ingen musikkfiler i biblioteket ennå. Last opp filer/mapper over, eller legg til delt nettverksmappe under Innstillinger → Lagring.",
-            "No music files in the library yet. Upload files/folders above, or connect a shared folder under Settings → Storage."
+            "Ingen musikkfiler i dette utvalget ennå. Last opp filer/mapper over, eller koble til NAS under Innstillinger → Lagring.",
+            "No music files in this filter yet. Upload files/folders above, or connect NAS under Settings → Storage."
           )
         )
       );
@@ -4819,16 +5211,34 @@
     }
 
     filtered.forEach((tr, idx) => {
+      const isManageableFile = Boolean(
+        tr.path &&
+        !String(tr.uri || "").startsWith("sim:track:") &&
+        !String(tr.path).startsWith("/app/hostd/assets/")
+      );
+      const isNasTrack = Boolean(tr.is_smb);
+
       const row = el(
         "div",
-        "glass-card flex items-center justify-between gap-3 rounded-2xl px-4 py-3 transition"
+        "glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 transition"
       );
       const left = el("div", "min-w-0 flex-1");
-      left.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
+      const titleRow = el("div", "flex items-center gap-2");
+      titleRow.appendChild(
+        el(
+          "span",
+          isNasTrack
+            ? "shrink-0 rounded-md border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-200"
+            : "shrink-0 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200",
+          isNasTrack ? "🌐 NAS" : `💾 ${tx("Lokal", "Local")}`
+        )
+      );
+      titleRow.appendChild(el("p", "truncate text-sm font-extrabold text-white", tr.title));
+      left.appendChild(titleRow);
       const subParts = [tr.artist, tr.album || cleanFolderDisplay(tr.folder)].filter(Boolean);
       left.appendChild(el("p", "mt-0.5 truncate text-xs text-zinc-400", subParts.join(" • ")));
 
-      const right = el("div", "flex shrink-0 items-center gap-2.5");
+      const right = el("div", "flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2");
       right.appendChild(
         el(
           "span",
@@ -4836,6 +5246,32 @@
           `${tr.codec || "FLAC"}${tr.duration_sec ? " • " + formatCountdown(tr.duration_sec) : ""}`
         )
       );
+
+      if (isManageableFile) {
+        const targetSt = isNasTrack ? "local" : "nas";
+        const moveBtn = el(
+          "button",
+          "rounded-full border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition hover:bg-sky-500/20",
+          isNasTrack ? tx("⇄ Til lokal", "⇄ To local") : tx("⇄ Til NAS", "⇄ To NAS")
+        );
+        moveBtn.type = "button";
+        moveBtn.title = isNasTrack
+          ? tx("Flytt sangen fra NAS til lokal lagring", "Move track from NAS to local storage")
+          : tx("Flytt sangen fra lokal lagring til NAS", "Move track from local storage to NAS");
+        moveBtn.addEventListener("click", () => moveMusicLibraryTrack(tr, targetSt));
+        right.appendChild(moveBtn);
+
+        const delBtn = el(
+          "button",
+          "rounded-full border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-200 transition hover:bg-rose-500/25",
+          tx("🗑 Slett", "🗑 Delete")
+        );
+        delBtn.type = "button";
+        delBtn.title = tx("Slett sangen permanent", "Delete track permanently");
+        delBtn.addEventListener("click", () => deleteMusicLibraryTrack(tr));
+        right.appendChild(delBtn);
+      }
+
       const playBtn = el(
         "button",
         "rounded-full border border-white/15 bg-white/[0.14] px-4 py-1.5 text-xs font-extrabold text-white shadow transition hover:bg-white/[0.22] active:scale-95",
@@ -7283,6 +7719,191 @@
     }
   }
 
+  let latestWireGuardState = null;
+
+  function formatWgBytes(numBytes) {
+    const n = Math.max(0, Number(numBytes) || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function formatWgHandshake(ageSec, active) {
+    if (!active) return tx("Frakoblet", "Disconnected");
+    if (ageSec === null || ageSec === undefined || Number(ageSec) < 0) {
+      return tx("Venter på handshake…", "Waiting for handshake…");
+    }
+    const s = Math.max(0, Math.round(Number(ageSec)));
+    if (s < 60) return tx(`${s} sek siden`, `${s}s ago`);
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    if (mins < 60) return tx(`${mins} min ${rem} sek siden`, `${mins}m ${rem}s ago`);
+    const hrs = Math.floor(mins / 60);
+    return tx(`${hrs} t ${mins % 60} min siden`, `${hrs}h ${mins % 60}m ago`);
+  }
+
+  function renderAdminWireGuard(wg, syncInputs = true) {
+    if (!wg || typeof wg !== "object") return;
+    latestWireGuardState = wg;
+
+    const hasProfile = Boolean(wg.has_profile);
+    const isActive = Boolean(wg.active);
+    const gwEnabled = Boolean(wg.gateway_enabled);
+    const gwActive = Boolean(wg.gateway_active);
+
+    const tabDot = document.getElementById("wg-tab-dot");
+    if (tabDot) tabDot.classList.toggle("hidden", !isActive);
+
+    const badge = document.getElementById("wg-status-badge");
+    if (badge) {
+      if (!hasProfile) {
+        badge.textContent = tx("Ikke konfigurert", "Not configured");
+        badge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-extrabold text-zinc-300";
+      } else if (gwActive) {
+        badge.textContent = tx("Tilkoblet + LAN-Gateway", "Connected + LAN Gateway");
+        badge.className = "rounded-full border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-200";
+      } else if (isActive) {
+        badge.textContent = tx("Tilkoblet (Klient)", "Connected (Client)");
+        badge.className = "rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-200";
+      } else {
+        badge.textContent = tx("Frakoblet", "Disconnected");
+        badge.className = "rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200";
+      }
+    }
+
+    const quickActions = document.getElementById("wg-quick-actions");
+    const btnConnect = document.getElementById("btn-wg-connect");
+    const btnDisconnect = document.getElementById("btn-wg-disconnect");
+    if (quickActions) {
+      quickActions.classList.toggle("hidden", !hasProfile);
+      quickActions.classList.toggle("flex", hasProfile);
+    }
+    if (btnConnect) btnConnect.classList.toggle("hidden", !hasProfile || isActive);
+    if (btnDisconnect) btnDisconnect.classList.toggle("hidden", !hasProfile || !isActive);
+
+    const errBox = document.getElementById("wg-error-box");
+    if (errBox) {
+      const errMsg = String(wg.last_error || "").trim();
+      errBox.textContent = errMsg;
+      errBox.classList.toggle("hidden", !errMsg);
+    }
+
+    const strippedBox = document.getElementById("wg-stripped-notice");
+    if (strippedBox) {
+      const stripped = Array.isArray(wg.stripped_directives) ? wg.stripped_directives : [];
+      if (hasProfile && stripped.length > 0) {
+        strippedBox.textContent = tx(
+          `Sikkerhetsfilter: Egendefinerte skriptdirektiver (${stripped.join(", ")}) i .conf-filen ble ignorert (Zero Trust). Midio håndterer ruting, DNS og LAN-Gateway trygt i kjernen.`,
+          `Security filter: Custom script directives (${stripped.join(", ")}) in the .conf file were ignored (Zero Trust). Midio manages routing, DNS, and LAN Gateway safely in the kernel.`
+        );
+        strippedBox.classList.remove("hidden");
+      } else {
+        strippedBox.classList.add("hidden");
+      }
+    }
+
+    const statsGrid = document.getElementById("wg-live-stats-grid");
+    if (statsGrid) {
+      statsGrid.classList.toggle("hidden", !hasProfile);
+      statsGrid.classList.toggle("grid", hasProfile);
+    }
+
+    const elProfile = document.getElementById("wg-stat-profile");
+    const elTunnelIp = document.getElementById("wg-stat-tunnel-ip");
+    const elEndpoint = document.getElementById("wg-stat-endpoint");
+    const elScope = document.getElementById("wg-stat-scope");
+    const elHandshake = document.getElementById("wg-stat-handshake");
+    const elPubKey = document.getElementById("wg-stat-pubkey");
+    const elTraffic = document.getElementById("wg-stat-traffic");
+    const elDns = document.getElementById("wg-stat-dns");
+
+    if (elProfile) elProfile.textContent = wg.profile_name || "WireGuard VPN";
+    if (elTunnelIp) {
+      const tips = Array.isArray(wg.tunnel_ips) && wg.tunnel_ips.length ? wg.tunnel_ips : (wg.configured_addresses || []);
+      elTunnelIp.textContent = tips.length ? tips.join(", ") : "—";
+    }
+    if (elEndpoint) elEndpoint.textContent = wg.primary_endpoint || tx("Ikke satt", "Not set");
+    if (elScope) {
+      if (wg.routing_mode === "gateway_only") {
+        elScope.textContent = tx("Kun LAN-Gateway (Midio går utenom)", "LAN Gateway only (Midio bypasses)");
+      } else if (wg.is_full_tunnel) {
+        elScope.textContent = tx("Full tunnel (0.0.0.0/0)", "Full tunnel (0.0.0.0/0)");
+      } else {
+        const subs = Array.isArray(wg.all_allowed_ips) ? wg.all_allowed_ips : [];
+        elScope.textContent = subs.length ? `Split: ${subs.slice(0, 2).join(", ")}${subs.length > 2 ? "…" : ""}` : "Split-tunnel";
+      }
+    }
+    if (elHandshake) elHandshake.textContent = formatWgHandshake(wg.handshake_age_sec, isActive);
+    if (elPubKey) {
+      const pk = String(wg.client_public_key || "");
+      elPubKey.textContent = pk ? `Pub: ${pk.slice(0, 10)}…${pk.slice(-6)}` : "";
+    }
+    if (elTraffic) {
+      elTraffic.textContent = `↓ ${formatWgBytes(wg.rx_bytes)}  •  ↑ ${formatWgBytes(wg.tx_bytes)}`;
+    }
+    if (elDns) {
+      const dnsArr = Array.isArray(wg.dns) ? wg.dns : [];
+      elDns.textContent = dnsArr.length ? `DNS: ${dnsArr.join(", ")}` : "";
+    }
+
+    if (syncInputs) {
+      const gwCb = document.getElementById("wg-gateway-cb");
+      const rmSel = document.getElementById("wg-routing-mode");
+      const ksCb = document.getElementById("wg-killswitch-cb");
+      const acCb = document.getElementById("wg-autoconnect-cb");
+      const inbCb = document.getElementById("wg-allow-inbound-cb");
+      const profInput = document.getElementById("wg-profile-name");
+      const uploadDetails = document.getElementById("wg-upload-details");
+
+      if (gwCb) gwCb.checked = gwEnabled;
+      if (rmSel) rmSel.value = wg.routing_mode === "gateway_only" ? "gateway_only" : "all";
+      if (ksCb) ksCb.checked = wg.kill_switch !== false;
+      if (acCb) acCb.checked = wg.auto_connect !== false;
+      if (inbCb) inbCb.checked = Boolean(wg.allow_vpn_inbound);
+      if (profInput && !profInput.value && wg.profile_name) {
+        profInput.value = wg.profile_name;
+      }
+      if (uploadDetails) {
+        uploadDetails.open = !hasProfile;
+      }
+    }
+
+    const guideBox = document.getElementById("wg-gateway-guide-box");
+    const gwCbNow = document.getElementById("wg-gateway-cb");
+    const showGuide = gwEnabled || Boolean(gwCbNow?.checked);
+    if (guideBox) {
+      guideBox.classList.toggle("hidden", !showGuide);
+    }
+    const guide = wg.gateway_guide || {};
+    const lanIp = String(guide.gateway_ip || wg.lan_ip || window.location.hostname || "").trim();
+    const dnsIp = String(guide.dns_ip || lanIp || "1.1.1.1").trim();
+    const elGwIp = document.getElementById("wg-guide-gw-ip");
+    const elDnsIp = document.getElementById("wg-guide-dns-ip");
+    const elScopeNote = document.getElementById("wg-guide-scope-note");
+    if (elGwIp) elGwIp.textContent = lanIp || tx("Henter LAN-IP…", "Detecting LAN IP…");
+    if (elDnsIp) elDnsIp.textContent = dnsIp;
+    if (elScopeNote) {
+      if (!hasProfile) {
+        elScopeNote.textContent = tx(
+          "Last inn en WireGuard .conf-fil under for å aktivere VPN-gatewayen.",
+          "Load a WireGuard .conf file below to activate the VPN gateway."
+        );
+      } else if (wg.is_full_tunnel) {
+        elScopeNote.textContent = tx(
+          "Full tunnel (0.0.0.0/0): All Internett-trafikk og DNS fra enheter som bruker denne Gateway-adressen krypteres gjennom WireGuard.",
+          "Full tunnel (0.0.0.0/0): All Internet traffic and DNS from devices using this Gateway IP is encrypted over WireGuard."
+        );
+      } else {
+        const subs = Array.isArray(wg.all_allowed_ips) ? wg.all_allowed_ips.join(", ") : "";
+        elScopeNote.textContent = tx(
+          `Split-tunnel: Ruter trafikk til subnettene (${subs || "AllowedIPs"}) gjennom WireGuard.`,
+          `Split-tunnel: Routes traffic for subnets (${subs || "AllowedIPs"}) through WireGuard.`
+        );
+      }
+    }
+  }
+
   // --- Midio-flåte, Enhetsidentitet (.local), 1-klikks Backup/Kloning & TV-hvileskjermkort ---
   let latestFleetPeers = [];
   let tvWidgetsFormDirty = false;
@@ -8286,6 +8907,7 @@
       loadFleetOverview(false);
       renderAdminTls(data.tls);
       renderAdminAccessLock(data.access_lock);
+      if (data.wireguard) renderAdminWireGuard(data.wireguard, true);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -9857,24 +10479,27 @@
       }
     }
 
-    // 2. Detaljvisning under Bibliotek -> CD-spiller
+    // 2. Detaljvisning under Bibliotek -> CD-spiller (støtter både Lyd-CD og innsatt DVD-Video!)
     const emptyBox = document.getElementById("cd-empty-box");
     const discBox = document.getElementById("cd-disc-box");
+    const showOpticalDiscBox = Boolean(hasDisc || hasDvdDisc);
     if (emptyBox) {
-      emptyBox.classList.toggle("hidden", hasDisc);
+      emptyBox.classList.toggle("hidden", showOpticalDiscBox);
       const eTitle = document.getElementById("cd-empty-title");
       const eSub = document.getElementById("cd-empty-sub");
       const ePwr = document.getElementById("cd-empty-power-warn");
       const eAct = document.getElementById("cd-empty-actions");
       if (eTitle) {
         eTitle.textContent = hasDrive
-          ? `${tx("USB CD-spiller tilkoblet", "USB CD drive connected")}: ${modelLabel}`
+          ? `${tx("USB CD/DVD-spiller tilkoblet", "USB CD/DVD drive connected")}: ${modelLabel}`
           : tx("USB CD-spiller", "USB CD Player");
       }
       if (eSub) {
-        eSub.textContent = hasDrive
-          ? tx("Sett inn en lyd-CD i skuffen – Midio slår automatisk opp platen i MusicBrainz.", "Insert an audio CD into the tray – Midio automatically looks up the disc in MusicBrainz.")
-          : tx("Koble et USB CD-drev til Raspberry Pi-en og sett inn en lyd-CD.", "Connect a USB CD drive to the Raspberry Pi and insert an audio CD.");
+        eSub.textContent = dvdProbing
+          ? tx("Leser innsatt DVD-plate – henter tittel, filmcover og kapittelspor...", "Reading inserted DVD disc – fetching title, cover and chapters...")
+          : hasDrive
+            ? tx("Sett inn en lyd-CD eller DVD-film i skuffen – Midio henter automatisk tittel, spornavn og omslag.", "Insert an audio CD or DVD movie – Midio automatically fetches title, tracks and cover.")
+            : tx("Koble et USB CD-drev til Raspberry Pi-en og sett inn en lyd-CD.", "Connect a USB CD drive to the Raspberry Pi and insert an audio CD.");
       }
       if (ePwr) {
         ePwr.textContent = pwrMsg;
@@ -9885,20 +10510,137 @@
         eAct.classList.toggle("flex", hasDrive);
       }
     }
-    if (discBox) discBox.classList.toggle("hidden", !hasDisc);
-    if (!hasDisc) return;
+    if (discBox) discBox.classList.toggle("hidden", !showOpticalDiscBox);
+    if (!showOpticalDiscBox) return;
 
-    const disc = usbCd.disc;
+    const fmtBadgeEl = document.getElementById("cd-disc-format-badge");
     const titleEl = document.getElementById("cd-album-title");
     const artEl = document.getElementById("cd-album-artist");
     const covImg = document.getElementById("cd-cover-img");
+    const playAllBtn = document.getElementById("cd-play-all-btn");
+    const dvdWebBtn = document.getElementById("cd-dvd-web-btn");
+    const shareFleetBtn = document.getElementById("cd-share-fleet-btn");
+    const ripCdBtn = document.getElementById("cd-rip-btn");
+    const shufBtn = document.getElementById("cd-shuffle-btn");
+    const repBtn = document.getElementById("cd-repeat-btn");
+    const resBtn = document.getElementById("cd-resume-btn");
+
+    if (!hasDisc && hasDvdDisc) {
+      const dDisc = dvdSnap.disc || {};
+      const mainNum = Number(dDisc.main_title_num || 1);
+      const mins = Math.max(1, Math.round((Number(dDisc.main_duration_sec) || 0) / 60));
+      const chaps = Array.isArray(dDisc.chapters) ? dDisc.chapters : [];
+      const bonusTitles = (dDisc.titles || []).filter((t) => Number(t.title_num) !== mainNum);
+      if (fmtBadgeEl) fmtBadgeEl.textContent = "DVD-VIDEO • MPEG-2 / DOLBY AC-3";
+      if (titleEl) titleEl.textContent = dDisc.title || "DVD-Film";
+      if (artEl) {
+        artEl.textContent = [
+          dDisc.year ? String(dDisc.year) : "",
+          dDisc.starring || "",
+          `${mins} min`,
+          chaps.length ? `${chaps.length} ${tx("kapitler", "chapters")}` : "",
+        ].filter(Boolean).join(" • ");
+      }
+      if (covImg) {
+        covImg.src = `/api/player/dvd/poster?v=${encodeURIComponent(dDisc.poster_id || dDisc.title || "dvd")}`;
+      }
+      resBtn?.classList.add("hidden");
+      shufBtn?.classList.add("hidden");
+      repBtn?.classList.add("hidden");
+      shareFleetBtn?.classList.add("hidden");
+      ripCdBtn?.classList.add("hidden");
+      document.getElementById("cd-rip-storage-select")?.classList.add("hidden");
+      dvdWebBtn?.classList.remove("hidden");
+      document.getElementById("cd-dvd-rip-btn")?.classList.remove("hidden");
+      if (playAllBtn) playAllBtn.textContent = tx("📺 Spill på TV", "📺 Play on TV");
+      document.getElementById("cd-rip-progress-box")?.classList.add("hidden");
+
+      const list = document.getElementById("cd-tracks-list");
+      if (list) {
+        const sig = `dvd:${dDisc.poster_id || dDisc.title}:${chaps.length}:${bonusTitles.length}`;
+        if (list.dataset.sig !== sig) {
+          list.dataset.sig = sig;
+          clearChildren(list);
+          chaps.forEach((ch) => {
+            const startSec = Number(ch.start_sec || 0);
+            const row = el("div", "flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-zinc-950/60 px-3 py-2 transition hover:border-amber-400/40 hover:bg-white/[0.04]");
+            const left = el("div", "flex min-w-0 items-center gap-3");
+            left.appendChild(el("span", "w-6 shrink-0 font-mono text-xs font-bold text-amber-300", String(ch.num).padStart(2, "0")));
+            left.appendChild(el("span", "truncate text-xs font-bold text-white", ch.title || `${tx("Kapittel", "Chapter")} ${ch.num}`));
+            const right = el("div", "flex shrink-0 items-center gap-1.5");
+            right.appendChild(el("span", "font-mono text-[11px] text-zinc-400", fmtMovieClock(startSec)));
+            const webBtn = el("button", "rounded-lg border border-white/15 bg-white/[0.08] px-2 py-1 text-[11px] font-bold text-white hover:bg-white/15", "📱");
+            webBtn.type = "button";
+            webBtn.title = tx("Se dette kapittelet i nettleser", "Watch this chapter in browser");
+            webBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              openBrowserCinemaModal({ kind: "dvd", dvdTitle: mainNum, startSec });
+            });
+            const tvBtn = el("button", "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📺 ▶");
+            tvBtn.type = "button";
+            tvBtn.title = tx("Spill dette kapittelet på TV", "Play this chapter on TV");
+            tvBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainNum, startSec });
+            });
+            row.addEventListener("click", () => {
+              openBrowserCinemaModal({ kind: "dvd", dvdTitle: mainNum, startSec });
+            });
+            right.appendChild(webBtn);
+            right.appendChild(tvBtn);
+            row.appendChild(left);
+            row.appendChild(right);
+            list.appendChild(row);
+          });
+          bonusTitles.forEach((bt) => {
+            const tNum = Number(bt.title_num || 1);
+            const row = el("div", "flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-sky-400/20 bg-sky-950/20 px-3 py-2 transition hover:border-sky-400/45 hover:bg-white/[0.04]");
+            const left = el("div", "flex min-w-0 items-center gap-3");
+            left.appendChild(el("span", "shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-300", `T${tNum}`));
+            left.appendChild(el("span", "truncate text-xs font-bold text-zinc-100", bt.label || bt.name || `Tittel ${tNum}`));
+            const right = el("div", "flex shrink-0 items-center gap-1.5");
+            const webBtn = el("button", "rounded-lg border border-white/15 bg-white/[0.08] px-2 py-1 text-[11px] font-bold text-white hover:bg-white/15", "📱");
+            webBtn.type = "button";
+            webBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              openBrowserCinemaModal({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
+            });
+            const tvBtn = el("button", "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📺 ▶");
+            tvBtn.type = "button";
+            tvBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
+            });
+            row.addEventListener("click", () => openBrowserCinemaModal({ kind: "dvd", dvdTitle: tNum, startSec: 0 }));
+            right.appendChild(webBtn);
+            right.appendChild(tvBtn);
+            row.appendChild(left);
+            row.appendChild(right);
+            list.appendChild(row);
+          });
+        }
+      }
+      return;
+    }
+
+    if (fmtBadgeEl) fmtBadgeEl.textContent = "RED BOOK AUDIO CD • 16-BIT / 44.1 KHZ";
+    dvdWebBtn?.classList.add("hidden");
+    document.getElementById("cd-dvd-rip-btn")?.classList.add("hidden");
+    shufBtn?.classList.remove("hidden");
+    repBtn?.classList.remove("hidden");
+    shareFleetBtn?.classList.remove("hidden");
+    ripCdBtn?.classList.remove("hidden");
+    document.getElementById("cd-rip-storage-select")?.classList.remove("hidden");
+    syncCdRipStorageSelectorUi();
+    if (playAllBtn) playAllBtn.textContent = tx("▶ Spill hele CD-en", "▶ Play full CD");
+
+    const disc = usbCd.disc;
     if (titleEl) titleEl.textContent = disc.album || "Lyd-CD";
     if (artEl) artEl.textContent = [disc.artist, disc.year, `${disc.track_count || 0} ${tx("spor", "tracks")}`].filter(Boolean).join(" • ");
     if (covImg) {
       covImg.src = disc.artwork_file ? `/artwork/current?v=${encodeURIComponent(disc.artwork_file)}` : "/static/icons/icon-192.png?v=7.9";
     }
 
-    const resBtn = document.getElementById("cd-resume-btn");
     if (resBtn) {
       const resInfo = usbCd.resume;
       if (resInfo && Number(resInfo.track_num) >= 1 && !usbCd.playing) {
@@ -9909,7 +10651,6 @@
       }
     }
 
-    const shufBtn = document.getElementById("cd-shuffle-btn");
     if (shufBtn) {
       const sOn = Boolean(usbCd.shuffle);
       shufBtn.dataset.shuffle = sOn ? "1" : "0";
@@ -9919,7 +10660,6 @@
         : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/10";
     }
 
-    const repBtn = document.getElementById("cd-repeat-btn");
     if (repBtn) {
       const rMode = String(usbCd.repeat || "off");
       repBtn.dataset.repeat = rMode;
@@ -9936,8 +10676,19 @@
     const ripBar = document.getElementById("cd-rip-progress-bar");
     if (ripBox) ripBox.classList.toggle("hidden", !rip.active);
     if (rip.active) {
-      if (ripTxt) ripTxt.textContent = `${tx("Ripper spor", "Ripping track")} ${rip.track_num}/${rip.total_tracks}: ${rip.current_title || ""} (${rip.percent || 0}%)`;
+      lastCdRipWasActive = true;
+      const whereTxt = rip.storage === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+      if (ripTxt) ripTxt.textContent = `${tx("Ripper spor", "Ripping track")} ${rip.track_num}/${rip.total_tracks} → ${whereTxt}: ${rip.current_title || ""} (${rip.percent || 0}%)`;
       if (ripBar) ripBar.value = Number(rip.percent || 0);
+    } else if (lastCdRipWasActive) {
+      lastCdRipWasActive = false;
+      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      loadLocalLibrary(curQ);
+      if (rip.error) {
+        showToast(rip.error, true);
+      } else if (Number(rip.percent) >= 100) {
+        showToast(tx("CD ferdig rippet til FLAC! Biblioteket er oppdatert.", "CD ripped to FLAC! Library updated."));
+      }
     }
 
     const list = document.getElementById("cd-tracks-list");
@@ -10474,6 +11225,7 @@
   }
 
   let activeSoundPopoverTab = "atm";
+  let activeSoundPopoverFocus = "timer";
 
   function switchSoundPopoverTab(tabId) {
     activeSoundPopoverTab = tabId === "eq" ? "eq" : "atm";
@@ -10487,6 +11239,32 @@
     });
     const sndPop = document.getElementById("sound-popover");
     if (sndPop) {
+      sndPop.scrollTop = 0;
+    }
+  }
+
+  function openSoundPopoverSection(section) {
+    const sndPop = document.getElementById("sound-popover");
+    if (!sndPop) return;
+    const isOpen = !sndPop.classList.contains("hidden");
+    const wantTab = section === "eq" ? "eq" : "atm";
+    if (isOpen && activeSoundPopoverTab === wantTab && activeSoundPopoverFocus === section) {
+      closeAllPopovers();
+      return;
+    }
+    activeSoundPopoverFocus = section;
+    switchSoundPopoverTab(wantTab);
+    if (!isOpen) {
+      togglePopover("sound-popover");
+    }
+    if (section === "mood") {
+      window.requestAnimationFrame(() => {
+        const moodCard = document.getElementById("sound-mood-card");
+        if (moodCard && sndPop) {
+          sndPop.scrollTo({ top: Math.max(0, moodCard.offsetTop - 96), behavior: "smooth" });
+        }
+      });
+    } else if (sndPop) {
       sndPop.scrollTop = 0;
     }
   }
@@ -10565,6 +11343,21 @@
     const moodLbl = document.getElementById("mood-btn-label");
     if (moodLbl) {
       moodLbl.textContent = activeMood !== "off" ? getMoodDisplayLabel(activeMood) : tx("Stemning", "Mood");
+    }
+    const fsMoodLbl = document.getElementById("fs-mood-label");
+    if (fsMoodLbl) {
+      fsMoodLbl.textContent = activeMood !== "off" ? getMoodDisplayLabel(activeMood) : tx("Stemninger", "Moods");
+    }
+    const fsMoodDot = document.getElementById("fs-mood-dot");
+    if (fsMoodDot) {
+      fsMoodDot.classList.toggle("hidden", !anyMoodActive);
+      fsMoodDot.style.backgroundColor = pal[0] || "#34d399";
+    }
+    const fsMoodBtn = document.getElementById("fs-open-mood-btn");
+    if (fsMoodBtn) {
+      fsMoodBtn.className = anyMoodActive
+        ? "relative inline-flex items-center gap-1.5 rounded-2xl border border-emerald-400/55 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-extrabold text-emerald-100 shadow transition hover:border-emerald-300 hover:bg-emerald-500/25"
+        : "relative inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs font-bold text-zinc-200 transition hover:border-amber-400/50 hover:bg-white/10";
     }
     document.getElementById("mood-off-btn")?.classList.toggle("hidden", !anyMoodActive);
 
@@ -13072,8 +13865,13 @@
       }
     });
 
-    // 5. USB CD-Spiller & FLAC-Ripper
+    // 5. USB CD-Spiller & FLAC-Ripper (håndterer også innsatt DVD-Video i samme optiske drev)
     const playCdFromStart = async () => {
+      if (!lastUsbCdStateCache?.disc_present && movieState.dvd?.disc_present) {
+        const mainNum = Number(movieState.dvd?.disc?.main_title_num || 1);
+        playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainNum, startSec: 0 });
+        return;
+      }
       try {
         const res = await apiRequest("/api/player/cd/play", "POST", { track_num: 1 });
         if (res.status) renderStatus(res.status);
@@ -13082,8 +13880,20 @@
       }
     };
     const startCdRip = async () => {
+      const chosenStorage = document.getElementById("cd-rip-storage-select")?.value === "nas" ? "nas" : "local";
+      if (chosenStorage === "nas" && !musicSmbState?.lastMount?.mounted) {
+        showToast(
+          tx(
+            "NAS-musikkmappe er ikke tilkoblet ennå. Koble til delt mappe under Innstillinger → Lagring først.",
+            "Music NAS folder is not connected yet. Connect a shared folder under Settings → Storage first."
+          ),
+          true
+        );
+        openAdminSettingsTab("tab-storage", "#music-smb-host");
+        return;
+      }
       try {
-        const res = await apiRequest("/api/player/cd/rip", "POST", {});
+        const res = await apiRequest("/api/player/cd/rip", "POST", { storage: chosenStorage });
         if (res.usb_cd) renderUsbCdView(res.usb_cd);
         showToast(res.message || tx("Starter tapsfri FLAC-ripping...", "Starting lossless FLAC rip..."));
       } catch (err) {
@@ -13091,6 +13901,16 @@
       }
     };
     const ejectCdTray = async () => {
+      if (!lastUsbCdStateCache?.disc_present && movieState.dvd?.disc_present) {
+        try {
+          await apiRequest("/api/player/dvd/eject", "POST", {});
+          showToast(tx("Løste ut DVD-platen.", "Ejected DVD disc."));
+          setTimeout(() => loadMoviesOverview(false), 800);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
       const res = await apiRequest("/api/player/cd/eject", "POST", {}).catch(() => null);
       if (res?.usb_cd) renderUsbCdView(res.usb_cd);
       if (res?.status) renderStatus(res.status);
@@ -13158,6 +13978,15 @@
     });
 
     document.getElementById("cd-play-all-btn")?.addEventListener("click", playCdFromStart);
+    document.getElementById("cd-dvd-web-btn")?.addEventListener("click", () => {
+      const mainNum = Number(movieState.dvd?.disc?.main_title_num || 1);
+      openBrowserCinemaModal({ kind: "dvd", dvdTitle: mainNum, startSec: 0 });
+    });
+    document.getElementById("cd-dvd-rip-btn")?.addEventListener("click", () => {
+      switchMainView("tv");
+      switchTvSubtab("movies");
+      openDvdRipOptionsPanel();
+    });
     document.getElementById("usb-cd-home-play-btn")?.addEventListener("click", playCdFromStart);
     document.getElementById("cd-rip-btn")?.addEventListener("click", startCdRip);
     document.getElementById("usb-cd-home-rip-btn")?.addEventListener("click", startCdRip);
@@ -14345,7 +15174,11 @@
     syncContinueMediaVisibility();
     const cov = document.getElementById("listen-ab-cover");
     if (cov) {
-      cov.src = top.cover_url || "/static/icons/icon-512.png?v=7.9";
+      const nextCoverSrc = top.cover_url || "/static/icons/icon-512.png?v=7.9";
+      if (cov.dataset.coverSrc !== nextCoverSrc || cov.getAttribute("src") !== nextCoverSrc) {
+        cov.dataset.coverSrc = nextCoverSrc;
+        cov.src = nextCoverSrc;
+      }
     }
     const profBadge = document.getElementById("listen-ab-profile-badge");
     if (profBadge) profBadge.textContent = abState.profile?.display_name || "Felles";
@@ -14373,6 +15206,15 @@
   function renderAudiobookProfilesBar() {
     const bar = document.getElementById("ab-profiles-bar");
     if (!bar) return;
+    const langKey = window.MidioI18n && window.MidioI18n.isEn() ? "en" : "no";
+    const profSig = [
+      abState.profile?.slug || "",
+      abState.offlineOnTheGo ? "off" : "on",
+      langKey,
+      ...abState.profiles.map((p) => `${p.id}:${p.slug}:${p.display_name}:${p.avatar_color}:${p.is_default ? 1 : 0}`),
+    ].join("|");
+    if (bar.dataset.profilesSig === profSig && bar.childNodes.length > 0) return;
+    bar.dataset.profilesSig = profSig;
     clearChildren(bar);
     abState.profiles.forEach((p) => {
       const isCur = p.slug === abState.profile?.slug;
@@ -14431,8 +15273,41 @@
     });
   }
 
-  function createAudiobookCard(rawBook, compactContinue = false) {
-    const book = mergeOfflineOverlayIntoBook(rawBook);
+  function computeAudiobookCardSignature(book, compactContinue = false) {
+    const pr = book.progress || null;
+    const isPlayingThis = isBookActiveNow(book.book_uid);
+    const isPausedThis = Boolean(isPlayingThis && lastKnownStatus?.paused);
+    const isDownloadingNow = Boolean(window.MidioOfflineAb?.isDownloading(book.book_uid) || book.offline_state === "downloading");
+    const remSec = pr ? Math.max(0, (Number(book.duration_sec) || 0) - (Number(pr.book_position_sec) || 0)) : 0;
+    const remTxt = pr ? (pr.completed ? "100%" : `${pr.percent || 0}%:${formatBookDuration(remSec)}`) : "";
+    const hasStarted = Boolean(pr && (Number(pr.book_position_sec) || 0) > 0);
+    const canResume = Boolean(pr && (Number(pr.book_position_sec) || 0) > 5 && !pr.completed);
+    const langKey = window.MidioI18n && window.MidioI18n.isEn() ? "en" : "no";
+    return [
+      compactContinue ? "c" : "f",
+      langKey,
+      book.book_uid || "",
+      book.cover_url || "",
+      book.title || "",
+      book.author || "",
+      Number(book.duration_sec) || 0,
+      Number(book.chapter_count) || 1,
+      book.series || "",
+      book.series_part || "",
+      book.is_downloaded ? "1" : "0",
+      isDownloadingNow ? `dl:${book.offline_pct || 0}` : (book.offline_state || ""),
+      isPlayingThis ? (isPausedThis ? "paused" : "playing") : "idle",
+      pr?.completed ? "comp" : "",
+      hasStarted ? "started" : "",
+      canResume ? "res" : "",
+      pr?.chapter_title || "",
+      Number(pr?.chapter_index) || 0,
+      remTxt,
+    ].join("||");
+  }
+
+  function createAudiobookCard(rawBook, compactContinue = false, premergedBook = null, precomputedSig = "", eagerCover = true) {
+    const book = premergedBook || mergeOfflineOverlayIntoBook(rawBook);
     const pr = book.progress || null;
     const isPlayingThis = isBookActiveNow(book.book_uid);
     const isDownloadingNow = Boolean(window.MidioOfflineAb?.isDownloading(book.book_uid) || book.offline_state === "downloading");
@@ -14442,13 +15317,21 @@
         ? "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 shadow-lg transition sm:p-4"
         : "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-white/10 p-3.5 transition hover:border-white/25 sm:p-4"
     );
+    card.dataset.bookUid = book.book_uid || "";
+    card.dataset.cardSig = precomputedSig || computeAudiobookCardSignature(book, compactContinue);
     card.addEventListener("click", () => openAudiobookDetailModal(book.book_uid));
 
     const topRow = el("div", "flex items-start gap-3.5");
     const cov = document.createElement("img");
-    cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+    const coverSrc = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+    cov.dataset.abCover = "1";
+    cov.dataset.coverSrc = coverSrc;
+    cov.src = coverSrc;
     cov.alt = book.title || "Lydbok";
-    cov.loading = "lazy";
+    cov.decoding = "async";
+    if (!eagerCover) {
+      cov.loading = "lazy";
+    }
     cov.className = compactContinue
       ? "h-20 w-20 shrink-0 rounded-2xl border border-white/15 bg-zinc-950 object-cover shadow-md"
       : "h-24 w-24 shrink-0 rounded-2xl border border-white/15 bg-zinc-950 object-cover shadow-lg";
@@ -14577,25 +15460,82 @@
     return card;
   }
 
+  function reconcileAudiobookGrid(gridEl, booksList, compactContinue = false) {
+    if (!gridEl) return;
+    const existingByUid = new Map();
+    Array.from(gridEl.children).forEach((child) => {
+      const uid = child.dataset?.bookUid || "";
+      if (uid && !existingByUid.has(uid)) {
+        existingByUid.set(uid, child);
+      } else {
+        child.remove();
+      }
+    });
+
+    const seenUids = new Set();
+    const prepared = [];
+    booksList.forEach((rawBook) => {
+      const merged = mergeOfflineOverlayIntoBook(rawBook);
+      const uid = merged?.book_uid || "";
+      if (!uid || seenUids.has(uid)) return;
+      seenUids.add(uid);
+      prepared.push(merged);
+    });
+
+    existingByUid.forEach((node, uid) => {
+      if (!seenUids.has(uid)) {
+        node.remove();
+        existingByUid.delete(uid);
+      }
+    });
+
+    prepared.forEach((book, idx) => {
+      const uid = book.book_uid;
+      const nextSig = computeAudiobookCardSignature(book, compactContinue);
+      const existingCard = existingByUid.get(uid);
+      let targetCard = existingCard;
+
+      if (!existingCard || existingCard.dataset.cardSig !== nextSig) {
+        const newCard = createAudiobookCard(book, compactContinue, book, nextSig, idx < 12);
+        if (existingCard) {
+          const oldImg = existingCard.querySelector("img[data-ab-cover]");
+          const newImg = newCard.querySelector("img[data-ab-cover]");
+          if (oldImg && newImg && oldImg.dataset.coverSrc === newImg.dataset.coverSrc) {
+            oldImg.alt = newImg.alt;
+            oldImg.className = newImg.className;
+            newImg.replaceWith(oldImg);
+          }
+          if (existingCard.parentNode === gridEl) {
+            gridEl.replaceChild(newCard, existingCard);
+          }
+        }
+        targetCard = newCard;
+      }
+
+      const refNode = gridEl.children[idx] || null;
+      if (refNode !== targetCard) {
+        gridEl.insertBefore(targetCard, refNode);
+      }
+    });
+  }
+
   function renderAudiobooksShelf() {
     const contSec = document.getElementById("ab-continue-section");
     const contGrid = document.getElementById("ab-continue-grid");
     const contProfLbl = document.getElementById("ab-continue-profile-label");
     if (contSec && contGrid) {
-      clearChildren(contGrid);
       const showCont = abState.filter === "all" && !abState.query && abState.continueBooks.length > 0;
       contSec.classList.toggle("hidden", !showCont);
       if (contProfLbl) contProfLbl.textContent = abState.profile?.display_name || "";
       if (showCont) {
-        abState.continueBooks.slice(0, 4).forEach((b) => {
-          contGrid.appendChild(createAudiobookCard(b, true));
-        });
+        reconcileAudiobookGrid(contGrid, abState.continueBooks.slice(0, 4), true);
+      } else if (contGrid.childNodes.length > 0) {
+        clearChildren(contGrid);
       }
     }
 
     const shelfGrid = document.getElementById("ab-shelf-grid");
     if (!shelfGrid) return;
-    clearChildren(shelfGrid);
 
     const q = abState.query.trim().toLowerCase();
     const mergedBooks = abState.books.map((b) => mergeOfflineOverlayIntoBook(b));
@@ -14636,9 +15576,16 @@
           "No audiobooks downloaded to this device yet. Tap ⬇ on any book to save it for offline listening."
         );
       }
+      const showUploadBtn = Boolean(!abState.offlineOnTheGo && abState.filter === "all");
+      const emptySig = `empty::${emptyMsg}::${showUploadBtn ? "1" : "0"}`;
+      if (shelfGrid.children.length === 1 && shelfGrid.firstElementChild?.dataset?.emptySig === emptySig) {
+        return;
+      }
+      clearChildren(shelfGrid);
       const emptyCard = el("div", "col-span-full flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-black/25 p-6 text-center");
+      emptyCard.dataset.emptySig = emptySig;
       emptyCard.appendChild(el("p", "max-w-lg text-xs leading-relaxed text-zinc-400 sm:text-sm", emptyMsg));
-      if (!abState.offlineOnTheGo && abState.filter === "all") {
+      if (showUploadBtn) {
         const upBtn = el(
           "button",
           "inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-2 text-xs font-black text-zinc-950 shadow transition hover:brightness-105",
@@ -14661,9 +15608,7 @@
       return;
     }
 
-    filtered.forEach((b) => {
-      shelfGrid.appendChild(createAudiobookCard(b, false));
-    });
+    reconcileAudiobookGrid(shelfGrid, filtered, false);
   }
 
   function setAudiobookNasAuthMode(mode) {
@@ -14774,17 +15719,22 @@
     const isScanning = Boolean(scan && scan.scanning);
     abState.scanning = isScanning;
 
+    const total = Number(scan?.total || 0);
+    const proc = Number(scan?.processed || 0);
+    const isSilentAutoCheck = Boolean(
+      isScanning && scan?.last_reason === "auto_check" && total === 0 && abState.books.length > 0
+    );
+    const showBanner = Boolean(isScanning && !isSilentAutoCheck);
+
     const banner = document.getElementById("ab-scan-banner");
     const txt = document.getElementById("ab-scan-banner-text");
     const pct = document.getElementById("ab-scan-banner-pct");
     if (banner) {
-      banner.classList.toggle("hidden", !isScanning);
-      banner.classList.toggle("flex", isScanning);
+      banner.classList.toggle("hidden", !showBanner);
+      banner.classList.toggle("flex", showBanner);
     }
     if (isScanning) {
-      const total = Number(scan.total || 0);
-      const proc = Number(scan.processed || 0);
-      if (txt) {
+      if (showBanner && txt) {
         txt.textContent = total > 0
           ? tx(
               `Skanner etter lydbøker og henter bokmetadata (${proc} / ${total}) – ${abState.books.length} bøker klare...`,
@@ -14795,14 +15745,23 @@
               `Scanning audiobook folders in background (${abState.books.length} books found)...`
             );
       }
-      if (pct) {
+      if (showBanner && pct) {
         pct.textContent = total > 0 ? `${Math.min(99, Math.round((proc / total) * 100))}%` : "";
       }
       if (abState.scanPollTimer) clearTimeout(abState.scanPollTimer);
-      abState.scanPollTimer = setTimeout(() => {
-        abState.scanPollTimer = null;
-        loadAudiobooksOverview(false);
-      }, 2400);
+      const pollDelayMs = isSilentAutoCheck ? 6000 : 2800;
+      const scheduleScanPoll = () => {
+        abState.scanPollTimer = setTimeout(() => {
+          abState.scanPollTimer = null;
+          if (!abState.scanning) return;
+          if (abState.overviewInFlight || document.hidden || movieState.modalOpen) {
+            scheduleScanPoll();
+            return;
+          }
+          loadAudiobooksOverview(false);
+        }, pollDelayMs);
+      };
+      scheduleScanPoll();
     } else {
       if (abState.scanPollTimer) {
         clearTimeout(abState.scanPollTimer);
@@ -14815,45 +15774,57 @@
   }
 
   async function loadAudiobooksOverview(forceRescan = false) {
-    syncPlaybackTargetButtonsUi();
-    await refreshOfflineMapFromIdb();
-    if (abState.offlineOnTheGo || (typeof navigator.onLine === "boolean" && !navigator.onLine)) {
-      await loadOfflineOnlyAudiobooksView();
-      return;
-    }
+    const reqSeq = (abState.overviewReqSeq || 0) + 1;
+    abState.overviewReqSeq = reqSeq;
+    abState.overviewInFlight = true;
     try {
-      const res = await apiRequest(
-        `/api/player/audiobooks?profile=${encodeURIComponent(abState.profileSlug)}${forceRescan ? "&rescan=1" : ""}`
-      );
-      if (!res || !res.ok) return;
-      abState.profile = res.profile || abState.profile;
-      abState.profileSlug = abState.profile.slug || "felles";
-      abState.profiles = Array.isArray(res.profiles) ? res.profiles : [];
-      try {
-        window.localStorage.setItem("midio_ab_profiles_cache", JSON.stringify(abState.profiles));
-      } catch (_e) {}
-
-      const srvBooks = (Array.isArray(res.books) ? res.books : []).map((b) => mergeOfflineOverlayIntoBook(b));
-      abState.books = srvBooks;
-      abState.continueBooks = srvBooks
-        .filter((b) => b.progress && !b.progress.completed && Number(b.progress.book_position_sec || 0) >= 5)
-        .sort((a, b) => Number(b.progress?.updated_epoch || 0) - Number(a.progress?.updated_epoch || 0));
-      cachedAudiobooksForSearch = abState.books;
-
-      const diskBadge = document.getElementById("ab-disk-badge");
-      if (diskBadge && res.disk && Number(res.disk.free_gb) > 0) {
-        diskBadge.textContent = `${Number(res.disk.free_gb).toFixed(1)} GB ${tx("ledig", "free")}`;
-        diskBadge.classList.remove("hidden");
+      syncPlaybackTargetButtonsUi();
+      await refreshOfflineMapFromIdb();
+      if (reqSeq !== abState.overviewReqSeq) return;
+      if (abState.offlineOnTheGo || (typeof navigator.onLine === "boolean" && !navigator.onLine)) {
+        await loadOfflineOnlyAudiobooksView();
+        return;
       }
+      try {
+        const res = await apiRequest(
+          `/api/player/audiobooks?profile=${encodeURIComponent(abState.profileSlug)}${forceRescan ? "&rescan=1" : ""}`
+        );
+        if (reqSeq !== abState.overviewReqSeq) return;
+        if (!res || !res.ok) return;
+        abState.profile = res.profile || abState.profile;
+        abState.profileSlug = abState.profile.slug || "felles";
+        abState.profiles = Array.isArray(res.profiles) ? res.profiles : [];
+        try {
+          window.localStorage.setItem("midio_ab_profiles_cache", JSON.stringify(abState.profiles));
+        } catch (_e) {}
 
-      updateAudiobookScanBanner(res.scan);
-      renderAudiobookProfilesBar();
-      renderAudiobookNasSummary(res.nas);
-      renderListenContinueAudiobook();
-      renderAudiobooksShelf();
-    } catch (_err) {
-      // Fallback til nedlastede lydbøker på enheten hvis serveren ikke svarer
-      await loadOfflineOnlyAudiobooksView();
+        const srvBooks = (Array.isArray(res.books) ? res.books : []).map((b) => mergeOfflineOverlayIntoBook(b));
+        abState.books = srvBooks;
+        abState.continueBooks = srvBooks
+          .filter((b) => b.progress && !b.progress.completed && Number(b.progress.book_position_sec || 0) >= 5)
+          .sort((a, b) => Number(b.progress?.updated_epoch || 0) - Number(a.progress?.updated_epoch || 0));
+        cachedAudiobooksForSearch = abState.books;
+
+        const diskBadge = document.getElementById("ab-disk-badge");
+        if (diskBadge && res.disk && Number(res.disk.free_gb) > 0) {
+          diskBadge.textContent = `${Number(res.disk.free_gb).toFixed(1)} GB ${tx("ledig", "free")}`;
+          diskBadge.classList.remove("hidden");
+        }
+
+        updateAudiobookScanBanner(res.scan);
+        renderAudiobookProfilesBar();
+        renderAudiobookNasSummary(res.nas);
+        renderListenContinueAudiobook();
+        renderAudiobooksShelf();
+      } catch (_err) {
+        if (reqSeq !== abState.overviewReqSeq) return;
+        // Fallback til nedlastede lydbøker på enheten hvis serveren ikke svarer
+        await loadOfflineOnlyAudiobooksView();
+      }
+    } finally {
+      if (reqSeq === abState.overviewReqSeq) {
+        abState.overviewInFlight = false;
+      }
     }
   }
 
@@ -15004,7 +15975,13 @@
     if (profPill) profPill.textContent = abState.profile?.display_name || "Felles";
 
     const cov = document.getElementById("ab-modal-cover");
-    if (cov) cov.src = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+    if (cov) {
+      const nextModalCover = book.cover_url || "/static/icons/icon-512.png?v=7.9";
+      if (cov.dataset.coverSrc !== nextModalCover || cov.getAttribute("src") !== nextModalCover) {
+        cov.dataset.coverSrc = nextModalCover;
+        cov.src = nextModalCover;
+      }
+    }
     const titleEl = document.getElementById("ab-modal-title");
     if (titleEl) titleEl.textContent = book.title || tx("Lydbok", "Audiobook");
     const authEl = document.getElementById("ab-modal-author");
@@ -16378,9 +17355,12 @@
     dvdRipPollTimer: null,
     config: {
       cinema_lights_enabled: true,
-      tv_audio_mode: "hdmi",
-      airplay_lipsync_delay_sec: -2.15,
+      cinema_fx_enabled: true,
+      cinema_fx_intensity_pct: 85,
+      tv_audio_mode: "airplay_lipsync",
+      airplay_lipsync_delay_sec: -2.2,
     },
+    streamToken: "",
     nasAuthMode: "anonymous",
     nasFormTouched: false,
     openSeriesKey: "",
@@ -16394,10 +17374,18 @@
     modalDurationSec: 0,
     streamBaseSec: 0,
     isDirectFile: false,
+    usingHls: false,
+    hlsSid: "",
+    forceTranscodeFallback: false,
+    forceHlsFallback: false,
     audioIdx: 0,
     subKey: "",
     browserSeekDragging: false,
     lastProgressSentAt: 0,
+    browserFxTimer: null,
+    browserFxCanvas: null,
+    browserFxAvgLuma: 32,
+    browserFxLastPulseAt: 0,
   };
 
   function fmtMovieClock(sec) {
@@ -16444,12 +17432,19 @@
       if (data.config && typeof data.config === "object") {
         movieState.config = { ...movieState.config, ...data.config };
       }
+      if (typeof data.stream_token === "string" && data.stream_token) {
+        movieState.streamToken = data.stream_token;
+      }
       movieState.dvd = data.dvd || null;
       movieState.dvdRip = data.dvd_rip || null;
+      movieState.nasMount = data.nas_mount || null;
+      movieState.storageInfo = data.storage_info || null;
 
       renderMoviesProfileSelector();
       renderMoviesToolbarState();
       renderDvdCards(movieState.dvd, movieState.dvdRip);
+      syncDvdRipOptionsPanelUi();
+      refreshOpenCinemaModalMetadata();
       renderMoviesCatalog();
       if (data.tv_movie !== undefined) {
         renderTvMovieRemote(data.tv_movie);
@@ -16491,6 +17486,26 @@
         ? "rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
         : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-400 transition hover:text-white";
     }
+    const fxBtn = document.getElementById("movies-default-fx-btn");
+    if (fxBtn) {
+      const fxOn = Boolean(movieState.config.cinema_fx_enabled);
+      fxBtn.textContent = fxOn
+        ? tx("💥 Eksplosjonslys: På", "💥 Explosion FX: On")
+        : tx("💥 Eksplosjonslys: Av", "💥 Explosion FX: Off");
+      fxBtn.className = fxOn
+        ? "rounded-xl border border-orange-400/45 bg-orange-500/20 px-3 py-2 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+    const modalFxBtn = document.getElementById("movie-modal-fx-btn");
+    if (modalFxBtn) {
+      const fxOn = Boolean(movieState.config.cinema_fx_enabled);
+      modalFxBtn.textContent = fxOn
+        ? tx("💥 Effektlys: På", "💥 Action FX: On")
+        : tx("💥 Effektlys: Av", "💥 Action FX: Off");
+      modalFxBtn.className = fxOn
+        ? "rounded-xl border border-orange-400/45 bg-orange-500/20 px-3 py-2 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
     document.querySelectorAll(".movie-filter-btn").forEach((b) => {
       const act = b.getAttribute("data-movie-filter") === movieState.filter;
       b.className = act
@@ -16499,10 +17514,47 @@
     });
   }
 
+  function formatDvdRuntimeText(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return `${Math.max(1, s)} sek`;
+    const mins = Math.round(s / 60);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m ? `${h} t ${m} min` : `${h} t`;
+    }
+    return `${mins} min`;
+  }
+
+  function summarizeDvdTracksLine(disc) {
+    if (!disc) return "";
+    const parts = [];
+    const auds = Array.isArray(disc.audio_tracks) ? disc.audio_tracks : [];
+    const subs = Array.isArray(disc.subtitle_tracks) ? disc.subtitle_tracks : [];
+    if (auds.length) {
+      const aNames = auds.slice(0, 3).map((a) => String(a.label || "").replace(/\s*\(DVD\)\s*$/i, "")).filter(Boolean);
+      const extraA = auds.length > 3 ? ` +${auds.length - 3}` : "";
+      parts.push(`🔊 ${aNames.join(", ")}${extraA}`);
+    }
+    if (subs.length) {
+      const sNames = subs
+        .map((s) => String(s.label || "").replace(/\s*\(DVD\)\s*$/i, "").trim())
+        .filter(Boolean);
+      const uniqS = Array.from(new Set(sNames));
+      const shownS = uniqS.slice(0, 5);
+      const extraS = uniqS.length > 5 ? ` +${uniqS.length - 5}` : "";
+      parts.push(`💬 ${shownS.join(", ")}${extraS}`);
+    }
+    return parts.join("  •  ");
+  }
+
   function renderDvdCards(dvd, rip) {
     const hasDisc = Boolean(dvd && dvd.disc_present && dvd.disc);
     const isProbing = Boolean(dvd && dvd.probing && !hasDisc);
     const ripActive = Boolean(rip && rip.active);
+    const posterUrl = hasDisc
+      ? `/api/player/dvd/poster?v=${encodeURIComponent(dvd.disc.poster_id || dvd.disc.title || "dvd")}`
+      : "";
 
     // 1. Hurtigkort på forsiden («Hjem») – vises automatisk ved innsatt DVD eller under lesing
     const homeBanner = document.getElementById("dvd-home-banner");
@@ -16510,14 +17562,37 @@
       homeBanner.classList.toggle("hidden", !hasDisc && !isProbing);
       const hb = document.getElementById("dvd-home-badge");
       const ht = document.getElementById("dvd-home-title");
+      const hs = document.getElementById("dvd-home-sub");
       const ha = document.getElementById("dvd-home-actions");
+      const hPoster = document.getElementById("dvd-home-poster");
+      const hIcon = document.getElementById("dvd-home-icon-box");
       if (isProbing) {
         if (hb) hb.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
         if (ht) ht.textContent = tx("Klargjør DVD-Video...", "Preparing DVD-Video...");
+        if (hs) hs.textContent = tx("Henter tittel, filmcover og kapittelspor...", "Fetching title, cover and chapters...");
+        hPoster?.classList.add("hidden");
+        hIcon?.classList.remove("hidden");
         ha?.classList.add("hidden");
       } else if (hasDisc) {
+        const d = dvd.disc;
+        const chapsCnt = Array.isArray(d.chapters) ? d.chapters.length : 0;
         if (hb) hb.textContent = tx("DVD-film i spilleren", "DVD movie in drive");
-        if (ht) ht.textContent = dvd.disc.title || "DVD-Video";
+        if (ht) ht.textContent = d.year ? `${d.title || "DVD-Video"} (${d.year})` : (d.title || "DVD-Video");
+        if (hs) {
+          hs.textContent = [
+            formatDvdRuntimeText(d.main_duration_sec),
+            chapsCnt ? `${chapsCnt} ${tx("kapitler", "chapters")}` : "",
+            d.starring || "",
+          ].filter(Boolean).join(" • ");
+        }
+        if (hPoster) {
+          if (hPoster.getAttribute("data-poster-src") !== posterUrl) {
+            hPoster.setAttribute("data-poster-src", posterUrl);
+            hPoster.src = posterUrl;
+          }
+          hPoster.classList.remove("hidden");
+        }
+        hIcon?.classList.add("hidden");
         ha?.classList.remove("hidden");
       }
       syncContinueMediaVisibility();
@@ -16542,32 +17617,146 @@
           : tx("Hjemme-DVD klar", "Standard DVD ready");
     }
 
+    const posterEl = document.getElementById("movies-dvd-poster");
+    const iconBoxEl = document.getElementById("movies-dvd-icon-box");
+    const yrBadgeEl = document.getElementById("movies-dvd-year-badge");
     const titleEl = document.getElementById("movies-dvd-title");
     const metaEl = document.getElementById("movies-dvd-meta");
+    const tracksSumEl = document.getElementById("movies-dvd-tracks-summary");
     const sel = document.getElementById("movies-dvd-title-select");
+    const chapsWrap = document.getElementById("movies-dvd-chapters-wrap");
+    const chapsHead = document.getElementById("movies-dvd-chapters-heading");
+    const chapsList = document.getElementById("movies-dvd-chapters-list");
 
     if (isProbing) {
+      posterEl?.classList.add("hidden");
+      iconBoxEl?.classList.remove("hidden");
+      yrBadgeEl?.classList.add("hidden");
+      tracksSumEl?.classList.add("hidden");
+      chapsWrap?.classList.add("hidden");
       if (titleEl) titleEl.textContent = tx("Leser DVD-plate...", "Reading DVD disc...");
-      if (metaEl) metaEl.textContent = tx("Analyserer titler, lydspor og undertekster på platen...", "Analyzing titles, audio tracks and subtitles on disc...");
+      if (metaEl) metaEl.textContent = tx("Analyserer tittel, filmcover, kapitler, lydspor og undertekster...", "Analyzing title, cover, chapters, audio tracks and subtitles...");
     } else if (hasDisc) {
-      if (titleEl) titleEl.textContent = dvd.disc.title || "DVD-Film";
-      const mins = Math.max(1, Math.round((Number(dvd.disc.main_duration_sec) || 0) / 60));
-      const tCount = Array.isArray(dvd.disc.titles) ? dvd.disc.titles.length : 1;
+      const d = dvd.disc;
+      const mainNum = Number(d.main_title_num || 1);
+      const chaps = Array.isArray(d.chapters) ? d.chapters : [];
+      const titles = Array.isArray(d.titles) ? d.titles : [];
+      const bonusCount = Math.max(0, titles.length - 1);
+
+      if (posterEl) {
+        if (posterEl.getAttribute("data-poster-src") !== posterUrl) {
+          posterEl.setAttribute("data-poster-src", posterUrl);
+          posterEl.src = posterUrl;
+        }
+        posterEl.classList.remove("hidden");
+      }
+      iconBoxEl?.classList.add("hidden");
+      if (yrBadgeEl) {
+        if (d.year) {
+          yrBadgeEl.textContent = String(d.year);
+          yrBadgeEl.classList.remove("hidden");
+        } else {
+          yrBadgeEl.classList.add("hidden");
+        }
+      }
+      if (titleEl) titleEl.textContent = d.title || "DVD-Film";
       if (metaEl) {
-        metaEl.textContent = `${mins} min hovedfilm • ${tCount} ${tCount === 1 ? "tittel" : "titler/episoder"} på platen`;
+        metaEl.textContent = [
+          `${formatDvdRuntimeText(d.main_duration_sec)} ${tx("hovedfilm", "feature")}`,
+          d.genre || "",
+          chaps.length ? `${chaps.length} ${tx("kapitler", "chapters")}` : "",
+          bonusCount > 0 ? `${bonusCount} ${tx("bonusspor", "bonus tracks")}` : "",
+          d.starring || "",
+        ].filter(Boolean).join(" • ");
+      }
+      const dvdDescEl = document.getElementById("movies-dvd-description");
+      if (dvdDescEl) {
+        const dDesc = String(d.description || "").trim();
+        dvdDescEl.textContent = dDesc;
+        dvdDescEl.classList.toggle("hidden", !dDesc);
+      }
+      if (tracksSumEl) {
+        const sumTxt = summarizeDvdTracksLine(d);
+        tracksSumEl.textContent = sumTxt;
+        tracksSumEl.classList.toggle("hidden", !sumTxt);
       }
       if (sel) {
         const prevVal = sel.value;
         clearChildren(sel);
-        (dvd.disc.titles || []).forEach((t) => {
-          const isMain = Number(t.title_num) === Number(dvd.disc.main_title_num);
-          const opt = el("option", "", `${isMain ? "★ Hovedfilm – " : ""}${t.label || `Tittel ${t.title_num}`}`);
+        titles.forEach((t) => {
+          const isMain = Number(t.title_num) === mainNum;
+          const lbl = t.label || `Tittel ${t.title_num}`;
+          const opt = el("option", "", isMain && !lbl.startsWith("★") ? `★ ${lbl}` : lbl);
           opt.value = String(t.title_num);
           if (prevVal ? String(t.title_num) === prevVal : isMain) opt.selected = true;
           sel.appendChild(opt);
         });
       }
+      if (chapsWrap && chapsList) {
+        const hasChapItems = chaps.length > 0 || titles.length > 1;
+        chapsWrap.classList.toggle("hidden", !hasChapItems);
+        if (chapsHead) {
+          chapsHead.textContent = `🎬 ${chaps.length || 1} ${tx("kapitler", "chapters")}${bonusCount > 0 ? ` + ${bonusCount} ${tx("bonusspor", "bonus tracks")}` : ""}`;
+        }
+        const cSig = `${d.poster_id || d.title}:${chaps.length}:${titles.length}`;
+        if (chapsList.dataset.sig !== cSig) {
+          chapsList.dataset.sig = cSig;
+          clearChildren(chapsList);
+          chaps.forEach((ch) => {
+            const startSec = Number(ch.start_sec || 0);
+            const item = el(
+              "div",
+              "flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1.5 text-xs transition hover:border-amber-400/45"
+            );
+            const leftBtn = el("button", "flex min-w-0 flex-1 items-center gap-2 text-left", "");
+            leftBtn.type = "button";
+            leftBtn.appendChild(el("span", "font-mono text-[11px] font-extrabold text-amber-300", String(ch.num).padStart(2, "0")));
+            leftBtn.appendChild(el("span", "truncate font-bold text-zinc-100", ch.title || `${tx("Kapittel", "Chapter")} ${ch.num}`));
+            leftBtn.appendChild(el("span", "ml-auto shrink-0 font-mono text-[10px] text-zinc-400", fmtMovieClock(startSec)));
+            leftBtn.addEventListener("click", () => {
+              openBrowserCinemaModal({ kind: "dvd", dvdTitle: mainNum, startSec });
+            });
+            const tvMini = el("button", "shrink-0 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 hover:bg-amber-500 hover:text-zinc-950", "📺");
+            tvMini.type = "button";
+            tvMini.title = tx("Spill kapittelet på HDMI-TV", "Play chapter on HDMI TV");
+            tvMini.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainNum, startSec });
+            });
+            item.appendChild(leftBtn);
+            item.appendChild(tvMini);
+            chapsList.appendChild(item);
+          });
+          titles.filter((t) => Number(t.title_num) !== mainNum).forEach((bt) => {
+            const tNum = Number(bt.title_num || 1);
+            const item = el(
+              "div",
+              "flex items-center justify-between gap-2 rounded-lg border border-sky-400/25 bg-sky-950/30 px-2.5 py-1.5 text-xs transition hover:border-sky-400/50"
+            );
+            const leftBtn = el("button", "flex min-w-0 flex-1 items-center gap-2 text-left", "");
+            leftBtn.type = "button";
+            leftBtn.appendChild(el("span", "rounded bg-sky-500/20 px-1 font-mono text-[10px] font-extrabold text-sky-300", `T${tNum}`));
+            leftBtn.appendChild(el("span", "truncate font-bold text-sky-100", bt.name || bt.label || `Tittel ${tNum}`));
+            leftBtn.appendChild(el("span", "ml-auto shrink-0 font-mono text-[10px] text-zinc-400", formatDvdRuntimeText(bt.duration_sec)));
+            leftBtn.addEventListener("click", () => {
+              openBrowserCinemaModal({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
+            });
+            const tvMini = el("button", "shrink-0 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 hover:bg-amber-500 hover:text-zinc-950", "📺");
+            tvMini.type = "button";
+            tvMini.title = tx("Spill sporet på HDMI-TV", "Play track on HDMI TV");
+            tvMini.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
+            });
+            item.appendChild(leftBtn);
+            item.appendChild(tvMini);
+            chapsList.appendChild(item);
+          });
+        }
+      }
     } else if (ripActive && titleEl) {
+      posterEl?.classList.add("hidden");
+      iconBoxEl?.classList.remove("hidden");
       titleEl.textContent = rip.disc_title || "Ripper DVD...";
     }
 
@@ -16575,15 +17764,122 @@
     if (ripWrap) {
       ripWrap.classList.toggle("hidden", !ripActive);
       if (ripActive) {
+        document.getElementById("movies-dvd-rip-options")?.classList.add("hidden");
         const pct = Math.max(1, Math.min(100, Number(rip.percent) || 1));
         const lbl = document.getElementById("movies-dvd-rip-label");
         const pctEl = document.getElementById("movies-dvd-rip-pct");
         const bar = document.getElementById("movies-dvd-rip-bar");
-        if (lbl) lbl.textContent = `Lagrer ${rip.output_name || "DVD.mkv"} til biblioteket...`;
+        const whereLbl = rip.storage === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+        const jobTag = Number(rip.job_total) > 1 ? `[${rip.job_index || 1}/${rip.job_total}] ` : "";
+        if (lbl) lbl.textContent = `${jobTag}Lagrer ${rip.output_name || "DVD.mkv"} til ${whereLbl}...`;
         if (pctEl) pctEl.textContent = `${pct} %`;
         if (bar && "value" in bar) bar.value = pct;
       }
     }
+  }
+
+  function syncDvdRipOptionsPanelUi() {
+    const panel = document.getElementById("movies-dvd-rip-options");
+    if (!panel) return;
+    const disc = movieState.dvd?.disc || null;
+    const nameInp = document.getElementById("movies-dvd-rip-name-input");
+    const modeSel = document.getElementById("movies-dvd-rip-mode-select");
+    const storageSel = document.getElementById("movies-dvd-rip-storage-select");
+    const hintEl = document.getElementById("movies-dvd-rip-nas-hint");
+    const setupNasBtn = document.getElementById("movies-dvd-rip-setup-nas-btn");
+
+    if (disc && nameInp && (!nameInp.value || nameInp.dataset.discSig !== (disc.poster_id || disc.title))) {
+      const defTitle = disc.year && !String(disc.title || "").includes(String(disc.year))
+        ? `${disc.title || "DVD-Film"} (${disc.year})`
+        : (disc.title || "DVD-Film");
+      nameInp.value = defTitle;
+      nameInp.dataset.discSig = disc.poster_id || disc.title || "dvd";
+    }
+
+    if (disc && modeSel) {
+      const titles = Array.isArray(disc.titles) ? disc.titles : [];
+      const chapsCnt = Array.isArray(disc.chapters) ? disc.chapters.length : 1;
+      const mSig = `${disc.poster_id || disc.title}:${titles.length}:${chapsCnt}`;
+      if (modeSel.dataset.sig !== mSig) {
+        const prev = modeSel.value;
+        modeSel.dataset.sig = mSig;
+        clearChildren(modeSel);
+        const mainOpt = el(
+          "option",
+          "",
+          `🎬 Hele hovedfilmen – alle ${chapsCnt} kapitler (${formatDvdRuntimeText(disc.main_duration_sec)})`
+        );
+        mainOpt.value = "main";
+        modeSel.appendChild(mainOpt);
+
+        if (titles.length > 1) {
+          const allOpt = el(
+            "option",
+            "",
+            `📀 Hele platen – hovedfilm + ${titles.length - 1} bonusspor`
+          );
+          allOpt.value = "all_titles";
+          modeSel.appendChild(allOpt);
+        }
+
+        titles.forEach((t) => {
+          if (Number(t.title_num) === Number(disc.main_title_num)) return;
+          const tOpt = el("option", "", `🎞️ Kun ${t.label || `Tittel ${t.title_num}`}`);
+          tOpt.value = `title:${t.title_num}`;
+          modeSel.appendChild(tOpt);
+        });
+        if (prev && Array.from(modeSel.options).some((o) => o.value === prev)) {
+          modeSel.value = prev;
+        }
+      }
+    }
+
+    const stInfo = movieState.storageInfo || {};
+    const locFreeGb = stInfo.local?.free_bytes ? (stInfo.local.free_bytes / (1024 ** 3)).toFixed(1) : "";
+    const nasMount = movieState.nasMount || stInfo.nas || {};
+    const nasMounted = Boolean(nasMount.mounted);
+    const nasWritable = nasMount.writable !== false;
+    const nasFreeGb = nasMount.free_bytes ? (nasMount.free_bytes / (1024 ** 3)).toFixed(1) : "";
+
+    if (storageSel) {
+      const locOpt = storageSel.querySelector('option[value="local"]');
+      const nasOpt = storageSel.querySelector('option[value="nas"]');
+      if (locOpt) {
+        locOpt.textContent = locFreeGb
+          ? `💾 Lokal lagring på Midio (${locFreeGb} GB ledig)`
+          : "💾 Lokal lagring på Midio";
+      }
+      if (nasOpt) {
+        if (nasMounted) {
+          const rwTag = nasWritable ? (nasFreeGb ? `${nasFreeGb} GB ledig` : "tilkoblet") : "skrivebeskyttet";
+          nasOpt.textContent = `🌐 NAS – ${nasMount.source || "Nettverkslagring"} (${rwTag})`;
+        } else {
+          nasOpt.textContent = "🌐 NAS – Nettverkslagring (ikke tilkoblet)";
+        }
+      }
+    }
+
+    const wantNas = storageSel?.value === "nas";
+    if (setupNasBtn) {
+      setupNasBtn.classList.toggle("hidden", !(wantNas && !nasMounted));
+    }
+    if (hintEl) {
+      if (wantNas && !nasMounted) {
+        hintEl.textContent = "Film-NAS er ikke koblet til ennå. Trykk «Koble til Film-NAS» eller velg Lokal lagring.";
+      } else if (wantNas && !nasWritable) {
+        hintEl.textContent = "Tilkoblet NAS-mappe er skrivebeskyttet på nettverksserveren (krever Read/Write-tilgang).";
+      } else {
+        hintEl.textContent = "Tapsfri .mkv-kopi i stabil 1.4× lesefart – alle kapitler, lydspor og undertekster tas med.";
+      }
+    }
+  }
+
+  function openDvdRipOptionsPanel() {
+    const panel = document.getElementById("movies-dvd-rip-options");
+    if (!panel) return;
+    syncDvdRipOptionsPanelUi();
+    panel.classList.remove("hidden");
+    document.getElementById("movies-dvd-rip-name-input")?.focus();
   }
 
   function ensureDvdRipPoller() {
@@ -16621,8 +17917,36 @@
 
     const titleEl = document.getElementById("movies-tv-now-title");
     const subEl = document.getElementById("movies-tv-now-sub");
+    const tvDescEl = document.getElementById("movies-tv-now-description");
+    const tvPosterEl = document.getElementById("movies-tv-now-poster");
     if (titleEl) titleEl.textContent = tvMovie.title || "Film på TV";
-    if (subEl) subEl.textContent = tvMovie.subtitle || "HDMI Fullskjerm";
+    const matchedCatMov = tvMovie.kind === "dvd"
+      ? (movieState.dvd?.disc || null)
+      : (tvMovie.movie_uid ? movieState.movies.find((m) => m.uid === tvMovie.movie_uid) : null);
+    if (subEl) {
+      const baseSub = tvMovie.subtitle || "HDMI Fullskjerm";
+      const extraCast = matchedCatMov?.starring ? ` • ${matchedCatMov.starring}` : "";
+      subEl.textContent = `${baseSub}${extraCast}`;
+    }
+    if (tvDescEl) {
+      const tvDesc = String(tvMovie.description || matchedCatMov?.description || "").trim();
+      tvDescEl.textContent = tvDesc;
+      tvDescEl.classList.toggle("hidden", !tvDesc);
+    }
+    if (tvPosterEl) {
+      const pSrc = tvMovie.kind === "dvd"
+        ? `/api/player/dvd/poster?v=${encodeURIComponent(movieState.dvd?.disc?.poster_id || tvMovie.title || "dvd")}`
+        : (tvMovie.movie_uid ? `/api/player/movies/${encodeURIComponent(tvMovie.movie_uid)}/poster` : "");
+      if (pSrc) {
+        if (tvPosterEl.getAttribute("data-poster-src") !== pSrc) {
+          tvPosterEl.setAttribute("data-poster-src", pSrc);
+          tvPosterEl.src = pSrc;
+        }
+        tvPosterEl.classList.remove("hidden");
+      } else {
+        tvPosterEl.classList.add("hidden");
+      }
+    }
 
     const pos = Math.max(0, Number(tvMovie.position_sec) || 0);
     const dur = Math.max(0, Number(tvMovie.duration_sec) || 0);
@@ -16651,11 +17975,41 @@
         : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
     }
 
+    const tvFxBtn = document.getElementById("movies-tv-fx-btn");
+    if (tvFxBtn) {
+      const fxOn = tvMovie.cinema_fx !== undefined ? Boolean(tvMovie.cinema_fx) : Boolean(movieState.config.cinema_fx_enabled);
+      tvFxBtn.textContent = fxOn
+        ? tx("💥 Eksplosjonslys: På", "💥 Explosion FX: On")
+        : tx("💥 Eksplosjonslys: Av", "💥 Explosion FX: Off");
+      tvFxBtn.dataset.active = fxOn ? "1" : "0";
+      tvFxBtn.className = fxOn
+        ? "rounded-xl border border-orange-400/45 bg-orange-500/20 px-3 py-1.5 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+
     const amBtn = document.getElementById("movies-tv-audiomode-btn");
+    const isAp = tvMovie.tv_audio_mode !== "hdmi";
+    const apActive = Boolean(isAp && tvMovie.airplay_active);
     if (amBtn) {
-      const isAp = tvMovie.tv_audio_mode === "airplay_lipsync";
-      amBtn.textContent = isAp ? "🔊 AirPlay 2 (Leppesynk)" : "🔊 TV-lyd (HDMI)";
+      amBtn.textContent = isAp
+        ? (apActive
+          ? tx("🔊 AirPlay 2 + TV (Synk)", "🔊 AirPlay 2 + TV (Sync)")
+          : tx("🔊 Auto Multirom (HDMI)", "🔊 Auto Multiroom (HDMI)"))
+        : tx("🔊 Kun TV (HDMI)", "🔊 TV Only (HDMI)");
       amBtn.dataset.mode = isAp ? "airplay_lipsync" : "hdmi";
+    }
+    const lsWrap = document.getElementById("movies-tv-lipsync-wrap");
+    const lsVal = document.getElementById("movies-tv-lipsync-val");
+    if (lsWrap) {
+      lsWrap.classList.toggle("hidden", !apActive);
+      lsWrap.classList.toggle("flex", apActive);
+      const curDelay = Number(
+        tvMovie.configured_delay_sec ?? tvMovie.audio_delay_sec ?? movieState.config.airplay_lipsync_delay_sec ?? -2.2
+      );
+      movieState.config.airplay_lipsync_delay_sec = curDelay;
+      if (lsVal) {
+        lsVal.textContent = `${curDelay >= 0 ? "+" : ""}${curDelay.toFixed(2)}s`;
+      }
     }
 
     const aSel = document.getElementById("movies-tv-audio-select");
@@ -16766,12 +18120,22 @@
     posterWrap.appendChild(img);
 
     const topBadges = el("div", "pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-1");
+    const leftBadgeGroup = el("div", "flex items-center gap-1");
     const fmtB = el(
       "span",
       "rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 backdrop-blur-sm",
       mov.format_badge || "FILM"
     );
-    topBadges.appendChild(fmtB);
+    const isNasMov = mov.source_kind === "nas";
+    const locBadge = el(
+      "span",
+      isNasMov
+        ? "rounded-md border border-sky-400/40 bg-sky-950/85 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-200 backdrop-blur-sm"
+        : "rounded-md border border-emerald-400/35 bg-zinc-950/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200 backdrop-blur-sm",
+      isNasMov ? "🌐 NAS" : "💾 LOKAL"
+    );
+    leftBadgeGroup.append(fmtB, locBadge);
+    topBadges.appendChild(leftBadgeGroup);
     if (mov.quality_badge) {
       topBadges.appendChild(
         el(
@@ -16802,12 +18166,65 @@
     const body = el("div", "flex flex-1 flex-col justify-between p-3");
     const topTxt = el("div", "");
     const titleEl = el("h4", "line-clamp-2 text-xs font-extrabold leading-snug text-white sm:text-sm", mov.title || "Film");
+    if (mov.official_title && mov.official_title.toLowerCase() !== String(mov.title || "").toLowerCase()) {
+      titleEl.title = mov.official_title;
+    }
     const subParts = [];
     if (mov.year) subParts.push(String(mov.year));
     if (dur >= 60) subParts.push(`${Math.round(dur / 60)} min`);
+    if (mov.genre) {
+      const shortGenre = String(mov.genre).split(",").slice(0, 2).map((g) => g.trim()).filter(Boolean).join(", ");
+      if (shortGenre) subParts.push(shortGenre);
+    }
     if (Array.isArray(mov.subtitle_tracks) && mov.subtitle_tracks.length) subParts.push("CC");
-    const metaEl = el("p", "mt-1 text-[11px] font-medium text-zinc-400", subParts.join(" • ") || mov.source_kind?.toUpperCase() || "");
-    topTxt.append(titleEl, metaEl);
+
+    const metaRow = el("div", "mt-1 flex flex-wrap items-center gap-1.5");
+    if (mov.imdb_id) {
+      const imdbTag = el(
+        "span",
+        "rounded border border-amber-400/35 bg-amber-400/15 px-1 py-0.5 font-mono text-[9px] font-black uppercase tracking-tight text-amber-300",
+        "IMDb"
+      );
+      imdbTag.title = mov.imdb_id;
+      metaRow.appendChild(imdbTag);
+    }
+    const metaEl = el("p", "text-[11px] font-medium text-zinc-400", subParts.join(" • ") || mov.source_kind?.toUpperCase() || "");
+    metaRow.appendChild(metaEl);
+    topTxt.append(titleEl, metaRow);
+
+    const castStr = String(mov.starring || "").trim();
+    if (castStr) {
+      const castEl = el("p", "mt-1 line-clamp-1 text-[11px] font-semibold text-amber-200/85", `★ ${castStr}`);
+      castEl.title = castStr;
+      topTxt.appendChild(castEl);
+    }
+
+    const descStr = String(mov.description || "").trim();
+    if (descStr) {
+      const descWrap = el("div", "mt-1.5");
+      const descEl = el("p", "line-clamp-3 text-[11px] leading-relaxed text-zinc-300", descStr);
+      descWrap.appendChild(descEl);
+      if (descStr.length > 115) {
+        let expanded = false;
+        const moreBtn = el(
+          "button",
+          "mt-0.5 text-[10px] font-extrabold text-amber-300 hover:text-amber-200 focus:outline-none",
+          tx("Les mer", "Read more")
+        );
+        moreBtn.type = "button";
+        const toggleDesc = (ev) => {
+          ev.stopPropagation();
+          expanded = !expanded;
+          descEl.classList.toggle("line-clamp-3", !expanded);
+          moreBtn.textContent = expanded ? tx("Vis mindre", "Show less") : tx("Les mer", "Read more");
+        };
+        moreBtn.addEventListener("click", toggleDesc);
+        descEl.classList.add("cursor-pointer");
+        descEl.addEventListener("click", toggleDesc);
+        descWrap.appendChild(moreBtn);
+      }
+      topTxt.appendChild(descWrap);
+    }
 
     const actions = el("div", "mt-2.5 grid grid-cols-2 gap-1.5");
     const webBtn = el(
@@ -16827,9 +18244,106 @@
     tvBtn.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos }));
 
     actions.append(webBtn, tvBtn);
-    body.append(topTxt, actions);
+    const bottomWrap = el("div", "mt-2.5 space-y-1.5");
+    bottomWrap.appendChild(actions);
+
+    if (mov.source_kind === "local" || mov.source_kind === "nas") {
+      const manageRow = el("div", "grid grid-cols-2 gap-1.5");
+      const targetSt = mov.source_kind === "nas" ? "local" : "nas";
+      const mvBtn = el(
+        "button",
+        "rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1 text-[10px] font-bold text-sky-200 transition hover:bg-sky-500/20",
+        mov.source_kind === "nas" ? tx("⇄ Til lokal", "⇄ To local") : tx("⇄ Til NAS", "⇄ To NAS")
+      );
+      mvBtn.type = "button";
+      mvBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        moveMovieBetweenStorages(mov, targetSt);
+      });
+
+      const delBtn = el(
+        "button",
+        "rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-200 transition hover:bg-rose-500/20",
+        tx("🗑 Slett", "🗑 Delete")
+      );
+      delBtn.type = "button";
+      delBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        deleteMovieFromLibrary(mov);
+      });
+
+      manageRow.append(mvBtn, delBtn);
+      bottomWrap.appendChild(manageRow);
+    }
+
+    body.append(topTxt, bottomWrap);
     card.append(posterWrap, body);
     return card;
+  }
+
+  async function moveMovieBetweenStorages(mov, targetStorage) {
+    if (!mov?.uid || mediaMutationInFlight) return;
+    const destLbl = targetStorage === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+    if (targetStorage === "nas" && !movieState.nasMount?.mounted) {
+      showToast(
+        tx(
+          "Film-NAS er ikke tilkoblet ennå. Koble til NAS-mappen først.",
+          "Movie NAS is not connected yet. Connect the NAS share first."
+        ),
+        true
+      );
+      openMovieNasAdminSetup();
+      return;
+    }
+    mediaMutationInFlight = true;
+    try {
+      showToast(tx(`Flytter «${mov.title || "video"}» til ${destLbl}...`, `Moving "${mov.title || "video"}" to ${destLbl}...`));
+      await apiRequest(`/api/player/movies/${encodeURIComponent(mov.uid)}/move`, "POST", {
+        target_storage: targetStorage,
+      });
+      showToast(tx(`Flyttet «${mov.title || "video"}» til ${destLbl}!`, `Moved "${mov.title || "video"}" to ${destLbl}!`));
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      mediaMutationInFlight = false;
+      await loadMoviesOverview(false);
+      if (movieState.openSeriesKey && !document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
+        const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
+        if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
+        else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+      }
+    }
+  }
+
+  async function deleteMovieFromLibrary(mov) {
+    if (!mov?.uid || mediaMutationInFlight) return;
+    const whereLbl = mov.source_kind === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+    const ok = window.confirm(
+      tx(
+        `Vil du slette «${mov.title || "denne videoen"}» permanent fra ${whereLbl}?`,
+        `Permanently delete "${mov.title || "this video"}" from ${whereLbl}?`
+      )
+    );
+    if (!ok) return;
+    mediaMutationInFlight = true;
+    try {
+      await apiRequest(`/api/player/movies/${encodeURIComponent(mov.uid)}/delete`, "POST", {});
+      // Fjern umiddelbart fra lokalt state-bilde før fersk katalog hentes inn
+      movieState.movies = movieState.movies.filter((m) => m.uid !== mov.uid);
+      movieState.continueWatching = movieState.continueWatching.filter((m) => m.uid !== mov.uid);
+      renderMoviesCatalog();
+      showToast(tx(`Slettet «${mov.title || "video"}».`, `Deleted "${mov.title || "video"}".`));
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      mediaMutationInFlight = false;
+      await loadMoviesOverview(false);
+      if (movieState.openSeriesKey && !document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
+        const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
+        if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
+        else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+      }
+    }
   }
 
   function createSeriesCardElement(seriesGrp) {
@@ -16933,7 +18447,35 @@
               `${ep.format_badge || "VIDEO"}${ep.duration_sec ? ` • ${Math.max(1, Math.round(ep.duration_sec / 60))} min` : ""}${pos > 15 ? ` • Fortsett ${fmtMovieClock(pos)}` : ""}`
             )
           );
-          const btns = el("div", "flex shrink-0 items-center gap-1.5");
+          const btns = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
+          const epKind = fullMov.source_kind || ep.source_kind || "local";
+          btns.appendChild(
+            el(
+              "span",
+              epKind === "nas"
+                ? "rounded-md border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-200"
+                : "rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200",
+              epKind === "nas" ? "🌐 NAS" : "💾 Lokal"
+            )
+          );
+          if (epKind === "local" || epKind === "nas") {
+            const mvEpBtn = el(
+              "button",
+              "rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20",
+              epKind === "nas" ? "⇄ Lokal" : "⇄ NAS"
+            );
+            mvEpBtn.type = "button";
+            mvEpBtn.addEventListener("click", () => moveMovieBetweenStorages(fullMov, epKind === "nas" ? "local" : "nas"));
+            const delEpBtn = el(
+              "button",
+              "rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
+              "🗑"
+            );
+            delEpBtn.type = "button";
+            delEpBtn.title = tx("Slett episoden", "Delete episode");
+            delEpBtn.addEventListener("click", () => deleteMovieFromLibrary(fullMov));
+            btns.append(mvEpBtn, delEpBtn);
+          }
           const wB = el("button", "rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📱 Se her");
           wB.type = "button";
           wB.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: fullMov, startSec: pos }));
@@ -16958,7 +18500,7 @@
     const q = (movieState.searchQuery || "").trim().toLowerCase();
     const matchesSearch = (m) => {
       if (!q) return true;
-      const hay = `${m.title || ""} ${m.clean_name || ""} ${m.series_title || ""} ${m.year || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`.toLowerCase();
+      const hay = `${m.title || ""} ${m.official_title || ""} ${m.clean_name || ""} ${m.series_title || ""} ${m.year || ""} ${m.genre || ""} ${m.starring || ""} ${m.director || ""} ${m.description || ""} ${m.imdb_id || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`.toLowerCase();
       return hay.includes(q);
     };
 
@@ -16992,6 +18534,13 @@
     } else if (movieState.filter === "movies") {
       movieState.movies
         .filter((m) => !m.is_series && matchesSearch(m))
+        .forEach((m) => {
+          grid.appendChild(createMovieCardElement(m));
+          count += 1;
+        });
+    } else if (movieState.filter === "local" || movieState.filter === "nas") {
+      movieState.movies
+        .filter((m) => m.source_kind === movieState.filter && matchesSearch(m))
         .forEach((m) => {
           grid.appendChild(createMovieCardElement(m));
           count += 1;
@@ -17045,7 +18594,8 @@
         audio_idx: chosenAudio,
         sub_key: chosenSub,
         cinema_lights: Boolean(movieState.config.cinema_lights_enabled),
-        tv_audio_mode: movieState.config.tv_audio_mode || "hdmi",
+        cinema_fx: Boolean(movieState.config.cinema_fx_enabled),
+        tv_audio_mode: movieState.config.tv_audio_mode || "",
         pin: pinVal,
       });
       if (res?.status) renderStatus(res.status);
@@ -17068,12 +18618,229 @@
     }
   }
 
-  // --- Innebygd Nettleser-Kinospiller (støtter både direkte MP4 og sanntids FFmpeg-strømming for MKV/AVI/MPEG/DVD) ---
+  // --- Innebygd Nettleser-Kinospiller (støtter direkte MP4, HLS .m3u8 for iPhone/Android og fMP4 for PC) ---
+  function prefersNativeHlsForCinema(vid) {
+    if (!vid || typeof vid.canPlayType !== "function") return false;
+    const hlsCap = vid.canPlayType("application/vnd.apple.mpegurl") || vid.canPlayType("application/x-mpegURL");
+    if (!hlsCap) return false;
+    if (movieState.forceHlsFallback) return true;
+    const ua = String(navigator.userAgent || "");
+    const isAppleTouch = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg/i.test(ua);
+    const isMobile = /Android|Mobile|iPhone|iPad|iPod/i.test(ua);
+    return isAppleTouch || isSafari || isMobile;
+  }
+
+  function makeHlsSessionId() {
+    const rand = Math.random().toString(36).slice(2, 10);
+    return `hls_${Date.now().toString(36)}_${rand}`;
+  }
+
+  function setBrowserVideoOverlay({ visible = false, message = "", showPlayButton = false } = {}) {
+    const ov = document.getElementById("movie-browser-overlay");
+    const msg = document.getElementById("movie-browser-status-msg");
+    const bigBtn = document.getElementById("movie-browser-bigplay-btn");
+    if (!ov) return;
+    ov.classList.toggle("hidden", !visible);
+    ov.classList.toggle("flex", visible);
+    if (msg) {
+      msg.textContent = message || "";
+      msg.classList.toggle("hidden", !message);
+    }
+    if (bigBtn) {
+      bigBtn.classList.toggle("hidden", !showPlayButton);
+      bigBtn.classList.toggle("flex", showPlayButton);
+    }
+  }
+
+  function resetBrowserVideoGlow() {
+    const stage = document.getElementById("movie-video-stage");
+    if (!stage) return;
+    stage.style.setProperty("--mfx-alpha", "0");
+    stage.style.setProperty("--mfx-spread", "32px");
+  }
+
+  function stopBrowserCinemaFxMonitor() {
+    if (movieState.browserFxTimer) {
+      clearInterval(movieState.browserFxTimer);
+      movieState.browserFxTimer = null;
+    }
+    resetBrowserVideoGlow();
+  }
+
+  function startBrowserCinemaFxMonitor() {
+    stopBrowserCinemaFxMonitor();
+    if (!movieState.modalOpen || !movieState.config.cinema_fx_enabled) return;
+    const vid = document.getElementById("movie-browser-video");
+    const stage = document.getElementById("movie-video-stage");
+    if (!vid || !stage) return;
+
+    if (!movieState.browserFxCanvas) {
+      const c = document.createElement("canvas");
+      c.width = 16;
+      c.height = 9;
+      movieState.browserFxCanvas = c;
+    }
+    const canvas = movieState.browserFxCanvas;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    movieState.browserFxAvgLuma = 34;
+    movieState.browserFxTimer = setInterval(() => {
+      if (!movieState.modalOpen || !movieState.config.cinema_fx_enabled) {
+        stopBrowserCinemaFxMonitor();
+        return;
+      }
+      if (vid.paused || vid.ended || vid.readyState < 2) return;
+      try {
+        ctx.drawImage(vid, 0, 0, 16, 9);
+        const data = ctx.getImageData(0, 0, 16, 9).data;
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        let lumaSum = 0;
+        let brightPixels = 0;
+        const pxCount = 16 * 9;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          rSum += r;
+          gSum += g;
+          bSum += b;
+          lumaSum += l;
+          if (l >= 195) brightPixels += 1;
+        }
+        const avgR = Math.round(rSum / pxCount);
+        const avgG = Math.round(gSum / pxCount);
+        const avgB = Math.round(bSum / pxCount);
+        const luma = lumaSum / pxCount;
+        const prevBase = movieState.browserFxAvgLuma;
+        const lumaJump = luma - prevBase;
+        movieState.browserFxAvgLuma = prevBase + (luma > prevBase ? 0.14 : 0.22) * (luma - prevBase);
+
+        const brightRatio = brightPixels / pxCount;
+        const isBlast = (lumaJump >= 34 && luma >= 92) || (lumaJump >= 24 && brightRatio >= 0.28);
+        const boostR = isBlast ? Math.min(255, Math.max(avgR, 245)) : Math.max(40, avgR);
+        const boostG = isBlast ? Math.min(255, Math.max(avgG, 145)) : Math.max(30, avgG);
+        const boostB = isBlast ? avgB : Math.max(25, avgB);
+        const alpha = isBlast
+          ? Math.min(0.88, 0.52 + lumaJump / 110)
+          : Math.min(0.36, 0.10 + (luma / 255) * 0.26);
+        const spread = isBlast ? "68px" : "34px";
+
+        const nextSig = `${boostR},${boostG},${boostB},${alpha.toFixed(2)},${spread}`;
+        if (stage.dataset.mfxSig !== nextSig) {
+          stage.dataset.mfxSig = nextSig;
+          stage.style.setProperty("--mfx-r", String(boostR));
+          stage.style.setProperty("--mfx-g", String(boostG));
+          stage.style.setProperty("--mfx-b", String(boostB));
+          stage.style.setProperty("--mfx-alpha", alpha.toFixed(2));
+          stage.style.setProperty("--mfx-spread", spread);
+        }
+
+        const nowMs = Date.now();
+        if (isBlast && nowMs - movieState.browserFxLastPulseAt >= 480) {
+          movieState.browserFxLastPulseAt = nowMs;
+          const isWarmExplosion = avgR >= avgB + 22;
+          const hx =
+            "#" +
+            [boostR, boostG, boostB]
+              .map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0"))
+              .join("");
+          apiRequest("/api/player/movies/fx-pulse", "POST", {
+            fx_kind: isWarmExplosion ? "explosion" : "flash",
+            strength: Math.min(1.0, Math.max(0.55, lumaJump / 85)),
+            color_hex: hx,
+          }).catch(() => {});
+        }
+      } catch (_e) {}
+    }, movieState.usingHls ? 550 : 160);
+  }
+
+  function stopActiveHlsSessionOnServer(sid) {
+    const clean = String(sid || "").trim();
+    if (!clean) return Promise.resolve();
+    return apiRequest("/api/player/movies/hls/stop", "POST", { sid: clean }).catch(() => {});
+  }
+
   function getBrowserMovieTruePosition() {
     const vid = document.getElementById("movie-browser-video");
     if (!vid) return 0;
+    if (movieState.isDirectFile) {
+      if (movieState.pendingSeekSec != null && vid.readyState < 1) {
+        return Number(movieState.pendingSeekSec) || 0;
+      }
+      return Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    }
     const localT = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
-    return movieState.isDirectFile ? localT : movieState.streamBaseSec + localT;
+    return movieState.streamBaseSec + localT;
+  }
+
+  function syncCinemaFullscreenButtonUi() {
+    const fsBtn = document.getElementById("movie-browser-fs-btn");
+    const modal = document.getElementById("movie-cinema-modal");
+    const vid = document.getElementById("movie-browser-video");
+    if (!fsBtn) return;
+    const isNativeFs = Boolean(
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      vid?.webkitDisplayingFullscreen
+    );
+    const isImmersiveCss = Boolean(modal?.classList.contains("cinema-immersive-fs"));
+    const active = isNativeFs || isImmersiveCss;
+    fsBtn.textContent = active
+      ? tx("✕ Lukk fullskjerm", "✕ Exit fullscreen")
+      : tx("⛶ Fullskjerm", "⛶ Fullscreen");
+  }
+
+  function exitCinemaFullscreenIfActive() {
+    const modal = document.getElementById("movie-cinema-modal");
+    const vid = document.getElementById("movie-browser-video");
+    modal?.classList.remove("cinema-immersive-fs");
+    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+      document.exitFullscreen().catch(() => {});
+    } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === "function") {
+      try {
+        document.webkitExitFullscreen();
+      } catch (_e) {}
+    }
+    if (vid?.webkitDisplayingFullscreen && typeof vid.webkitExitFullscreen === "function") {
+      try {
+        vid.webkitExitFullscreen();
+      } catch (_e) {}
+    }
+    syncCinemaFullscreenButtonUi();
+  }
+
+  function attachBrowserWebVttTrack(vid, mov, chosenSubObj, trackOffset) {
+    Array.from(vid.querySelectorAll("track")).forEach((tr) => tr.remove());
+    if (vid.textTracks) {
+      for (let i = 0; i < vid.textTracks.length; i += 1) {
+        try {
+          vid.textTracks[i].mode = "disabled";
+        } catch (_e) {}
+      }
+    }
+    if (!mov || !chosenSubObj || chosenSubObj.is_bitmap) return;
+    const mt = movieState.streamToken || "";
+    const tr = document.createElement("track");
+    tr.kind = "subtitles";
+    tr.label = chosenSubObj.label || "Undertekst";
+    tr.srclang = chosenSubObj.lang || "no";
+    tr.default = true;
+    const subQs = new URLSearchParams({ start: String(Math.max(0, Math.floor(Number(trackOffset) || 0))) });
+    if (mt) subQs.set("mt", mt);
+    tr.src = `/api/player/movies/${encodeURIComponent(mov.uid)}/subtitle/${encodeURIComponent(chosenSubObj.key)}.vtt?${subQs.toString()}`;
+    vid.appendChild(tr);
+    setTimeout(() => {
+      if (vid.textTracks && vid.textTracks[0]) {
+        try {
+          vid.textTracks[0].mode = "showing";
+        } catch (_e) {}
+      }
+    }, 120);
   }
 
   async function persistBrowserMovieProgress(force = false) {
@@ -17097,6 +18864,7 @@
 
   function loadBrowserCinemaStream(targetStartSec, autoPlay = true) {
     const vid = document.getElementById("movie-browser-video");
+    const playBtn = document.getElementById("movie-browser-play-btn");
     if (!vid) return;
 
     const seek = Math.max(0, Math.floor(Number(targetStartSec) || 0));
@@ -17108,17 +18876,41 @@
     const burnSubKey = chosenSubObj && chosenSubObj.is_bitmap ? chosenSubObj.key : "";
 
     const canDirect = Boolean(
+      !movieState.forceTranscodeFallback &&
       movieState.modalKind === "movie" &&
       mov?.browser_direct_ok &&
       movieState.audioIdx === 0 &&
       !burnSubKey
     );
+    const useHls = !canDirect && prefersNativeHlsForCinema(vid);
+    const prevSid = movieState.hlsSid;
+    const nextSid = useHls ? makeHlsSessionId() : "";
+    if (!useHls && prevSid) {
+      stopActiveHlsSessionOnServer(prevSid);
+    }
+
     movieState.isDirectFile = canDirect;
+    movieState.usingHls = useHls;
+    movieState.hlsSid = nextSid;
     movieState.streamBaseSec = canDirect ? 0 : seek;
+    movieState.activeBurnSubKey = burnSubKey;
+    movieState.pendingSeekSec = canDirect && seek > 1 ? seek : null;
+    movieState.streamFailed = false;
 
-    // Fjern gamle <track>-elementer
-    Array.from(vid.querySelectorAll("track")).forEach((tr) => tr.remove());
+    if (playBtn) {
+      playBtn.textContent = autoPlay ? tx("⏳ Laster...", "⏳ Loading...") : tx("▶ Spill", "▶ Play");
+    }
 
+    setBrowserVideoOverlay({
+      visible: true,
+      message:
+        movieState.modalKind === "dvd"
+          ? tx("Spinner opp DVD og klargjør videostrøm...", "Spinning up DVD and preparing video stream...")
+          : tx("Klargjør videostrøm...", "Preparing video stream..."),
+      showPlayButton: false,
+    });
+
+    const mt = movieState.streamToken || "";
     let srcUrl = "";
     if (movieState.modalKind === "dvd") {
       const qs = new URLSearchParams({
@@ -17126,35 +18918,49 @@
         audio: String(movieState.audioIdx),
       });
       if (burnSubKey) qs.set("burn_sub", burnSubKey);
-      srcUrl = `/api/player/dvd/stream/${encodeURIComponent(String(movieState.modalDvdTitle))}?${qs.toString()}`;
+      if (mt) qs.set("mt", mt);
+      if (useHls) {
+        qs.set("sid", nextSid);
+        if (prevSid) qs.set("prev_sid", prevSid);
+        srcUrl = `/api/player/dvd/${encodeURIComponent(String(movieState.modalDvdTitle))}/hls.m3u8?${qs.toString()}`;
+      } else {
+        srcUrl = `/api/player/dvd/stream/${encodeURIComponent(String(movieState.modalDvdTitle))}?${qs.toString()}`;
+      }
     } else if (canDirect) {
-      srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/stream`;
+      const qs = new URLSearchParams();
+      if (mt) qs.set("mt", mt);
+      const qStr = qs.toString();
+      srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/stream${qStr ? `?${qStr}` : ""}`;
+    } else if (useHls) {
+      const qs = new URLSearchParams({
+        sid: nextSid,
+        start: String(seek),
+        audio: String(movieState.audioIdx),
+      });
+      if (prevSid) qs.set("prev_sid", prevSid);
+      if (burnSubKey) qs.set("burn_sub", burnSubKey);
+      if (movieState.forceTranscodeFallback) qs.set("transcode", "1");
+      if (mt) qs.set("mt", mt);
+      srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/hls.m3u8?${qs.toString()}`;
     } else {
       const qs = new URLSearchParams({
         start: String(seek),
         audio: String(movieState.audioIdx),
       });
       if (burnSubKey) qs.set("burn_sub", burnSubKey);
+      if (movieState.forceTranscodeFallback) qs.set("transcode", "1");
+      if (mt) qs.set("mt", mt);
       srcUrl = `/api/player/movies/${encodeURIComponent(mov.uid)}/stream?${qs.toString()}`;
     }
 
+    movieState.lastStreamUrl = srcUrl;
     vid.src = srcUrl;
 
     // Legg til WebVTT-undertekst (<track>) for tekstbaserte .srt/.vtt/.ass og innebygde MKV-tekster
     if (movieState.modalKind === "movie" && chosenSubObj && !chosenSubObj.is_bitmap) {
-      const tr = document.createElement("track");
-      tr.kind = "subtitles";
-      tr.label = chosenSubObj.label || "Undertekst";
-      tr.srclang = chosenSubObj.lang || "no";
-      tr.default = true;
-      const trackOffset = canDirect ? 0 : seek;
-      tr.src = `/api/player/movies/${encodeURIComponent(mov.uid)}/subtitle/${encodeURIComponent(chosenSubObj.key)}.vtt?start=${trackOffset}`;
-      vid.appendChild(tr);
-      setTimeout(() => {
-        if (vid.textTracks && vid.textTracks[0]) {
-          vid.textTracks[0].mode = "showing";
-        }
-      }, 150);
+      attachBrowserWebVttTrack(vid, mov, chosenSubObj, canDirect ? 0 : seek);
+    } else {
+      Array.from(vid.querySelectorAll("track")).forEach((tr) => tr.remove());
     }
 
     vid.load();
@@ -17165,12 +18971,199 @@
           try {
             vid.currentTime = seek;
           } catch (_e) {}
+          movieState.pendingSeekSec = null;
         },
         { once: true }
       );
     }
     if (autoPlay) {
-      vid.play().catch(() => {});
+      const playPromise = vid.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch((err) => {
+          if (!movieState.modalOpen) return;
+          // Mobilnettleser krever eksplisitt trykk på selve videospilleren
+          if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) {
+            if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+            setBrowserVideoOverlay({
+              visible: true,
+              message: tx("Trykk ▶ for å spille av på telefonen", "Tap ▶ to start playback"),
+              showPlayButton: true,
+            });
+          }
+        });
+      }
+    } else {
+      if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+      setBrowserVideoOverlay({
+        visible: true,
+        message: tx("Satt på pause", "Paused"),
+        showPlayButton: true,
+      });
+    }
+  }
+
+  function refreshOpenCinemaModalMetadata() {
+    if (!movieState.modalOpen) return;
+    const kind = movieState.modalKind;
+    const movie = movieState.modalMovie;
+    const disc = movieState.dvd?.disc || null;
+    const dvdTitle = Number(movieState.modalDvdTitle || 1);
+
+    let dur = Number(movieState.modalDurationSec || 0);
+    if (kind === "dvd" && disc) {
+      const tObj = (disc.titles || []).find((t) => Number(t.title_num) === dvdTitle);
+      dur = Number(tObj?.duration_sec || disc.main_duration_sec || dur || 0);
+      if (dur > 0) movieState.modalDurationSec = dur;
+    }
+
+    const badgeEl = document.getElementById("movie-modal-badge");
+    const imdbBadgeEl = document.getElementById("movie-modal-imdb-badge");
+    const yrEl = document.getElementById("movie-modal-year");
+    const titleEl = document.getElementById("movie-modal-title");
+    const posterEl = document.getElementById("movie-modal-poster");
+    const synBoxEl = document.getElementById("movie-modal-synopsis-box");
+    const synCredEl = document.getElementById("movie-modal-credits");
+    const synDescEl = document.getElementById("movie-modal-description");
+    const activeMetaSrc = kind === "dvd" ? disc : movie;
+
+    if (badgeEl) badgeEl.textContent = kind === "dvd" ? "DVD-ROM" : (movie?.format_badge || "FILM");
+    if (imdbBadgeEl) {
+      const imdbId = String(activeMetaSrc?.imdb_id || "").trim();
+      imdbBadgeEl.classList.toggle("hidden", !imdbId);
+      if (imdbId) imdbBadgeEl.title = imdbId;
+    }
+    if (yrEl) {
+      if (kind === "dvd") {
+        yrEl.textContent = [disc?.year ? String(disc.year) : "", disc?.genre || "", disc?.starring || ""].filter(Boolean).join(" • ");
+      } else {
+        yrEl.textContent = [
+          movie?.year ? String(movie.year) : "",
+          movie?.genre || "",
+          movie?.quality_badge || "",
+        ].filter(Boolean).join(" • ");
+      }
+    }
+    if (synBoxEl && synDescEl && synCredEl) {
+      const modalDesc = String(activeMetaSrc?.description || "").trim();
+      const credParts = [];
+      if (activeMetaSrc?.starring) {
+        credParts.push(`${tx("Med", "Starring")}: ${activeMetaSrc.starring}`);
+      }
+      if (activeMetaSrc?.director) {
+        credParts.push(`${tx("Regi", "Dir.")}: ${activeMetaSrc.director}`);
+      }
+      const credLine = credParts.join("  •  ");
+      synCredEl.textContent = credLine;
+      synCredEl.classList.toggle("hidden", !credLine);
+      synDescEl.textContent = modalDesc;
+      synDescEl.classList.toggle("hidden", !modalDesc);
+      synDescEl.classList.toggle("mt-1", Boolean(credLine && modalDesc));
+      synBoxEl.classList.toggle("hidden", !modalDesc && !credLine);
+    }
+    if (titleEl) {
+      if (kind === "dvd") {
+        const isMain = !disc || dvdTitle === Number(disc.main_title_num || 1);
+        const tObj = (disc?.titles || []).find((t) => Number(t.title_num) === dvdTitle);
+        titleEl.textContent = isMain
+          ? (disc?.title || `DVD Tittel ${dvdTitle}`)
+          : `${disc?.title || "DVD"} – ${tObj?.name || `Tittel ${dvdTitle}`}`;
+      } else {
+        titleEl.textContent = movie?.title || "Film";
+      }
+    }
+    if (posterEl) {
+      const pUrl = kind === "dvd"
+        ? `/api/player/dvd/poster?v=${encodeURIComponent(disc?.poster_id || disc?.title || "dvd")}`
+        : (movie?.uid ? `/api/player/movies/${encodeURIComponent(movie.uid)}/poster` : "");
+      if (pUrl) {
+        if (posterEl.getAttribute("data-poster-src") !== pUrl) {
+          posterEl.setAttribute("data-poster-src", pUrl);
+          posterEl.src = pUrl;
+        }
+        posterEl.classList.remove("hidden");
+      } else {
+        posterEl.classList.add("hidden");
+      }
+    }
+
+    const durLbl = document.getElementById("movie-browser-dur-label");
+    if (durLbl && dur > 0) durLbl.textContent = fmtMovieClock(dur);
+
+    // Kapittelvelger i kinomodalen (hovedfilm på DVD eller kapitler i MKV/MP4)
+    const cSel = document.getElementById("movie-browser-chapter-select");
+    if (cSel) {
+      const isMainDvd = kind === "dvd" && (!disc || dvdTitle === Number(disc.main_title_num || 1));
+      const chaps = kind === "dvd"
+        ? (isMainDvd && Array.isArray(disc?.chapters) ? disc.chapters : [])
+        : (Array.isArray(movie?.chapters) ? movie.chapters : []);
+      if (chaps.length > 1) {
+        const cSig = chaps.map((c, idx) => `${idx}:${c.start_sec}:${c.title}`).join("|");
+        if (cSel.dataset.sig !== cSig) {
+          cSel.dataset.sig = cSig;
+          clearChildren(cSel);
+          chaps.forEach((c, idx) => {
+            const st = Number(c.start_sec || 0);
+            const lbl = c.title || `${tx("Kapittel", "Chapter")} ${idx + 1}`;
+            const opt = el("option", "", `🎬 ${String(idx + 1).padStart(2, "0")} · ${lbl} (${fmtMovieClock(st)})`);
+            opt.value = String(st);
+            cSel.appendChild(opt);
+          });
+        }
+        cSel.classList.remove("hidden");
+      } else {
+        cSel.classList.add("hidden");
+      }
+    }
+
+    const aSel = document.getElementById("movie-browser-audio-select");
+    if (aSel) {
+      const tracks = kind === "dvd"
+        ? (disc?.audio_tracks?.length ? disc.audio_tracks : [{ idx: 0, label: "DVD Lydspor 1" }])
+        : (movie?.audio_tracks?.length ? movie.audio_tracks : [{ idx: 0, label: "Standard lydspor" }]);
+      const aSig = `${movieState.audioIdx}::` + tracks.map((t) => `${t.idx}:${t.label}`).join("|");
+      if (aSel.dataset.sig !== aSig) {
+        aSel.dataset.sig = aSig;
+        clearChildren(aSel);
+        tracks.forEach((t) => {
+          const opt = el("option", "", `🔊 ${t.label || `Lyd ${t.idx + 1}`}`);
+          opt.value = String(t.idx);
+          if (Number(t.idx) === movieState.audioIdx) opt.selected = true;
+          aSel.appendChild(opt);
+        });
+      }
+    }
+
+    const availSubs = kind === "dvd" ? (disc?.subtitle_tracks || []) : (movie?.subtitle_tracks || []);
+    const sSel = document.getElementById("movie-browser-sub-select");
+    if (sSel) {
+      const sSig = `${movieState.subKey}::` + availSubs.map((s) => `${s.key}:${s.label}`).join("|");
+      if (sSel.dataset.sig !== sSig) {
+        sSel.dataset.sig = sSig;
+        clearChildren(sSel);
+        const offOpt = el("option", "", "💬 Undertekst: Av");
+        offOpt.value = "";
+        sSel.appendChild(offOpt);
+        availSubs.forEach((s) => {
+          const opt = el("option", "", `💬 ${s.label || s.key}`);
+          opt.value = String(s.key);
+          if (String(s.key) === movieState.subKey) opt.selected = true;
+          sSel.appendChild(opt);
+        });
+      }
+    }
+  }
+
+  function syncCinemaModalActiveChapter(posSec) {
+    const cSel = document.getElementById("movie-browser-chapter-select");
+    if (!cSel || cSel.classList.contains("hidden") || document.activeElement === cSel) return;
+    let bestVal = "";
+    for (let i = 0; i < cSel.options.length; i += 1) {
+      const st = Number(cSel.options[i].value || 0);
+      if (posSec + 0.5 >= st) bestVal = cSel.options[i].value;
+      else break;
+    }
+    if (bestVal && cSel.value !== bestVal) {
+      cSel.value = bestVal;
     }
   }
 
@@ -17178,20 +19171,44 @@
     const modal = document.getElementById("movie-cinema-modal");
     if (!modal) return;
 
+    // Sett eventuell aktiv lokal lyd på telefonen/nettleseren på pause så den ikke spiller oppå filmen
+    if (window.MidioOfflineAb?.isPlaying()) {
+      window.MidioOfflineAb.pauseLocal().catch(() => {});
+    }
+    stopBrowserAudioElement();
+
+    // Slå automatisk av aktiv radio, CD, lydbok, podkast eller lydlandskap på Midio-boksen!
+    if (
+      lastKnownStatus &&
+      ((lastKnownStatus.playing && lastKnownStatus.source !== "idle") ||
+        lastKnownStatus.atmosphere?.soundscape?.active)
+    ) {
+      apiRequest("/api/player/stop", "POST", {})
+        .then((res) => {
+          if (res?.status) renderStatus(res.status);
+        })
+        .catch(() => {});
+    }
+
     movieState.modalOpen = true;
     movieState.modalKind = kind;
     movieState.modalMovie = movie;
     movieState.modalDvdTitle = Number(dvdTitle || 1);
+    movieState.forceTranscodeFallback = false;
+    movieState.forceHlsFallback = false;
+    movieState.streamFailed = false;
+    movieState.pendingSeekSec = null;
 
     const disc = movieState.dvd?.disc || null;
     const prog = movie?.progress || null;
     movieState.audioIdx = Number(prog?.audio_idx || 0);
     movieState.subKey = String(prog?.sub_key || "");
 
-    // Automatisk velg første norske undertekst hvis ingen er valgt fra før
+    // Automatisk velg første norske tekstbaserte WebVTT-undertekst hvis ingen er valgt fra før.
+    // (DVD/Blu-ray bitmap-undertekster forblir valgfrie i 💬-menyen så RPi 4 starter DVD-strøm raskere med lavere CPU-last.)
     const availSubs = kind === "dvd" ? (disc?.subtitle_tracks || []) : (movie?.subtitle_tracks || []);
     if (!movieState.subKey && availSubs.length) {
-      const norSub = availSubs.find((s) => /^(no|nor|nb|nob|nn|nno)$/i.test(String(s.lang || "")));
+      const norSub = availSubs.find((s) => !s.is_bitmap && /^(no|nor|nb|nob|nn|nno)$/i.test(String(s.lang || "")));
       if (norSub) movieState.subKey = norSub.key;
     }
 
@@ -17204,67 +19221,79 @@
     }
     movieState.modalDurationSec = dur;
 
-    const badgeEl = document.getElementById("movie-modal-badge");
-    const yrEl = document.getElementById("movie-modal-year");
-    const titleEl = document.getElementById("movie-modal-title");
-    if (badgeEl) badgeEl.textContent = kind === "dvd" ? "DVD-ROM" : (movie?.format_badge || "FILM");
-    if (yrEl) yrEl.textContent = movie?.year ? String(movie.year) : (movie?.quality_badge || "");
-    if (titleEl) titleEl.textContent = kind === "dvd" ? (disc?.title || `DVD Tittel ${dvdTitle}`) : (movie?.title || "Film");
+    refreshOpenCinemaModalMetadata();
 
-    // Fyll lydspor- og undertekst-velgere i kinomodalen
-    const aSel = document.getElementById("movie-browser-audio-select");
-    if (aSel) {
-      clearChildren(aSel);
-      const tracks = kind === "dvd"
-        ? (disc?.audio_tracks?.length ? disc.audio_tracks : [{ idx: 0, label: "DVD Lydspor 1" }])
-        : (movie?.audio_tracks?.length ? movie.audio_tracks : [{ idx: 0, label: "Standard lydspor" }]);
-      tracks.forEach((t) => {
-        const opt = el("option", "", `🔊 ${t.label || `Lyd ${t.idx + 1}`}`);
-        opt.value = String(t.idx);
-        if (Number(t.idx) === movieState.audioIdx) opt.selected = true;
-        aSel.appendChild(opt);
-      });
-    }
-
-    const sSel = document.getElementById("movie-browser-sub-select");
-    if (sSel) {
-      clearChildren(sSel);
-      const offOpt = el("option", "", "💬 Undertekst: Av");
-      offOpt.value = "";
-      sSel.appendChild(offOpt);
-      availSubs.forEach((s) => {
-        const opt = el("option", "", `💬 ${s.label || s.key}`);
-        opt.value = String(s.key);
-        if (String(s.key) === movieState.subKey) opt.selected = true;
-        sSel.appendChild(opt);
-      });
-    }
-
+    const initPos = Math.max(0, Math.floor(Number(startSec) || 0));
+    const posLbl = document.getElementById("movie-browser-pos-label");
     const durLbl = document.getElementById("movie-browser-dur-label");
+    const bSeek = document.getElementById("movie-browser-seek");
+    if (posLbl) posLbl.textContent = fmtMovieClock(initPos);
     if (durLbl) durLbl.textContent = dur > 0 ? fmtMovieClock(dur) : "--:--";
+    if (bSeek) {
+      const maxSlider = Math.max(100, Math.floor(dur || initPos + 100));
+      bSeek.max = String(maxSlider);
+      bSeek.value = String(Math.min(maxSlider, initPos));
+    }
+    syncCinemaModalActiveChapter(initPos);
 
+    renderMoviesToolbarState();
+    syncCinemaFullscreenButtonUi();
     modal.classList.remove("hidden");
     modal.classList.add("flex");
-    loadBrowserCinemaStream(startSec, true);
+    if (lastKnownStatus) renderStatus(lastKnownStatus);
+
+    if (!movieState.streamToken) {
+      // Hent fersk signert strømmenøkkel først dersom modalen ble åpnet før første statuspakke kom inn
+      apiRequest(`/api/player/movies?profile=${encodeURIComponent(movieState.profileSlug || "felles")}`)
+        .then((res) => {
+          if (res?.stream_token) movieState.streamToken = res.stream_token;
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (movieState.modalOpen) {
+            loadBrowserCinemaStream(initPos, true);
+            startBrowserCinemaFxMonitor();
+          }
+        });
+      return;
+    }
+
+    loadBrowserCinemaStream(initPos, true);
+    startBrowserCinemaFxMonitor();
   }
 
-  function closeBrowserCinemaModal() {
+  async function closeBrowserCinemaModal() {
     const modal = document.getElementById("movie-cinema-modal");
     const vid = document.getElementById("movie-browser-video");
-    if (movieState.modalOpen) {
-      persistBrowserMovieProgress(true).then(() => loadMoviesOverview(false));
-    }
+    stopBrowserCinemaFxMonitor();
+    exitCinemaFullscreenIfActive();
+    const sidToStop = movieState.hlsSid;
+    movieState.hlsSid = "";
+    const wasOpen = movieState.modalOpen;
     movieState.modalOpen = false;
+    movieState.pendingSeekSec = null;
+    setBrowserVideoOverlay({ visible: false });
     if (vid) {
       try {
         vid.pause();
         vid.removeAttribute("src");
+        Array.from(vid.querySelectorAll("track")).forEach((tr) => tr.remove());
         vid.load();
       } catch (_e) {}
     }
     if (modal) {
       modal.classList.add("hidden");
       modal.classList.remove("flex");
+    }
+    if (sidToStop) {
+      await stopActiveHlsSessionOnServer(sidToStop);
+    }
+    if (wasOpen) {
+      persistBrowserMovieProgress(true).then(() => loadMoviesOverview(false));
+    }
+    if (lastKnownStatus) {
+      renderStatus(lastKnownStatus);
+      syncBrowserAudioPlayback(lastKnownStatus);
     }
   }
 
@@ -17274,12 +19303,27 @@
     const maxDur = movieState.modalDurationSec || (Number.isFinite(vid.duration) ? vid.duration : 0);
     const clamped = maxDur > 0 ? Math.max(0, Math.min(maxDur - 1, targetSec)) : Math.max(0, targetSec);
     if (movieState.isDirectFile) {
+      movieState.pendingSeekSec = null;
       try {
         vid.currentTime = clamped;
       } catch (_e) {}
-    } else {
-      loadBrowserCinemaStream(clamped, !vid.paused);
+      return;
     }
+    // Hvis mål-tidspunktet allerede ligger i <video>-bufferen (f.eks. ← 15s i HLS), spol umiddelbart uten å restarte FFmpeg!
+    const localTarget = clamped - movieState.streamBaseSec;
+    if (localTarget >= 0 && vid.buffered && vid.buffered.length > 0 && !vid.error && !movieState.streamFailed) {
+      for (let i = 0; i < vid.buffered.length; i += 1) {
+        const bStart = vid.buffered.start(i);
+        const bEnd = vid.buffered.end(i);
+        if (localTarget >= bStart && localTarget + 0.6 <= bEnd) {
+          try {
+            vid.currentTime = localTarget;
+            return;
+          } catch (_e) {}
+        }
+      }
+    }
+    loadBrowserCinemaStream(clamped, true);
   }
 
   // --- Admin: Film-NAS (SMB / NFS) ---
@@ -17415,6 +19459,31 @@
       }
     });
 
+    const toggleDefaultCinemaFx = async () => {
+      const nextVal = !movieState.config.cinema_fx_enabled;
+      movieState.config.cinema_fx_enabled = nextVal;
+      renderMoviesToolbarState();
+      if (movieState.modalOpen) {
+        if (nextVal) startBrowserCinemaFxMonitor();
+        else stopBrowserCinemaFxMonitor();
+      }
+      try {
+        await apiRequest("/api/player/movies/config", "POST", { cinema_fx_enabled: nextVal });
+        showToast(
+          nextVal
+            ? tx(
+                "Eksplosjonslys på: Smartlys fremhever eksplosjoner, skudd og torden under film!",
+                "Explosion FX on: Smart lights accentuate explosions, gunfire and thunder!"
+              )
+            : tx("Eksplosjonslys av: Kun jevnt, rolig kinolys.", "Explosion FX off: Steady calm cinema lighting.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("movies-default-fx-btn")?.addEventListener("click", toggleDefaultCinemaFx);
+    document.getElementById("movie-modal-fx-btn")?.addEventListener("click", toggleDefaultCinemaFx);
+
     const triggerRescan = async () => {
       try {
         showToast(tx("Skanner filmbiblioteket...", "Scanning movie library..."));
@@ -17442,22 +19511,66 @@
       const tNum = Number(document.getElementById("movies-dvd-title-select")?.value || movieState.dvd?.disc?.main_title_num || 1);
       openBrowserCinemaModal({ kind: "dvd", dvdTitle: tNum, startSec: 0 });
     });
-    document.getElementById("movies-dvd-rip-btn")?.addEventListener("click", async () => {
-      const tNum = Number(document.getElementById("movies-dvd-title-select")?.value || movieState.dvd?.disc?.main_title_num || 1);
-      const suggested = movieState.dvd?.disc?.title || `DVD Film ${tNum}`;
-      const customName = window.prompt(tx("Navn på filmen i biblioteket (.mkv):", "Movie title in library (.mkv):"), suggested);
-      if (customName === null) return;
+    document.getElementById("movies-dvd-rip-btn")?.addEventListener("click", () => {
+      const panel = document.getElementById("movies-dvd-rip-options");
+      if (panel && !panel.classList.contains("hidden")) {
+        panel.classList.add("hidden");
+      } else {
+        openDvdRipOptionsPanel();
+      }
+    });
+    document.getElementById("movies-dvd-rip-opt-close-btn")?.addEventListener("click", () => {
+      document.getElementById("movies-dvd-rip-options")?.classList.add("hidden");
+    });
+    document.getElementById("movies-dvd-rip-storage-select")?.addEventListener("change", () => {
+      syncDvdRipOptionsPanelUi();
+    });
+    document.getElementById("movies-dvd-rip-setup-nas-btn")?.addEventListener("click", () => {
+      openMovieNasAdminSetup();
+    });
+    document.getElementById("movies-dvd-rip-confirm-btn")?.addEventListener("click", async () => {
+      const modeRaw = document.getElementById("movies-dvd-rip-mode-select")?.value || "main";
+      const storage = document.getElementById("movies-dvd-rip-storage-select")?.value === "nas" ? "nas" : "local";
+      const customName = (document.getElementById("movies-dvd-rip-name-input")?.value || "").trim();
+      if (storage === "nas" && !movieState.nasMount?.mounted) {
+        showToast(
+          tx(
+            "Film-NAS er ikke tilkoblet ennå. Koble til NAS-mappen først, eller velg Lokal lagring.",
+            "Movie NAS is not connected yet. Connect NAS first, or choose Local storage."
+          ),
+          true
+        );
+        openMovieNasAdminSetup();
+        return;
+      }
+      let ripMode = "main";
+      let tNum = Number(movieState.dvd?.disc?.main_title_num || 1);
+      if (modeRaw === "all_titles") {
+        ripMode = "all_titles";
+      } else if (modeRaw.startsWith("title:")) {
+        ripMode = "title";
+        tNum = Math.max(1, Number(modeRaw.split(":")[1] || 1));
+      }
       try {
         const res = await apiRequest("/api/player/dvd/rip/start", "POST", {
           title_num: tNum,
-          custom_title: customName.trim(),
+          rip_mode: ripMode,
+          storage,
+          custom_title: customName,
         });
+        document.getElementById("movies-dvd-rip-options")?.classList.add("hidden");
         if (res?.rip) {
           movieState.dvdRip = res.rip;
           renderDvdCards(movieState.dvd, movieState.dvdRip);
           ensureDvdRipPoller();
         }
-        showToast(tx("Starter tapsfri DVD -> .mkv lagring i bakgrunnen...", "Starting lossless DVD -> .mkv rip in background..."));
+        const whereLbl = storage === "nas" ? "NAS" : tx("lokal lagring", "local storage");
+        showToast(
+          tx(
+            `Starter tapsfri DVD -> .mkv lagring til ${whereLbl} (inkl. alle kapitler)...`,
+            `Starting lossless DVD -> .mkv rip to ${whereLbl} (with all chapters)...`
+          )
+        );
       } catch (err) {
         showToast(err.message, true);
       }
@@ -17508,9 +19621,77 @@
     document.getElementById("movies-tv-sub-select")?.addEventListener("change", (ev) => {
       sendTvMovieControl({ action: "set_sub", sub_key: ev.target.value || "" });
     });
+    document.getElementById("fs-tv-audio-select")?.addEventListener("change", (ev) => {
+      sendTvMovieControl({ action: "set_audio", audio_idx: Number(ev.target.value || 0) });
+    });
+    document.getElementById("fs-tv-sub-select")?.addEventListener("change", (ev) => {
+      sendTvMovieControl({ action: "set_sub", sub_key: ev.target.value || "" });
+    });
+    document.getElementById("fs-tv-pause-btn")?.addEventListener("click", () => {
+      sendTvMovieControl({ action: "toggle_pause" });
+    });
+    document.getElementById("fs-tv-action-eq-btn")?.addEventListener("click", async () => {
+      const nextPreset = latestDspProfile === "action" ? "flat" : "action";
+      const outKey = document.getElementById("eq-output-select")?.value || "";
+      try {
+        const res = await apiRequest("/api/player/eq", "POST", {
+          preset: nextPreset,
+          output_key: outKey || undefined,
+        });
+        if (res.dsp) renderEqAndDspState(res.dsp);
+        else renderDspState(nextPreset);
+        showToast(
+          nextPreset === "action"
+            ? tx("Actionlyd aktivert (kinobass + tydelig dialog)", "Action sound enabled (cinema bass + crisp dialogue)")
+            : tx("Lydprofil satt tilbake til Direkte", "Sound profile reset to Direct")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("fs-tv-fx-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget.dataset.active === "1";
+      const nextFx = !cur;
+      movieState.config.cinema_fx_enabled = nextFx;
+      renderMoviesToolbarState();
+      sendTvMovieControl({ action: "set_cinema_fx", enabled: nextFx });
+      showToast(
+        nextFx
+          ? tx("Eksplosjonslys aktivert på TV-filmen!", "Explosion FX lights enabled for TV movie!")
+          : tx("Eksplosjonslys deaktivert.", "Explosion FX lights disabled.")
+      );
+    });
+    document.getElementById("fs-tv-cinema-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget.dataset.active === "1";
+      const nextCin = !cur;
+      sendTvMovieControl({ action: "set_cinema_lights", enabled: nextCin });
+      showToast(
+        nextCin
+          ? tx("Kinolys aktivert (demper romlys under filmen)", "Cinema lights enabled (dims room lights)")
+          : tx("Kinolys deaktivert", "Cinema lights disabled")
+      );
+    });
+    document.getElementById("fs-tv-audiomode-btn")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      const nextMode = btn?.dataset?.mode === "hdmi" ? "airplay_lipsync" : "hdmi";
+      movieState.config.tv_audio_mode = nextMode;
+      sendTvMovieControl({ action: "set_tv_audio_mode", tv_audio_mode: nextMode });
+    });
     document.getElementById("movies-tv-cinema-btn")?.addEventListener("click", (ev) => {
       const cur = ev.currentTarget.dataset.active === "1";
       sendTvMovieControl({ action: "set_cinema_lights", enabled: !cur });
+    });
+    document.getElementById("movies-tv-fx-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget.dataset.active === "1";
+      const nextFx = !cur;
+      movieState.config.cinema_fx_enabled = nextFx;
+      renderMoviesToolbarState();
+      sendTvMovieControl({ action: "set_cinema_fx", enabled: nextFx });
+      showToast(
+        nextFx
+          ? tx("Eksplosjonslys aktivert på TV-filmen!", "Explosion FX lights enabled for TV movie!")
+          : tx("Eksplosjonslys deaktivert.", "Explosion FX lights disabled.")
+      );
     });
     document.getElementById("movies-tv-audiomode-btn")?.addEventListener("click", (ev) => {
       const nextMode = ev.currentTarget.dataset.mode === "airplay_lipsync" ? "hdmi" : "airplay_lipsync";
@@ -17518,39 +19699,179 @@
       sendTvMovieControl({ action: "set_tv_audio_mode", tv_audio_mode: nextMode });
       showToast(
         nextMode === "hdmi"
-          ? tx("TV-lyd (HDMI): Direkte lyd med 0 ms forsinkelse.", "TV Audio (HDMI): Direct 0 ms latency.")
-          : tx("AirPlay 2 Leppesynk: Video forsinkes automatisk så tale matcher romhøyttalere.", "AirPlay 2 Lip-Sync enabled.")
+          ? tx("Kun TV-lyd (HDMI): Direkte 0 ms uten AirPlay-rom.", "TV Only (HDMI): Direct 0 ms latency.")
+          : tx("AirPlay 2 + TV Synk: Lyden spilles synkront i valgte AirPlay-rom og på TV med leppesynk.", "AirPlay 2 + TV Lip-Sync enabled.")
       );
     });
+    const adjustLipSync = (stepSec) => {
+      const base = Number(movieState.config.airplay_lipsync_delay_sec ?? -2.2);
+      const next = Math.max(-4.5, Math.min(1.0, Math.round((base + stepSec) * 100) / 100));
+      movieState.config.airplay_lipsync_delay_sec = next;
+      const lsVal = document.getElementById("movies-tv-lipsync-val");
+      if (lsVal) lsVal.textContent = `${next >= 0 ? "+" : ""}${next.toFixed(2)}s`;
+      sendTvMovieControl({ action: "set_audio_delay", delay_sec: next });
+    };
+    document.getElementById("movies-tv-lipsync-minus-btn")?.addEventListener("click", () => adjustLipSync(-0.05));
+    document.getElementById("movies-tv-lipsync-plus-btn")?.addEventListener("click", () => adjustLipSync(0.05));
 
     // Nettleser-kinospiller modal
-    document.getElementById("movie-modal-close-btn")?.addEventListener("click", closeBrowserCinemaModal);
+    document.getElementById("movie-modal-close-btn")?.addEventListener("click", () => {
+      closeBrowserCinemaModal();
+    });
     document.getElementById("movie-cinema-modal")?.addEventListener("click", (ev) => {
       if (ev.target && ev.target.id === "movie-cinema-modal") {
         closeBrowserCinemaModal();
       }
     });
-    document.getElementById("movie-modal-send-tv-btn")?.addEventListener("click", () => {
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !movieState.modalOpen) return;
+      const modal = document.getElementById("movie-cinema-modal");
+      if (modal?.classList.contains("cinema-immersive-fs")) {
+        exitCinemaFullscreenIfActive();
+        return;
+      }
+      closeBrowserCinemaModal();
+    });
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        document.getElementById("movie-cinema-modal")?.classList.remove("cinema-immersive-fs");
+      }
+      syncCinemaFullscreenButtonUi();
+    });
+    document.addEventListener("webkitfullscreenchange", () => {
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        document.getElementById("movie-cinema-modal")?.classList.remove("cinema-immersive-fs");
+      }
+      syncCinemaFullscreenButtonUi();
+    });
+    document.getElementById("movie-modal-send-tv-btn")?.addEventListener("click", async () => {
       const curPos = Math.floor(getBrowserMovieTruePosition());
       const kind = movieState.modalKind;
       const mov = movieState.modalMovie;
       const dvdT = movieState.modalDvdTitle;
       const aIdx = movieState.audioIdx;
       const sKey = movieState.subKey;
-      closeBrowserCinemaModal();
+      await closeBrowserCinemaModal();
       playMovieOrDvdOnTv({ kind, movie: mov, dvdTitle: dvdT, startSec: curPos, audioIdx: aIdx, subKey: sKey });
     });
 
     const vid = document.getElementById("movie-browser-video");
     const playBtn = document.getElementById("movie-browser-play-btn");
+    const bigPlayBtn = document.getElementById("movie-browser-bigplay-btn");
     const bSeek = document.getElementById("movie-browser-seek");
+
+    const toggleBrowserPlay = () => {
+      if (!vid) return;
+      if (vid.error || movieState.streamFailed) {
+        loadBrowserCinemaStream(getBrowserMovieTruePosition(), true);
+        return;
+      }
+      if (vid.paused || vid.ended) {
+        if (playBtn) playBtn.textContent = tx("⏳ Starter...", "⏳ Starting...");
+        setBrowserVideoOverlay({
+          visible: true,
+          message: tx("Starter avspilling...", "Starting playback..."),
+          showPlayButton: false,
+        });
+        vid.play().catch((err) => {
+          if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+          setBrowserVideoOverlay({
+            visible: true,
+            message: err?.message || tx("Trykk ▶ for å starte", "Tap ▶ to start"),
+            showPlayButton: true,
+          });
+        });
+      } else {
+        vid.pause();
+      }
+    };
+
     if (vid) {
-      vid.addEventListener("play", () => {
-        if (playBtn) playBtn.textContent = "⏸ Pause";
+      vid.addEventListener("webkitbeginfullscreen", syncCinemaFullscreenButtonUi);
+      vid.addEventListener("webkitendfullscreen", syncCinemaFullscreenButtonUi);
+      vid.addEventListener("playing", () => {
+        movieState.streamFailed = false;
+        if (playBtn) playBtn.textContent = tx("⏸ Pause", "⏸ Pause");
+        setBrowserVideoOverlay({ visible: false });
+      });
+      vid.addEventListener("waiting", () => {
+        if (movieState.modalOpen && !vid.paused) {
+          setBrowserVideoOverlay({
+            visible: true,
+            message: tx("Bufrer videostrøm...", "Buffering video stream..."),
+            showPlayButton: false,
+          });
+        }
+      });
+      vid.addEventListener("canplay", () => {
+        if (!vid.paused) {
+          if (playBtn) playBtn.textContent = tx("⏸ Pause", "⏸ Pause");
+          setBrowserVideoOverlay({ visible: false });
+        } else if (movieState.modalOpen) {
+          if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+          setBrowserVideoOverlay({
+            visible: true,
+            message: tx("Klar – trykk ▶ for å spille av", "Ready – tap ▶ to play"),
+            showPlayButton: true,
+          });
+        }
       });
       vid.addEventListener("pause", () => {
-        if (playBtn) playBtn.textContent = "▶ Spill";
+        if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+        if (movieState.modalOpen && !vid.ended && !movieState.streamFailed) {
+          setBrowserVideoOverlay({
+            visible: true,
+            message: tx("Satt på pause", "Paused"),
+            showPlayButton: true,
+          });
+        }
         persistBrowserMovieProgress(true);
+      });
+      vid.addEventListener("ended", () => {
+        if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+        persistBrowserMovieProgress(true);
+      });
+      vid.addEventListener("error", async () => {
+        if (!movieState.modalOpen) return;
+        const resumePos = Math.floor(getBrowserMovieTruePosition());
+        // Automatisk mobil-fallback: direkte MP4 / fMP4 -> HLS / full transkoding ved dekoder-/container-feil
+        if (!movieState.forceTranscodeFallback && movieState.modalKind === "movie") {
+          movieState.forceTranscodeFallback = true;
+          movieState.forceHlsFallback = true;
+          setBrowserVideoOverlay({
+            visible: true,
+            message: tx("Bytter til mobilkompatibel transkoding...", "Switching to mobile-compatible transcoding..."),
+            showPlayButton: false,
+          });
+          loadBrowserCinemaStream(resumePos, true);
+          return;
+        }
+        movieState.streamFailed = true;
+        if (playBtn) playBtn.textContent = tx("▶ Spill", "▶ Play");
+
+        let detailMsg = "";
+        if (movieState.usingHls && movieState.lastStreamUrl) {
+          try {
+            const probeResp = await fetch(movieState.lastStreamUrl, { credentials: "same-origin" });
+            if (!probeResp.ok) {
+              const errJson = await probeResp.json().catch(() => null);
+              if (errJson?.error) detailMsg = String(errJson.error);
+            }
+          } catch (_e) {}
+        }
+        setBrowserVideoOverlay({
+          visible: true,
+          message:
+            detailMsg ||
+            tx(
+              "Kunne ikke starte videostrømmen i nettleseren. Trykk ▶ for å prøve på nytt, eller velg «Spill på HDMI-TV».",
+              "Could not start video stream in browser. Tap ▶ to retry, or choose Play on HDMI TV."
+            ),
+          showPlayButton: true,
+        });
+      });
+      vid.addEventListener("click", () => {
+        toggleBrowserPlay();
       });
       vid.addEventListener("timeupdate", () => {
         const truePos = getBrowserMovieTruePosition();
@@ -17563,14 +19884,15 @@
           bSeek.max = String(Math.floor(dur));
           bSeek.value = String(Math.min(Math.floor(dur), Math.floor(truePos)));
         }
+        syncCinemaModalActiveChapter(truePos);
         persistBrowserMovieProgress(false);
       });
     }
 
-    playBtn?.addEventListener("click", () => {
-      if (!vid) return;
-      if (vid.paused) vid.play().catch(() => {});
-      else vid.pause();
+    playBtn?.addEventListener("click", toggleBrowserPlay);
+    bigPlayBtn?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleBrowserPlay();
     });
     document.getElementById("movie-browser-back15-btn")?.addEventListener("click", () => {
       seekBrowserCinemaTo(getBrowserMovieTruePosition() - 15);
@@ -17579,13 +19901,54 @@
       seekBrowserCinemaTo(getBrowserMovieTruePosition() + 30);
     });
     document.getElementById("movie-browser-fs-btn")?.addEventListener("click", () => {
-      const stage = document.getElementById("movie-video-stage");
-      if (vid && typeof vid.webkitEnterFullscreen === "function" && !document.fullscreenEnabled) {
-        vid.webkitEnterFullscreen();
-      } else if (stage && stage.requestFullscreen) {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-        else stage.requestFullscreen().catch(() => {});
+      const modal = document.getElementById("movie-cinema-modal");
+      const card = document.getElementById("movie-cinema-card");
+      const isNativeFs = Boolean(
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        vid?.webkitDisplayingFullscreen
+      );
+      const isImmersiveCss = Boolean(modal?.classList.contains("cinema-immersive-fs"));
+
+      if (isNativeFs || isImmersiveCss) {
+        // Hvis brukeren er i CSS-fullskjerm på iPhone mens videoen nettopp ble klar, la native iOS-fullskjerm overta eller lukk
+        exitCinemaFullscreenIfActive();
+        return;
       }
+
+      // 1. Desktop, Android og iPad med standard/webkit Fullscreen API på hele kinokortet (beholder alle kontroller + undertekstvalg!)
+      const reqFs = card?.requestFullscreen || card?.webkitRequestFullscreen;
+      if (card && typeof reqFs === "function" && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) {
+        modal?.classList.add("cinema-immersive-fs");
+        syncCinemaFullscreenButtonUi();
+        try {
+          const p = reqFs.call(card);
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              syncCinemaFullscreenButtonUi();
+            });
+          }
+          return;
+        } catch (_e) {
+          syncCinemaFullscreenButtonUi();
+          return;
+        }
+      }
+
+      // 2. iPhone Safari: bruk Apple native video-fullskjerm synkront i klikket når video-metadata er lastet
+      if (vid && typeof vid.webkitEnterFullscreen === "function" && vid.readyState >= 1) {
+        try {
+          vid.webkitEnterFullscreen();
+          syncCinemaFullscreenButtonUi();
+          return;
+        } catch (_e) {
+          // Faller rett videre til kant-til-kant CSS-fullskjerm (f.eks. i PWA standalone)
+        }
+      }
+
+      // 3. Umiddelbar kant-til-kant fullskjerm (fungerer alltid, også mens DVD spinner opp eller i iOS PWA Hjem-skjerm!)
+      modal?.classList.add("cinema-immersive-fs");
+      syncCinemaFullscreenButtonUi();
     });
 
     if (bSeek) {
@@ -17601,15 +19964,37 @@
       });
     }
 
+    document.getElementById("movie-browser-chapter-select")?.addEventListener("change", (ev) => {
+      const target = Math.max(0, Number(ev.target.value || 0));
+      seekBrowserCinemaTo(target);
+    });
     document.getElementById("movie-browser-audio-select")?.addEventListener("change", (ev) => {
       const curPos = Math.floor(getBrowserMovieTruePosition());
       movieState.audioIdx = Number(ev.target.value || 0);
       loadBrowserCinemaStream(curPos, true);
+      persistBrowserMovieProgress(true);
     });
     document.getElementById("movie-browser-sub-select")?.addEventListener("change", (ev) => {
       const curPos = Math.floor(getBrowserMovieTruePosition());
-      movieState.subKey = ev.target.value || "";
+      const nextSubKey = ev.target.value || "";
+      const mov = movieState.modalMovie;
+      const subs = movieState.modalKind === "dvd"
+        ? (movieState.dvd?.disc?.subtitle_tracks || [])
+        : (mov?.subtitle_tracks || []);
+      const nextSubObj = subs.find((s) => String(s.key) === String(nextSubKey)) || null;
+      const nextNeedsBurn = Boolean(nextSubObj && nextSubObj.is_bitmap);
+      const prevWasBurn = Boolean(movieState.activeBurnSubKey);
+      movieState.subKey = nextSubKey;
+
+      // Tekstbaserte WebVTT-undertekster (.srt/.vtt/.ass/MKV) kan byttes direkte uten å avbryte videostrømmen!
+      if (vid && movieState.modalKind === "movie" && !nextNeedsBurn && !prevWasBurn && !movieState.streamFailed) {
+        attachBrowserWebVttTrack(vid, mov, nextSubObj, movieState.isDirectFile ? 0 : movieState.streamBaseSec);
+        persistBrowserMovieProgress(true);
+        return;
+      }
+
       loadBrowserCinemaStream(curPos, true);
+      persistBrowserMovieProgress(true);
     });
 
     // Admin: Film-NAS (SMB / NFS)
@@ -18740,9 +21125,29 @@
       ev.stopPropagation();
       togglePopover("speakers-popover");
     });
+    document.getElementById("fs-open-mood-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openSoundPopoverSection("mood");
+    });
+    document.getElementById("fs-open-eq-btn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openSoundPopoverSection("eq");
+    });
     document.getElementById("fs-open-sound-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      togglePopover("sound-popover");
+      openSoundPopoverSection("timer");
+    });
+    document.querySelectorAll("[data-open-mood-sheet]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openSoundPopoverSection("mood");
+      });
+    });
+    document.querySelectorAll("[data-open-eq-sheet]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openSoundPopoverSection("eq");
+      });
     });
     document.getElementById("fs-fav-btn")?.addEventListener("click", async () => {
       if (!currentPlayingSlug) return;
@@ -18782,6 +21187,10 @@
           }
           return;
         }
+        if (lastKnownStatus?.source === "video" && lastKnownStatus?.tv_movie) {
+          await sendTvMovieControl({ action: "seek_abs", position_sec: Math.round(targetSec) });
+          return;
+        }
         const delta = Math.round(targetSec - curSec);
         if (Math.abs(delta) >= 1) {
           await seekMedia(delta);
@@ -18799,6 +21208,8 @@
       const sndBtn = document.getElementById("toggle-sound-popover-btn");
       const flBtn = document.getElementById("fleet-switcher-btn");
       const fsSpBtn = document.getElementById("fs-open-speakers-btn");
+      const fsMoodBtn = document.getElementById("fs-open-mood-btn");
+      const fsEqBtn = document.getElementById("fs-open-eq-btn");
       const fsSndBtn = document.getElementById("fs-open-sound-btn");
 
       // Bruk composedPath() slik at knapper inne i popupen som oppdaterer sin egen DOM ved klikk aldri lukker popupen!
@@ -18813,6 +21224,8 @@
         (sndBtn && path.includes(sndBtn)) ||
         (flBtn && path.includes(flBtn)) ||
         (fsSpBtn && path.includes(fsSpBtn)) ||
+        (fsMoodBtn && path.includes(fsMoodBtn)) ||
+        (fsEqBtn && path.includes(fsEqBtn)) ||
         (fsSndBtn && path.includes(fsSndBtn))
       ) {
         return;
@@ -18831,8 +21244,12 @@
           t.closest("#quick-open-fleet-btn") ||
           t.closest("#bento-open-rooms-btn") ||
           t.closest("[data-theme-open-rooms]") ||
+          t.closest("[data-open-mood-sheet]") ||
+          t.closest("[data-open-eq-sheet]") ||
           t.closest("#hifi-dsp-btn") ||
           t.closest("#fs-open-speakers-btn") ||
+          t.closest("#fs-open-mood-btn") ||
+          t.closest("#fs-open-eq-btn") ||
           t.closest("#fs-open-sound-btn"))
       ) {
         return;
@@ -19559,6 +21976,224 @@
         showToast(tx("Ny Admin-PIN er lagret!", "New Admin PIN saved!"));
       } catch (err) {
         showToast(err.message, true);
+      }
+    });
+
+    // --- WireGuard VPN-klient & LAN-Gateway ---
+    document.getElementById("wg-gateway-cb")?.addEventListener("change", (ev) => {
+      const checked = Boolean(ev.target.checked);
+      const guideBox = document.getElementById("wg-gateway-guide-box");
+      if (guideBox) guideBox.classList.toggle("hidden", !checked && !latestWireGuardState?.gateway_enabled);
+      const rmSel = document.getElementById("wg-routing-mode");
+      if (!checked && rmSel && rmSel.value === "gateway_only") {
+        rmSel.value = "all";
+      }
+    });
+
+    document.getElementById("wg-routing-mode")?.addEventListener("change", (ev) => {
+      if (ev.target.value === "gateway_only") {
+        const gwCb = document.getElementById("wg-gateway-cb");
+        if (gwCb && !gwCb.checked) {
+          gwCb.checked = true;
+          document.getElementById("wg-gateway-guide-box")?.classList.remove("hidden");
+        }
+      }
+    });
+
+    document.getElementById("wg-conf-file")?.addEventListener("change", (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const profInput = document.getElementById("wg-profile-name");
+      if (profInput && !profInput.value.trim()) {
+        profInput.value = file.name.replace(/\.conf$/i, "").slice(0, 48);
+      }
+    });
+
+    document.getElementById("wg-options-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const gwEnabled = Boolean(document.getElementById("wg-gateway-cb")?.checked);
+      let routingMode = document.getElementById("wg-routing-mode")?.value || "all";
+      if (routingMode === "gateway_only" && !gwEnabled) {
+        routingMode = "all";
+      }
+      const payload = {
+        gateway_enabled: gwEnabled,
+        routing_mode: routingMode,
+        kill_switch: Boolean(document.getElementById("wg-killswitch-cb")?.checked),
+        auto_connect: Boolean(document.getElementById("wg-autoconnect-cb")?.checked),
+        allow_vpn_inbound: Boolean(document.getElementById("wg-allow-inbound-cb")?.checked),
+      };
+      const btn = document.getElementById("btn-wg-save-options");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/wireguard/config", "POST", payload);
+        if (res.wireguard) renderAdminWireGuard(res.wireguard, true);
+        showToast(
+          gwEnabled
+            ? tx("WireGuard LAN-Gateway og rutingsvalg er lagret!", "WireGuard LAN Gateway and routing saved!")
+            : tx("WireGuard rutingsvalg er lagret!", "WireGuard routing settings saved!")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("wg-upload-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const fileInput = document.getElementById("wg-conf-file");
+      const textInput = document.getElementById("wg-conf-textarea");
+      const profInput = document.getElementById("wg-profile-name");
+      const connectNow = Boolean(document.getElementById("wg-connect-immediately-cb")?.checked);
+      const gwEnabled = Boolean(document.getElementById("wg-gateway-cb")?.checked);
+      const routingMode = document.getElementById("wg-routing-mode")?.value || "all";
+      const killSwitch = Boolean(document.getElementById("wg-killswitch-cb")?.checked);
+      const autoConnect = Boolean(document.getElementById("wg-autoconnect-cb")?.checked);
+      const allowInbound = Boolean(document.getElementById("wg-allow-inbound-cb")?.checked);
+
+      const file = fileInput?.files && fileInput.files[0];
+      const pasted = (textInput?.value || "").trim();
+      if (!file && !pasted) {
+        showToast(
+          tx("Velg en WireGuard .conf-fil eller lim inn konfigurasjonen i tekstfeltet.", "Select a WireGuard .conf file or paste the configuration text."),
+          true
+        );
+        return;
+      }
+
+      const btn = document.getElementById("btn-wg-upload");
+      if (btn) btn.disabled = true;
+      showProgressToast(
+        connectNow
+          ? tx("Validerer .conf og kobler opp WireGuard-tunnel…", "Validating .conf and connecting WireGuard tunnel…")
+          : tx("Validerer og lagrer WireGuard-profil…", "Validating and saving WireGuard profile…")
+      );
+      try {
+        let data;
+        if (file) {
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("profile_name", (profInput?.value || "").trim());
+          fd.append("connect_now", connectNow ? "1" : "0");
+          fd.append("gateway_enabled", gwEnabled ? "1" : "0");
+          fd.append("routing_mode", routingMode);
+          fd.append("kill_switch", killSwitch ? "1" : "0");
+          fd.append("auto_connect", autoConnect ? "1" : "0");
+          fd.append("allow_vpn_inbound", allowInbound ? "1" : "0");
+          const resp = await fetch("/api/admin/wireguard/config", {
+            method: "POST",
+            headers: { "X-CSRF-Token": getCsrfToken() },
+            body: fd,
+          });
+          data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            if (data && data.wireguard) renderAdminWireGuard(data.wireguard, false);
+            throw new Error((data && data.error) || tx("Kunne ikke laste inn .conf-fil.", "Could not load .conf file."));
+          }
+        } else {
+          data = await apiRequest("/api/admin/wireguard/config", "POST", {
+            conf_text: pasted,
+            profile_name: (profInput?.value || "").trim(),
+            connect_now: connectNow,
+            gateway_enabled: gwEnabled,
+            routing_mode: routingMode,
+            kill_switch: killSwitch,
+            auto_connect: autoConnect,
+            allow_vpn_inbound: allowInbound,
+          });
+        }
+        if (fileInput) fileInput.value = "";
+        if (textInput) textInput.value = "";
+        if (data.wireguard) renderAdminWireGuard(data.wireguard, true);
+        showToast(
+          data.wireguard?.active
+            ? tx("WireGuard-tunnel er opprettet og tilkoblet!", "WireGuard tunnel connected!")
+            : tx("WireGuard-profil er lagret!", "WireGuard profile saved!")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    async function triggerWireGuardAction(action, progressMsg, okMsg) {
+      if (progressMsg) showProgressToast(progressMsg);
+      try {
+        const res = await apiRequest("/api/admin/wireguard/action", "POST", { action });
+        if (res.wireguard) renderAdminWireGuard(res.wireguard, true);
+        if (okMsg) showToast(okMsg);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    document.getElementById("btn-wg-connect")?.addEventListener("click", () => {
+      triggerWireGuardAction(
+        "connect",
+        tx("Kobler til WireGuard-tunnel…", "Connecting WireGuard tunnel…"),
+        tx("WireGuard er tilkoblet!", "WireGuard connected!")
+      );
+    });
+
+    document.getElementById("btn-wg-disconnect")?.addEventListener("click", () => {
+      triggerWireGuardAction(
+        "disconnect",
+        tx("Kobler fra WireGuard-tunnel…", "Disconnecting WireGuard tunnel…"),
+        tx("WireGuard er koblet fra.", "WireGuard disconnected.")
+      );
+    });
+
+    document.getElementById("btn-wg-refresh")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/wireguard?refresh=1");
+        if (res.wireguard) renderAdminWireGuard(res.wireguard, false);
+        showToast(tx("WireGuard-status oppdatert.", "WireGuard status refreshed."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("btn-wg-delete")?.addEventListener("click", () => {
+      if (
+        !window.confirm(
+          tx(
+            "Vil du koble fra og slette den lagrede WireGuard-profilen fra enheten?",
+            "Disconnect and delete the stored WireGuard profile from this device?"
+          )
+        )
+      ) {
+        return;
+      }
+      const profInput = document.getElementById("wg-profile-name");
+      if (profInput) profInput.value = "";
+      triggerWireGuardAction(
+        "delete",
+        tx("Sletter WireGuard-profil…", "Deleting WireGuard profile…"),
+        tx("WireGuard-profilen er slettet.", "WireGuard profile deleted.")
+      );
+    });
+
+    document.getElementById("btn-wg-copy-ip")?.addEventListener("click", async () => {
+      const ipTxt = (document.getElementById("wg-guide-gw-ip")?.textContent || "").trim();
+      if (!ipTxt || ipTxt === "—") return;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(ipTxt);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = ipTxt;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        showToast(tx(`Kopierte Gateway-IP (${ipTxt})!`, `Copied Gateway IP (${ipTxt})!`));
+      } catch (_e) {
+        showToast(ipTxt);
       }
     });
 

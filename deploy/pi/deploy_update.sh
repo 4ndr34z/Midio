@@ -37,10 +37,52 @@ PY
     echo "==> Kjører maskinvare- og RPi 3/4/5 kompatibilitetstest..."
     sudo bash /opt/midio/deploy/pi/hw_check.sh --apply-tuning /opt/midio/.env
 
+    # Lås KMS/fb0 til stabil 1080p60 (720p60 på RPi 3) når TV er tilkoblet, slik at vc4 aldri velger 4096x2160@24 (297 MHz)
+    sudo python3 - <<'PY' 2>/dev/null || true
+from pathlib import Path
+
+for cmd in (Path("/boot/firmware/cmdline.txt"), Path("/boot/cmdline.txt")):
+    if cmd.is_file():
+        raw = " ".join(cmd.read_text(encoding="utf-8", errors="replace").split())
+        if raw and "root=" in raw:
+            low_mem = False
+            try:
+                for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("MemTotal:"):
+                        low_mem = int(line.split()[1]) < 1_500_000
+                        break
+            except Exception:
+                pass
+            vmode = "1280x720M@60" if low_mem else "1920x1080M@60"
+            tokens = [
+                ("console=tty3" if t == "console=tty1" else t)
+                for t in raw.split(" ")
+                if not t.startswith("video=HDMI-A-")
+            ]
+            for flag in (
+                "quiet",
+                "loglevel=3",
+                "systemd.show_status=false",
+                "logo.nologo",
+                "vt.global_cursor_default=0",
+                f"video=HDMI-A-1:{vmode}",
+                f"video=HDMI-A-2:{vmode}",
+            ):
+                key = flag.split("=", 1)[0]
+                if flag.startswith("video="):
+                    tokens.append(flag)
+                elif not any(t == flag or t.startswith(key + "=") for t in tokens):
+                    tokens.append(flag)
+            new_line = " ".join(tokens) + "\n"
+            if new_line != raw + "\n":
+                cmd.write_text(new_line, encoding="utf-8")
+        break
+PY
+
     # Hindre at NetworkManager / Trixie netplan-eth0 kaprer Docker veth*-porter når eth0 ikke er tilkoblet
     if [[ -d /etc/NetworkManager ]]; then
       sudo mkdir -p /etc/NetworkManager/conf.d
-      printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*\n" | sudo tee /etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf >/dev/null
+      printf "[keyfile]\nunmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:br-*;interface-name:midio-wg*\n" | sudo tee /etc/NetworkManager/conf.d/98-midio-docker-unmanaged.conf >/dev/null
       if command -v nmcli >/dev/null 2>&1; then
         if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "netplan-eth0"; then
           sudo nmcli connection modify "netplan-eth0" connection.interface-name eth0 2>/dev/null || true
@@ -49,11 +91,11 @@ PY
       fi
     fi
 
-    echo "==> Sikrer v2 + TV/Video/WebRTC/Hotspot/HUD maskinvarepakker (ffmpeg, fonter, HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, Hotspot, yt-dlp)..."
-    if ! command -v ffmpeg >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null 2>&1 || ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
+    echo "==> Sikrer v2 + TV/Video/WebRTC/Hotspot/WireGuard/HUD maskinvarepakker (ffmpeg, fonter, HDMI-CEC, GPIO, UxPlay, DLNA, WebRTC, Hotspot, WireGuard, yt-dlp)..."
+    if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v wg-quick >/dev/null 2>&1 || ! dpkg -s fonts-dejavu-core >/dev/null 2>&1 || ! command -v cec-ctl >/dev/null 2>&1 || ! command -v gpiomon >/dev/null 2>&1 || ! command -v uxplay >/dev/null 2>&1 || ! command -v gmediarender >/dev/null 2>&1 || ! [[ -x /usr/sbin/iw || -x /usr/bin/iw ]] || ! [[ -x /usr/sbin/nft || -x /usr/bin/nft ]] || ! [[ -x /usr/sbin/dnsmasq || -x /usr/bin/dnsmasq ]] || ! dpkg -s python3-gst-1.0 >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import gi; gi.require_version("GstWebRTC","1.0"); from gi.repository import Gst, GstWebRTC, GstSdp; Gst.init(None); assert Gst.ElementFactory.find("webrtcbin") and Gst.ElementFactory.find("nicesrc")' >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y \
-        ffmpeg fonts-dejavu-core v4l-utils gpiod uxplay gmediarender iw nftables dnsmasq-base \
+        ffmpeg fonts-dejavu-core v4l-utils gpiod uxplay gmediarender iw nftables dnsmasq-base wireguard-tools \
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
         gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-pipewire gstreamer1.0-nice \
         python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gir1.2-gst-plugins-bad-1.0 || true
@@ -167,11 +209,11 @@ EOF
       sudo sed -i 's/^After=\(.*\)/After=\1 docker.service/' /etc/systemd/system/midio-hostd.service 2>/dev/null || true
     fi
 
-    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
-    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
+    sudo chown root:root /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/manage_wireguard.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/recover_usb_cd.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
+    sudo chmod 0755 /opt/midio/hostd/hooks/probe_hdmi.py /opt/midio/hostd/hooks/manage_hotspot.py /opt/midio/hostd/hooks/manage_wireguard.py /opt/midio/hostd/hooks/boot_splash_fb0.py /opt/midio/hostd/hooks/recover_usb_cd.py /opt/midio/hostd/hooks/manage_audiobook_nas.py 2>/dev/null || true
 
     sudo tee /etc/sudoers.d/midio-tv.tmp >/dev/null <<EOF
-${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
+${PI_U} ALL=(root) NOPASSWD: /usr/bin/systemctl start midio-uxplay.service, /usr/bin/systemctl stop midio-uxplay.service, /usr/bin/systemctl restart midio-uxplay.service, /usr/bin/systemctl start midio-dlna.service, /usr/bin/systemctl stop midio-dlna.service, /usr/bin/systemctl restart shairport-sync.service, /usr/bin/systemctl restart midio-librespot.service, /usr/bin/systemctl start --no-block midio-self-update.service, /usr/bin/systemctl start midio-self-update.service, /usr/bin/python3 /opt/midio/hostd/hooks/probe_hdmi.py, /usr/bin/python3 /opt/midio/hostd/hooks/recover_usb_cd.py, /usr/bin/python3 /opt/midio/hostd/hooks/boot_splash_fb0.py *, /usr/bin/python3 /opt/midio/hostd/hooks/rename_device.py --hostname * --display-name *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01], /usr/bin/python3 /opt/midio/hostd/hooks/manage_hotspot.py apply --ssid * --isolate [01] --security *, /usr/bin/python3 /opt/midio/hostd/hooks/manage_wireguard.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_wireguard.py apply, /usr/bin/python3 /opt/midio/hostd/hooks/manage_wireguard.py stop, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py status --target movies, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py mount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target audiobooks, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target music, /usr/bin/python3 /opt/midio/hostd/hooks/manage_audiobook_nas.py unmount --target movies, /usr/sbin/rfkill unblock bluetooth, /usr/bin/btmgmt find -b, /usr/bin/btmgmt find -l, /usr/bin/btmgmt rm-adv 1, /usr/bin/btmgmt add-adv -d * -g 1, /usr/bin/btmgmt pair -c 3 -t 0 *, /usr/bin/hciconfig hci0 reset
 EOF
     sudo chmod 440 /etc/sudoers.d/midio-tv.tmp
     sudo visudo -cf /etc/sudoers.d/midio-tv.tmp >/dev/null && sudo mv -f /etc/sudoers.d/midio-tv.tmp /etc/sudoers.d/midio-tv || sudo rm -f /etc/sudoers.d/midio-tv.tmp
@@ -239,6 +281,11 @@ PWE
     sudo systemctl daemon-reload
 
     echo "==> Starter OwnTone AirPlay 2 Multi-rom-motor (127.0.0.1:3689)..."
+    for _nas_mp in /var/lib/midio/owntone-media/SMB /var/lib/midio/audiobooks-nas /var/lib/midio/movies-nas; do
+      if grep -qs " ${_nas_mp} " /proc/mounts && ! sudo ls -d "${_nas_mp}" >/dev/null 2>&1; then
+        sudo umount -l "${_nas_mp}" 2>/dev/null || true
+      fi
+    done
     sudo mkdir -p /var/lib/midio/owntone-cache /var/lib/midio/owntone-media /var/lib/midio/owntone-media/SMB /var/lib/midio/audiobooks /var/lib/midio/audiobooks-nas /var/lib/midio/ab-covers /var/lib/midio/movies /var/lib/midio/movies-nas /var/lib/midio/movie-posters
     sudo chmod 0777 /var/lib/midio/audiobooks /var/lib/midio/ab-covers /var/lib/midio/movies /var/lib/midio/movie-posters 2>/dev/null || true
     sudo python3 /opt/midio/hostd/assets/generate_fallback_wav.py >/dev/null 2>&1 || true
@@ -320,6 +367,11 @@ PY
     echo "==> Restarter midio-hostd og oppdaterer midio-web container..."
     sudo systemctl restart midio-hostd.service
     cd /opt/midio
+    for _nas_mp in /var/lib/midio/owntone-media/SMB /var/lib/midio/audiobooks-nas /var/lib/midio/movies-nas; do
+      if grep -qs " ${_nas_mp} " /proc/mounts && ! sudo ls -d "${_nas_mp}" >/dev/null 2>&1; then
+        sudo umount -l "${_nas_mp}" 2>/dev/null || true
+      fi
+    done
     if sudo docker compose version >/dev/null 2>&1; then
       sudo docker compose up -d --build
     else

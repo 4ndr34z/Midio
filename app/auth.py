@@ -168,6 +168,61 @@ def admin_required(view_func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def issue_media_stream_token(ttl_sec: int = 21600) -> str:
+    """Utsteder tilstandsløs HMAC-SHA256-signert mediestrøm-nøkkel (6t TTL) for iOS AppleCoreMedia / mobil <video>."""
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not secret:
+        return ""
+    exp_ts = int(time.time()) + max(300, int(ttl_sec))
+    nonce = secrets.token_urlsafe(12).replace("|", "_")
+    msg = f"mv1|{exp_ts}|{nonce}"
+    sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{msg}|{sig}"
+
+
+def verify_media_stream_token(signed_token: str) -> bool:
+    """Verifiserer HMAC-SHA256 mediestrøm-nøkkel for <video> og HLS-segmenter på mobilnettlesere."""
+    raw = (signed_token or "").strip()
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not raw or not secret or len(raw) > 220:
+        return False
+    parts = raw.split("|")
+    if len(parts) != 4 or parts[0] != "mv1" or not parts[1].isdigit() or not parts[2] or not parts[3]:
+        return False
+    if int(parts[1]) < int(time.time()):
+        return False
+    msg = f"mv1|{parts[1]}|{parts[2]}"
+    expected_sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return secrets.compare_digest(expected_sig, parts[3])
+
+
+def lan_media_stream_required(view_func: Callable[..., Any]) -> Callable[..., Any]:
+    """Tilgangskontroll for skrivebeskyttede <video>/HLS/WebVTT-strømmer på LAN (støtter sesjon ELLER signert mt-token for iOS Safari)."""
+
+    @functools.wraps(view_func)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        mt_tok = str(request.args.get("mt") or "").strip()
+        has_auth = bool(
+            session.get("csrf_token")
+            or is_admin_authenticated()
+            or extract_verified_cast_token()
+            or (mt_tok and verify_media_stream_token(mt_tok))
+        )
+        if not has_auth:
+            return jsonify({"ok": False, "error": "Krever gyldig nettlesersesjon."}), 401
+        raw_ip = (request.remote_addr or "").strip()
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+            is_lan = ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+        except ValueError:
+            is_lan = False
+        if not is_lan and not is_admin_authenticated():
+            return jsonify({"ok": False, "error": "Videostrømming uten Admin-innlogging er kun tillatt på lokalnettet."}), 403
+        return view_func(*args, **kwargs)
+
+    return wrapped
+
+
 def lan_session_required(view_func: Callable[..., Any]) -> Callable[..., Any]:
     """Eksplisitt tilgangskontroll for åpen LAN-avspilling: krever aktiv sesjon og privat LAN/loopback-IP."""
 
