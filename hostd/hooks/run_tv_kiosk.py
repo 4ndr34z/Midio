@@ -117,6 +117,7 @@ def main() -> int:
     # Kritisk på Raspberry Pi uten fysisk USB-mus/tastatur (kun HDMI-CEC):
     os.environ.setdefault("WLR_LIBINPUT_NO_DEVICES", "1")
     os.environ.setdefault("XKB_DEFAULT_LAYOUT", "no")
+    os.environ.setdefault("LANGUAGE", "nb_NO:nb:no")
     os.environ.setdefault("NO_AT_BRIDGE", "1")
 
     profile_dir = Path(f"/tmp/midio-tv-kiosk-profile-{uid}")
@@ -130,6 +131,7 @@ def main() -> int:
         chromium_bin,
         "--ozone-platform=wayland",
         "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL",
+        "--lang=nb",
         "--kiosk",
         f"--app={TARGET_URL}",
         "--mute-audio",

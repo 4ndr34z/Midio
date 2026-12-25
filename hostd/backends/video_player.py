@@ -1046,19 +1046,46 @@ class VideoController:
                 return
             self.clear_channel_strip()
             was_kiosk_running = self._service_active("midio-tv-kiosk.service")
-            if not was_kiosk_running:
+            wayland_ready = self._wait_for_wayland_socket(timeout_sec=0.25) if was_kiosk_running else False
+            if not was_kiosk_running or not wayland_ready:
+                was_ux_active = shutil.which("uxplay") is not None and self._service_active("midio-uxplay.service")
+                if was_ux_active:
+                    try:
+                        subprocess.run(
+                            ["sudo", "-n", "/usr/bin/systemctl", "stop", "midio-uxplay.service"],
+                            capture_output=True,
+                            timeout=5.0,
+                            check=False,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                    dl_ux = time.monotonic() + 2.0
+                    while time.monotonic() < dl_ux:
+                        if not self._service_active("midio-uxplay.service"):
+                            break
+                        time.sleep(0.1)
+                    time.sleep(0.15)
                 try:
                     subprocess.run(
                         ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-tv-kiosk.service"],
                         capture_output=True,
-                        timeout=6.0,
+                        timeout=8.0,
                         check=False,
                     )
                 except (OSError, subprocess.SubprocessError):
                     pass
-                self._wait_for_wayland_socket(timeout_sec=2.5)
-                if shutil.which("uxplay") and self._service_active("midio-uxplay.service"):
-                    self._restart_uxplay_if_active()
+                wl_ok = self._wait_for_wayland_socket(timeout_sec=5.5)
+                if was_ux_active and wl_ok:
+                    self._write_uxplayrc()
+                    try:
+                        subprocess.run(
+                            ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-uxplay.service"],
+                            capture_output=True,
+                            timeout=4.0,
+                            check=False,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
         else:
             self._tv_kiosk_paused_for_drm = False
             if self._service_active("midio-tv-kiosk.service"):
@@ -1614,6 +1641,7 @@ class VideoController:
             return
         need_kiosk = self._tv_kiosk_paused_for_drm or (self._tv_ui_mode == "webapp" and self._is_tv_kiosk_installed())
         self._tv_kiosk_paused_for_drm = False
+        wl_ready_for_ux = True
         if need_kiosk and self._tv_ui_mode == "webapp":
             hdmi = detect_hdmi_displays()
             if hdmi.get("connected"):
@@ -1621,13 +1649,13 @@ class VideoController:
                     subprocess.run(
                         ["sudo", "-n", "/usr/bin/systemctl", "restart", "midio-tv-kiosk.service"],
                         capture_output=True,
-                        timeout=6.0,
+                        timeout=8.0,
                         check=False,
                     )
                 except (OSError, subprocess.SubprocessError):
                     pass
-                self._wait_for_wayland_socket(timeout_sec=2.4)
-        if not self._uxplay_paused_for_mpv:
+                wl_ready_for_ux = self._wait_for_wayland_socket(timeout_sec=5.5)
+        if not self._uxplay_paused_for_mpv or not wl_ready_for_ux:
             return
         self._uxplay_paused_for_mpv = False
         if shutil.which("uxplay"):

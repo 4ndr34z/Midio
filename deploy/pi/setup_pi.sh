@@ -331,15 +331,26 @@ chmod +x "${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py" 2>/dev/null || true
 cat >/etc/systemd/system/midio-tv-kiosk.service <<EOF
 [Unit]
 Description=Midio Interactive TV Web App Kiosk (Wayland + Chromium)
-After=network-online.target docker.service midio-hostd.service
+After=network-online.target systemd-user-sessions.service systemd-logind.service docker.service midio-hostd.service
 
 [Service]
 User=${PI_USER}
 Group=video
-SupplementaryGroups=render input tty
+SupplementaryGroups=render input tty audio
+PAMName=login
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
 Environment=XDG_RUNTIME_DIR=/run/user/${PI_UID}
+Environment=XDG_SESSION_TYPE=wayland
+Environment=LIBSEAT_BACKEND=logind
 Environment=WLR_LIBINPUT_NO_DEVICES=1
 Environment=XKB_DEFAULT_LAYOUT=no
+ExecStartPre=+/usr/bin/chvt 7
 ExecStart=/usr/bin/python3 ${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py
 Restart=on-failure
 RestartSec=4
