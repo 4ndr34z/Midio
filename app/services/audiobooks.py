@@ -5,7 +5,7 @@ Ansvar:
 - Smart Auto-Rewind etter lang pause (5s / 15s / 30s).
 - Chunked dra-og-slipp opplasting direkte til /var/lib/midio/audiobooks (med streng sti- og filtypevalidering).
 - Kryptert lagring av SMB/NFS NAS-konfigurasjon i app_settings ('audiobook_nas_config').
-- Automatisk, HMAC-SHA256-signert LAN-flåtesynkronisering mellom Midio-bokser (f.eks. midio.local <-> kieran.local).
+- Automatisk, HMAC-SHA256-signert LAN-flåtesynkronisering mellom Midio-bokser (f.eks. stue.local <-> kjokken.local).
 """
 
 from __future__ import annotations
@@ -541,7 +541,7 @@ def validate_and_save_audiobook_nas_config(conn: Any, cfg_in: dict[str, Any]) ->
 
 
 # -----------------------------------------------------------------------------
-# 5. Automatisk LAN-Flåtesynkronisering (midio.local <-> kieran.local)
+# 5. Automatisk LAN-Flåtesynkronisering (stue.local <-> kjokken.local)
 # -----------------------------------------------------------------------------
 def push_audiobook_sync_to_peers_async(
     *,
@@ -836,7 +836,7 @@ def merge_offline_client_sync(
 
     conn.commit()
 
-    # Synkroniser umiddelbart videre til sammenkoblede Midio-bokser i huset (f.eks. midio.local <-> kieran.local)
+    # Synkroniser umiddelbart videre til sammenkoblede Midio-bokser i huset (f.eks. stue.local <-> kjokken.local)
     for pr_item in pushed_progress:
         push_audiobook_sync_to_peers_async(profile=prof, progress=pr_item, bookmarks=pushed_bookmarks, force=True)
     if not pushed_progress and pushed_bookmarks:

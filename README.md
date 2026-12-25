@@ -1,224 +1,245 @@
 <p align="center">
-  <img src="app/static/icons/icon-192.png" alt="Midio" width="112" height="112" />
+  <img src="app/static/icons/icon-192.png" alt="Midio" width="108" height="108" />
 </p>
 
 <h1 align="center">Midio</h1>
 
 <p align="center">
-  <strong>Gjør en Raspberry Pi om til et komplett, selvhostet Hi-Fi-, Multi-rom-, Lydbok-, Kino/DVD-, Vinyl-, CD-, DAB+/FM-, Veggpanel-, Smarthjem- og WireGuard-Gateway-system for hele hjemmet, hytta og møterommet.</strong><br/>
-  5 Signaturtemaer &amp; Modulær Startside &bull; Midio TrueRoom &amp; 2.1 Linkwitz-Riley Subwoofer-delefilter &bull; Analoge VU-metere, 24-bånds/3D RTA &amp; Live Lyrics &bull; Lydbok-arkiv (`.m4b`, Profiler, Offline-mobil &amp; CD&rarr;M4B) &bull; Film- &amp; USB DVD-kino (TV/Mobil-strømming, DVD&rarr;MKV &amp; Kinolys) &bull; Vinyl-ID &amp; Vinyl-Studio (LP&rarr;FLAC) &bull; USB CD-spiller &amp; Auto-FLAC-Ripper &bull; DAB+/FM Offline-beredskap (RTL-SDR) &bull; 20 FPS Musikklys (Home Assistant, Hue, Twinkly &amp; WLED) + Nordiske Lydlandskap &bull; Hus-Intercom (Lokal Norsk TTS) &amp; «Følg meg i huset» &bull; WireGuard VPN-klient &amp; LAN-Gateway &bull; Multi-Pi Fleet Audio
+  <strong>Gjør en Raspberry Pi om til et komplett lyd-, kino-, radio-, lydbok- og smarthjemsystem for hjemmet, hytta og møterommet.</strong>
 </p>
-
----
-
-Har du gode høyttalere, en stereo-forsterker, en Bluetooth-høyttaler eller en TV du vil gjøre moderne og trådløs? **Midio** forvandler en Raspberry Pi (3, 4 eller 5) til en lynrask mediespiller og hjemmesentral med skandinavisk Hi-Fi-grensesnitt som hele husstanden styrer rett fra mobilen, nettbrettet, PC-en – eller med den vanlige **TV-fjernkontrollen** – helt uten apper fra App Store, brukerkontoer, skybinding, abonnementer eller reklame.
-
-Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte (`NO | EN`) uten at avspillingen stopper, og kommer med **5 gjennomarbeidede signaturtemaer** (*Spatial Audio*, *Nordic Minimal*, *Vintage Hi-Fi Rack*, *Roon-stil* og *Bento Dashboard*) samt fritt tilpassbar startside og bunnmeny per skjerm.
 
 <p align="center">
-  <img src="docs/midio-arkitektur.jpg" alt="Midio – Slik henger alt sammen" width="100%" />
+  <a href="#slik-kommer-du-i-gang">Kom i gang</a> &nbsp;&bull;&nbsp;
+  <a href="#oversikt--alt-i-én-boks">Oversikt</a> &nbsp;&bull;&nbsp;
+  <a href="#bruksmanual">Bruksmanual</a> &nbsp;&bull;&nbsp;
+  <a href="#wireguard-vpn--gateway-for-andre-enheter">WireGuard &amp; Gateway</a> &nbsp;&bull;&nbsp;
+  <a href="#hvilken-raspberry-pi-passer">Maskinvare</a> &nbsp;&bull;&nbsp;
+  <a href="#test-midio-på-pc-eller-mac">Prøv på PC/Mac</a>
 </p>
 
 ---
 
-## Hva gjør Midio unikt?
+Har du gode høyttalere, en stereo-forsterker, trådløse høyttalere eller en TV du vil gi nytt liv? **Midio** forvandler en Raspberry Pi til en rask og brukervennlig mediesentral som hele husstanden styrer fra mobilen, nettbrettet, PC-en – eller direkte med den vanlige **TV-fjernkontrollen**.
 
-Midio kombinerer funksjoner kommersielle lukkede systemer (som Sonos, HomePod, Apple TV, Chromecast og vanlige streamere) enten låser inne i egne økosystemer eller rett og slett ikke støtter:
+Alt kjører lokalt hos deg, helt uten apper fra App Store, brukerkontoer, abonnementer, skybinding eller reklame. Grensesnittet støtter både **norsk og engelsk** (`NO | EN`) med øyeblikkelig språkbytte.
 
-1. **Hybrid Multi-rom + Synchronized Fleet Audio («Grupper Stue + Kjøkken») & mikrofonbasert Auto-Sync:**
-   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom**, velg **HDMI TV-lyd**, eller trykk **`🔗 Grupper alle bokser`** i Flåte-menyen for å koble flere Midio-bokser på lokalnettet (f.eks. `stue.local` + `kjokken.local`) inn på én felles, sample-synkronisert **OwnTone RAOP master-klokke** med **felles gruppevolum** – akkurat som Sonos, helt lokalt. Innebygd **akustisk mikrofon-kalibrering (Auto-Sync)** nullstiller i tillegg lydforsinkelsen (ms) mellom rommene automatisk med mobilens mikrofon.
-2. **«Midio TrueRoom» Akustisk Romkorreksjon + Ekte 24 dB/okt Linkwitz-Riley 2.1 Subwoofer-delefilter i PipeWire:**
-   Trykk **`Kalibrer rommet (12 sek)`**, hold telefonen der du pleier å sitte mens høyttalerne spiller et 12-sekunders logaritmisk Farina-frekvenssveip (`28 Hz – 17,5 kHz`), og la Midio automatisk beregne en skreddersydd **10-bånds PipeWire biquad korreksjonskurve** per lydutgang. Har du en egen utgang til aktiv subwoofer (f.eks. 3,5 mm AUX eller ekstra USB-DAC)? PipeWire kjører et ekte **24 dB/okt Linkwitz-Riley (`LR4`) 2.1 delefilter (`40–120 Hz`)** som avlaster bokhyllehøyttalerne med høypass og sender lavpass med **`0° / 180°` fasevender**, separat nivå og individuell **TrueRoom sub-romkorreksjon** til subwooferen.
-3. **5 Signaturtemaer, Tilpassbar Modulær Startside, Analoge VU-metere, 24-bånds/3D RTA & `Live Lyrics`:**
-   Velg visuell stil (*Spatial*, *Nordic*, *Hi-Fi Rack*, *Roon* eller *Bento*), bestem selv hvilke moduler og faner hver telefon eller kjøkken-iPad skal vise (med automatisk skjuling av frakoblede fysiske kilder), og bytt mellom varmt bakgrunnsbelyste **analoge stereo nåle-VU-metere**, **24-bånds / 3D sanntids frekvensspekter (RTA)** og **rullende sangtekster (`Live Lyrics`)** på mobil og TV.
-4. **Komplett Lydbok-arkiv (`.m4b` & NAS) med Husstandsprofiler, Offline-flymodus på mobil & Flerplate CD&rarr;M4B-ripper:**
-   Lytt til kapitteldelte `.m4b`- og mappebaserte lydbøker med egne profiler per familiemedlem, *Smart Auto-Rewind*, hastighetsvalg og sleep-timer ved *«Slutten av kapittelet»*. Last ned lydbøker for **100 % offline avspilling på iPhone/Android/iPad** på flyet eller fjellet med automatisk bokmerkesynk når du er hjemme igjen – eller ripp fysiske lydbok-CD-er (flere plater) rett til én kapitteldelt `.m4b`-bok!
-5. **Komplett Film- & USB DVD-kino på TV og Mobil – med DVD&rarr;MKV-ripping og Automatisk Kinolys:**
-   Spill filmer og serier (`.mkv`, `.mp4`, `.avi`, `.mpg`, DVD-mapper) fra lokal lagring eller SMB/NFS NAS både på **HDMI-TV** og direkte i **nettleseren på mobil/nettbrett** (med HLS/remux og WebVTT-undertekster). Sett en fysisk DVD i et USB DVD-drev for direkte visning eller **tapsfri ripping med kapitler til `.mkv`**, mens Midio automatisk demper stuebelysningen til kinomodus!
-6. **Platespiller («Vinyl-ID» & `LP -> FLAC` Studio), USB CD-spiller, RTL-SDR DAB+/FM & Direkte SMB/NFS NAS:**
-   - **Platespiller + Vinyl-ID + Vinyl-Studio:** Automatisk nål-ned oppstart (`-42 dBFS`), 8-sekunders **Chromaprint/AcoustID** LP-gjenkjenning med cover og sangtekst på TV-en, samt **Vinyl/Kassett-Studio** som tar opp hele platesider til tapsfri FLAC med automatisk sporoppdeling.
-   - **USB CD-spiller:** MusicBrainz DiscID + Cover Art Archive – spill direkte i hele huset (`16-bit / 44.1 kHz`) eller ripp automatisk til FLAC (lokalt eller rett til skrivbar SMB/NFS NAS).
-   - **NRK sanntids programkort, «⟲ Fra start» & DAB+/FM Offline-beredskap (`RTL2832U`):** Start pågående NRK-sending fra første sekund (3-timers HLS DVR), eller motta ekte luftbåren DAB+ og FM helt uten internett – inkludert automatisk nød-fallback ved nettbortfall.
-7. **20 FPS Levende Musikklys (Home Assistant, Philips Hue, Twinkly & WLED), Lydlandskap, Hus-Intercom & «Følg meg»:**
-   Ett-trykks **Rom-stemninger** i topplinjen, 20 FPS takt-synkronisert musikkbelysning med automatisk Home Assistant LAN-oppdagelse og visuell lampevelger, offline **Nordiske Lydlandskap** (*Peis*, *Kystregn*, *Nattskog*, *Vinylvarme*), **Hus-Intercom** med lokal norsk **Piper TTS**-talesyntese, og **«Følg meg i huset»** (Bluetooth nærhets-handoff).
-8. **Innebygd WireGuard VPN-klient & Zero Trust LAN-Gateway + 5 GHz Møteroms-Wi-Fi & DNS-01 HTTPS:**
-   Last inn en ferdig WireGuard `.conf`-fil rett i nettleseren for å koble Midio til ditt eget hjemme-/hytte-VPN eller en VPN-leverandør – og aktiver valgfritt **LAN-Gateway** (med Kill-Switch, DNS-videresending og modus for *«Kun Gateway for andre enheter»*) slik at Apple TV, Smart-TV, PC eller mobil på lokalnettet kan bruke WireGuard-tunnelen helt uten egen VPN-app!
+<p align="center">
+  <img src="docs/midio-arkitektur.jpg" alt="Midio – Oversikt" width="100%" />
+</p>
 
 ---
 
-## Full funksjonsoversikt
+## Oversikt – alt i én boks
 
-### 1. Utseende, 5 Signaturtemaer & Modulær Startside
-- **5 gjennomarbeidede temaer:** Bytt øyeblikkelig mellom **Spatial Audio** (mørkt glass og dybde), **Nordic Minimal** (lys/dempet skandinavisk ro), **Vintage Hi-Fi Rack** (børstet metall og varme VU-detaljer), **Roon-stil** (redaksjonell typografi og fokus på albumkunst) og **Bento Dashboard** (oversiktlige kortruter).
-- **Tilpassbar startside og bunnmeny (`Tilpass Hjem & Dock`):**
-  - Velg ferdige oppsett (*Rolig standard*, *Minimal radio*, *Kjøkken & Familie*, *Hi-Fi-entusiast*) eller skru enkeltmoduler av/på i valgfri rekkefølge med **Full** eller **Halv** bredde (*Spiller nå*, *Fortsett der du slapp*, *Favorittkanaler*, *Tilkoblede lydkilder*, *Analogt Stereo VU-meter*, *Stemning & Romlys*, *Podkasthylle*, *Klokke/Yr/Kalender* og *Hurtig-Intercom*).
-  - Velg hvilke faner som vises i bunnmenyen per enhet (lagres lokalt på skjermen, eller som felles husstandsstandard av Admin), og skjul automatisk frakoblede fysiske kilder (CD, DVD, Vinyl, DAB+, NAS) når de ikke er i bruk.
-
-### 2. Radio, NRK «Spill fra start», DAB+/FM (RTL-SDR) & Podkaster
-- **Direkteradio for 25+ land med sanntids låtmetadata & albumcover:** Viser sanntids **artist, låttittel, program og høyoppløselig albumcover** fra NRK (40+ riks- og distriktskanaler), kommersielle kanaler (P4, Radio Norge, Radio Rock, Vinyl, BBC, NPR, KEXP, ABC, CBC m.fl.) og universelle ICY-strømmer – inkludert ferdige landspakker, søk i 30 000+ globale kanaler (Radio-Browser), egne strømme-URL-er, låthistorikk og **Husets favoritter** (`★`).
-- **NRK sanntids programvisning & «⟲ Start programmet fra begynnelsen»:** Se direkte på NRK-kortene hva som sendes *akkurat nå* med klokkeslett og fremdriftslinje, og trykk **`⟲ Fra start`** for å spille pågående sending fra første sekund (via NRK `psapi` On-Demand eller 3-timers HLS DVR-buffer).
-- **Luftbåren DAB+ og FM uten internett (USB RTL-SDR):** Med en rimelig `RTL2832U` USB-antennepinne mottar Midio ekte DAB+ (`welle-cli`) og FM (`rtl_fm`) lokalt, med kanalsøk og valgfri **automatisk nød-fallback** dersom internettforbindelsen faller ut.
-- **Samlet NRK Radio/Podkast (`psapi.nrk.no`) & Apple Podcasts:** Søk i serier og enkeltepisoder, bla i *Populære fra NRK*, lim inn delingslenker fra `radio.nrk.no`, Apple Podcasts eller RSS, og fortsett sømløst der du slapp.
-
-### 3. Lydbok-arkiv (`.m4b`), Profiler, Offline-mobil & CD&rarr;M4B
-- **Dedikert Lydbok-bibliotek:** Støtter kapitteldelte `.m4b`-filer og flerfils lydbokmapper (`.mp3`, `.m4a`, `.flac`, `.opus` med `metadata.opf` / innebygde omslag og beskrivelser) fra både lokal lagring og montert SMB/NFS NAS.
-- **Individuelle lytteprofiler & Smart Auto-Rewind:** Hvert familiemedlem har sin egen fremdrift, bokmerker og avspillingshastighet (`0.75x – 2.0x`). Etter lengre pauser spoler Midio automatisk noen sekunder tilbake så du finner tråden, og sleep-timeren har eget valg for **«Ved slutten av kapittelet»**.
-- **Offline-modus på reise (`✈️ På farten`):** Last ned lydbøker direkte til nettleserens lokale lagring (IndexedDB + Service Worker HTTP 206 Range-strømming, med automatisk AAC-kompatibilitet for iOS Safari). Lytt helt uten dekning på fly eller hytte – lytteposisjon og bokmerker synkroniseres automatisk tilbake (nyeste tidsstempel vinner) når du er på Wi-Fi igjen.
-- **Fysisk Lydbok-CD til `.m4b`-ripper:** Sett inn én eller flere CD-plater fra en lydbokboks – Midio ripper platene etter tur og syr dem sammen til én ferdig kapitteldelt `.m4b`-lydbok i arkivet.
-
-### 4. Film- & USB DVD-kino (HDMI-TV, Mobilstrømming, DVD&rarr;MKV & Kinolys)
-- **Multi-format film- og seriekatalog:** Indekserer `.mkv`, `.mp4`, `.m4v`, `.avi`, `.mpg`/`.mpeg`, `.webm` og DVD-mapper fra lokal lagring og SMB/NFS NAS – med smart filnavn- og serie/sesong-tolkning (`S01E02`), `.nfo`-lesing, automatisk plakathenting og per-profil *«Fortsett der du slapp»*.
-- **Spill på HDMI-TV eller direkte på mobil/nettbrett/PC:**
-  - På **HDMI-TV** avspilles filmen maskinvareakselerert i fullskjerm med valg av lydspor, undertekster og kapitler rett fra mobilen eller TV-fjernkontrollen (HDMI-CEC).
-  - I **nettleseren** strømmes filmen direkte via sanntids `ffmpeg` remux/transkode og adaptiv HLS for iOS/Android – komplett med konverterte **WebVTT-undertekster** (fra `.srt`, `.ass` og innebygde spor) som følger spoling på sekundet.
-- **USB DVD-ROM-spiller & DVD&rarr;MKV-ripper:** Oppdager innsatt DVD automatisk på Hjem- og TV-skjermen (med tittel-/kapitteloversikt via `lsdvd` + `libdvdnav`/`libdvdcss`), lar deg spille platen direkte på TV eller i nettleser, eller **rippe hovedfilmen / valgt tittel tapsfritt med kapitler til `.mkv`** (lokalt eller direkte til NAS).
-- **Kinolys & Action-effekter:** Kan automatisk dempe tilkoblede smarthjem-lys til varm kinobelysning ved filmstart, heve lyset mykt ved pause og gi valgfrie sanntids lysimpulser ved eksplosjoner og actionscener.
-
-### 5. Vinyl-ID, Vinyl/Kassett-Studio (`LP -> FLAC`), USB CD & Nettverkslagring (SMB/NFS)
-- **Platespiller / USB Line-In med Vinyl-ID & Vinyl-Studio:**
-  - Passiv signalstart (`-42 dBFS`) vekker valgt **Rom-scene** automatisk når stiften treffer platen, identifiserer utgivelsen via **Chromaprint (`fpcalc` / AcoustID)** med LP-cover og sangtekst, og stopper ved stillhet.
-  - **Vinyl/Kassett-Studio:** Digitaliser LP-plater og kassetter til tapsfri FLAC i biblioteket med automatisk sporoppdeling ved rillestillhet.
-- **USB CD-spiller & Auto-FLAC-Ripper:** Slår opp CD-en via MusicBrainz DiscID + Cover Art Archive for direkte avspilling (inkl. shuffle/repeat og valg av enkeltspor via HDMI-CEC) eller tapsfri `cdparanoia` &rarr; FLAC-ripping til lokal disk eller NAS.
-- **Direkte SMB/CIFS & NFS-montering + Navidrome/Subsonic/Jellyfin & Squeezelite:**
-  - Monter delte nettverksmapper (SMB med gjest eller passord, samt NFS) separat for **Musikk**, **Lydbøker** og **Filmer & Serier** under *Innstillinger &rarr; Lagring* – med automatisk selvreparasjon av nettverksmonteringer, planlagt/manuell medieskanning og mulighet til å flytte eller slette mediefiler mellom lokal lagring og NAS.
-  - Full støtte for direkte oppslag i **Navidrome / OpenSubsonic / Subsonic / Jellyfin** samt innebygd **Squeezelite**-mottaker for Lyrion Music Server.
-
-### 6. Spillerpanel, Midio TrueRoom, 2.1 Delefilter, Multi-rom & Fleet Audio
-- **Midio TrueRoom (12 sek) + 10-bånds Studio-EQ per utgang + Kvelds-Loudness:** Fasevennlig 10-bånds PipeWire-korreksjon (`31 Hz – 16 kHz`) med individuelt minne per lydutgang (`HDMI`, `I2S DAC`, `USB DAC`, `AUX`, hver `Bluetooth-høyttaler`), sanntids SVG-kurve og automatisk Fletcher-Munson kvelds-loudness.
-- **24 dB/okt Linkwitz-Riley (`LR4`) 2.1 Subwoofer-delefilter:** Ekte høypass/lavpass-deling (`40–120 Hz`), `0° / 180°` fasevender og egen TrueRoom-kalibrering for separat aktiv subwoofer-utgang.
-- **Multi-rom, Akustisk Auto-Sync & Synchronized Fleet Audio:** Kombiner AirPlay 2-høyttalere (med persistent volumminne per høyttaler), Bluetooth-høyttalere, HDMI TV, lokal DAC, avspilling direkte på egen telefon/PC (*Kun her* / *Begge*) og sample-synkronisert gruppering av flere Midio-bokser på LAN (`_midio._tcp`).
-
-### 7. Levende Atmosfære (20 FPS Musikklys & Lydlandskap), Intercom & «Følg meg»
-- **1-trykks Rom-stemninger & 20 FPS Sanntids Musikklys:**
-  - Velg romstemning rett fra topplinjen (*Peiskos*, *Regnværsro*, *Nattskog*, *Vinyl Lounge*, *Følg musikken*, *Fest & Rytme* m.fl.).
-  - Styrer **Home Assistant-lys** (med automatisk LAN-oppdagelse, visuell lampevelger, Zigbee-batching med `transition=0` og taktsynkronisert farge-/hvitpuls uten utvasking), **Philips Hue Bridge**, **Twinkly** (20 FPS romlig UDP sanntidsstrømming) og **WLED** via adaptiv AGC- og bass/rytme-detektor.
-- **Offline Nordiske Lydlandskap:** Innebygd prosedyregenerert og sømløs natur-/peislyd som kan spilles alene eller sendes synkront til AirPlay 2-rom.
-- **Hus-Intercom (med lokal norsk Piper TTS) & «Følg meg i huset»:** Send talemeldinger (innspilt fra mikrofon eller lest opp lokalt med norsk talesyntese) til dette rommet eller alle sammenkoblede Midio-bokser med myk lyd-ducking, og la Bluetooth nærhetsmåling flytte musikken automatisk etter deg i huset.
-
-### 8. WireGuard VPN-klient & Zero Trust LAN-Gateway
-- **Last inn ferdig WireGuard `.conf`-fil på sekunder:**
-  - Last opp en `.conf`-fil eller lim inn konfigurasjonen direkte under **`Innstillinger -> Sikkerhet & VPN -> WireGuard VPN-klient & LAN-Gateway`**.
-  - Kompatibel med standard WireGuard-profiler fra bl.a. PiVPN, `wg-easy`, UniFi, pfSense/OPNsense, MikroTik, Fritz!Box, Tailscale/Headscale-eksport, Mullvad og ProtonVPN (både IPv4, dual-stack IPv4/IPv6, full-tunnel `0.0.0.0/0` og split-tunnel).
-  - **Streng Zero Trust `.conf`-vask:** Eventuelle `PreUp`/`PostUp`/`PreDown`/`PostDown`/`SaveConfig`-skript strippes automatisk før tunnelen startes slik at opplastede filer aldri kan kjøre vilkårlige shell-kommandoer, og `PrivateKey`/`PresharedKey` lagres kun med `0600`-rettigheter og eksponeres aldri tilbake til API eller nettleser.
-- **Bruk Midio som WireGuard-Gateway for andre enheter på lokalnettet:**
-  - Slå på **`Aktiver LAN-Gateway`** for å dele WireGuard-forbindelsen med Apple TV, Smart-TV, spillkonsoll, Mac/PC eller mobil på lokalnettet – helt uten å installere VPN-klient på hver enkelt enhet.
-  - Sett kun **Ruter / Standard Gateway** (og **DNS**) på ønsket enhet til Midios lokale IP-adresse (vises ferdig i et eget oppsettkort med ett-klikks kopiering). Midio håndterer kjerne-videresending, `nftables` Masquerade/NAT, automatisk TCP MSS-tilpasning (`rt mtu` mot MTU-heng), `DOCKER-USER`-integrasjon og automatisk DNS-videresending gjennom tunnelen.
-  - **To fleksible rutingsmoduser:**
-    1. **Hele boksen + Gateway:** Både Midio selv og enheter som bruker Midio som Gateway rutes gjennom WireGuard (perfekt f.eks. i feriehus i utlandet koblet mot norsk WireGuard hjemme slik at både Midios NRK-radio og Apple TV får norsk tilkobling).
-    2. **Kun Gateway for andre enheter:** Midios egen trafikk (NRK Radio, AirPlay 2, NAS, Home Assistant) går direkte på lokalnettet helt utenom VPN, mens kun enheter på lokalnettet som peker sin Gateway til Midio rutes gjennom WireGuard-tunnelen (via dedikert kjerne-rutetabell `51821` og `fwmark`).
-  - **Innebygd Gateway Kill-Switch & Innkommende vern:** Blokkerer automatisk ukryptert WAN- og IPv6-lekkasje fra Gateway-klienter dersom VPN-tunnelen skulle falle ned, og blokkerer uønskede innkommende tilkoblinger fra kommersielle VPN-nett som standard (med eget valg for å tillate innkommende tilgang over ditt eget Hjemme-/Hytte-VPN).
-
-### 9. Veggpanel (`/panel`), Fest-Jukebox (`/jukebox`), Trådløs TV (`/cast`), 5 GHz Hotspot & Drift
-- **Veggpanel (`/panel`) & Fest-Jukebox (`/jukebox`):** Høy-kontrast berøringspanel med klokke, Yr-vær (Namsos standard + hele Kartverkets stedsnavnregister), iCal-kalender, VU-meter, Intercom og automatisk nattdemping – samt sosial selskapsmodus med QR-kode på TV-en hvor gjester stemmer frem låter i køen.
-- **Trådløs Møteroms- & Stue-TV (`/cast`), AirPlay TV, Miracast & 5 GHz USB Hotspot:** Sanntids `H.264` LAN WebRTC til `kmssink`, AirPlay TV med BLE-nærhetsfyr, Windows/Linux Miracast (`Win + K`), 1080p fotokarusell (`MidioPhotos` USB Plug-and-Play), HDMI-CEC fjernkontroll inn, og valgfritt **5 GHz Møteroms-Wi-Fi** via USB-dongle med `nftables` Zero Trust LAN-isolasjon.
-- **MQTT / Home Assistant Auto-Discovery, DNS-01 HTTPS, Backup/Kloning & OTA Rollback:** Lokal MQTT-bro uten YAML, gyldig Let's Encrypt TLS på lukket LAN via DNS-01 (**Domeneshop.no**, **Cloudflare**, **Hetzner**, **DigitalOcean**, **Porkbun**, **deSEC**, **DuckDNS**), `.local`-navnebytte, direkte LAN-kloning, Nettverkslås med progressiv brute-force-sperre og ett-klikks GitHub OTA-oppdatering med automatisk tilbakerulling og Docker-opprydding.
+| Område | Hva du får |
+| :--- | :--- |
+| **Utseende & Startside** | **5 valgbare temaer** (*Spatial*, *Nordic*, *Hi-Fi Rack*, *Roon* og *Bento*). Tilpass hvilke kort og menyfaner som vises på hver skjerm – utstyr som ikke er koblet til skjules automatisk. |
+| **Radio, DAB+ & Podkast** | Direkteradio fra 25+ land med låtnavn og cover. Se hva som går *akkurat nå* på NRK og trykk **«⟲ Fra start»** for å høre programmet fra begynnelsen. Støtter også ekte **DAB+ og FM via USB-antenne** helt uten internett, samt søk i NRK- og Apple-podkaster. |
+| **Multi-rom & Romlyd** | Spill synkront til AirPlay 2-rom, Bluetooth-høyttalere, TV, forsterker og flere Midio-bokser samtidig. Innebygd **12-sekunders romkalibrering** med mobilmikrofon, **10-bånds EQ per høyttaler** og eget **2.1 subwoofer-delefilter**. |
+| **Lydbøker & Offline-reise** | Eget lydbokbibliotek med kapitler, hastighetsvalg, egne lytteprofiler per familiemedlem og nedlasting til mobilen for **offline-lytting på fly eller hytte**. Du kan også lese inn fysiske lydbok-CD-er rett i arkivet. |
+| **Musikk, Vinyl & CD** | Spill musikk fra lokal lagring eller nettverksdisk (NAS), **AirPlay 2**, **Spotify Connect** og **Bluetooth**. Koble til **platespiller** (starter automatisk når du senker stiften, gjenkjenner LP-cover og kan ta opp plater/kassetter) eller et **USB CD-drev** (spill direkte eller lagre CD-en i biblioteket). |
+| **Film, Serier & DVD-kino** | Spill filmer, serier og fysiske **DVD-plater** på TV-en eller strøm direkte til mobil og nettbrett med undertekster. Kan også lagre DVD-filmer til biblioteket og dempe stuebelysningen automatisk når filmen starter. |
+| **TV, Veggpanel & Møterom** | Styr kanaler med TV-fjernkontrollen, vis Yr-vær, kalender og bildekarusell på TV-en, sett opp fast **veggpanel (`/panel`)** eller **fest-jukebox (`/jukebox`)** med QR-kode for gjester, og del skjerm trådløst fra Mac, iPhone, Windows og nettleser (`/cast`). |
+| **Smarthjem & Musikklys** | Kobles direkte til **Home Assistant**, **Philips Hue**, **Twinkly**, **WLED** og **Apple HomeKit**. Velg ferdige romstemninger, synkroniser lyset i takt med musikken, eller bruk innebygd **Hus-Intercom** med norsk stemme. |
+| **WireGuard VPN & Gateway** | Last inn en ferdig WireGuard `.conf`-fil på sekunder – og la gjerne andre enheter på lokalnettet (som Apple TV, Smart-TV eller PC) bruke Midio som sin **VPN-Gateway** uten ekstra apper. |
 
 ---
 
-## Kom i gang på 5 minutter
+## Slik kommer du i gang
 
-Du trenger **verken skjerm, mus eller tastatur** koblet til Raspberry Pi-en.
+Du trenger **verken skjerm, mus eller tastatur** koblet til Raspberry Pi-en under oppsettet.
 
-### Alternativ 1: Ferdig «Sett i strøm»-kort (Windows & Linux – anbefalt!)
+### Alternativ 1: Automatisk SD-kortbygger (Windows & Linux – enklest)
 
-Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bit), forhåndskonfigurerer unikt enhetsnavn (`.local`), Wi-Fi, land/tidssone og legger inn hele Midio-oppsettet på kortet.
+Veiviseren laster ned operativsystemet, setter opp Wi-Fi, land, enhetsnavn og legger inn Midio ferdig på minnekortet.
 
-1. Sett et microSD-kort (minst 8 GB) i kortleseren på PC-en.
+1. Sett et microSD-kort (minst 8 GB) i PC-en.
 2. Start veiviseren:
-   - **Windows 10 / 11:** Dobbeltklikk på **`deploy\pi\prepare_sd_image.bat`** *(åpner PowerShell med administratorrettigheter)*.
-   - **Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen.
-3. Svar på spørsmålene i veiviseren:
-   - Enhetsnavn (f.eks. `midio`, `stue`, `kjokken` eller `hytte` &rarr; gir adressen `http://navn.local` allerede fra første oppstart)
-   - Landskode (f.eks. `NO`, `GB`, `US`, `AU`, `SE`, `DE` – setter riktig radiopakke, tidssone og Wi-Fi-frekvenser)
-   - Wi-Fi-navn (SSID), Wi-Fi-passord og ønsket Admin-PIN
-   - *Innebygd skrivesikring:* Veiviseren blokkerer automatisk systemdisker og store USB-harddisker, og synkroniserer alle partisjoner trygt før utløsing.
-4. Sett SD-kortet i Raspberry Pi-en og koble til strøm.
-   - Midio viser oppstartsfremdriften direkte på HDMI-skjermen (hvis tilkoblet), og første gangs klargjøring tar ca. **6–10 minutter**.
-5. Åpne **`http://midio.local`** (eller navnet du valgte) på mobil, nettbrett eller PC!
+   - **Windows 10 / 11:** Dobbeltklikk på `deploy\pi\prepare_sd_image.bat`
+   - **Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen
+3. Fyll inn ønsket enhetsnavn (f.eks. `midio`, `stue`, `kjokken` eller `hytte`), landskode (f.eks. `NO`), Wi-Fi og ønsket Admin-PIN.
+4. Sett kortet i Raspberry Pi-en og koble til strøm. Første oppstart klargjør alt automatisk på ca. **6–10 minutter** (fremdriften vises på TV-en dersom HDMI er koblet til).
+5. Åpne **`http://midio.local`** (eller navnet du valgte) på mobilen, nettbrettet eller PC-en!
 
----
-
-### Alternativ 2: Fra Mac (eller manuelt med Raspberry Pi Imager)
+### Alternativ 2: Fra Mac (eller med Raspberry Pi Imager)
 
 1. Skriv **Raspberry Pi OS Lite (64-bit)** til SD-kortet med **[Raspberry Pi Imager](https://www.raspberrypi.com/software/)**.
-2. Velg **Edit Settings** før skriving:
-   - **Hostname:** `midio` (eller ønsket romnavn – kan også endres når som helst senere i Midio Admin)
-   - **Username:** `pi` + ønsket passord
-   - **Wireless LAN:** Wi-Fi-navn, passord og landskode (f.eks. `NO`)
-   - **Services:** Kryss av for **Enable SSH**
-3. Sett kortet i Pi-en, sett i strøm og vent 1–2 minutter. Kjør deretter fra Midio-mappen i **Terminal**:
+2. Åpne **Edit Settings** før skriving og fyll inn:
+   - **Hostname:** `midio` (kan endres når som helst senere i innstillingene)
+   - **Username:** `pi` + valgt passord
+   - **Wireless LAN:** Wi-Fi-navn, passord og land (`NO`)
+   - **Services:** Huk av for **Enable SSH**
+3. Sett kortet i Pi-en, koble til strøm, vent et par minutter og kjør fra Midio-mappen i **Terminal**:
    ```bash
    tar --exclude="./build" --exclude="./node_modules" --exclude="./.git" -czf - . | ssh pi@midio.local "sudo mkdir -p /opt/midio && sudo tar -C /opt/midio -xzf - && sudo bash /opt/midio/deploy/pi/setup_pi.sh"
    ```
-4. Åpne **`http://midio.local`** når installasjonen er fullført!
+4. Åpne **`http://midio.local`** når installasjonen er ferdig.
 
-> **Tips – få Midio som app på telefonen (med offline-lydbøker):** Åpne Midio over `https://` i Safari (iOS) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»**. Da starter Midio i fullskjerm med eget Hi-Fi-ikon, oppstartssplash og lokal offline-avspilling av nedlastede lydbøker.
+> **Tips – få Midio som app på mobilen:** Åpne Midio i Safari (iPhone/iPad) eller Chrome (Android) og velg **«Legg til på Hjem-skjerm»**. Da åpnes Midio i fullskjerm som en vanlig app, og støtter nedlasting av lydbøker til offline-bruk.
 
 ---
 
-## Bruksguide – slik bruker du de viktigste funksjonene
+## Bruksmanual
 
-### 1. Tilpass Tema, Startside & Bunnmeny
-- Trykk **`Tilpass Hjem`** øverst på startsiden (eller gå til **`Innstillinger -> Utseende & Startside`**) for å bytte mellom de **5 signaturtemaene**, velge hurtigoppsett eller slå enkeltmoduler og faner i bunnmenyen av/på for akkurat denne skjermen.
+### 1. Utseende, temaer og egen startside
 
-### 2. WireGuard VPN-klient & LAN-Gateway for andre enheter
-1. Åpne **`Innstillinger -> Sikkerhet & VPN`** og finn kortet **WireGuard VPN-klient & LAN-Gateway**.
-2. **Last inn konfigurasjon:** Velg en ferdig `.conf`-fil fra VPN-serveren eller leverandøren din (eller lim inn teksten direkte), gi profilen et valgfritt navn og trykk **`Last inn WireGuard-konfigurasjon`**.
-3. **Del forbindelsen som LAN-Gateway (valgfritt):**
-   - Huk av for **`Aktiver LAN-Gateway`**, velg om **Hele boksen + Gateway** eller **Kun Gateway for andre enheter** skal rutes gjennom tunnelen, og trykk **`Lagre ruting & Gateway`**.
-   - På enheten på lokalnettet som skal bruke VPN-forbindelsen (f.eks. en Apple TV, Smart-TV, PC eller mobil): bytt IP-oppsett fra DHCP til **Manuelt / Statisk**, behold en ledig IP på lokalnettet, og sett både **Ruter / Standard Gateway** og **DNS** til Midios lokale IP-adresse som vises i det grønne veiledningskortet.
+Midio kan se helt forskjellig ut på telefonen i lomma og på nettbrettet på kjøkkenveggen:
 
-### 3. Lydbøker, Offline-nedlasting & Flerplate CD&rarr;M4B
-- **Spill & last ned offline:** Åpne **`Lydbok`**-fanen, velg lytteprofil øverst, og trykk på en bok for kapitteloversikt, hastighet eller **`Last ned for offline-bruk`** på mobilen.
-- **Koble til NAS eller ripp Lydbok-CD:** Under **`Innstillinger -> Lagring (SMB & NAS)`** kan du koble til en delt SMB/NFS-lydbokmappe, og når en CD står i USB-drevet kan du rippe én eller flere plater direkte til en kapitteldelt `.m4b`-lydbok.
+- **Bytt tema:** Trykk **`Tilpass Hjem`** øverst på startsiden (eller åpne **Innstillinger → Utseende & Startside**) for å velge mellom de 5 temaene: *Spatial Audio*, *Nordic Minimal*, *Vintage Hi-Fi Rack*, *Roon-stil* og *Bento Dashboard*.
+- **Velg innhold på startsiden:** Bruk et ferdig hurtigvalg (*Rolig standard*, *Minimal radio*, *Kjøkken & Familie* eller *Hi-Fi-entusiast*), eller slå enkeltmoduler av og på i den rekkefølgen og bredden du ønsker.
+- **Tilpass bunnmenyen:** Skjul faner du ikke bruker på den aktuelle skjermen. Fysiske kilder som CD, DVD, platespiller, DAB+ og nettverksdisk skjules automatisk når de ikke er tilkoblet, og dukker opp straks du plugger dem i.
+- **Analoge VU-metere, frekvensspekter og sangtekster:** Åpne fullskjermsspilleren ved å trykke på sporet nederst, og trykk på albumcoveret for å veksle mellom **Cover**, **Analoge VU-metere**, **Frekvensspekter** og **Rullende sangtekst**.
 
-### 4. Filmer, Serier & USB DVD-kino
-- **Koble til filmmappe eller sett inn DVD:** Gå til **`TV -> 🎬 Filmer & DVD`** (og koble gjerne til en SMB/NFS-filmmappe under *Innstillinger -> Lagring*). Sett inn en fysisk DVD i et USB DVD-drev for å spille platen direkte på **HDMI-TV** eller **i nettleseren**, eller trykk **`Ripp DVD til MKV`** for å lagre filmen med kapitler i biblioteket.
+---
 
-### 5. «Midio TrueRoom», 2.1 Subwoofer-delefilter, Multi-rom & Rom-stemninger
-- **Romkorreksjon & EQ:** Åpne **`Lyd & Timer -> Studio-EQ, Romkorreksjon & 2.1 Delefilter`** for 12-sekunders **TrueRoom**-måling, 10-bånds grafisk EQ per utgang og 24 dB/okt Linkwitz-Riley subwoofer-deling.
-- **20 FPS Musikklys & Rom-stemninger:** Koble til **Home Assistant**, **Philips Hue**, **Twinkly** eller **WLED** under **`Innstillinger -> Smarthjem`**, og bytt stemning eller aktiver takt-synkronisert musikklys med ett trykk fra stemningsknappen i topplinjen.
-- **Multi-rom & Flåte-gruppering:** Trykk **`Høyttalere`** for AirPlay 2, Bluetooth, HDMI TV og *Auto-Sync*, eller bruk **Flåte-knappen** i topplinjen for sample-synkronisert avspilling og Hus-Intercom på tvers av flere Midio-bokser.
+### 2. Radio, NRK «Fra start», DAB+/FM og Podkast
 
-### 6. TV-fjernkontroll (HDMI-CEC), Yr/Kalender/Foto-kort, WebRTC (`/cast`), 5 GHz Hotspot & HTTPS
-- **TV-hvileskjerm & Skjermdeling:** Under **`TV`**-fanen styrer du Yr-vær (Namsos standard), iCal-kalender, 1080p fotokarusell (`MidioPhotos` på USB), **Hjemmemodus / Møteromsmodus** (roterende 4-sifret PIN), `/cast` WebRTC, AirPlay TV, Miracast og **5 GHz Møteroms-Wi-Fi** via USB-dongle.
-- **Gyldig HTTPS uten åpne porter:** Gå til **`Innstillinger -> Sikkerhet & VPN -> HTTPS-sertifikat (Let's Encrypt DNS-API)`**, velg DNS-leverandør (f.eks. **Domeneshop.no** eller **Cloudflare**) og hent ekte TLS-sertifikat for ditt lokale domene.
+- **Favoritter på forsiden:** Trykk på stjernen (`☆` / `★`) på en hvilken som helst radiokanal for å feste eller fjerne den fra *Husets favoritter*.
+- **NRK direkteoversikt & «⟲ Fra start»:** På NRK-kanalene ser du direkte på kortet hvilket program som sendes nå og hvor langt det har kommet. Kom du sent inn i sendingen, trykker du bare **`⟲ Fra start`** for å høre hele programmet fra første sekund.
+- **Flere land og tusenvis av kanaler:** Under **Innstillinger → Radio & Podkast** kan du bytte standard landpakke (beholder egne favoritter), søke fritt i over 30 000 radiokanaler fra hele verden eller legge inn egne strømmelenker.
+- **DAB+ og FM uten internett (hytte & beredskap):** Plugger du inn en rimelig `RTL-SDR` USB-antennepinne, kan Midio motta vanlige DAB+- og FM-sendinger rett fra lufta helt uten nettilgang – og automatisk svitsje over til FM/DAB+ dersom internett skulle falle ut.
+- **Podkaster:** I **Podkast**-fanen søker du samtidig i NRK Radio/Podkast og Apple Podcasts, eller limer inn en vanlig podkastlenke. Midio husker hvor langt du har kommet på tvers av rom.
+
+---
+
+### 3. Høyttalere, Multi-rom, Romkorreksjon og Intercom
+
+- **Velg hvor lyden skal spilles:** Trykk **`Høyttalere`** nederst til høyre for å slå rom og høyttalere av eller på mens musikken spiller – kombiner fritt lokal forsterker/DAC, TV-lyd (HDMI), **AirPlay 2-høyttalere** og **Bluetooth-høyttalere**.
+- **Lytt direkte på telefonen eller PC-en:** I samme meny kan du velge **Kun her** eller **Begge** under *Denne telefonen / PC-en* dersom du vil ta med deg lyden i øreproppene på verandaen.
+- **Lagre Rom-scener:** Har du en fast kombinasjon av høyttalere (f.eks. *«Kjøkken + Stue»*), trykker du **`+ Lagre aktive rom`** for å lagre den som en hurtigknapp – og bruke den i vekkerklokker eller når du setter på en vinylplate.
+- **Grupper flere Midio-bokser:** Har du flere Raspberry Pi-er med Midio i huset, finner de hverandre automatisk i **Flåte-menyen** øverst. Trykk **`🔗 Grupper alle bokser`** for å spille synkronisert i hele huset med felles gruppevolum, eller la **«Følg meg i huset»** flytte lyden etter telefonen/klokken din fra rom til rom.
+- **Akustisk romkalibrering på 12 sekunder (*TrueRoom*) & Subwoofer:**
+  1. Åpne **`Lyd & Timer`** (over `https://`) og velg **`Studio-EQ, Romkorreksjon & 2.1 Delefilter`**.
+  2. Velg utgangen du vil tilpasse, trykk **`Kalibrer rommet (12 sek)`** og hold mobilen der du pleier å sitte – Midio måler rommet og tilpasser lyden automatisk for akkurat den høyttaleren.
+  3. Har du aktiv subwoofer på en egen utgang, kan du aktivere **2.1 Subwoofer-delefilter** med justerbar delefrekvens (`40–120 Hz`), nivå og fasevender (`0° / 180°`).
+- **Hus-Intercom:** Send en talemelding fra forsiden eller veggpanelet (enten med egen stemme eller lest opp med innebygd norsk stemme). Musikken dempes mykt mens beskjeden spilles, og fortsetter automatisk etterpå.
+
+---
+
+### 4. Lydbøker – hjemme og offline på reise
+
+- **Egne lytteprofiler:** I **Lydbok**-fanen kan hvert familiemedlem velge sitt eget navn øverst slik at bokmerker, fremdrift og hastighet (`0.75x – 2.0x`) holdes helt adskilt.
+- **Smarte lydbokfunksjoner:** Etter en lengre pause spoler Midio automatisk noen sekunder tilbake så du raskt finner sammenhengen, og innsovningstimeren har eget valg for å stoppe **ved slutten av kapittelet**.
+- **Ta med boken på flyet eller fjellet:** Åpne en lydbok på mobilen og velg **`Last ned for offline-bruk`**. Boken lagres på telefonen slik at du kan lytte helt uten dekning – når du kommer hjem på Wi-Fi igjen, oppdateres bokmerket automatisk.
+- **Les inn fysiske lydbok-CD-er:** Har du lydbøker på CD (én eller flere plater), kan du sette dem i et USB CD-drev og la Midio samle alle platene til én ferdig, kapitteldelt lydbok i arkivet.
+
+---
+
+### 5. Musikkbibliotek, Vinyl, Kassett, CD og Nettverkslagring (NAS)
+
+- **Spill trådløst fra mobilen:** Midio dukker opp som vanlig høyttaler i **AirPlay 2**, **Spotify Connect** og **Bluetooth** (åpne 2-minutters paring under *Innstillinger → Lyd & Bluetooth* første gang, så slipper du at naboer kobler seg på). Lyden videresendes automatisk til alle rom du har valgt i Midio.
+- **Platespiller & Kassett:**
+  - Koble en USB-platespiller eller et lite USB-lydkort til Pi-en. Så snart du legger stiften på vinylplaten, våkner Midio og spiller platen trådløst til valgte rom.
+  - **Vinyl-ID** lytter på musikken og henter automatisk LP-cover, artist, låtnavn og sangtekst opp på skjermen.
+  - Med **Vinyl/Kassett-Studio** kan du ta opp hele LP-sider eller gamle kassetter til musikkbiblioteket med automatisk oppdeling mellom låtene.
+- **USB CD-spiller:** Sett en CD i et USB CD-drev – Midio henter albuminfo og cover automatisk. Spill platen direkte i hele huset, eller trykk **Ripp CD** for å lagre albumet i tapsfri kvalitet (og løse ut platen når den er ferdig).
+- **Nettverkslagring (SMB / NFS) & Musikkservere:**
+  - Under **Innstillinger → Lagring (SMB & NAS)** kan du koble til delte mapper på NAS eller server separat for **Musikk**, **Lydbøker** og **Filmer & Serier** – og styre hvor ofte Midio skal se etter nye filer.
+  - Har du **Navidrome**, **Subsonic**, **Jellyfin** eller **Lyrion / Squeezelite**, kobles disse til på samme sted.
+
+---
+
+### 6. Film, Serier og USB DVD-kino
+
+- **Ett samlet film- og seriebibliotek:** Under **TV → 🎬 Filmer & DVD** samles filmer og TV-serier fra lokal lagring og nettverksdisk, sortert med plakater, sesonger og *«Fortsett der du slapp»* per profil.
+- **Se på TV-en eller direkte på mobilen/nettbrettet:**
+  - Velg **Spill på TV** for visning på tilkoblet HDMI-TV (med valg av lydspor, undertekst og kapitler rett fra mobilen eller TV-fjernkontrollen).
+  - Velg **Spill her i nettleseren** for å strømme filmen med undertekster direkte til telefonen, iPad-en eller laptopen i senga eller på kjøkkenet.
+- **Fysisk DVD-spiller & lagring:** Setter du en DVD-film i USB-drevet, dukker den opp automatisk på Hjem- og TV-skjermen. Spill filmen direkte, eller kopier den med kapitler og lydspor rett inn i filmbiblioteket (lokalt eller på NAS).
+- **Automatisk kinolys:** Har du koblet til smarthjem-lys, kan Midio dempe stua automatisk når filmen begynner og løfte lyset forsiktig når du setter på pause.
+
+---
+
+### 7. TV-hvileskjerm, Veggpanel, Fest-Jukebox og Møterom
+
+- **Bruk den vanlige TV-fjernkontrollen:** Når Midio er koblet i TV-en med HDMI, kan du bruke TV-fjernkontrollens **piltaster** for å bla i favorittkanaler på skjermen og trykke **`OK`** for å spille, eller styre pause/neste på CD og film.
+- **Vær, kalender og bildekarusell på TV-en:** Under **TV → 🖥 TV-hvileskjerm** kan du slå på:
+  - **Været fra Yr:** Søk fritt etter alle norske byer, bygder, øyer og fjell (Namsos er forhåndsvalgt).
+  - **Kalender:** Lim inn en privat `.ics`-kalenderlenke for å vise avtaler eller møteromsstatus (*LEDIG / OPPTATT NÅ*).
+  - **Fotokarusell:** Last opp bilder fra mobilen, eller stikk inn en USB-minnepenn med en mappe kalt **`MidioPhotos`** for øyeblikkelig bildevisning i full HD.
+- **Veggpanel (`/panel`) & Fest-Jukebox (`/jukebox`):**
+  - Åpne **`https://midio.local/panel`** på en veggmontert iPad eller berøringsskjerm for en ryddig oversikt med stort ur, vær, favorittknapper, Intercom og automatisk nattdemping.
+  - Slå på **Fest-Jukebox** når du har besøk – gjestene skanner QR-koden på TV-en, legger inn låtønsker og stemmer frem neste sang uten å avbryte det som spilles nå.
+- **Trådløs skjermdeling & Møteromsmodus (`/cast`):**
+  - Bytt mellom **Hjemmemodus** (åpen deling) og **Møteromsmodus** (4-sifret PIN-kode på TV-skjermen).
+  - Del skjerm og lyd fra **Mac/iPhone/iPad** (Skjermdublering / AirPlay), **Windows & Linux** (`Win + K` trådløs skjerm) eller direkte fra enhver nettleser på **`https://midio.local/cast`** (med *Frys bilde*-knapp).
+  - Med en ekstra USB Wi-Fi-pinne kan Midio i tillegg sette opp et eget **5 GHz gjeste-/møteroms-Wi-Fi** med QR-kode på TV-en, ferdig adskilt fra resten av privat-/bedriftsnettet.
+
+---
+
+### 8. Smarthjem, Levende Musikklys og Vekkerklokke
+
+- **Musikklys og romstemninger:** Koble til **Home Assistant**, **Philips Hue**, **Twinkly** eller **WLED** under **Innstillinger → Smarthjem**. Med stemningsknappen øverst kan du velge rolige lysscener (*Peiskos*, *Regnværsro*, *Vinyl Lounge*), sette på innebygde **Nordiske Lydlandskap** (peis, regn, skog), eller la lysene pulsere i takt med musikken.
+- **Home Assistant & Apple HomeKit:** Midio kan sende alle kontroller, kanaler og TV-fjernkontrolltrykk rett inn i Home Assistant (via MQTT under *Innstillinger → Smarthjem*), og viser ferdig paringskode for **Apple Hjem-appen** under *Innstillinger → Lyd & Bluetooth*.
+- **Vekkerklokke med myk oppstart:** Sett opp ukedagsalarmer med valgfri radiokanal, rom-scene og myk volumøkning (*fade-in*). Skulle nettet være borte om morgenen, vekker Midio deg trygt med en innebygd lokal vekketone.
+
+---
+
+## WireGuard VPN & Gateway for andre enheter
+
+Midio kan fungere både som **WireGuard VPN-klient** og som **VPN-Gateway** for andre enheter på lokalnettet ditt – helt uten at du trenger å installere VPN-apper på TV-bokser eller gjesteenheter.
+
+### Slik setter du det opp
+
+1. Åpne **Innstillinger → Sikkerhet & VPN** og gå til **WireGuard VPN-klient & LAN-Gateway**.
+2. **Last inn konfigurasjon:** Trykk **`Velg ferdig .conf-fil`** (eller lim inn teksten fra `.conf`-filen), gi profilen et navn og trykk **`Last inn WireGuard-konfigurasjon`**.
+   - Midio viser umiddelbart tilkoblingsstatus, tunnel-adresse, endepunkt, siste handshake og datatrafikk.
+
+### Del VPN-forbindelsen med andre enheter på nettet (Gateway)
+
+Vil du at f.eks. en **Apple TV**, **Smart-TV**, **PC/Mac** eller **mobil** på samme nett skal bruke WireGuard-forbindelsen?
+
+1. Huk av for **`Aktiver LAN-Gateway`** og velg ønsket rutingmodus:
+   - **Hele boksen + Gateway:** Både Midio selv og enheter som bruker Midio som Gateway går gjennom VPN-tunnelen *(praktisk f.eks. i utlandet mot norsk VPN hjemme, slik at både Midios egen radio og Apple TV får norsk tilkobling)*.
+   - **Kun Gateway for andre enheter:** Midios egen radio- og musikkavspilling går som normalt direkte på lokalnettet, mens kun enheter som peker til Midio som Gateway sendes gjennom VPN-tunnelen.
+2. Trykk **`Lagre ruting & Gateway`**. Det grønne veiledningskortet viser nå Midios lokale IP-adresse.
+3. På enheten som skal bruke VPN-forbindelsen åpner du nettverksinnstillingene, bytter IP-oppsett fra Automatisk (DHCP) til **Manuelt**, beholder en ledig IP-adresse på lokalnettet, og setter:
+   - **Ruter / Standard Gateway:** Midios lokale IP-adresse *(vises i kortet)*
+   - **DNS-server:** Midios lokale IP-adresse *(vises i kortet)*
+
+> **Innebygd sikkerhetsnett (Kill-Switch):** Når Kill-Switch står på (standard), passer Midio på at enheter som bruker Midio som VPN-Gateway aldri lekker ukryptert trafikk ut på vanlig internett dersom VPN-forbindelsen skulle miste kontakten.
+
+---
+
+### Sikkerhet, Backup, Enhetsnavn og Oppdatering
+
+- **Bytt nettverksnavn (`.local`):** Under **Innstillinger → System & Backup** kan du gi boksen nytt visningsnavn og adresse (f.eks. fra `midio.local` til `stue.local` eller `hytte.local`) med ett klikk.
+- **Sikkerhetskopi & Kloning:** Last ned hele oppsettet (kanaler, podkaster, EQ-kurver, vekkerklokker og rom-scener) som én fil, eller klon det direkte over nettverket til en annen Midio-boks.
+- **Admin-PIN, Gjestelås & Ekte HTTPS:** Under **Innstillinger → Sikkerhet & VPN** velger du egen Admin-PIN, kan låse hovedsiden på bedriftsnett med egen tilgangskode, og hente gratis, gyldig HTTPS-sertifikat (Let's Encrypt) for eget domene (f.eks. via Domeneshop eller Cloudflare) helt uten å åpne porter i ruteren.
+- **Ett-klikks systemoppdatering:** Oppgrader til nyeste versjon direkte under **Innstillinger → System & Backup** (med automatisk sikkerhetskopi og tilbakerulling dersom noe skulle feile).
 
 ---
 
 ## Hvilken Raspberry Pi passer?
 
-Midio profilerer maskinvaren automatisk ved oppstart:
+Midio tilpasser seg modellen din automatisk ved oppstart:
 
-| Modell | Trådløst nett (Wi-Fi) | Kapasitet i Midio |
+| Modell | Wi-Fi | Hva den passer til |
 | :--- | :--- | :--- |
-| **Raspberry Pi 4 eller 5** (2–8 GB) | **2,4 GHz og 5 GHz** | Full pakke inkl. 1080p HDMI-kino/DVD, mobil HLS-videostrømming, 1080p fotokarusell, WebRTC/AirPlay TV, WireGuard LAN-Gateway med høy ytelse, lokal Piper TTS og 10-bånds PipeWire-EQ |
-| **Raspberry Pi 3 Model B+** (1 GB) | **2,4 GHz og 5 GHz** | All lyd, radio, NRK/Apple podkast, lydbøker, 10-bånds EQ, AirPlay 2 + Bluetooth multi-rom, WireGuard VPN/Gateway og 720p TV |
-| **Raspberry Pi 3 Model B** *(2016)* **& Zero 2 W** | **Kun 2,4 GHz** *(WPA2)* | All lyd, radio, NRK/Apple podkast, lydbøker, 10-bånds EQ, AirPlay 2 + Bluetooth multi-rom, WireGuard VPN/Gateway og 720p TV |
+| **Raspberry Pi 4 eller 5** *(2–8 GB)* | 2,4 og 5 GHz | **Anbefalt til alt** – full pakke med 1080p film/DVD på TV, videostrømming til mobil, bildekarusell, trådløs skjermdeling, rask WireGuard-Gateway, norsk tale-Intercom og multi-rom. |
+| **Raspberry Pi 3 Model B+** *(1 GB)* | 2,4 og 5 GHz | Ypperlig til all musikk, radio, podkast, lydbøker, romkorreksjon/EQ, multi-rom, WireGuard og 720p TV-visning. |
+| **Raspberry Pi 3 Model B & Zero 2 W** | Kun 2,4 GHz | Ypperlig som kompakt lyd-, radio-, lydbok- og multi-romsspiller. |
 
-- **Støttede lydutganger på Pi (hver med sitt eget 10-bånds TrueRoom/EQ-minne):** I2S Hi-Fi DAC HAT (HiFiBerry, IQaudio, Allo), USB Audio DAC, HDMI til receiver/lydplanke/TV, 3,5 mm analog AUX (også som dedikert 2.1 subwoofer-utgang) og trådløse Bluetooth A2DP-høyttalere.
+**Støttede lydutganger:** Lydkort på toppen av Pi-en (I2S Hi-Fi DAC HAT som HiFiBerry, IQaudio og Allo), USB-DAC/forsterker, HDMI til TV/lydplanke/receiver, 3,5 mm minijack, AirPlay 2 og trådløse Bluetooth-høyttalere.
 
 ---
 
-## Test Midio lokalt på PC eller Mac (Simulator-modus)
+## Test Midio på PC eller Mac
 
-Med **Docker** installert kan du kjøre hele Midio – inkludert de 5 signaturtemaene, NRK/Apple-podkastsøk, lydbøker, filmkatalog, 10-bånds Studio-EQ, TV-kort, simulert WireGuard VPN-klient/Gateway, AirPlay 2/Bluetooth-multirom og avspilling direkte i nettleseren – på din egen maskin på under ett minutt:
+Har du **[Docker](https://www.docker.com/)** på maskinen din, kan du prøve hele Midio-grensesnittet – inkludert ekte radio- og podkastlytting, temaer, lydbøker og simulator for multi-rom og WireGuard – på under ett minutt:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
-- Åpne **`http://127.0.0.1:8080`** i nettleseren.
-- Åpne **Høyttalere** nederst til høyre og velg **`Kun her`** under *Denne telefonen / PC-en* for å lytte til ekte radiostrømmer og NRK-podkaster direkte på maskinen.
-- Standard Admin-PIN i utviklingsmodus er **`1234`**.
-- Stopp miljøet med `docker compose -f docker-compose.dev.yml down`.
+1. Åpne **`http://127.0.0.1:8080`** i nettleseren.
+2. Trykk **`Høyttalere`** nederst til høyre og velg **`Kun her`** under *Denne telefonen / PC-en* for å høre lyden direkte på maskinen.
+3. Standard Admin-PIN i testmodus er **`1234`**. Stopp igjen med `docker compose -f docker-compose.dev.yml down`.
 
 ---
 
-## Arkitektur, Personvern & Sikkerhet
+## Personvern og trygghet
 
-- **100 % selvhostet og offline-uavhengig UI:** Ingen skykontoer, ingen telemetri og null eksterne CDN-er, fonter eller tredjepartsskript – alt av Tailwind CSS, ikoner, kanallogoer og forhåndsvisninger bygges og leveres lokalt under streng `Content-Security-Policy` (`'self'`).
-- **Herdet Zero-Trust-design:**
-  - Isolerte, `read_only` Docker-containere uten root-rettigheter (`cap_drop: ALL`, `no-new-privileges`), adskilt internt databasenettverk (`db_net` uten internett-tilgang) og parameteriserte PostgreSQL-spørringer.
-  - CSRF-beskyttelse (`X-CSRF-Token` + `Sec-Fetch-Site`) på alle tilstandsendringer, streng SSRF-validering på eksterne strømmer, iCal-kalendere, smarthjem-broer og bilde-proxyer, HMAC-SHA256 med replay-vern for Midio-flåte på LAN, Fernet-krypterte API-/NAS-nøkler, progressiv brute-force-sperre på alle PIN-koder og kjernebasert **`nftables` Zero Trust brannmurstyring** via smale, root-eide sudoers-hooks (`manage_wireguard.py`, `manage_hotspot.py`, `manage_audiobook_nas.py`, `rename_device.py`) uten shell-ekspansjon (inkl. automatisk stripping av `PreUp`/`PostUp`-skript i opplastede WireGuard `.conf`-filer).
-  - Dedikert `midio-hostd` vertstjeneste som styrer PipeWire (`libpipewire-module-filter-chain` 10-bånds TrueRoom/biquad EQ, 24 dB/okt Linkwitz-Riley 2.1 Subwoofer-delefilter, sanntids Stereo VU/24-bånds RTA & USB Line-In nål-ned-ruting), `ffmpeg`/HLS film- og lydbokmotor, `lsdvd`/`libdvdnav`/`libdvdcss` (DVD-spiller & MKV-ripper), Chromaprint `fpcalc` (`Vinyl-ID` & `LP -> FLAC`), `cdparanoia` (CD-spiller, FLAC-ripper & `CD -> M4B`), `rtl_fm` & `welle-cli` (DAB+/FM), lokal norsk `piper-tts` (Intercom), 20 FPS musikklysmotor (Home Assistant, Hue, Twinkly UDP & WLED), `squeezelite`, BlueZ (`btmgmt` / A2DP / BLE-nærhet), `cec-ctl` / `cec-follower` (`/dev/cec0`), innebygd stdlib MQTT v3.1.1-bro, `mpv` IPC, `shairport-sync` (AirPlay 2), `librespot` (Spotify Connect), `OwnTone` (AirPlay 2 & Multi-Pi RAOP master-klokke), GStreamer `webrtcbin`/`kmssink` (`/cast`), `UxPlay` / `gmediarender`, `NetworkManager` USB Hotspot, **WireGuard (`wg` / `wg-quick` + `nftables` LAN-Gateway)**, Avahi (`_midio._tcp`) og `HAP-python` (HomeKit) over en lokal UNIX-socket.
+- **100 % ditt eget system:** Ingen skykontoer, ingen sporing og ingen avhengighet av eksterne nettsider for at brukergrensesnittet skal fungere.
+- **Fungerer også når nettet er nede:** Lokale musikkfiler, lydbøker, CD, DVD, platespiller, DAB+/FM-antenne, lydlandskap og vekkerklokke fungerer helt uavhengig av internett.
+- **Bygget med sikkerhet fra bunnen av:** Krypterte lagrede nøkler, automatisk sperre mot gjetting av PIN-koder, streng isolasjon på gjeste-Wi-Fi og sikker håndtering av opplastede VPN-profiler.

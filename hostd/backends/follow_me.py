@@ -1,7 +1,7 @@
 """«Følg meg i huset» – 100 % lokal Bluetooth RSSI Nærhets-Handoff mellom sammenkoblede Midio-bokser.
 
 Sammenligner lokal Bluetooth-signalstyrke (RSSI i dBm) på en valgt personlig enhet (smartklokke, telefon,
-hodetelefoner eller BLE-brikke) mellom Midio-bokser på LAN (f.eks. midio.local <-> kieran.local).
+hodetelefoner eller BLE-brikke) mellom Midio-bokser på LAN (f.eks. stue.local <-> kjokken.local).
 Har innebygd A2DP-lydvern (skanner aldri mens klassisk Bluetooth-høyttaler spiller A2DP) samt streng
 anti-pendlingshysterese (+9 dB margin i minst 12 sekunder + 25 sekunders hviletid etter rombytte).
 """

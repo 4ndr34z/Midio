@@ -3290,7 +3290,7 @@ def player_linein_simulate():
 @player_api_bp.post("/fleet/group")
 @lan_session_required
 def player_fleet_sync_group():
-    """Ett-klikks «Grupper Midio + Kieran»: synkroniserer flere Midio-bokser på LAN over felles OwnTone RAOP-klokke."""
+    """Ett-klikks «Grupper alle bokser»: synkroniserer flere Midio-bokser på LAN over felles OwnTone RAOP-klokke."""
     body = request.get_json(silent=True) or {}
     enable = bool(body.get("enable", True))
     group_vol = body.get("group_volume")

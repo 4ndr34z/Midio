@@ -1657,10 +1657,10 @@ class MidioStateEngine:
             sim_peers = [
                 {
                     "ip": "192.168.1.62",
-                    "hostname": "kieran",
-                    "hostname_local": "kieran.local",
-                    "display_name": "Kieran",
-                    "fleet_id": "sim-kieran-01",
+                    "hostname": "kjokken",
+                    "hostname_local": "kjokken.local",
+                    "display_name": "Kjøkken",
+                    "fleet_id": "sim-kjokken-01",
                     "playing": False,
                     "source": "idle",
                     "track_title": "",

@@ -808,14 +808,14 @@ try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catc
 
 $PiHostname = ""
 while (-not $PiHostname) {
-    $rawHost = (Read-Host "Vertsnavn p${aa} nettverket (f.eks. kieran -> http://kieran.local) [midio]").Trim().ToLowerInvariant()
+    $rawHost = (Read-Host "Vertsnavn p${aa} nettverket (f.eks. stue -> http://stue.local) [midio]").Trim().ToLowerInvariant()
     $cleanHost = $rawHost -replace "^https?://", "" -replace "/.*$", "" -replace "\.(local|lan)$", "" -replace "[\s_]+", "-"
     $cleanHost = $cleanHost.Trim("-")
     if (-not $cleanHost) { $cleanHost = "midio" }
     if ($cleanHost -match "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$") {
         $PiHostname = $cleanHost
     } else {
-        Write-Host "  -> Ugyldig vertsnavn '$rawHost'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'kieran'." -ForegroundColor Yellow
+        Write-Host "  -> Ugyldig vertsnavn '$rawHost'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'stue'." -ForegroundColor Yellow
     }
 }
 $defaultDisp = $PiHostname.Substring(0, 1).ToUpperInvariant() + $PiHostname.Substring(1)

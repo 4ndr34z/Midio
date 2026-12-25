@@ -36,7 +36,7 @@ def resolve_and_validate_lan_peer(host_or_url: str) -> tuple[str, str, int]:
     """Validerer at en Midio-nabo ligger på lokalt privat LAN og returnerer (clean_host, resolved_lan_ip, port)."""
     raw = (host_or_url or "").strip()
     if not raw:
-        raise ValidationError("Oppgi adresse til Midio-boksen (f.eks. kieran.local eller 192.168.1.50).")
+        raise ValidationError("Oppgi adresse til Midio-boksen (f.eks. stue.local eller 192.168.1.50).")
     if not raw.startswith(("http://", "https://")):
         raw = f"http://{raw}"
     parsed = urlparse(raw)

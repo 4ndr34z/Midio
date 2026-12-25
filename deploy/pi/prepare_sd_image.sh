@@ -468,7 +468,7 @@ while read -r -t 0.05 -n 1000 _; do :; done 2>/dev/null || true
 
 PI_HOSTNAME=""
 while [[ -z "${PI_HOSTNAME}" ]]; do
-  read -r -p "Vertsnavn på nettverket (f.eks. kieran -> http://kieran.local) [midio]: " RAW_PI_HOSTNAME
+  read -r -p "Vertsnavn på nettverket (f.eks. stue -> http://stue.local) [midio]: " RAW_PI_HOSTNAME
   CLEAN_HOST="${RAW_PI_HOSTNAME,,}"
   CLEAN_HOST="${CLEAN_HOST#https://}"
   CLEAN_HOST="${CLEAN_HOST#http://}"
@@ -483,7 +483,7 @@ while [[ -z "${PI_HOSTNAME}" ]]; do
   if validate_hostname "${CLEAN_HOST}"; then
     PI_HOSTNAME="${CLEAN_HOST}"
   else
-    echo "  -> Ugyldig vertsnavn '${RAW_PI_HOSTNAME}'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'kieran'."
+    echo "  -> Ugyldig vertsnavn '${RAW_PI_HOSTNAME}'. Bruk kun bokstaver (a-z), tall (0-9) og bindestrek (-), f.eks. 'stue'."
   fi
 done
 

@@ -1123,7 +1123,7 @@ def admin_set_device_identity():
     hostname = str(body.get("hostname") or "").strip().lower()
     display_name = str(body.get("display_name") or "").strip()
     if not hostname:
-        return jsonify({"ok": False, "error": "Oppgi ønsket nettverksnavn (f.eks. kieran eller stue)."}), 400
+        return jsonify({"ok": False, "error": "Oppgi ønsket nettverksnavn (f.eks. stue eller kjokken)."}), 400
 
     resp = hostd_rpc(
         {"cmd": "device_rename", "hostname": hostname, "display_name": display_name},

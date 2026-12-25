@@ -10183,7 +10183,7 @@
       }
     });
 
-    // 6. Synchronized Fleet Audio («Grupper Midio + Kieran» med felles gruppevolum)
+    // 6. Synchronized Fleet Audio («Grupper Stue + Kjøkken» med felles gruppevolum)
     document.getElementById("fleet-group-all-btn")?.addEventListener("click", async () => {
       try {
         const vol = Number(document.getElementById("fleet-group-vol-slider")?.value || "55");
