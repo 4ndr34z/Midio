@@ -1650,6 +1650,10 @@ class LinuxPiBackend:
         with self._bt_lock:
             return bool(self._hdmi_selected)
 
+    def get_hdmi_volume(self) -> int:
+        with self._bt_lock:
+            return max(0, min(100, int(self._hdmi_volume)))
+
     def list_hdmi_speakers(self) -> list[dict[str, Any]]:
         sinks = self._get_pipewire_audio_sinks()
         hdmi_sink = self._find_hdmi_pipewire_sink(sinks, activate_profile=False)
@@ -2068,14 +2072,16 @@ class LinuxPiBackend:
 
     def set_remote_airplay_active(self, active: bool) -> None:
         want = bool(active)
-        if want != self._has_remote_airplay:
-            self._has_remote_airplay = want
-            if not want:
-                with self._bt_lock:
-                    has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
-                    if self._hdmi_selected and not has_bt and self._hdmi_volume != self._master_volume:
-                        self._hdmi_volume = self._master_volume
-                        self._save_hdmi_audio_state_locked()
+        changed = want != self._has_remote_airplay
+        self._has_remote_airplay = want
+        if not want:
+            with self._bt_lock:
+                has_bt = any(bool(v.get("selected")) for v in self._bt_speakers.values())
+                if self._hdmi_selected and not has_bt and self._hdmi_volume != self._master_volume:
+                    self._hdmi_volume = self._master_volume
+                    self._save_hdmi_audio_state_locked()
+                    changed = True
+        if changed:
             self._sync_pipewire_output_routing()
 
     def _sync_pipewire_output_routing(self) -> None:

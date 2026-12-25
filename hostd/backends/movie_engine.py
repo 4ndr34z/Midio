@@ -799,6 +799,7 @@ class MovieEngine:
             "cinema_fx_intensity_pct": 85,
             "cinema_brightness_pct": 18,
             "pause_brightness_pct": 38,
+            "cinema_volume_pct": 85,
             "tv_audio_mode": "hdmi",  # "hdmi" (Direkte TV-lyd med 0 ms drift, standard) | "airplay_lipsync" (Multirom + TV synk)
             "tv_audio_mode_user_set": False,
             "airplay_lipsync_delay_sec": -2.20,
@@ -902,6 +903,11 @@ class MovieEngine:
                 self._cfg["cinema_brightness_pct"] = max(5, min(70, int(updates["cinema_brightness_pct"])))
             if "pause_brightness_pct" in updates:
                 self._cfg["pause_brightness_pct"] = max(10, min(90, int(updates["pause_brightness_pct"])))
+            if "cinema_volume_pct" in updates:
+                try:
+                    self._cfg["cinema_volume_pct"] = max(15, min(100, int(updates["cinema_volume_pct"])))
+                except (TypeError, ValueError):
+                    pass
             if "tv_audio_mode_user_set" in updates:
                 self._cfg["tv_audio_mode_user_set"] = bool(updates["tv_audio_mode_user_set"])
             if "tv_audio_mode" in updates:

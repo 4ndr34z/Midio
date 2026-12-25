@@ -237,8 +237,33 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 self.assertNotEqual(daemon.video._active_media_kind, "video")
                 self.assertFalse(daemon.video._sim_playing)
 
-                # 8. Standard TV-lydmodus for film skal være "hdmi" (direkte leppesynk uten utilsiktet AirPlay FIFO-forsinkelse)
+                # 8. Standard TV-lydmodus for film skal være "hdmi" med fyldig kinovolum (85 %)
                 self.assertEqual(daemon.movies.get_config()["tv_audio_mode"], "hdmi")
+                self.assertEqual(daemon.movies.get_config()["cinema_volume_pct"], 85)
+
+                # 9. Filmstart skal løfte volumet fra lavt radiovolum (32 %) til kinovolum (85 %), lagre endringer,
+                #    og gjenopprette radiovolumet (32 %) når filmen stoppes
+                daemon.set_volume(volume=32, muted=False)
+                self.assertEqual(daemon.volume, 32)
+                demo_movie = tpath / "state" / "movies" / "TestMovie.mp4"
+                demo_movie.parent.mkdir(parents=True, exist_ok=True)
+                demo_movie.write_bytes(b"\x00" * 64)
+                daemon.movies._movies_by_uid["mov_demo"] = {
+                    "uid": "mov_demo",
+                    "path": str(demo_movie),
+                    "title": "Test Movie",
+                    "duration_sec": 3600,
+                    "format_badge": "MP4",
+                }
+                res_play = daemon.play_movie_or_dvd_on_tv({"kind": "movie", "movie_uid": "mov_demo", "admin_bypass": True})
+                self.assertTrue(res_play.get("ok"))
+                self.assertEqual(daemon.volume, 85)
+
+                daemon.set_volume(volume=90)
+                self.assertEqual(daemon.movies.get_config()["cinema_volume_pct"], 90)
+
+                daemon.stop_all()
+                self.assertEqual(daemon.volume, 32)
             finally:
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()

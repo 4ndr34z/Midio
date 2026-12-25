@@ -238,6 +238,7 @@ class MidioStateEngine:
         self._cinema_hud_idx = 0
         self._cinema_hud_notice = ""
         self._cinema_hud_worker_running = False
+        self._pre_movie_vol_snap: tuple[int, int] | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -3656,6 +3657,22 @@ class MidioStateEngine:
         self.movies.set_dvd_tv_playing(False)
         self.movies.set_tv_movie_playing(False)
         self.atmosphere.set_cinema_override(False)
+        vol_restore = self._pre_movie_vol_snap
+        self._pre_movie_vol_snap = None
+        if vol_restore is not None:
+            prev_master, prev_hdmi = vol_restore
+            self.volume = prev_master
+            if not self.sleep_fade_active:
+                self.pre_fade_volume = prev_master
+            cur_muted = bool(self.muted)
+
+            def _restore_hw_vol() -> None:
+                if not self.backend.has_selected_bluetooth_speakers():
+                    self.backend.set_hdmi_speaker_state(volume=prev_hdmi)
+                self.backend.set_master_volume(prev_master, cur_muted)
+                self.airplay_sender.sync_master_baseline(prev_master)
+
+            threading.Thread(target=_restore_hw_vol, name="movie-vol-restore", daemon=True).start()
         if isinstance(tm, dict) and tm.get("kind") == "movie" and tm.get("movie_uid"):
             pos = int(tm.get("position_sec") or self.media_position_sec or 0)
             dur = int(tm.get("duration_sec") or self.media_duration_sec or 0)
@@ -3863,10 +3880,18 @@ class MidioStateEngine:
 
         if self.backend.cec_auto_wake:
             self.backend.cec_power(True)
-        # Sørg alltid for at lokal HDMI-lyd på TV-en er på når film eller DVD spilles på selve HDMI-TV-en
-        # (med mindre en lokal Bluetooth-lydplanke/hodetelefon er valgt), selv om AirPlay-høyttalere i andre rom står på!
-        if not self.backend.has_selected_bluetooth_speakers():
-            self.backend.set_hdmi_speaker_state(selected=True)
+        # Sørg alltid for at lokal HDMI-lyd på TV-en er på med fyldig kinovolum (standard 85 %) når film/DVD spilles,
+        # og lagre lavt bakgrunns-/radiovolum så det gjenopprettes automatisk når filmen stoppes!
+        has_bt_sp = self.backend.has_selected_bluetooth_speakers()
+        hdmi_vol_fn = getattr(self.backend, "get_hdmi_volume", None)
+        cur_hdmi_vol = int(hdmi_vol_fn()) if callable(hdmi_vol_fn) else int(self.volume)
+        use_cinema_vol = bool(tv_audio_mode == "hdmi" and not has_bt_sp)
+        cine_vol = max(15, min(100, int(m_cfg.get("cinema_volume_pct", 85))))
+        if not has_bt_sp:
+            self.backend.set_hdmi_speaker_state(
+                selected=True,
+                volume=(cine_vol if use_cinema_vol else None),
+            )
 
         tv_movie_meta = {
             "kind": kind,
@@ -3927,6 +3952,12 @@ class MidioStateEngine:
             self.artwork_file = art_token
             self._active_tv_movie = tv_movie_meta
             self._last_tv_movie_save_mono = time.monotonic()
+            if use_cinema_vol:
+                if self._pre_movie_vol_snap is None:
+                    self._pre_movie_vol_snap = (int(self.volume), cur_hdmi_vol)
+                self.volume = cine_vol
+                if not self.sleep_fade_active:
+                    self.pre_fade_volume = cine_vol
             vol, muted = self.volume, self.muted
             self._bump_rev_locked()
 
@@ -4946,11 +4977,21 @@ class MidioStateEngine:
             if muted is not None:
                 self.muted = bool(muted)
             vol, is_muted = self.volume, self.muted
+            hdmi_only_video = bool(
+                self.playing
+                and self.source == "video"
+                and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+            )
             should_persist = not self.sleep_fade_active and self.source != "alarm"
             self._bump_rev_locked()
 
-        self._apply_live_volume_targets(vol, is_muted, persist_speakers=should_persist)
-        if should_persist:
+        if hdmi_only_video and volume is not None:
+            self.movies.update_config({"cinema_volume_pct": vol})
+            if not self.backend.has_selected_bluetooth_speakers():
+                self.backend.set_hdmi_speaker_state(volume=vol)
+
+        self._apply_live_volume_targets(vol, is_muted, persist_speakers=(should_persist and not hdmi_only_video))
+        if should_persist and not hdmi_only_video:
             self.airplay_sender.save_master_state(vol, is_muted)
         return {"ok": True, "volume": vol, "muted": is_muted}
 
@@ -4988,7 +5029,14 @@ class MidioStateEngine:
             self.video.set_volume(vol, is_muted)
         with self._lock:
             use_multi = bool(self.using_airplay_sender)
-        if use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers()):
+            hdmi_only_video = bool(
+                self.playing
+                and self.source == "video"
+                and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+            )
+        if not hdmi_only_video and (
+            use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers())
+        ):
             self.airplay_sender.set_master_volume(
                 vol,
                 is_muted,
