@@ -215,24 +215,30 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._handle_cec_remote_key("f_yellow")
                 self.assertEqual(daemon.backend.get_dsp_status()["profile"], "voice")
 
-                # 4. Når brukeren selv har åpnet Kino-HUD: første Tilbake lukker HUD uten å stoppe filmen
+                # 4. Når Kino-HUD er åpen (både manuelt og auto_intro): Tilbake lukker KUN HUD og stopper ALDRI filmen
                 daemon._handle_cec_remote_key("back")
                 self.assertIsNone(daemon.video._last_cinema_osd_state)
                 self.assertEqual(daemon.video._active_media_kind, "video")
 
-                # 5. Når Kino-HUD er lukket: Tilbake avslutter filmen umiddelbart og går tilbake til TV-grensesnittet
+                # 5. Umiddelbart CEC-etterprell (< 0.85s) etter å ha lukket HUD med Tilbake skal heller ikke stoppe filmen
+                daemon._handle_cec_remote_key("back")
+                self.assertEqual(daemon.video._active_media_kind, "video")
+
+                # 6. Også under automatisk oppstarts-HUD (auto_intro=True) skal Tilbake kun lukke HUD-en
+                daemon._show_cinema_hud(duration_sec=6.0, idx=0, auto_intro=True)
+                self.assertIsNotNone(daemon.video._last_cinema_osd_state)
+                daemon._handle_cec_remote_key("back")
+                self.assertIsNone(daemon.video._last_cinema_osd_state)
+                self.assertEqual(daemon.video._active_media_kind, "video")
+
+                # 7. Når HUD er lukket og etterprell-vinduet er forbi: Tilbake avslutter filmen rent
+                daemon._cinema_hud_closed_by_back_mono = time.monotonic() - 1.5
                 daemon._handle_cec_remote_key("back")
                 self.assertNotEqual(daemon.video._active_media_kind, "video")
                 self.assertFalse(daemon.video._sim_playing)
 
-                # 6. Under automatisk oppstarts-HUD (auto_intro=True): Tilbake stopper også filmen direkte på første trykk
-                daemon.video._active_media_kind = "video"
-                daemon.video._sim_playing = True
-                daemon._show_cinema_hud(duration_sec=6.0, idx=0, auto_intro=True)
-                self.assertIsNotNone(daemon.video._last_cinema_osd_state)
-                daemon._handle_cec_remote_key("back")
-                self.assertNotEqual(daemon.video._active_media_kind, "video")
-                self.assertFalse(daemon.video._sim_playing)
+                # 8. Standard TV-lydmodus for film skal være "hdmi" (direkte leppesynk uten utilsiktet AirPlay FIFO-forsinkelse)
+                self.assertEqual(daemon.movies.get_config()["tv_audio_mode"], "hdmi")
             finally:
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()

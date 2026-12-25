@@ -799,7 +799,8 @@ class MovieEngine:
             "cinema_fx_intensity_pct": 85,
             "cinema_brightness_pct": 18,
             "pause_brightness_pct": 38,
-            "tv_audio_mode": "airplay_lipsync",  # "airplay_lipsync" (Multirom + TV synk) | "hdmi" (Kun TV)
+            "tv_audio_mode": "hdmi",  # "hdmi" (Direkte TV-lyd med 0 ms drift, standard) | "airplay_lipsync" (Multirom + TV synk)
+            "tv_audio_mode_user_set": False,
             "airplay_lipsync_delay_sec": -2.20,
             "online_posters_enabled": False if is_simulator else True,
         }
@@ -879,7 +880,10 @@ class MovieEngine:
         try:
             raw = json.loads(self.config_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                self.update_config(raw, persist=False)
+                loaded = dict(raw)
+                if not bool(loaded.get("tv_audio_mode_user_set")):
+                    loaded["tv_audio_mode"] = "hdmi"
+                self.update_config(loaded, persist=False)
         except (OSError, ValueError):
             pass
 
@@ -898,10 +902,14 @@ class MovieEngine:
                 self._cfg["cinema_brightness_pct"] = max(5, min(70, int(updates["cinema_brightness_pct"])))
             if "pause_brightness_pct" in updates:
                 self._cfg["pause_brightness_pct"] = max(10, min(90, int(updates["pause_brightness_pct"])))
+            if "tv_audio_mode_user_set" in updates:
+                self._cfg["tv_audio_mode_user_set"] = bool(updates["tv_audio_mode_user_set"])
             if "tv_audio_mode" in updates:
                 mode = str(updates["tv_audio_mode"] or "hdmi").strip().lower()
                 if mode in {"hdmi", "airplay_lipsync"}:
                     self._cfg["tv_audio_mode"] = mode
+                    if persist and "tv_audio_mode_user_set" not in updates:
+                        self._cfg["tv_audio_mode_user_set"] = True
             if "airplay_lipsync_delay_sec" in updates:
                 try:
                     self._cfg["airplay_lipsync_delay_sec"] = max(

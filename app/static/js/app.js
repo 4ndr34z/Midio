@@ -17449,7 +17449,7 @@
       cinema_lights_enabled: true,
       cinema_fx_enabled: true,
       cinema_fx_intensity_pct: 85,
-      tv_audio_mode: "airplay_lipsync",
+      tv_audio_mode: "hdmi",
       airplay_lipsync_delay_sec: -2.2,
     },
     streamToken: "",
@@ -18706,7 +18706,7 @@
         sub_key: chosenSub,
         cinema_lights: Boolean(movieState.config.cinema_lights_enabled),
         cinema_fx: Boolean(movieState.config.cinema_fx_enabled),
-        tv_audio_mode: movieState.config.tv_audio_mode || "",
+        tv_audio_mode: movieState.config.tv_audio_mode_user_set ? (movieState.config.tv_audio_mode || "hdmi") : "",
         pin: pinVal,
       });
       if (res?.status) renderStatus(res.status);
@@ -19786,6 +19786,7 @@
       const btn = ev.currentTarget;
       const nextMode = btn?.dataset?.mode === "hdmi" ? "airplay_lipsync" : "hdmi";
       movieState.config.tv_audio_mode = nextMode;
+      movieState.config.tv_audio_mode_user_set = true;
       sendTvMovieControl({ action: "set_tv_audio_mode", tv_audio_mode: nextMode });
     });
     document.getElementById("movies-tv-cinema-btn")?.addEventListener("click", (ev) => {
@@ -19807,6 +19808,7 @@
     document.getElementById("movies-tv-audiomode-btn")?.addEventListener("click", (ev) => {
       const nextMode = ev.currentTarget.dataset.mode === "airplay_lipsync" ? "hdmi" : "airplay_lipsync";
       movieState.config.tv_audio_mode = nextMode;
+      movieState.config.tv_audio_mode_user_set = true;
       sendTvMovieControl({ action: "set_tv_audio_mode", tv_audio_mode: nextMode });
       showToast(
         nextMode === "hdmi"

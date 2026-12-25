@@ -233,6 +233,7 @@ class MidioStateEngine:
         self._cinema_hud_lock = threading.RLock()
         self._cinema_hud_open = False
         self._cinema_hud_auto_intro = False
+        self._cinema_hud_closed_by_back_mono = 0.0
         self._cinema_hud_until = 0.0
         self._cinema_hud_idx = 0
         self._cinema_hud_notice = ""
@@ -2169,7 +2170,10 @@ class MidioStateEngine:
                         pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
                         if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
                             ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
-                            if not ok_bridge:
+                            if ok_bridge and active_src == "video":
+                                # Tøm PCM som samlet seg opp mens OwnTone utførte AirPlay 2 RTSP-oppkobling
+                                self.backend.flush_inbound_pipe_feeder()
+                            elif not ok_bridge:
                                 self.backend.stop_inbound_pipe_feeder()
                     if not ok_bridge:
                         self.backend.set_owntone_sync_bus_active(False)
@@ -2196,10 +2200,10 @@ class MidioStateEngine:
                 with self._lock:
                     if self.playing and self.source == "video" and isinstance(self._active_tv_movie, dict):
                         ap_on = bool(self.inbound_airplay_bridge_active)
-                        t_mode = str(self._active_tv_movie.get("tv_audio_mode") or "airplay_lipsync")
+                        t_mode = str(self._active_tv_movie.get("tv_audio_mode") or "hdmi")
                         cfg_d = float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
                         eff_d = cfg_d if (t_mode == "airplay_lipsync" and ap_on) else 0.0
-                        apply_bus_comp = -0.075 if (bus_unity_now and not ap_on) else 0.0
+                        apply_bus_comp = -0.050 if (bus_unity_now and not ap_on) else 0.0
                         self._active_tv_movie["airplay_active"] = ap_on
                         self._active_tv_movie["configured_delay_sec"] = cfg_d
                         if float(self._active_tv_movie.get("audio_delay_sec", 0.0)) != eff_d:
@@ -3780,9 +3784,9 @@ class MidioStateEngine:
         m_cfg = self.movies.get_config()
         cinema_lights = bool(req.get("cinema_lights", m_cfg.get("cinema_lights_enabled", True)))
         cinema_fx = bool(req.get("cinema_fx", m_cfg.get("cinema_fx_enabled", True)))
-        tv_audio_mode = str(req.get("tv_audio_mode") or m_cfg.get("tv_audio_mode") or "airplay_lipsync").strip().lower()
+        tv_audio_mode = str(req.get("tv_audio_mode") or m_cfg.get("tv_audio_mode") or "hdmi").strip().lower()
         if tv_audio_mode not in {"hdmi", "airplay_lipsync"}:
-            tv_audio_mode = "airplay_lipsync"
+            tv_audio_mode = "hdmi"
         audio_delay, ap_active, cfg_delay = self._compute_effective_tv_audio_delay(tv_audio_mode)
 
         audio_idx = max(0, int(req.get("audio_idx") or 0))
@@ -3934,7 +3938,7 @@ class MidioStateEngine:
         self._active_engine_targets()
         self.backend.set_master_volume(vol, muted)
         bus_unity = self._is_video_bus_unity_gain()
-        bus_comp = -0.075 if (bus_unity and not ap_active) else 0.0
+        bus_comp = -0.050 if (bus_unity and not ap_active) else 0.0
 
         try:
             ok = self.video.play_movie_target(
@@ -4068,14 +4072,14 @@ class MidioStateEngine:
             self._apply_tv_movie_cinema_lights(paused=paused_now)
             return {"ok": True, "status": self.get_status()}
         if action == "set_tv_audio_mode":
-            mode = str(req.get("tv_audio_mode") or "airplay_lipsync").strip().lower()
+            mode = str(req.get("tv_audio_mode") or "hdmi").strip().lower()
             if mode not in {"hdmi", "airplay_lipsync"}:
-                mode = "airplay_lipsync"
+                mode = "hdmi"
             self.movies.update_config({"tv_audio_mode": mode})
             delay, ap_on, cfg_d = self._compute_effective_tv_audio_delay(mode)
             if mode == "hdmi" or (not ap_on and not self.backend.has_selected_bluetooth_speakers()):
                 self.backend.set_hdmi_speaker_state(selected=True)
-            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.050 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             self.video.set_audio_delay(delay, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
@@ -4091,12 +4095,12 @@ class MidioStateEngine:
             self.movies.update_config({"airplay_lipsync_delay_sec": delay})
             with self._lock:
                 cur_mode = (
-                    str(self._active_tv_movie.get("tv_audio_mode") or "airplay_lipsync")
+                    str(self._active_tv_movie.get("tv_audio_mode") or "hdmi")
                     if isinstance(self._active_tv_movie, dict)
-                    else "airplay_lipsync"
+                    else "hdmi"
                 )
             eff_d, ap_on, _ = self._compute_effective_tv_audio_delay(cur_mode)
-            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.050 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             ok = self.video.set_audio_delay(eff_d, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
@@ -4166,8 +4170,14 @@ class MidioStateEngine:
             audio_lbl = "Standard"
 
         # Lydutgang-etikett
-        out_mode = str(tm.get("tv_audio_mode") or "airplay_lipsync")
-        out_lbl = "Kun HDMI-TV" if out_mode == "hdmi" else "TV + Rom"
+        out_mode = str(tm.get("tv_audio_mode") or "hdmi")
+        cfg_ls_d = float(tm.get("configured_delay_sec") or self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
+        if out_mode == "hdmi":
+            out_lbl = "Kun HDMI-TV"
+            out_hint = "OK: BYTT MELLOM KUN HDMI-TV (DIREKTE LEPPESYNK) OG TV + AIRPLAY-ROM"
+        else:
+            out_lbl = f"TV+Rom ({cfg_ls_d:+.1f}s)"
+            out_hint = "OK: BYTT TIL KUN HDMI-TV  •  PIL OPP/NED: FINJUSTER AIRPLAY-LEPPESYNK (±0.10 SEK)"
 
         # Kinolys / Eksplosjonslys
         c_lights = bool(tm.get("cinema_lights", False))
@@ -4220,7 +4230,7 @@ class MidioStateEngine:
                 "id": "audio_out",
                 "label": "LYDUTGANG",
                 "value": out_lbl,
-                "hint": "OK ELLER PIL OPP/NED: VEKSLE MELLOM TV + ROMHØYTTALERE (SYNK) OG KUN HDMI-TV",
+                "hint": out_hint,
             },
             {
                 "id": "cinema_lights",
@@ -4264,7 +4274,7 @@ class MidioStateEngine:
                 self._show_cinema_hud(
                     duration_sec=7.0,
                     idx=0,
-                    notice="KINO-HUD: PIL VENSTRE/HØYRE + OK FOR LYDMODUS, VOLUM OG TEKST  •  TILBAKE: AVSLUTT FILM",
+                    notice="KINO-HUD: PIL VENSTRE/HØYRE + OK FOR LYDMODUS, VOLUM OG TEKST  •  TILBAKE: SKJUL MENY",
                     auto_intro=True,
                 )
 
@@ -4374,10 +4384,16 @@ class MidioStateEngine:
     def _toggle_cinema_audio_out_mode(self) -> str:
         with self._lock:
             tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
-        cur_m = str((tm or {}).get("tv_audio_mode") or "airplay_lipsync")
+        cur_m = str((tm or {}).get("tv_audio_mode") or "hdmi")
         next_m = "hdmi" if cur_m != "hdmi" else "airplay_lipsync"
         self.control_tv_movie({"action": "set_tv_audio_mode", "tv_audio_mode": next_m})
-        return "Kun HDMI-TV" if next_m == "hdmi" else "TV + Romhøyttalere (Synk)"
+        return "Kun HDMI-TV (Direkte 0 ms synk)" if next_m == "hdmi" else "TV + Romhøyttalere (AirPlay Synk)"
+
+    def _nudge_cinema_lipsync_delay(self, delta_sec: float) -> str:
+        base = float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
+        next_d = max(-4.5, min(2.0, round(base + delta_sec, 2)))
+        self.control_tv_movie({"action": "set_audio_delay", "delay_sec": next_d})
+        return f"AirPlay leppesynk: {next_d:+.2f} sek"
 
     def _cycle_cinema_lights_and_fx(self) -> str:
         with self._lock:
@@ -4396,9 +4412,10 @@ class MidioStateEngine:
 
     def _handle_cec_cinema_video_key(self, key: str) -> None:
         """Håndterer alle TV-fjernkontrolltaster under fullskjerms HDMI-video med interaktiv Kino-HUD."""
+        now_m = time.monotonic()
         with self._cinema_hud_lock:
-            is_open = bool(self._cinema_hud_open and time.monotonic() < self._cinema_hud_until)
-            is_auto_intro = bool(is_open and self._cinema_hud_auto_intro)
+            is_open = bool(self._cinema_hud_open and now_m < self._cinema_hud_until)
+            closed_back_ago = now_m - self._cinema_hud_closed_by_back_mono
             cur_idx = self._cinema_hud_idx
 
         # 1. Direkte medietaster, volum og fargetast-snarveier (fungerer både med lukket og åpen HUD!)
@@ -4456,16 +4473,19 @@ class MidioStateEngine:
                 )
                 return
             if key == "back":
+                # Ignorer ev. tregt CEC-etterprell rett etter at brukeren lukket en åpen Kino-HUD med Tilbake
+                if closed_back_ago < 0.85:
+                    return
                 self._hide_cinema_hud()
                 self.stop_all()
                 return
             return
 
-        # 3. Når Kino-HUD er ÅPEN: full navigasjon langs alle 9 kontroller
+        # 3. Når Kino-HUD er ÅPEN (både ved filmstart og ved manuell åpning): Tilbake lukker KUN HUD, stopper aldri filmen!
         if key == "back":
+            with self._cinema_hud_lock:
+                self._cinema_hud_closed_by_back_mono = time.monotonic()
             self._hide_cinema_hud()
-            if is_auto_intro:
-                self.stop_all()
             return
         if key in {"left", "right"}:
             step = -1 if key == "left" else 1
@@ -4499,9 +4519,15 @@ class MidioStateEngine:
             elif cur_idx == 5:  # Lydspor
                 new_aud = self._cycle_cinema_audio_track(step_dir)
                 self._show_cinema_hud(duration_sec=7.5, idx=5, notice=f"LYDSPOR: {new_aud.upper()}")
-            elif cur_idx == 6:  # Lydutgang (TV + Rom vs. Kun HDMI-TV)
-                new_out = self._toggle_cinema_audio_out_mode()
-                self._show_cinema_hud(duration_sec=7.5, idx=6, notice=f"LYDUTGANG: {new_out.upper()}")
+            elif cur_idx == 6:  # Lydutgang (Kun HDMI-TV vs. TV + Rom + direkte leppesynk-finjustering)
+                with self._lock:
+                    cur_am = str((self._active_tv_movie or {}).get("tv_audio_mode") or "hdmi")
+                if key in {"up", "down"} and cur_am == "airplay_lipsync":
+                    ls_msg = self._nudge_cinema_lipsync_delay(0.10 if key == "up" else -0.10)
+                    self._show_cinema_hud(duration_sec=7.5, idx=6, notice=ls_msg.upper())
+                else:
+                    new_out = self._toggle_cinema_audio_out_mode()
+                    self._show_cinema_hud(duration_sec=7.5, idx=6, notice=f"LYDUTGANG: {new_out.upper()}")
             elif cur_idx == 7:  # Kinolys & Eksplosjonslys
                 new_l = self._cycle_cinema_lights_and_fx()
                 self._show_cinema_hud(duration_sec=7.5, idx=7, notice=new_l.upper())
