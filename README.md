@@ -25,8 +25,8 @@ Grensesnittet er **tospråklig (Norsk & Engelsk)** med øyeblikkelig språkbytte
 
 Midio kombinerer funksjoner kommersielle lukkede systemer (som Sonos, HomePod, Apple TV, Chromecast og vanlige streamere) enten låser inne i egne økosystemer eller rett og slett ikke støtter:
 
-1. **Hybrid Multi-rom + Synchronized Fleet Audio («Grupper Midio + Kieran») & mikrofonbasert Auto-Sync:**
-   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom**, velg **HDMI TV-lyd**, eller trykk **`🔗 Grupper alle bokser`** i Flåte-menyen for å koble flere Midio-bokser på lokalnettet (f.eks. `midio.local` + `kieran.local`) inn på én felles, sample-synkronisert **OwnTone RAOP master-klokke** med **felles gruppevolum** – akkurat som Sonos, helt lokalt. Innebygd **akustisk mikrofon-kalibrering (Auto-Sync)** nullstiller i tillegg lydforsinkelsen (ms) mellom rommene automatisk med mobilens mikrofon.
+1. **Hybrid Multi-rom + Synchronized Fleet Audio («Grupper Stue + Kjøkken») & mikrofonbasert Auto-Sync:**
+   Par en hvilken som helst Bluetooth-høyttaler rett i nettleseren og **knytt den til et AirPlay 2-rom**, velg **HDMI TV-lyd**, eller trykk **`🔗 Grupper alle bokser`** i Flåte-menyen for å koble flere Midio-bokser på lokalnettet (f.eks. `stue.local` + `kjokken.local`) inn på én felles, sample-synkronisert **OwnTone RAOP master-klokke** med **felles gruppevolum** – akkurat som Sonos, helt lokalt. Innebygd **akustisk mikrofon-kalibrering (Auto-Sync)** nullstiller i tillegg lydforsinkelsen (ms) mellom rommene automatisk med mobilens mikrofon.
 2. **«Midio TrueRoom» Akustisk Romkorreksjon + Ekte 24 dB/okt Linkwitz-Riley 2.1 Subwoofer-delefilter i PipeWire:**
    Trykk **`Kalibrer rommet (12 sek)`**, hold telefonen der du pleier å sitte mens høyttalerne spiller et 12-sekunders logaritmisk Farina-frekvenssveip (`28 Hz – 17,5 kHz`), og la Midio automatisk beregne en skreddersydd **10-bånds PipeWire biquad korreksjonskurve** per lydutgang. Har du en egen utgang til aktiv subwoofer (f.eks. 3,5 mm AUX eller ekstra USB-DAC)? PipeWire kjører et ekte **24 dB/okt Linkwitz-Riley (`LR4`) 2.1 delefilter (`40–120 Hz`)** som avlaster bokhyllehøyttalerne med høypass og sender lavpass med **`0° / 180°` fasevender**, separat nivå og individuell **TrueRoom sub-romkorreksjon** til subwooferen.
 3. **5 Signaturtemaer, Tilpassbar Modulær Startside, Analoge VU-metere, 24-bånds/3D RTA & `Live Lyrics`:**
@@ -128,7 +128,7 @@ Midio har en automatisk SD-kortbygger som laster ned Raspberry Pi OS Lite (64-bi
    - **Windows 10 / 11:** Dobbeltklikk på **`deploy\pi\prepare_sd_image.bat`** *(åpner PowerShell med administratorrettigheter)*.
    - **Linux:** Kjør `sudo bash deploy/pi/prepare_sd_image.sh` i terminalen.
 3. Svar på spørsmålene i veiviseren:
-   - Enhetsnavn (f.eks. `midio`, `kieran`, `stue` eller `kjokken` &rarr; gir adressen `http://navn.local` allerede fra første oppstart)
+   - Enhetsnavn (f.eks. `midio`, `stue`, `kjokken` eller `hytte` &rarr; gir adressen `http://navn.local` allerede fra første oppstart)
    - Landskode (f.eks. `NO`, `GB`, `US`, `AU`, `SE`, `DE` – setter riktig radiopakke, tidssone og Wi-Fi-frekvenser)
    - Wi-Fi-navn (SSID), Wi-Fi-passord og ønsket Admin-PIN
    - *Innebygd skrivesikring:* Veiviseren blokkerer automatisk systemdisker og store USB-harddisker, og synkroniserer alle partisjoner trygt før utløsing.
