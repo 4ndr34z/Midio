@@ -81,6 +81,8 @@ Veiviseren laster ned operativsystemet, setter opp Wi-Fi, land, enhetsnavn og le
 
 ## Bruksmanual
 
+> **Innebygd Hjelp i appen:** Du finner også en komplett, søkbar **Hjelp & Bruksguide (`?`)** direkte inne i Midio (øverst på skjermen, i menyen `☰` og inne i *Innstillinger*) med direkte snarveier til alle funksjoner.
+
 ### 1. Utseende, temaer og egen startside
 
 Midio kan se helt forskjellig ut på telefonen i lomma og på nettbrettet på kjøkkenveggen:

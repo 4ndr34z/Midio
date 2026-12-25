@@ -780,6 +780,12 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "wg_paste_lbl": "Eller lim inn innholdet fra .conf-filen direkte",
         "wg_connect_now_cb": "Koble til umiddelbart etter innlasting",
         "wg_upload_btn": "Last inn WireGuard-konfigurasjon",
+        "help_btn_label": "Hjelp",
+        "help_menu_btn": "Hjelp & Bruksguide",
+        "help_modal_title": "Hjelp & Bruksguide",
+        "help_modal_sub": "Søk eller bla i alle funksjonene i Midio – forklart steg for steg på vanlig norsk.",
+        "help_search_ph": "Søk etter funksjon (f.eks. NRK fra start, lydbok offline, DVD, subwoofer, WireGuard, lys…)",
+        "help_close_btn": "Lukk hjelp",
     },
     "en": {
         "page_title": "Midio – Hi-Fi Multi-Room, Radio & Podcasts",
@@ -1554,6 +1560,12 @@ UI_STRINGS: dict[str, dict[str, str]] = {
         "wg_paste_lbl": "Or paste .conf contents directly",
         "wg_connect_now_cb": "Connect immediately after loading",
         "wg_upload_btn": "Load WireGuard configuration",
+        "help_btn_label": "Help",
+        "help_menu_btn": "Help & User Guide",
+        "help_modal_title": "Help & User Guide",
+        "help_modal_sub": "Search or browse every feature in Midio – explained step by step in plain language.",
+        "help_search_ph": "Search features (e.g. NRK from start, offline audiobooks, DVD, subwoofer, WireGuard, lights…)",
+        "help_close_btn": "Close help",
     },
 }
 

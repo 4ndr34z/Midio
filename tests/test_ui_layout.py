@@ -100,8 +100,23 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertEqual(en_keys - nb_keys, set())
 
         js_text = (REPO_ROOT / "app" / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
-        for key in ("cust_ui_title", "mod_now_playing", "mod_vu_meter", "tab_appearance", "tv_subtab_hud"):
+        for key in ("cust_ui_title", "mod_now_playing", "mod_vu_meter", "tab_appearance", "tv_subtab_hud", "help_modal_title"):
             self.assertIn(f'"{key}":', js_text)
+
+    def test_in_app_help_guide_is_wired_safe_and_bilingual(self) -> None:
+        base_html = (REPO_ROOT / "app" / "templates" / "base.html").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        help_js = (REPO_ROOT / "app" / "static" / "js" / "help-guide.js").read_text(encoding="utf-8")
+
+        self.assertIn("js/help-guide.js", base_html)
+        self.assertIn('id="help-guide-modal"', index_html)
+        self.assertIn('id="help-search-input"', index_html)
+        self.assertIn('id="quick-open-help-btn"', index_html)
+        self.assertNotIn(".innerHTML", help_js)
+        self.assertIn("HELP_CHAPTERS", help_js)
+        self.assertEqual(help_js.count("title_nb:"), help_js.count("title_en:"))
+        self.assertEqual(help_js.count("summary_nb:"), help_js.count("summary_en:"))
+        self.assertEqual(help_js.count("steps_nb:"), help_js.count("steps_en:"))
 
     def test_index_html_has_zero_duplicate_ids_zero_cdn_and_all_home_modules(self) -> None:
         html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")

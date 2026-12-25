@@ -5029,6 +5029,14 @@
     }
   }
 
+  window.MidioHelpActions = {
+    switchMainView: (v) => switchMainView(v),
+    openAdminSettingsTab: (tabId) => openAdminSettingsTab(tabId),
+    openModal: (id) => openModal(id),
+    closeModal: (id) => closeModal(id),
+    closeAllPopovers: () => closeAllPopovers(),
+  };
+
   let lastSeenLibraryRev = 0;
   let lastCdRipWasActive = false;
   let mediaMutationInFlight = false;

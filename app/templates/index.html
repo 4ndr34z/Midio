@@ -347,6 +347,23 @@
         </svg>
       </button>
 
+      <!-- 3b. Hjelp & Bruksguide (?) på nettbrett/PC (og alltid i menyen ☰ på mobil) -->
+      <button
+        type="button"
+        id="open-help-header-btn"
+        data-i18n-title="help_menu_btn"
+        title="{{ t.help_menu_btn }}"
+        data-i18n-aria="help_menu_btn"
+        aria-label="{{ t.help_menu_btn }}"
+        class="hidden h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-zinc-100 transition hover:border-amber-400/45 hover:bg-white/[0.14] hover:text-amber-200 sm:flex"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 9a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.8" />
+          <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+
       <!-- Skjulte DOM-kroker for sekundærhandlinger (åpnes fra hurtigmenyen slik at topplinjen forblir ren) -->
       <div class="hidden" aria-hidden="true">
         <button type="button" id="toggle-mood-popover-btn" aria-expanded="false" aria-controls="sound-popover">
@@ -495,6 +512,19 @@
                 <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
               </svg>
               <span>Hurtigsøk</span>
+            </button>
+
+            <button
+              type="button"
+              id="quick-open-help-btn"
+              class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left font-bold text-zinc-100 transition hover:bg-white/[0.08]"
+            >
+              <svg class="h-4 w-4 shrink-0 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 9a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.8" />
+                <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
+              </svg>
+              <span data-i18n="help_menu_btn">{{ t.help_menu_btn }}</span>
             </button>
 
             <button
@@ -4122,7 +4152,23 @@
       <span data-i18n="tab_tv">{{ t.tab_tv }}</span>
     </button>
 
-    <!-- Tannhjul nederst i Nordic Editorial venstreskinne (som i theme-nordic.jpg) -->
+    <!-- Hjelp og Tannhjul nederst i Nordic Editorial venstreskinne -->
+    <button
+      type="button"
+      id="nordic-rail-help-btn"
+      data-i18n-title="help_menu_btn"
+      title="{{ t.help_menu_btn }}"
+      data-i18n-aria="help_menu_btn"
+      aria-label="{{ t.help_menu_btn }}"
+      class="only-theme-nordic hidden h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/[0.06] hover:text-[#e6be7a] lg:inline-flex"
+    >
+      <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 9a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.8" />
+        <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
+      </svg>
+    </button>
+
     <button
       type="button"
       id="nordic-rail-settings-btn"
@@ -4679,6 +4725,18 @@
         <p class="mt-0.5 text-xs text-zinc-400" data-i18n="admin_sub">{{ t.admin_sub }}</p>
       </div>
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          id="admin-open-help-btn"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-xs font-bold text-sky-200 transition hover:border-sky-400/60 hover:bg-sky-500/20"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 9a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.8" />
+            <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
+          </svg>
+          <span data-i18n="help_btn_label">{{ t.help_btn_label }}</span>
+        </button>
         <button type="button" id="admin-logout-btn" data-i18n="admin_lock_btn" class="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:border-rose-500/50 hover:text-rose-300">{{ t.admin_lock_btn }}</button>
         <button type="button" data-close-modal="admin-modal" data-i18n="admin_close_btn" class="rounded-xl bg-white/10 px-4 py-2 text-xs font-bold text-white hover:bg-white/20">{{ t.admin_close_btn }}</button>
       </div>
@@ -7486,6 +7544,77 @@
         data-i18n="cust_ui_done_btn"
         class="rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-5 py-2 text-xs font-black text-zinc-950 shadow-lg transition hover:brightness-105"
       >{{ t.cust_ui_done_btn }}</button>
+    </div>
+  </div>
+</div>
+
+<!-- INNEBYGD HJELP & BRUKSGUIDE MODAL (Søkbar bruksmanual for alle funksjoner i Midio) -->
+<div
+  id="help-guide-modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="help-guide-modal-title"
+  class="fixed inset-0 z-[72] hidden items-start justify-center overflow-y-auto bg-black/85 p-2.5 backdrop-blur-md sm:p-6"
+>
+  <div class="glass-panel my-3 w-full max-w-5xl rounded-[2rem] p-4 shadow-2xl sm:my-5 sm:p-7">
+    <!-- Topplinje -->
+    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
+      <div class="flex items-start gap-3">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-amber-400/40 bg-amber-500/15 text-amber-300">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 9a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.8" />
+            <circle cx="12" cy="17.2" r="0.85" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <div>
+          <h2 id="help-guide-modal-title" class="text-lg font-black text-white sm:text-xl" data-i18n="help_modal_title">{{ t.help_modal_title }}</h2>
+          <p class="mt-0.5 text-xs text-zinc-400" data-i18n="help_modal_sub">{{ t.help_modal_sub }}</p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        id="help-close-btn"
+        data-i18n="help_close_btn"
+        class="rounded-xl bg-white/10 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/20"
+      >{{ t.help_close_btn }}</button>
+    </div>
+
+    <!-- Lynraskt søkefelt på tvers av alle kapitler -->
+    <div class="relative mt-4 flex items-center">
+      <svg class="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
+      </svg>
+      <input
+        id="help-search-input"
+        type="search"
+        autocomplete="off"
+        data-i18n-placeholder="help_search_ph"
+        placeholder="{{ t.help_search_ph }}"
+        class="w-full rounded-2xl border border-white/12 bg-zinc-900/90 py-2.5 pl-10 pr-24 text-xs text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:text-sm"
+      />
+      <div class="absolute right-2.5 flex items-center gap-1.5">
+        <span id="help-search-count" class="hidden rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200"></span>
+        <button
+          type="button"
+          id="help-search-clear-btn"
+          aria-label="Tøm søk"
+          class="hidden rounded-full bg-white/10 px-2 py-0.5 text-xs font-bold text-zinc-300 transition hover:bg-white/20 hover:text-white"
+        >&times;</button>
+      </div>
+    </div>
+
+    <!-- 2-kolonners manualoppsett: Kapitteloversikt til venstre, forklaringer og hurtigknapper til høyre -->
+    <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[232px_minmax(0,1fr)] md:gap-6">
+      <nav
+        id="help-chapters-nav"
+        aria-label="Hjelpekapitler"
+        class="midio-scroll flex gap-1.5 overflow-x-auto rounded-2xl border border-white/10 bg-black/35 p-1.5 md:flex-col md:overflow-visible md:self-start"
+      ></nav>
+
+      <div id="help-content-pane" class="min-w-0 space-y-3.5"></div>
     </div>
   </div>
 </div>

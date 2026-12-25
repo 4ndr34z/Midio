@@ -88,6 +88,7 @@
   {% block scripts %}
   <script src="{{ url_for('static', filename='js/trueroom-mic.js', v=ui_build_id|default('live')) }}" defer></script>
   <script src="{{ url_for('static', filename='js/offline-audiobooks.js', v=ui_build_id|default('live')) }}" defer></script>
+  <script src="{{ url_for('static', filename='js/help-guide.js', v=ui_build_id|default('live')) }}" defer></script>
   <script src="{{ url_for('static', filename='js/app.js', v=ui_build_id|default('live')) }}" defer></script>
   {% endblock %}
 </body>
