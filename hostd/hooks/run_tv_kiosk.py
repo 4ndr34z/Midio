@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trygg Wayland/Chromium-kioskoppstarter for Midio Interaktiv TV-app (1080p60/720p60 på HDMI uten lydkonflikt)."""
+"""Trygg Wayland/Chromium-kioskoppstarter for Midio Interaktiv TV-app (1080p60, skalert 10-fots UI og 100 % skjult peker)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import shutil
+import struct
 import sys
 import time
 import urllib.request
@@ -14,6 +15,45 @@ from pathlib import Path
 
 _PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
 TARGET_URL = "http://127.0.0.1/?tv_kiosk=1"
+
+_CURSOR_ALIASES = (
+    "default",
+    "left_ptr",
+    "arrow",
+    "top_left_arrow",
+    "right_ptr",
+    "hand",
+    "hand1",
+    "hand2",
+    "pointer",
+    "pointing_hand",
+    "xterm",
+    "ibeam",
+    "text",
+    "watch",
+    "wait",
+    "progress",
+    "left_ptr_watch",
+    "cross",
+    "crosshair",
+    "grab",
+    "grabbing",
+    "fleur",
+    "move",
+    "not-allowed",
+    "pirate",
+    "question_arrow",
+)
+
+
+def _is_low_memory_board() -> bool:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                return (int(line.split()[1]) // 1024) < 1800
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def _is_hdmi_connected() -> bool:
@@ -45,7 +85,40 @@ def _wait_for_local_web(timeout_sec: float = 18.0) -> None:
                     return
         except Exception:
             pass
-        time.sleep(0.45)
+        time.sleep(0.35)
+
+
+def _build_transparent_1x1_xcursor_bytes() -> bytes:
+    """Bygger en gyldig 1x1 100 % gjennomsiktig Xcursor-binærfil (ARGB 0x00000000) så Wayland-pekeren er helt usynlig."""
+    file_header = struct.pack("<4sIII", b"Xcur", 16, 0x00010000, 1)
+    toc_entry = struct.pack("<III", 0xFFFD0002, 1, 28)
+    img_chunk = struct.pack("<IIIIIIIIII", 36, 0xFFFD0002, 1, 1, 1, 1, 0, 0, 0, 0x00000000)
+    return file_header + toc_entry + img_chunk
+
+
+def _prepare_invisible_xcursor_theme(base_dir: Path) -> str:
+    """Oppretter XCursor-temaet 'midio-invisible' i base_dir og returnerer temanavnet."""
+    theme_name = "midio-invisible"
+    cursors_dir = base_dir / theme_name / "cursors"
+    cursors_dir.mkdir(parents=True, exist_ok=True)
+    index_theme = base_dir / theme_name / "index.theme"
+    index_theme.write_text(
+        "[Icon Theme]\nName=midio-invisible\nComment=Transparent 1x1 TV Kiosk Cursor\n",
+        encoding="utf-8",
+    )
+    raw_cursor = _build_transparent_1x1_xcursor_bytes()
+    base_file = cursors_dir / "default"
+    base_file.write_bytes(raw_cursor)
+    for alias in _CURSOR_ALIASES:
+        if alias == "default":
+            continue
+        target = cursors_dir / alias
+        if not target.exists() and not target.is_symlink():
+            try:
+                target.symlink_to("default")
+            except OSError:
+                target.write_bytes(raw_cursor)
+    return theme_name
 
 
 def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
@@ -90,6 +163,55 @@ def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
                 pass
 
 
+def _write_wlr_mode_lock_script(labwc_dir: Path, low_mem: bool) -> Path:
+    """Skriver hjelpeskript som låser 4K-TV-er til silkemyk 1920x1080@60Hz (1280x720@60Hz på RPi 3) via wlr-randr."""
+    target_res = "1280x720" if low_mem else "1920x1080"
+    script_path = labwc_dir / "lock_1080p60.py"
+    script_code = f"""#!/usr/bin/env python3
+import re, shutil, subprocess, time
+
+wlr = shutil.which("wlr-randr")
+if not wlr:
+    raise SystemExit(0)
+
+target_res = {target_res!r}
+for _ in range(12):
+    res = subprocess.run([wlr], capture_output=True, text=True, timeout=3.0, check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        break
+    time.sleep(0.25)
+else:
+    raise SystemExit(0)
+
+cur_out = ""
+modes_by_out = {{}}
+for line in (res.stdout or "").splitlines():
+    if line and not line[0].isspace():
+        cur_out = line.split()[0].strip()
+        modes_by_out.setdefault(cur_out, [])
+    elif cur_out:
+        m = re.search(r"(\\d+x\\d+)\\s+px,\\s+([0-9.]+)\\s+Hz", line)
+        if m:
+            modes_by_out[cur_out].append((m.group(1), float(m.group(2))))
+
+for out_name, modes in modes_by_out.items():
+    matching = [hz for (res_s, hz) in modes if res_s == target_res and 49.0 <= hz <= 61.0]
+    if not matching:
+        matching = [hz for (res_s, hz) in modes if res_s == target_res]
+    if matching:
+        best_hz = sorted(matching, key=lambda h: abs(h - 60.0))[0]
+        subprocess.run(
+            [wlr, "--output", out_name, "--mode", f"{{target_res}}@{{best_hz:.3f}}Hz"],
+            capture_output=True,
+            timeout=3.0,
+            check=False,
+        )
+"""
+    script_path.write_text(script_code, encoding="utf-8")
+    os.chmod(script_path, 0o700)
+    return script_path
+
+
 def main() -> int:
     if not _is_hdmi_connected():
         sys.stderr.write("Ingen tilkoblet HDMI-skjerm oppdaget – starter ikke TV-kiosk.\n")
@@ -107,6 +229,7 @@ def main() -> int:
         return 1
 
     uid = os.getuid()
+    low_mem = _is_low_memory_board()
     xdg_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}")
     if not xdg_dir.is_dir():
         xdg_dir = Path(f"/tmp/midio-xdg-{uid}")
@@ -114,7 +237,13 @@ def main() -> int:
         os.chmod(xdg_dir, 0o700)
     os.environ["XDG_RUNTIME_DIR"] = str(xdg_dir)
 
-    # Kritisk på Raspberry Pi uten fysisk USB-mus/tastatur (kun HDMI-CEC):
+    # 100 % usynlig Wayland/XCursor-musepeker på TV-skjermen fra første millisekund:
+    cursor_base = Path(f"/tmp/midio-tv-cursors-{uid}")
+    cursor_theme = _prepare_invisible_xcursor_theme(cursor_base)
+    os.environ["XCURSOR_PATH"] = str(cursor_base)
+    os.environ["XCURSOR_THEME"] = cursor_theme
+    os.environ["XCURSOR_SIZE"] = "1"
+
     os.environ.setdefault("WLR_LIBINPUT_NO_DEVICES", "1")
     os.environ.setdefault("XKB_DEFAULT_LAYOUT", "no")
     os.environ.setdefault("LANGUAGE", "nb_NO:nb:no")
@@ -127,10 +256,18 @@ def main() -> int:
 
     _wait_for_local_web(timeout_sec=16.0)
 
+    # 1.35x skalering på 1080p60 (1.0x på 720p) gir stor, sylskarp 10-fots sofa-lesbarhet på store 55–85" TV-er
+    scale_factor = "1.0" if low_mem else "1.35"
+
     chromium_argv = [
         chromium_bin,
         "--ozone-platform=wayland",
-        "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL",
+        "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL,CanvasOopRasterization",
+        "--ignore-gpu-blocklist",
+        "--enable-gpu-rasterization",
+        "--enable-zero-copy",
+        "--disable-smooth-scrolling",
+        f"--force-device-scale-factor={scale_factor}",
         "--lang=nb",
         "--kiosk",
         f"--app={TARGET_URL}",
@@ -158,11 +295,15 @@ def main() -> int:
         labwc_dir = Path(f"/tmp/midio-tv-labwc-{uid}")
         labwc_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(labwc_dir, 0o700)
-        rc_xml = """<?xml version="1.0"?>
+        rc_xml = f"""<?xml version="1.0"?>
 <labwc_config>
   <core>
     <decoration>server</decoration>
   </core>
+  <theme>
+    <cursorTheme>{cursor_theme}</cursorTheme>
+    <cursorSize>1</cursorSize>
+  </theme>
   <windowRules>
     <windowRule identifier="*">
       <serverDecoration>no</serverDecoration>
@@ -171,9 +312,13 @@ def main() -> int:
 </labwc_config>
 """
         (labwc_dir / "rc.xml").write_text(rc_xml, encoding="utf-8")
+        mode_script = _write_wlr_mode_lock_script(labwc_dir, low_mem=low_mem)
         launcher_sh = labwc_dir / "launch_browser.sh"
         quoted_cmd = " ".join(shlex.quote(arg) for arg in chromium_argv)
-        launcher_sh.write_text(f"#!/bin/sh\nexec {quoted_cmd}\n", encoding="utf-8")
+        launcher_sh.write_text(
+            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\nexec {quoted_cmd}\n",
+            encoding="utf-8",
+        )
         os.chmod(launcher_sh, 0o700)
         os.execv(labwc_bin, [labwc_bin, "-C", str(labwc_dir), "-S", str(launcher_sh)])
         return 0

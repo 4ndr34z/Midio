@@ -11,7 +11,11 @@ import unittest
 
 from hostd.backends.video_player import VideoController
 from hostd.daemon import MidioStateEngine
-from hostd.hooks.run_tv_kiosk import _prepare_clean_chromium_profile
+from hostd.hooks.run_tv_kiosk import (
+    _build_transparent_1x1_xcursor_bytes,
+    _prepare_clean_chromium_profile,
+    _prepare_invisible_xcursor_theme,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,6 +87,18 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             self.assertEqual(prefs["profile"]["exit_type"], "Normal")
             self.assertTrue(prefs["profile"]["exited_cleanly"])
             self.assertFalse((prof / "SingletonLock").exists())
+
+    def test_invisible_1x1_xcursor_theme_generation(self) -> None:
+        raw = _build_transparent_1x1_xcursor_bytes()
+        self.assertTrue(raw.startswith(b"Xcur"))
+        self.assertEqual(len(raw), 68)
+        self.assertEqual(raw[-4:], b"\x00\x00\x00\x00")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "cursors"
+            theme = _prepare_invisible_xcursor_theme(base)
+            self.assertEqual(theme, "midio-invisible")
+            self.assertTrue((base / theme / "cursors" / "default").is_file())
+            self.assertTrue((base / theme / "cursors" / "left_ptr").exists())
 
     def test_daemon_cec_remote_stream_in_webapp_mode_and_long_poll_wakeup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -111,10 +111,10 @@ PY
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y cifs-utils nfs-common cdparanoia lsdvd eject >/dev/null 2>&1 || true
     fi
-    if { ! command -v labwc >/dev/null 2>&1 && ! command -v cage >/dev/null 2>&1; } || { ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; }; then
+    if { ! command -v labwc >/dev/null 2>&1 && ! command -v cage >/dev/null 2>&1; } || ! command -v wlr-randr >/dev/null 2>&1 || { ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; }; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
-      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends labwc chromium >/dev/null 2>&1 \
-        || sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends cage chromium-browser >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends labwc wlr-randr chromium >/dev/null 2>&1 \
+        || sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends cage wlr-randr chromium-browser >/dev/null 2>&1 || true
     fi
     if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
       echo "libdvd-pkg libdvd-pkg/first-install note" | sudo debconf-set-selections 2>/dev/null || true

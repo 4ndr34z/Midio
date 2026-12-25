@@ -91,8 +91,8 @@ apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null |
 apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils nfs-common 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia lsdvd eject flac rtl-sdr squeezelite 2>/dev/null || true
-apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc chromium 2>/dev/null \
-  || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage chromium-browser 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc wlr-randr chromium 2>/dev/null \
+  || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage wlr-randr chromium-browser 2>/dev/null || true
 if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
   echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections 2>/dev/null || true
   echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean true" | debconf-set-selections 2>/dev/null || true

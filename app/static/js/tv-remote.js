@@ -67,7 +67,35 @@
 
   let pollAbortCtrl = null;
   let pollRunning = false;
+  let remoteEventSource = null;
   let remoteSeq = 0;
+
+  const TV_ZOOM_STEPS = [100, 118, 132, 146];
+  const TV_ZOOM_STORAGE_KEY = "midio_tv_kiosk_zoom_pct";
+
+  function applyStoredTvZoom(deltaStep) {
+    if (!isTvKiosk) return 118;
+    let cur = 118;
+    try {
+      const saved = parseInt(window.localStorage.getItem(TV_ZOOM_STORAGE_KEY) || "118", 10);
+      if (TV_ZOOM_STEPS.includes(saved)) cur = saved;
+    } catch (_e) {
+      // Ignorer
+    }
+    if (typeof deltaStep === "number" && deltaStep !== 0) {
+      const idx = Math.max(0, Math.min(TV_ZOOM_STEPS.length - 1, TV_ZOOM_STEPS.indexOf(cur) + deltaStep));
+      cur = TV_ZOOM_STEPS[idx];
+      try {
+        window.localStorage.setItem(TV_ZOOM_STORAGE_KEY, String(cur));
+      } catch (_e) {
+        // Ignorer
+      }
+    }
+    document.documentElement.style.setProperty("--midio-tv-zoom", cur + "%");
+    const zoomLbl = document.getElementById("tv-kiosk-zoom-label");
+    if (zoomLbl) zoomLbl.textContent = cur + "%";
+    return cur;
+  }
 
   function isEnglish() {
     const htmlLang = (document.documentElement.getAttribute("lang") || "").toLowerCase();
@@ -87,18 +115,14 @@
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
+    if (el.offsetWidth < 6 || el.offsetHeight < 6) return false;
     if (el.closest(".hidden, [hidden], [aria-hidden='true']")) return false;
     const closedDetails = el.closest("details:not([open])");
     if (closedDetails) {
       const sum = closedDetails.querySelector(":scope > summary");
       if (el !== sum && (!sum || !sum.contains(el))) return false;
     }
-    const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") < 0.05) {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width >= 6 && rect.height >= 6;
+    return true;
   }
 
   function getActiveFocusRoot() {
@@ -177,23 +201,25 @@
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const topSafe = 86;
-    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 74 : 28);
+    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 84 : 28);
 
-    // Finn nærmeste rullbare forelder (f.eks. i modaler, skuffer eller hovedvindu)
+    // Finn nærmeste rullbare forelder (bruker øyeblikkelig rulling uten smooth-etterslep for kontant 60 FPS respons)
     let scrollParent = el.parentElement;
     while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
-      const st = window.getComputedStyle(scrollParent);
-      if ((st.overflowY === "auto" || st.overflowY === "scroll") && scrollParent.scrollHeight > scrollParent.clientHeight + 4) {
-        el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-        return;
+      if (scrollParent.scrollHeight > scrollParent.clientHeight + 8) {
+        const st = window.getComputedStyle(scrollParent);
+        if (st.overflowY === "auto" || st.overflowY === "scroll") {
+          el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+          return;
+        }
       }
       scrollParent = scrollParent.parentElement;
     }
 
     if (rect.top < topSafe) {
-      window.scrollBy({ top: rect.top - topSafe - 24, behavior: "smooth" });
+      window.scrollBy(0, rect.top - topSafe - 24);
     } else if (rect.bottom > bottomSafe) {
-      window.scrollBy({ top: rect.bottom - bottomSafe + 24, behavior: "smooth" });
+      window.scrollBy(0, rect.bottom - bottomSafe + 24);
     }
   }
 
@@ -778,7 +804,7 @@
       document.getElementById("open-fullscreen-player-btn");
     if (activeTab && isElementVisible(activeTab)) {
       setFocusElement(activeTab);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo(0, 0);
     }
   }
 
@@ -986,7 +1012,34 @@
     }
   }
 
-  // --- Sanntids Long-Poll mot /api/player/tv/remote-events ---
+  // --- Vedvarende Sanntids SSE-strøm (/api/player/tv/remote-stream) med Long-Poll-fallback ---
+  function startCecRealtimeStream() {
+    if (typeof window.EventSource === "function") {
+      if (remoteEventSource) return;
+      try {
+        const es = new window.EventSource("/api/player/tv/remote-stream");
+        remoteEventSource = es;
+        es.onmessage = (msg) => {
+          if (!enabled || !msg || !msg.data) return;
+          try {
+            const payload = JSON.parse(msg.data);
+            if (typeof payload.seq === "number" && payload.seq >= 0) {
+              remoteSeq = payload.seq;
+            }
+            if (payload.type === "key" && payload.key) {
+              dispatchRemoteCommand(String(payload.key), "cec");
+            }
+          } catch (_e) {
+            // Ignorer korrupt frame
+          }
+        };
+        return;
+      } catch (_err) {
+        remoteEventSource = null;
+      }
+    }
+    startCecLongPollLoop();
+  }
   async function startCecLongPollLoop() {
     if (pollRunning) return;
     pollRunning = true;
@@ -1094,6 +1147,27 @@
     const right = document.createElement("div");
     right.className = "flex items-center gap-2";
     if (isTvKiosk) {
+      const zoomWrap = document.createElement("div");
+      zoomWrap.className = "inline-flex items-center gap-1 rounded-xl border border-white/12 bg-white/[0.05] px-1.5 py-0.5";
+      const zOutBtn = document.createElement("button");
+      zOutBtn.type = "button";
+      zOutBtn.className = "rounded-lg px-2 py-0.5 text-xs font-extrabold text-zinc-200 hover:bg-white/15";
+      zOutBtn.textContent = "A−";
+      zOutBtn.addEventListener("click", () => applyStoredTvZoom(-1));
+      const zLbl = document.createElement("span");
+      zLbl.id = "tv-kiosk-zoom-label";
+      zLbl.className = "min-w-[2.8rem] text-center font-mono text-[10px] font-bold text-amber-300";
+      zLbl.textContent = "118%";
+      const zInBtn = document.createElement("button");
+      zInBtn.type = "button";
+      zInBtn.className = "rounded-lg px-2 py-0.5 text-xs font-extrabold text-zinc-200 hover:bg-white/15";
+      zInBtn.textContent = "A+";
+      zInBtn.addEventListener("click", () => applyStoredTvZoom(1));
+      zoomWrap.appendChild(zOutBtn);
+      zoomWrap.appendChild(zLbl);
+      zoomWrap.appendChild(zInBtn);
+      right.appendChild(zoomWrap);
+
       const classicBtn = document.createElement("button");
       classicBtn.type = "button";
       classicBtn.className =
@@ -1120,13 +1194,17 @@
     document.documentElement.classList.add("tv-remote-active");
     if (isTvKiosk) {
       document.documentElement.classList.add("tv-kiosk-mode");
+      applyStoredTvZoom(0);
     }
     ensureHintBar();
+    if (isTvKiosk) {
+      applyStoredTvZoom(0);
+    }
     window.addEventListener("keydown", onGlobalKeyDown, true);
     setTimeout(() => {
       ensureValidFocus();
-      startCecLongPollLoop();
-    }, 80);
+      startCecRealtimeStream();
+    }, 40);
   }
 
   function disableRemoteMode() {
@@ -1142,6 +1220,14 @@
     }
     if (hintBarEl) hintBarEl.classList.add("hidden");
     window.removeEventListener("keydown", onGlobalKeyDown, true);
+    if (remoteEventSource) {
+      try {
+        remoteEventSource.close();
+      } catch (_e) {
+        // Ignorer
+      }
+      remoteEventSource = null;
+    }
     if (pollAbortCtrl) {
       try {
         pollAbortCtrl.abort();

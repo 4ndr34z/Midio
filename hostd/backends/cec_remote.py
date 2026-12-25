@@ -434,15 +434,15 @@ class CecRemoteListener:
                 if (now - self._source_key_ts.get((other, key), -9.0)) < 0.55:
                     return
 
-            # 2. Samme-kilde prellvern: tillat raske bevisste enkeltklikk (key-up observert), men stopp ufrivillig dobbelttrykk
+            # 2. Samme-kilde prellvern: tillat lynraske klikk på piltaster, men stopp ufrivillig dobbelttrykk på OK/Back
             prev_same = self._source_key_ts.get((source, key), -9.0)
             is_nav = key in {"up", "down", "left", "right", "volume_up", "volume_down"} or key.startswith("num_")
             if source == "evdev" and released_before and is_nav:
-                same_gap = 0.09
+                same_gap = 0.06
             elif is_nav:
-                same_gap = 0.22
+                same_gap = 0.10
             else:
-                same_gap = 0.32
+                same_gap = 0.24
             if (now - prev_same) < same_gap:
                 return
 
@@ -660,12 +660,14 @@ class CecRemoteListener:
                                     was_released = mapped not in self._evdev_pressed_since
                                     self._evdev_pressed_since[mapped] = time.monotonic()
                                 self._dispatch_key(mapped, source="evdev", released_before=was_released)
-                            elif ev_val == 2 and mapped in {"volume_up", "volume_down"}:
-                                # Ignorer 250 ms kjerne-autorepeat på piltaster (HDMI-CEC bruker ~350 ms på RELEASE, som ellers gir dobbelthopp!)
+                            elif ev_val == 2 and mapped in {"up", "down", "left", "right", "volume_up", "volume_down"}:
+                                # Ignorer første 440 ms kjerne-autorepeat på piltaster (så enkeltklikk på trege CEC-TV-er aldri gir dobbelthopp),
+                                # men tillat jevn og rask blaing når brukeren bevisst holder pilen inne!
                                 now_ev = time.monotonic()
                                 with self._lock:
                                     held_dur = now_ev - self._evdev_pressed_since.get(mapped, now_ev)
-                                if held_dur >= 0.60:
+                                min_hold = 0.60 if mapped in {"volume_up", "volume_down"} else 0.44
+                                if held_dur >= min_hold:
                                     self._dispatch_key(mapped, source="evdev", released_before=False)
             finally:
                 for fd in fds:

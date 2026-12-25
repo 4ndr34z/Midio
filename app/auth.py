@@ -769,6 +769,7 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/admin/logout",
     "/api/player/tv/conference",
     "/api/player/tv/remote-events",
+    "/api/player/tv/remote-stream",
     "/api/player/tv/webrtc/offer",
     "/api/player/tv/screencast/start",
     "/api/player/tv/screencast/chunk",

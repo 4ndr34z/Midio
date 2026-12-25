@@ -2697,6 +2697,50 @@ def player_tv_poll_remote_events():
     })
 
 
+@player_api_bp.get("/tv/remote-stream")
+def player_tv_stream_remote_events():
+    """Vedvarende lav-latens SSE-strøm (<2 ms) av HDMI-CEC-taster til lokal TV-nettleser (?tv_kiosk=1)."""
+    addr_raw = (request.remote_addr or "").strip()
+    try:
+        rem_ip = ipaddress.ip_address(addr_raw)
+        if isinstance(rem_ip, ipaddress.IPv6Address) and rem_ip.ipv4_mapped is not None:
+            rem_ip = rem_ip.ipv4_mapped
+        if not (rem_ip.is_loopback or rem_ip.is_private):
+            return jsonify({"ok": False, "error": "Kun tillatt fra lokal enhet eller privat LAN."}), 403
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig klientadresse."}), 403
+
+    def _gen() -> Generator[str, None, None]:
+        init_resp = hostd_rpc({"cmd": "tv_remote_poll", "since_seq": 0, "wait_sec": 0.0}, timeout=3.0)
+        cur_seq = max(1, int(init_resp.get("seq") or 1))
+        yield f"data: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+        started = time.monotonic()
+        # Forny SSE-strømmen rent etter 150s (godt innenfor Gunicorn 180s worker-timeout)
+        while (time.monotonic() - started) < 150.0:
+            resp = hostd_rpc(
+                {"cmd": "tv_remote_poll", "since_seq": cur_seq, "wait_sec": 12.0},
+                timeout=15.0,
+            )
+            if not resp.get("ok"):
+                yield ": keepalive\n\n"
+                time.sleep(1.0)
+                continue
+            cur_seq = max(cur_seq, int(resp.get("seq") or cur_seq))
+            events = resp.get("events") or []
+            if events:
+                for ev in events:
+                    yield f"data: {json.dumps({'type': 'key', 'seq': ev.get('seq'), 'key': ev.get('key')})}\n\n"
+            else:
+                yield ": ping\n\n"
+
+    headers = {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    }
+    return Response(stream_with_context(_gen()), mimetype="text/event-stream", headers=headers)
+
+
 @player_api_bp.post("/tv/hotspot")
 @admin_required
 def player_tv_set_hotspot():
