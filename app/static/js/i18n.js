@@ -1668,6 +1668,16 @@
     const cLang = readCookieLang();
     if (cLang === "nb" || cLang === "en") return cLang;
 
+    // På lokal HDMI TV-kiosk (?tv_kiosk=1) rapporterer Raspberry Pi OS ofte en-US i Chromium uten l10n-pakke:
+    // bruk norsk som standard med mindre brukeren eksplisitt bytter språk eller boksen er satt til et annet land.
+    if (window.location && String(window.location.search || "").includes("tv_kiosk=1")) {
+      const docL = (document.documentElement.getAttribute("lang") || "").toLowerCase();
+      if (docL === "en" && document.body?.dataset?.radioCountry && document.body.dataset.radioCountry !== "NO") {
+        return "en";
+      }
+      return "nb";
+    }
+
     const navLangs = Array.isArray(navigator.languages) && navigator.languages.length
       ? navigator.languages
       : [navigator.language || ""];

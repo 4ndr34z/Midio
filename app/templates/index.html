@@ -45,11 +45,11 @@
       <!-- Nordic Editorial statusmerke ved siden av Midio (som i forhåndsbilde 1) -->
       <span class="only-theme-nordic ml-1.5 items-center rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-zinc-400">SYSTEM • ONLINE</span>
 
-      <!-- Roon Editorial Magazine horisontal masthead-navigasjon (som i forhåndsbilde 4) -->
-      <nav aria-label="Roon hovedseksjoner" class="roon-masthead-nav ml-3 items-center gap-0.5 text-xs">
-        <button type="button" data-main-view="listen" class="main-view-tab roon-nav-link is-active">Oversikt</button>
+      <!-- Roon Editorial Magazine horisontal masthead-navigasjon (brukes også som fast 10-fots TV-toppmeny) -->
+      <nav aria-label="Hovedseksjoner" class="roon-masthead-nav ml-3 items-center gap-0.5 text-xs">
+        <button type="button" data-main-view="listen" class="main-view-tab roon-nav-link is-active" data-i18n="tab_listen">{{ t.tab_listen }}</button>
         <button type="button" data-main-view="radio" class="main-view-tab roon-nav-link" data-i18n="tab_radio">{{ t.tab_radio }}</button>
-        <button type="button" data-main-view="library" class="main-view-tab roon-nav-link">CD &amp; NAS</button>
+        <button type="button" data-main-view="library" class="main-view-tab roon-nav-link" data-i18n="tab_sources">{{ t.tab_sources }}</button>
         <button type="button" data-main-view="podcasts" class="main-view-tab roon-nav-link" data-i18n="tab_podcasts">{{ t.tab_podcasts }}</button>
         <button type="button" data-main-view="audiobooks" class="main-view-tab roon-nav-link" data-i18n="tab_audiobooks">{{ t.tab_audiobooks }}</button>
         <button type="button" data-main-view="tv" class="main-view-tab roon-nav-link" data-i18n="tab_tv">{{ t.tab_tv }}</button>

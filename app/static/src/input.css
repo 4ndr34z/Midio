@@ -2590,14 +2590,67 @@ html.tv-kiosk-mode * {
 }
 
 /* Fyll hele bredden på store 16:9 / 4K-TV-er i stedet for smal kolonne i midten */
-html.tv-kiosk-mode #midio-page-shell {
+html.tv-kiosk-mode #midio-page-shell,
+html[data-theme="nordic"].tv-kiosk-mode #midio-page-shell,
+html[data-theme="spatial"].tv-kiosk-mode #midio-page-shell {
   max-width: 96vw !important;
   padding-left: 1.5rem !important;
   padding-right: 1.5rem !important;
+  padding-bottom: 5.5rem !important;
 }
 
-html[data-theme="nordic"].tv-kiosk-mode #midio-page-shell {
-  padding-left: 6rem !important;
+/* Fjern flytende «Ready to play» og flytende bunndock så ingenting svever over kortene eller stjeler fokus */
+html.tv-kiosk-mode #spatial-bottom-chrome,
+html.tv-remote-active #spatial-bottom-chrome {
+  display: none !important;
+}
+
+/* Vis fast, oversiktlig 10-fots Apple TV-fanelinje øverst i headeren */
+html.tv-kiosk-mode #midio-top-header-pill .roon-masthead-nav,
+html.tv-remote-active #midio-top-header-pill .roon-masthead-nav {
+  display: flex !important;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill,
+html:not([data-theme="roon"]).tv-remote-active #midio-top-header-pill {
+  background-color: #0b0d14 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65) !important;
+}
+
+html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill .roon-nav-link,
+html:not([data-theme="roon"]).tv-remote-active #midio-top-header-pill .roon-nav-link {
+  color: #e4e4e7 !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  padding: 0.42rem 0.9rem !important;
+  border-radius: 9999px !important;
+  font-size: 0.82rem !important;
+  font-weight: 700 !important;
+}
+
+html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill .roon-nav-link.is-active,
+html:not([data-theme="roon"]).tv-remote-active #midio-top-header-pill .roon-nav-link.is-active {
+  background: #f59e0b !important;
+  color: #09090b !important;
+  font-weight: 900 !important;
+}
+
+/* Skjul mobil-/admin-ekstraknapper på plakatkort i TV-kiosk så 1 film/episode = 1 tydelig knapp */
+html.tv-kiosk-mode .tv-kiosk-hide {
+  display: none !important;
+}
+
+html.tv-kiosk-mode .tv-kiosk-primary-btn {
+  grid-column: span 2 / span 2 !important;
+  background-color: rgba(56, 189, 248, 0.16) !important;
+  border-color: rgba(56, 189, 248, 0.5) !important;
+  color: #f0f9ff !important;
+  padding-top: 0.48rem !important;
+  padding-bottom: 0.48rem !important;
+  font-size: 0.8rem !important;
 }
 
 /* Slå av kostbar sanntids GPU backdrop-blur på RPi V3D i TV-kiosk til fordel for lynraske 60 FPS høy-kontrast flater */
@@ -2610,37 +2663,41 @@ html.tv-kiosk-mode *::after {
 
 html:not([data-theme="roon"]).tv-kiosk-mode .glass-panel,
 html:not([data-theme="roon"]).tv-kiosk-mode .spatial-sheet {
-  background-color: rgba(15, 17, 26, 0.95) !important;
+  background-color: rgba(15, 17, 26, 0.96) !important;
 }
 
 html:not([data-theme="roon"]).tv-kiosk-mode .glass-inset {
-  background-color: rgba(24, 27, 38, 0.92) !important;
+  background-color: rgba(24, 27, 38, 0.94) !important;
 }
 
 html.tv-remote-active body {
-  padding-bottom: 5.25rem !important;
+  padding-bottom: 4.5rem !important;
 }
 
-html.tv-remote-active #spatial-bottom-chrome {
-  bottom: 2.95rem !important;
-}
-
+/* Kritthvit + Himmelblå 10-fots fokusramme som skiller seg skarpt ut mot både mørke flater og gule knapper */
 .tv-remote-focused {
-  outline: 3.5px solid #fbbf24 !important;
-  outline-offset: 3px !important;
-  box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.30) !important;
+  outline: 3px solid #ffffff !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 6px #38bdf8, 0 0 22px rgba(56, 189, 248, 0.8) !important;
   position: relative;
   z-index: 15;
 }
 
+.tv-card-focused {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 3px #ffffff, 0 0 0 7px #38bdf8, 0 18px 36px rgba(0, 0, 0, 0.8) !important;
+  position: relative;
+  z-index: 14;
+}
+
 html[data-theme="roon"] .tv-remote-focused {
-  outline: 3.5px solid #d97706 !important;
-  box-shadow: 0 0 0 6px rgba(217, 119, 6, 0.28) !important;
+  outline: 3px solid #0284c7 !important;
+  box-shadow: 0 0 0 6px rgba(2, 132, 199, 0.35) !important;
 }
 
 .tv-slider-editing {
-  outline: 3.5px solid #34d399 !important;
-  outline-offset: 4px !important;
-  box-shadow: 0 0 0 7px rgba(52, 211, 153, 0.34) !important;
+  outline: 3.5px solid #ffffff !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 7px #10b981, 0 0 22px rgba(16, 185, 129, 0.85) !important;
 }
 

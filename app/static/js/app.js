@@ -18168,10 +18168,11 @@
       const btnRow = el("div", "mt-2 flex items-center gap-1.5");
       const webBtn = el(
         "button",
-        "rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400",
+        "tv-kiosk-hide rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400",
         "▶ Fortsett her"
       );
       webBtn.type = "button";
+      webBtn.setAttribute("data-tv-secondary", "1");
       webBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
@@ -18190,14 +18191,21 @@
 
       btnRow.append(webBtn, tvBtn);
       info.append(title, meta, barWrap, btnRow);
+      row.classList.add("tv-media-card");
       row.append(img, info);
-      row.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos }));
+      row.addEventListener("click", () => {
+        if (document.documentElement.classList.contains("tv-kiosk-mode")) {
+          playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
+        } else {
+          openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+        }
+      });
       return row;
     }
 
     const card = el(
       "div",
-      "group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-amber-400/50"
+      "tv-media-card group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-amber-400/50"
     );
     const posterWrap = el("div", "relative aspect-[2/3] w-full cursor-pointer overflow-hidden bg-zinc-900");
     const img = el("img", "h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]");
@@ -18247,7 +18255,11 @@
     }
 
     posterWrap.addEventListener("click", () => {
-      openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+      if (document.documentElement.classList.contains("tv-kiosk-mode")) {
+        playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
+      } else {
+        openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+      }
     });
 
     const body = el("div", "flex flex-1 flex-col justify-between p-3");
@@ -18295,10 +18307,11 @@
         let expanded = false;
         const moreBtn = el(
           "button",
-          "mt-0.5 text-[10px] font-extrabold text-amber-300 hover:text-amber-200 focus:outline-none",
+          "tv-kiosk-hide mt-0.5 text-[10px] font-extrabold text-amber-300 hover:text-amber-200 focus:outline-none",
           tx("Les mer", "Read more")
         );
         moreBtn.type = "button";
+        moreBtn.setAttribute("data-tv-secondary", "1");
         const toggleDesc = (ev) => {
           ev.stopPropagation();
           expanded = !expanded;
@@ -18316,16 +18329,17 @@
     const actions = el("div", "mt-2.5 grid grid-cols-2 gap-1.5");
     const webBtn = el(
       "button",
-      "rounded-xl bg-amber-500 px-2 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow transition hover:bg-amber-400",
+      "tv-kiosk-hide rounded-xl bg-amber-500 px-2 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow transition hover:bg-amber-400",
       pos > 15 ? "📱 Fortsett" : "📱 Se her"
     );
     webBtn.type = "button";
+    webBtn.setAttribute("data-tv-secondary", "1");
     webBtn.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos }));
 
     const tvBtn = el(
       "button",
-      "rounded-xl border border-white/15 bg-white/[0.06] px-2 py-1.5 text-[11px] font-extrabold text-zinc-100 transition hover:bg-white/15",
-      "📺 På TV"
+      "tv-kiosk-primary-btn rounded-xl border border-white/15 bg-white/[0.06] px-2 py-1.5 text-[11px] font-extrabold text-zinc-100 transition hover:bg-white/15",
+      pos > 15 ? "📺 Fortsett på TV" : "📺 På TV"
     );
     tvBtn.type = "button";
     tvBtn.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos }));
@@ -18335,7 +18349,7 @@
     bottomWrap.appendChild(actions);
 
     if (mov.source_kind === "local" || mov.source_kind === "nas") {
-      const manageRow = el("div", "grid grid-cols-2 gap-1.5");
+      const manageRow = el("div", "tv-kiosk-hide grid grid-cols-2 gap-1.5");
       const targetSt = mov.source_kind === "nas" ? "local" : "nas";
       const mvBtn = el(
         "button",
@@ -18343,6 +18357,7 @@
         mov.source_kind === "nas" ? tx("⇄ Til lokal", "⇄ To local") : tx("⇄ Til NAS", "⇄ To NAS")
       );
       mvBtn.type = "button";
+      mvBtn.setAttribute("data-tv-secondary", "1");
       mvBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         moveMovieBetweenStorages(mov, targetSt);
@@ -18354,6 +18369,7 @@
         tx("🗑 Slett", "🗑 Delete")
       );
       delBtn.type = "button";
+      delBtn.setAttribute("data-tv-secondary", "1");
       delBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         deleteMovieFromLibrary(mov);
@@ -18438,7 +18454,7 @@
     const seasons = new Set(eps.map((e) => e.season_num || 1));
     const card = el(
       "div",
-      "group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-sky-400/25 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-sky-400/60"
+      "tv-media-card group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-sky-400/25 bg-zinc-950/65 shadow-lg transition hover:-translate-y-0.5 hover:border-sky-400/60"
     );
     const posterWrap = el("div", "relative aspect-[2/3] w-full overflow-hidden bg-zinc-900");
     const img = el("img", "h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]");
@@ -18548,25 +18564,28 @@
           if (epKind === "local" || epKind === "nas") {
             const mvEpBtn = el(
               "button",
-              "rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20",
+              "tv-kiosk-hide rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20",
               epKind === "nas" ? "⇄ Lokal" : "⇄ NAS"
             );
             mvEpBtn.type = "button";
+            mvEpBtn.setAttribute("data-tv-secondary", "1");
             mvEpBtn.addEventListener("click", () => moveMovieBetweenStorages(fullMov, epKind === "nas" ? "local" : "nas"));
             const delEpBtn = el(
               "button",
-              "rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
+              "tv-kiosk-hide rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
               "🗑"
             );
             delEpBtn.type = "button";
+            delEpBtn.setAttribute("data-tv-secondary", "1");
             delEpBtn.title = tx("Slett episoden", "Delete episode");
             delEpBtn.addEventListener("click", () => deleteMovieFromLibrary(fullMov));
             btns.append(mvEpBtn, delEpBtn);
           }
-          const wB = el("button", "rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📱 Se her");
+          const wB = el("button", "tv-kiosk-hide rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "📱 Se her");
           wB.type = "button";
+          wB.setAttribute("data-tv-secondary", "1");
           wB.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: fullMov, startSec: pos }));
-          const tB = el("button", "rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/15", "📺 TV");
+          const tB = el("button", "rounded-lg border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-[11px] font-extrabold text-sky-100 hover:bg-sky-500/30", "📺 Spill på TV");
           tB.type = "button";
           tB.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos }));
           btns.append(wB, tB);

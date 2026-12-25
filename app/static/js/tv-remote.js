@@ -143,13 +143,26 @@
     return { id: "root", root: document.body };
   }
 
+  function getCardContainer(el) {
+    if (!el || !el.closest) return null;
+    return el.closest(".tv-media-card, .station-card, [data-book-uid]");
+  }
+
+  function getNavigationRect(el) {
+    const card = getCardContainer(el);
+    if (card && isElementVisible(card)) {
+      return card.getBoundingClientRect();
+    }
+    return el.getBoundingClientRect();
+  }
+
   function getFocusableCandidates(rootEl) {
     const scope = rootEl || document.body;
     const raw = scope.querySelectorAll(FOCUSABLE_SELECTOR);
     const list = [];
     for (let i = 0; i < raw.length; i += 1) {
       const el = raw[i];
-      if (el.hasAttribute("data-tv-ignore")) continue;
+      if (el.hasAttribute("data-tv-ignore") || el.hasAttribute("data-tv-secondary")) continue;
       if (!isElementVisible(el)) continue;
       list.push(el);
     }
@@ -157,8 +170,8 @@
   }
 
   function clearVisualFocus() {
-    document.querySelectorAll(".tv-remote-focused, .tv-slider-editing").forEach((node) => {
-      node.classList.remove("tv-remote-focused", "tv-slider-editing");
+    document.querySelectorAll(".tv-remote-focused, .tv-card-focused, .tv-slider-editing").forEach((node) => {
+      node.classList.remove("tv-remote-focused", "tv-card-focused", "tv-slider-editing");
     });
   }
 
@@ -199,17 +212,20 @@
 
   function scrollFocusedIntoComfortableView(el) {
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const topSafe = 86;
-    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 84 : 28);
+    const targetBox = getCardContainer(el) || el;
+    const rect = targetBox.getBoundingClientRect();
+    const headerEl = document.getElementById("midio-top-header-pill");
+    const headerBottom = headerEl ? Math.max(76, headerEl.getBoundingClientRect().bottom + 18) : 92;
+    const topSafe = headerEl && headerEl.contains(el) ? 8 : headerBottom;
+    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 72 : 24);
 
     // Finn nærmeste rullbare forelder (bruker øyeblikkelig rulling uten smooth-etterslep for kontant 60 FPS respons)
-    let scrollParent = el.parentElement;
+    let scrollParent = targetBox.parentElement;
     while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
       if (scrollParent.scrollHeight > scrollParent.clientHeight + 8) {
         const st = window.getComputedStyle(scrollParent);
         if (st.overflowY === "auto" || st.overflowY === "scroll") {
-          el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+          targetBox.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
           return;
         }
       }
@@ -217,9 +233,9 @@
     }
 
     if (rect.top < topSafe) {
-      window.scrollBy(0, rect.top - topSafe - 24);
+      window.scrollBy(0, rect.top - topSafe - 16);
     } else if (rect.bottom > bottomSafe) {
-      window.scrollBy(0, rect.bottom - bottomSafe + 24);
+      window.scrollBy(0, rect.bottom - bottomSafe + 20);
     }
   }
 
@@ -232,6 +248,10 @@
     clearVisualFocus();
     currentEl = el;
     el.classList.add("tv-remote-focused");
+    const parentCard = getCardContainer(el);
+    if (parentCard) {
+      parentCard.classList.add("tv-card-focused");
+    }
     if (editingSliderEl === el) {
       el.classList.add("tv-slider-editing");
     }
@@ -300,6 +320,79 @@
     return null;
   }
 
+  function scoreSpatialCandidates(fromEl, r0, pool, dir, strictSameRow) {
+    const cx0 = r0.left + r0.width / 2;
+    const cy0 = r0.top + r0.height / 2;
+    const fromCard = getCardContainer(fromEl);
+
+    let bestEl = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < pool.length; i += 1) {
+      const cand = pool[i];
+      if (cand === fromEl) continue;
+      if (fromEl.contains(cand) || cand.contains(fromEl)) continue;
+      const candCard = getCardContainer(cand);
+      if (fromCard && candCard && fromCard === candCard && strictSameRow) {
+        // Tillat kun intern navigasjon i samme kort dersom kortet faktisk har flere synlige primærknapper (f.eks. NRK ⟲)
+        const rBtn0 = fromEl.getBoundingClientRect();
+        const rBtn1 = cand.getBoundingClientRect();
+        const bCx0 = rBtn0.left + rBtn0.width / 2;
+        const bCx1 = rBtn1.left + rBtn1.width / 2;
+        if (dir === "right" && bCx1 > bCx0 + 4) return cand;
+        if (dir === "left" && bCx1 < bCx0 - 4) return cand;
+        continue;
+      }
+
+      const r1 = getNavigationRect(cand);
+      const cx1 = r1.left + r1.width / 2;
+      const cy1 = r1.top + r1.height / 2;
+      const dx = cx1 - cx0;
+      const dy = cy1 - cy0;
+
+      if (dir === "right" || dir === "left") {
+        if (dir === "right" && cx1 <= cx0 + 6) continue;
+        if (dir === "left" && cx1 >= cx0 - 6) continue;
+
+        const vOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
+        const minH = Math.max(12, Math.min(r0.height, r1.height));
+        const sameRow = vOverlap >= minH * 0.25 || Math.abs(r1.top - r0.top) <= 54 || Math.abs(dy) <= 46;
+        if (strictSameRow && !sameRow) continue;
+
+        const primary =
+          dir === "right"
+            ? Math.max(1, r1.left >= r0.right ? r1.left - r0.right : Math.abs(dx))
+            : Math.max(1, r1.right <= r0.left ? r0.left - r1.right : Math.abs(dx));
+        const score = primary + Math.abs(dy) * (sameRow ? 0.65 : 4.2);
+        if (score < bestScore) {
+          bestScore = score;
+          bestEl = cand;
+        }
+      } else if (dir === "down" || dir === "up") {
+        if (dir === "down" && cy1 <= cy0 + 8) continue;
+        if (dir === "up" && cy1 >= cy0 - 8) continue;
+        // Ignorer kort som i praksis står ved siden av oss på samme rad ved Opp/Ned
+        const vOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
+        const minH = Math.max(12, Math.min(r0.height, r1.height));
+        if (vOverlap > minH * 0.55) continue;
+
+        const hOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
+        const minW = Math.max(12, Math.min(r0.width, r1.width));
+        const sameCol = hOverlap >= minW * 0.25 || Math.abs(dx) <= 48;
+        const primary =
+          dir === "down"
+            ? Math.max(1, r1.top >= r0.bottom ? r1.top - r0.bottom : Math.abs(dy))
+            : Math.max(1, r1.bottom <= r0.top ? r0.top - r1.bottom : Math.abs(dy));
+        const score = primary * 1.4 + Math.abs(dx) * (sameCol ? 0.45 : 2.1) + (sameCol ? -45 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          bestEl = cand;
+        }
+      }
+    }
+    return bestEl;
+  }
+
   function findNextSpatialTarget(fromEl, dir) {
     const layer = getActiveFocusRoot();
     const candidates = getFocusableCandidates(layer.root);
@@ -308,63 +401,60 @@
       return candidates[0];
     }
 
-    const r0 = fromEl.getBoundingClientRect();
-    const cx0 = r0.left + r0.width / 2;
-    const cy0 = r0.top + r0.height / 2;
+    const r0 = getNavigationRect(fromEl);
 
-    let bestEl = null;
-    let bestScore = Infinity;
+    // Sone-separasjon på rot-nivå: Topplinjen (#midio-top-header-pill) vs. Hovedinnholdet (<main>)
+    if (layer.id === "root") {
+      const topHeader = document.getElementById("midio-top-header-pill");
+      const mainContent = document.querySelector("main");
+      if (topHeader && mainContent) {
+        const inHeader = topHeader.contains(fromEl);
+        const inMain = mainContent.contains(fromEl);
 
-    for (let i = 0; i < candidates.length; i += 1) {
-      const cand = candidates[i];
-      if (cand === fromEl) continue;
-      if (fromEl.contains(cand) || cand.contains(fromEl)) continue;
+        if (inHeader) {
+          const headerCands = candidates.filter((c) => topHeader.contains(c));
+          if (dir === "left" || dir === "right") {
+            return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, true) ||
+                   scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, false);
+          }
+          if (dir === "down") {
+            const mainCands = candidates.filter((c) => mainContent.contains(c));
+            return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), mainCands, "down", false) || mainCands[0] || null;
+          }
+          return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, "up", false);
+        }
 
-      const r1 = cand.getBoundingClientRect();
-      const cx1 = r1.left + r1.width / 2;
-      const cy1 = r1.top + r1.height / 2;
-      const dx = cx1 - cx0;
-      const dy = cy1 - cy0;
-
-      let primary = 0;
-      let cross = 0;
-      let alignedOverlap = 0;
-
-      if (dir === "right") {
-        if (cx1 <= cx0 + 4) continue;
-        primary = Math.max(1, r1.left >= r0.right ? r1.left - r0.right : dx);
-        cross = Math.abs(dy);
-        alignedOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
-      } else if (dir === "left") {
-        if (cx1 >= cx0 - 4) continue;
-        primary = Math.max(1, r1.right <= r0.left ? r0.left - r1.right : -dx);
-        cross = Math.abs(dy);
-        alignedOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
-      } else if (dir === "down") {
-        if (cy1 <= cy0 + 4) continue;
-        primary = Math.max(1, r1.top >= r0.bottom ? r1.top - r0.bottom : dy);
-        cross = Math.abs(dx);
-        alignedOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
-      } else if (dir === "up") {
-        if (cy1 >= cy0 - 4) continue;
-        primary = Math.max(1, r1.bottom <= r0.top ? r0.top - r1.bottom : -dy);
-        cross = Math.abs(dx);
-        alignedOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
-      } else {
-        continue;
-      }
-
-      const crossWeight = alignedOverlap > 4 ? 1.15 : 2.85;
-      const overlapBonus = alignedOverlap > 4 ? -28 : 0;
-      const score = primary + cross * crossWeight + overlapBonus;
-
-      if (score < bestScore) {
-        bestScore = score;
-        bestEl = cand;
+        if (inMain) {
+          const mainCands = candidates.filter((c) => mainContent.contains(c));
+          if (dir === "left" || dir === "right") {
+            // Hold fokus strengt på samme rad i rutenett (som Apple TV / Netflix – hopper aldri vilt på skrå på rad-enden!)
+            return scoreSpatialCandidates(fromEl, r0, mainCands, dir, true);
+          }
+          if (dir === "down") {
+            return scoreSpatialCandidates(fromEl, r0, mainCands, "down", false);
+          }
+          if (dir === "up") {
+            const upInMain = scoreSpatialCandidates(fromEl, r0, mainCands, "up", false);
+            if (upInMain) return upInMain;
+            // Øverst i hovedinnholdet -> løft fokus rett opp til aktiv fane i topplinjen!
+            window.scrollTo(0, 0);
+            const activeTab =
+              topHeader.querySelector(".main-view-tab.is-active") ||
+              topHeader.querySelector(".main-view-tab");
+            if (activeTab && isElementVisible(activeTab)) return activeTab;
+            const headerCands = candidates.filter((c) => topHeader.contains(c));
+            return headerCands[0] || null;
+          }
+        }
       }
     }
 
-    return bestEl;
+    // Inne i modaler, skuffer og skjermtastatur: sjekk samme rad først ved venstre/høyre
+    if (dir === "left" || dir === "right") {
+      return scoreSpatialCandidates(fromEl, r0, candidates, dir, true) ||
+             scoreSpatialCandidates(fromEl, r0, candidates, dir, false);
+    }
+    return scoreSpatialCandidates(fromEl, r0, candidates, dir, false);
   }
 
   function stepSliderValue(sliderEl, dir) {
@@ -1107,7 +1197,7 @@
     hintBarEl = document.createElement("div");
     hintBarEl.id = "tv-remote-hint-bar";
     hintBarEl.className =
-      "fixed inset-x-0 bottom-0 z-[90] flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/25 bg-zinc-950/92 px-4 py-2 text-[11px] font-bold text-zinc-200 shadow-2xl backdrop-blur-xl";
+      "fixed inset-x-0 bottom-0 z-[90] flex flex-wrap items-center justify-between gap-2 border-t border-white/15 bg-zinc-950 px-4 py-2 text-[11px] font-bold text-zinc-200 shadow-2xl";
 
     const left = document.createElement("div");
     left.className = "flex flex-wrap items-center gap-3";

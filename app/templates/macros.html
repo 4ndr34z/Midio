@@ -92,6 +92,7 @@
     <button
       type="button"
       data-action="toggle-favorite"
+      data-tv-secondary="1"
       data-slug="{{ st.slug }}"
       data-fav-state="1"
       data-i18n-title="fav_remove_title"
@@ -155,6 +156,7 @@
     <button
       type="button"
       data-action="toggle-favorite"
+      data-tv-secondary="1"
       data-slug="{{ st.slug }}"
       data-fav-state="{{ '1' if st.is_favorite else '0' }}"
       data-i18n-title="{{ 'fav_remove_title' if st.is_favorite else 'fav_add_title' }}"
