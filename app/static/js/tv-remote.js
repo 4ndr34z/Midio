@@ -69,6 +69,7 @@
   let pollRunning = false;
   let remoteEventSource = null;
   let remoteSeq = 0;
+  let autoTabTimer = null;
 
   const TV_ZOOM_STEPS = [100, 118, 132, 146];
   const TV_ZOOM_STORAGE_KEY = "midio_tv_kiosk_zoom_pct";
@@ -145,12 +146,22 @@
 
   function getCardContainer(el) {
     if (!el || !el.closest) return null;
-    return el.closest(".tv-media-card, .station-card, [data-book-uid]");
+    return el.closest(
+      ".tv-media-card, .station-card, [data-book-uid], .spatial-showcase-card, .podcast-feed-card, .spatial-fav-item"
+    );
   }
 
   function getNavigationRect(el) {
     const card = getCardContainer(el);
     if (card && isElementVisible(card)) {
+      // Dersom kortet har flere synlige primærknapper ved siden av hverandre (f.eks. Lydbok: Spill + Kapitler, eller NRK + ⟲),
+      // bruk selve knappens rektangel slik at Venstre/Høyre mellom de to knappene i kortet fungerer naturlig.
+      const innerBtns = card.querySelectorAll("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore])");
+      let visCount = 0;
+      for (let i = 0; i < innerBtns.length; i += 1) {
+        if (isElementVisible(innerBtns[i])) visCount += 1;
+        if (visCount > 1) return el.getBoundingClientRect();
+      }
       return card.getBoundingClientRect();
     }
     return el.getBoundingClientRect();
@@ -163,6 +174,11 @@
     for (let i = 0; i < raw.length; i += 1) {
       const el = raw[i];
       if (el.hasAttribute("data-tv-ignore") || el.hasAttribute("data-tv-secondary")) continue;
+      // Unngå dobbeltfokus på små dekorative underknapper inne i kort som selv er en klikkbar role="button" (f.eks. Kilder på Hjem-siden)
+      const outerRoleBtn = el.parentElement?.closest("[role='button'][tabindex='0']");
+      if (outerRoleBtn && outerRoleBtn !== el && scope.contains(outerRoleBtn) && isElementVisible(outerRoleBtn)) {
+        continue;
+      }
       if (!isElementVisible(el)) continue;
       list.push(el);
     }
@@ -215,28 +231,63 @@
     const targetBox = getCardContainer(el) || el;
     const rect = targetBox.getBoundingClientRect();
     const headerEl = document.getElementById("midio-top-header-pill");
-    const headerBottom = headerEl ? Math.max(76, headerEl.getBoundingClientRect().bottom + 18) : 92;
-    const topSafe = headerEl && headerEl.contains(el) ? 8 : headerBottom;
-    const bottomSafe = window.innerHeight - (hintBarEl && !hintBarEl.classList.contains("hidden") ? 72 : 24);
+    if (headerEl && headerEl.contains(el)) {
+      return;
+    }
 
-    // Finn nærmeste rullbare forelder (bruker øyeblikkelig rulling uten smooth-etterslep for kontant 60 FPS respons)
+    // Finn nærmeste rullbare indre container (modaler / skuffer)
     let scrollParent = targetBox.parentElement;
     while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
       if (scrollParent.scrollHeight > scrollParent.clientHeight + 8) {
         const st = window.getComputedStyle(scrollParent);
         if (st.overflowY === "auto" || st.overflowY === "scroll") {
-          targetBox.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+          const pRect = scrollParent.getBoundingClientRect();
+          const pComfortTop = pRect.top + pRect.height * 0.22;
+          const pComfortBot = pRect.top + pRect.height * 0.76;
+          if (rect.top < pComfortTop) {
+            scrollParent.scrollTop += rect.top - pComfortTop;
+          } else if (rect.bottom > pComfortBot) {
+            scrollParent.scrollTop += rect.bottom - pComfortBot;
+          }
           return;
         }
       }
       scrollParent = scrollParent.parentElement;
     }
 
-    if (rect.top < topSafe) {
-      window.scrollBy(0, rect.top - topSafe - 16);
-    } else if (rect.bottom > bottomSafe) {
-      window.scrollBy(0, rect.bottom - bottomSafe + 20);
+    // Komfortsone midt på TV-skjermen (24%–68% av høyden) slik at brukeren alltid ser neste rad under og raden over!
+    const vh = window.innerHeight;
+    const headerBottom = headerEl ? Math.max(82, headerEl.getBoundingClientRect().bottom + 18) : 92;
+    const comfortTop = Math.max(headerBottom, Math.round(vh * 0.24));
+    const comfortBottom = Math.min(vh - 88, Math.round(vh * 0.68));
+
+    if (rect.top < comfortTop) {
+      window.scrollBy(0, rect.top - comfortTop);
+    } else if (rect.bottom > comfortBottom) {
+      window.scrollBy(0, rect.bottom - comfortBottom);
     }
+  }
+
+  function maybeAutoPreviewTab(el) {
+    if (autoTabTimer) {
+      clearTimeout(autoTabTimer);
+      autoTabTimer = null;
+    }
+    if (!el) return;
+    const isMainTab = el.classList.contains("main-view-tab") && !el.classList.contains("is-active");
+    const isSubTab =
+      (el.classList.contains("tv-subtab-btn") || el.getAttribute("role") === "tab") &&
+      el.getAttribute("aria-selected") !== "true";
+    if (!isMainTab && !isSubTab) return;
+
+    autoTabTimer = setTimeout(() => {
+      if (!enabled || currentEl !== el || !isElementVisible(el)) return;
+      el.click();
+      // Behold fokuset stødig på faneknappen etter forhåndsvisning så Venstre/Høyre fortsetter langs fanelinjen
+      clearVisualFocus();
+      currentEl = el;
+      el.classList.add("tv-remote-focused");
+    }, 95);
   }
 
   function setFocusElement(el, opts) {
@@ -274,6 +325,9 @@
     }
     if (options.scroll !== false) {
       scrollFocusedIntoComfortableView(el);
+    }
+    if (options.autoTab === true) {
+      maybeAutoPreviewTab(el);
     }
     return true;
   }
@@ -320,10 +374,10 @@
     return null;
   }
 
-  function scoreSpatialCandidates(fromEl, r0, pool, dir, strictSameRow) {
+  function scoreSpatialCandidates(fromEl, r0, pool, dir, mode) {
+    // mode: "beam" (eksakt rad/stråle), "cone" (±45° nabospalte), eller "any" (fri sone-fallback)
     const cx0 = r0.left + r0.width / 2;
     const cy0 = r0.top + r0.height / 2;
-    const fromCard = getCardContainer(fromEl);
 
     let bestEl = null;
     let bestScore = Infinity;
@@ -332,17 +386,6 @@
       const cand = pool[i];
       if (cand === fromEl) continue;
       if (fromEl.contains(cand) || cand.contains(fromEl)) continue;
-      const candCard = getCardContainer(cand);
-      if (fromCard && candCard && fromCard === candCard && strictSameRow) {
-        // Tillat kun intern navigasjon i samme kort dersom kortet faktisk har flere synlige primærknapper (f.eks. NRK ⟲)
-        const rBtn0 = fromEl.getBoundingClientRect();
-        const rBtn1 = cand.getBoundingClientRect();
-        const bCx0 = rBtn0.left + rBtn0.width / 2;
-        const bCx1 = rBtn1.left + rBtn1.width / 2;
-        if (dir === "right" && bCx1 > bCx0 + 4) return cand;
-        if (dir === "left" && bCx1 < bCx0 - 4) return cand;
-        continue;
-      }
 
       const r1 = getNavigationRect(cand);
       const cx1 = r1.left + r1.width / 2;
@@ -351,39 +394,45 @@
       const dy = cy1 - cy0;
 
       if (dir === "right" || dir === "left") {
-        if (dir === "right" && cx1 <= cx0 + 6) continue;
-        if (dir === "left" && cx1 >= cx0 - 6) continue;
+        if (dir === "right" && cx1 <= cx0 + 5) continue;
+        if (dir === "left" && cx1 >= cx0 - 5) continue;
 
         const vOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
         const minH = Math.max(12, Math.min(r0.height, r1.height));
-        const sameRow = vOverlap >= minH * 0.25 || Math.abs(r1.top - r0.top) <= 54 || Math.abs(dy) <= 46;
-        if (strictSameRow && !sameRow) continue;
+        const sameRow = vOverlap >= minH * 0.22 || Math.abs(r1.top - r0.top) <= 58 || Math.abs(dy) <= 56;
+        if (mode === "beam" && !sameRow) continue;
+        if (mode === "cone") {
+          // Tillat naturlig sprang over til nabospalte (f.eks. Favoritter -> Podkaster på Hjem-siden), men aldri tvers over hele siden
+          if (Math.abs(dy) > Math.abs(dx) * 1.08 || Math.abs(dy) > 250) continue;
+        }
 
         const primary =
           dir === "right"
             ? Math.max(1, r1.left >= r0.right ? r1.left - r0.right : Math.abs(dx))
             : Math.max(1, r1.right <= r0.left ? r0.left - r1.right : Math.abs(dx));
-        const score = primary + Math.abs(dy) * (sameRow ? 0.65 : 4.2);
+        const score = primary + Math.abs(dy) * (sameRow ? 0.6 : 2.2);
         if (score < bestScore) {
           bestScore = score;
           bestEl = cand;
         }
       } else if (dir === "down" || dir === "up") {
-        if (dir === "down" && cy1 <= cy0 + 8) continue;
-        if (dir === "up" && cy1 >= cy0 - 8) continue;
-        // Ignorer kort som i praksis står ved siden av oss på samme rad ved Opp/Ned
+        if (dir === "down" && cy1 <= cy0 + 6) continue;
+        if (dir === "up" && cy1 >= cy0 - 6) continue;
+
         const vOverlap = Math.max(0, Math.min(r0.bottom, r1.bottom) - Math.max(r0.top, r1.top));
         const minH = Math.max(12, Math.min(r0.height, r1.height));
-        if (vOverlap > minH * 0.55) continue;
+        if (vOverlap > minH * 0.58) continue;
 
         const hOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
         const minW = Math.max(12, Math.min(r0.width, r1.width));
-        const sameCol = hOverlap >= minW * 0.25 || Math.abs(dx) <= 48;
+        const sameCol = hOverlap >= minW * 0.20 || Math.abs(dx) <= 54;
+        if (mode === "beam" && !sameCol) continue;
+
         const primary =
           dir === "down"
             ? Math.max(1, r1.top >= r0.bottom ? r1.top - r0.bottom : Math.abs(dy))
             : Math.max(1, r1.bottom <= r0.top ? r0.top - r1.bottom : Math.abs(dy));
-        const score = primary * 1.4 + Math.abs(dx) * (sameCol ? 0.45 : 2.1) + (sameCol ? -45 : 0);
+        const score = primary * 1.35 + Math.abs(dx) * (sameCol ? 0.42 : 1.75) + (sameCol ? -40 : 0);
         if (score < bestScore) {
           bestScore = score;
           bestEl = cand;
@@ -414,27 +463,40 @@
         if (inHeader) {
           const headerCands = candidates.filter((c) => topHeader.contains(c));
           if (dir === "left" || dir === "right") {
-            return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, true) ||
-                   scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, false);
+            return (
+              scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, "beam") ||
+              scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, dir, "any")
+            );
           }
           if (dir === "down") {
             const mainCands = candidates.filter((c) => mainContent.contains(c));
-            return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), mainCands, "down", false) || mainCands[0] || null;
+            // Foretrekk første hovedkort/knapp i den aktive visningen fremfor små høyrejusterte «Alle ->»-lenker
+            const primaryMain = mainCands.filter((c) => !c.classList.contains("midio-text-link"));
+            const pool = primaryMain.length > 0 ? primaryMain : mainCands;
+            return pool[0] || null;
           }
-          return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, "up", false);
+          return scoreSpatialCandidates(fromEl, fromEl.getBoundingClientRect(), headerCands, "up", "any");
         }
 
         if (inMain) {
           const mainCands = candidates.filter((c) => mainContent.contains(c));
           if (dir === "left" || dir === "right") {
-            // Hold fokus strengt på samme rad i rutenett (som Apple TV / Netflix – hopper aldri vilt på skrå på rad-enden!)
-            return scoreSpatialCandidates(fromEl, r0, mainCands, dir, true);
+            // Trinn 1: Samme rad. Trinn 2: Naturlig ±45° kjegle til nabospalte (aldri låst fast mellom to spalter!)
+            return (
+              scoreSpatialCandidates(fromEl, r0, mainCands, dir, "beam") ||
+              scoreSpatialCandidates(fromEl, r0, mainCands, dir, "cone")
+            );
           }
           if (dir === "down") {
-            return scoreSpatialCandidates(fromEl, r0, mainCands, "down", false);
+            return (
+              scoreSpatialCandidates(fromEl, r0, mainCands, "down", "beam") ||
+              scoreSpatialCandidates(fromEl, r0, mainCands, "down", "any")
+            );
           }
           if (dir === "up") {
-            const upInMain = scoreSpatialCandidates(fromEl, r0, mainCands, "up", false);
+            const upInMain =
+              scoreSpatialCandidates(fromEl, r0, mainCands, "up", "beam") ||
+              scoreSpatialCandidates(fromEl, r0, mainCands, "up", "any");
             if (upInMain) return upInMain;
             // Øverst i hovedinnholdet -> løft fokus rett opp til aktiv fane i topplinjen!
             window.scrollTo(0, 0);
@@ -449,12 +511,18 @@
       }
     }
 
-    // Inne i modaler, skuffer og skjermtastatur: sjekk samme rad først ved venstre/høyre
+    // Inne i modaler, skuffer og skjermtastatur:
     if (dir === "left" || dir === "right") {
-      return scoreSpatialCandidates(fromEl, r0, candidates, dir, true) ||
-             scoreSpatialCandidates(fromEl, r0, candidates, dir, false);
+      return (
+        scoreSpatialCandidates(fromEl, r0, candidates, dir, "beam") ||
+        scoreSpatialCandidates(fromEl, r0, candidates, dir, "cone") ||
+        scoreSpatialCandidates(fromEl, r0, candidates, dir, "any")
+      );
     }
-    return scoreSpatialCandidates(fromEl, r0, candidates, dir, false);
+    return (
+      scoreSpatialCandidates(fromEl, r0, candidates, dir, "beam") ||
+      scoreSpatialCandidates(fromEl, r0, candidates, dir, "any")
+    );
   }
 
   function stepSliderValue(sliderEl, dir) {
@@ -981,7 +1049,7 @@
       const cur = ensureValidFocus();
       const next = findNextSpatialTarget(cur, cmd);
       if (next) {
-        setFocusElement(next);
+        setFocusElement(next, { autoTab: cmd === "left" || cmd === "right" });
       }
       return;
     }

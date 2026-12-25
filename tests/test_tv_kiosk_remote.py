@@ -162,6 +162,67 @@ class TvKioskAndRemoteTests(unittest.TestCase):
         for forbidden_cdn in ("https://cdn.", "unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com"):
             self.assertNotIn(forbidden_cdn, tv_js)
 
+    def test_fullscreen_cinema_osd_hud_navigation_and_action_dsp_mode(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            try:
+                # Simuler aktiv HDMI-film i fullskjerm
+                daemon.video._active_media_kind = "video"
+                daemon.video._sim_playing = True
+                daemon._active_tv_movie = {
+                    "kind": "movie",
+                    "movie_uid": "mov_1",
+                    "title": "After Earth",
+                    "position_sec": 1245,
+                    "duration_sec": 6000,
+                    "paused": False,
+                    "audio_idx": 0,
+                    "audio_tracks": [{"label": "Engelsk 5.1"}],
+                    "sub_key": "",
+                    "subtitle_tracks": [{"key": "s1", "label": "Norsk", "mpv_sid": 1}],
+                    "cinema_lights": True,
+                    "cinema_fx": True,
+                    "tv_audio_mode": "airplay_lipsync",
+                }
+
+                # 1. Trykk OK når HUD er lukket -> åpner Kino-HUD på knapp 0 (Pause) uten å avbryte filmen
+                daemon._handle_cec_remote_key("select")
+                hud_st = daemon.video._last_cinema_osd_state
+                self.assertIsNotNone(hud_st)
+                assert isinstance(hud_st, dict)
+                self.assertEqual(hud_st["title"], "After Earth")
+                self.assertEqual(hud_st["selected_idx"], 0)
+                ass_str = daemon.video.build_cinema_osd_ass(hud_st)
+                self.assertIn("After Earth", ass_str)
+                self.assertIn("20:45", ass_str)  # 1245s = 20:45
+
+                # 2. Bla til høyre til LYDMODUS (indeks 3) og bytt til Action / Tale
+                daemon._handle_cec_remote_key("right")  # 1: Tidslinje
+                daemon._handle_cec_remote_key("right")  # 2: Volum
+                daemon._handle_cec_remote_key("right")  # 3: Lydmodus
+                self.assertEqual(daemon.video._last_cinema_osd_state["selected_idx"], 3)
+                daemon._handle_cec_remote_key("select")
+                cur_dsp = daemon.backend.get_dsp_status()["profile"]
+                self.assertEqual(cur_dsp, "action")
+                self.assertEqual(daemon.video._last_cinema_osd_state["dsp_label"], "Action")
+
+                # 3. Gul fargetast bytter direkte videre til neste lydmodus (Tale / Dialog)
+                daemon._handle_cec_remote_key("f_yellow")
+                self.assertEqual(daemon.backend.get_dsp_status()["profile"], "voice")
+
+                # 4. Tilbake lukker Kino-HUD umiddelbart uten å stoppe filmen
+                daemon._handle_cec_remote_key("back")
+                self.assertIsNone(daemon.video._last_cinema_osd_state)
+                self.assertEqual(daemon.video._active_media_kind, "video")
+            finally:
+                daemon._stop_event.set()
+                daemon.video._stop_event.set()
+
 
 if __name__ == "__main__":
     unittest.main()

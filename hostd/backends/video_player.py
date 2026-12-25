@@ -607,6 +607,7 @@ class VideoController:
         self._uxplay_paused_for_mpv = False
         self._tv_kiosk_paused_for_drm = False
         self._sim_tv_kiosk = False
+        self._last_cinema_osd_state: dict[str, Any] | None = None
         self._hdmi_was_connected = False
         self._webrtc_started_mono = 0.0
         self._video_started_mono = 0.0
@@ -3186,6 +3187,148 @@ class VideoController:
                 return
         self._ipc_cmd(["set_property", "volume", vol_i])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
+
+    @staticmethod
+    def _ass_escape(text: str) -> str:
+        clean = str(text or "").replace("\r", " ").replace("\n", " ").replace("\\", "/")
+        return clean.replace("{", "(").replace("}", ")")
+
+    @staticmethod
+    def _fmt_hms(seconds: int) -> str:
+        s = max(0, int(seconds))
+        hh = s // 3600
+        mm = (s % 3600) // 60
+        ss = s % 60
+        if hh > 0:
+            return f"{hh}:{mm:02d}:{ss:02d}"
+        return f"{mm:02d}:{ss:02d}"
+
+    def build_cinema_osd_ass(self, hud: dict[str, Any]) -> str:
+        """Bygger 1920x1080 ASS vektorgrafikk og typografi for interaktiv Kino-HUD oppå aktiv HDMI-video i mpv."""
+        title = self._ass_escape(str(hud.get("title") or "Midio Kino"))[:54]
+        paused = bool(hud.get("paused", False))
+        pos_sec = max(0, int(hud.get("position_sec") or 0))
+        dur_sec = max(0, int(hud.get("duration_sec") or 0))
+        dsp_label = self._ass_escape(str(hud.get("dsp_label") or "Flat"))[:18]
+        vol_label = self._ass_escape(str(hud.get("vol_label") or "55%"))[:14]
+        clock_str = self._ass_escape(str(hud.get("clock") or dt.datetime.now().strftime("%H:%M")))[:8]
+        hint_text = self._ass_escape(str(hud.get("hint") or ""))[:132]
+        buttons = list(hud.get("buttons") or [])
+        sel_idx = int(hud.get("selected_idx") or 0)
+        if buttons:
+            sel_idx = sel_idx % len(buttons)
+
+        lines: list[str] = []
+        fn = "\\fnDejaVu Sans"
+
+        # 1. Mørk, høy-kontrast hovedboks nederst på skjermen (x=72..1848, y=756..1046) + himmelblå toppstripe
+        lines.append("{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&H18100C&\\1a&H12&}m 72 756 l 1848 756 1848 1046 72 1046{\\p0}")
+        lines.append("{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HF8BD38&\\1a&H28&}m 72 756 l 1848 756 1848 760 72 760{\\p0}")
+
+        # 2. Tittel + Status øverst i HUD-en
+        badge_col = "&H0B9EF5&" if paused else "&H81B910&"
+        badge_txt = "PAUSE" if paused else "SPILLER"
+        lines.append(
+            f"{{\\an7\\pos(108,778){fn}\\b1\\fs22\\bord0\\shad0\\1c{badge_col}}}{badge_txt}"
+            f"{{\\1c&HFFFFFF&\\fs28}}   {title}"
+        )
+        summary_right = f"LYDMODUS: {dsp_label.upper()}   •   VOLUM: {vol_label}   •   {clock_str}"
+        lines.append(f"{{\\an9\\pos(1812,784){fn}\\b1\\fs19\\bord0\\shad0\\1c&HD4D4D8&}}{summary_right}")
+
+        # 3. Tidslinje og fremdriftsbar (x=242..1516, y=840..856)
+        pos_txt = self._fmt_hms(pos_sec)
+        if dur_sec > 0:
+            rem_sec = max(0, dur_sec - pos_sec)
+            pct = max(0.0, min(1.0, float(pos_sec) / float(dur_sec)))
+            right_time_txt = f"{self._fmt_hms(dur_sec)}   (-{self._fmt_hms(rem_sec)})"
+        else:
+            pct = 0.0
+            right_time_txt = "DIREKTE / UKJENT LENGDE"
+
+        lines.append(f"{{\\an4\\pos(108,848){fn}\\b1\\fs21\\bord0\\shad0\\1c&HFFFFFF&}}{pos_txt}")
+        bar_x0, bar_x1 = 242, 1516
+        bar_w = bar_x1 - bar_x0
+        fill_x1 = bar_x0 + max(6, int(round(bar_w * pct))) if (dur_sec > 0 and pos_sec > 0) else bar_x0
+        lines.append(
+            f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&H382A26&\\1a&H00&}}m {bar_x0} 840 l {bar_x1} 840 {bar_x1} 856 {bar_x0} 856{{\\p0}}"
+        )
+        if fill_x1 > bar_x0:
+            lines.append(
+                f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HF8BD38&\\1a&H00&}}m {bar_x0} 840 l {fill_x1} 840 {fill_x1} 856 {bar_x0} 856{{\\p0}}"
+            )
+            knob_x0 = max(bar_x0, fill_x1 - 4)
+            knob_x1 = min(bar_x1 + 4, fill_x1 + 5)
+            lines.append(
+                f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HFFFFFF&\\1a&H00&}}m {knob_x0} 836 l {knob_x1} 836 {knob_x1} 860 {knob_x0} 860{{\\p0}}"
+            )
+        lines.append(f"{{\\an6\\pos(1812,848){fn}\\b1\\fs20\\bord0\\shad0\\1c&HA8A29E&}}{right_time_txt}")
+
+        # 4. Interaktiv knapperekke (9 tydelige 10-fots valg)
+        if buttons:
+            n_btns = len(buttons)
+            total_w = 1704
+            gap = 10
+            btn_w = max(120, (total_w - gap * (n_btns - 1)) // n_btns)
+            start_x = 108
+            y0, y1 = 886, 976
+            for idx, btn in enumerate(buttons):
+                bx0 = start_x + idx * (btn_w + gap)
+                bx1 = bx0 + btn_w
+                cx = (bx0 + bx1) // 2
+                is_sel = idx == sel_idx
+                cat_lbl = self._ass_escape(str(btn.get("label") or ""))[:16]
+                val_lbl = self._ass_escape(str(btn.get("value") or ""))[:18]
+
+                if is_sel:
+                    # Kritthvit ytre fokusramme + dyp himmelblå aktiv bakgrunn
+                    lines.append(
+                        f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HF8BD38&\\1a&H20&}}m {bx0 - 4} {y0 - 4} l {bx1 + 4} {y0 - 4} {bx1 + 4} {y1 + 4} {bx0 - 4} {y1 + 4}{{\\p0}}"
+                    )
+                    lines.append(
+                        f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&HFFFFFF&\\1a&H00&}}m {bx0 - 2} {y0 - 2} l {bx1 + 2} {y0 - 2} {bx1 + 2} {y1 + 2} {bx0 - 2} {y1 + 2}{{\\p0}}"
+                    )
+                    lines.append(
+                        f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&H583810&\\1a&H00&}}m {bx0 + 1} {y0 + 1} l {bx1 - 1} {y0 + 1} {bx1 - 1} {y1 - 1} {bx0 + 1} {y1 - 1}{{\\p0}}"
+                    )
+                    cat_col = "&HFDE68A&"
+                    val_col = "&HFFFFFF&"
+                else:
+                    lines.append(
+                        f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\1c&H2A201B&\\1a&H08&}}m {bx0} {y0} l {bx1} {y0} {bx1} {y1} {bx0} {y1}{{\\p0}}"
+                    )
+                    cat_col = "&HA1A1AA&"
+                    val_col = "&HE4E4E7&"
+
+                lines.append(f"{{\\an8\\pos({cx},{y0 + 13}){fn}\\b1\\fs15\\bord0\\shad0\\1c{cat_col}}}{cat_lbl}")
+                lines.append(f"{{\\an2\\pos({cx},{y1 - 13}){fn}\\b1\\fs20\\bord0\\shad0\\1c{val_col}}}{val_lbl}")
+
+        # 5. Kontekst- og fargetasthint nederst
+        if hint_text:
+            lines.append(f"{{\\an5\\pos(960,1014){fn}\\b1\\fs17\\bord0\\shad0\\1c&H7DD3FC&}}{hint_text}")
+
+        return "\n".join(lines)
+
+    def render_video_osd_hud(self, hud_state: dict[str, Any]) -> bool:
+        """Tegner eller oppdaterer interaktiv Kino-HUD oppå aktiv HDMI-video via mpv osd-overlay."""
+        ass_data = self.build_cinema_osd_ass(hud_state)
+        with self._lock:
+            self._last_cinema_osd_state = dict(hud_state)
+            is_vid = self._active_media_kind == "video"
+        if self.is_simulator:
+            return is_vid
+        if not is_vid:
+            return False
+        res = self._ipc_cmd(["osd-overlay", 1, "ass-events", ass_data, 1920, 1080, 10])
+        return res.get("error") == "success"
+
+    def clear_video_osd_hud(self) -> None:
+        """Skjuler Kino-HUD i mpv umiddelbart."""
+        with self._lock:
+            self._last_cinema_osd_state = None
+            is_vid = self._active_media_kind == "video"
+        if self.is_simulator or not is_vid:
+            return
+        self._ipc_cmd(["osd-overlay", 1, "none", ""])
 
     def stop(self) -> None:
         self._paused = False

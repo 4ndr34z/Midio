@@ -15536,10 +15536,15 @@
     actions.appendChild(playBtn);
 
     const openHint = el(
-      "span",
-      "inline-flex items-center gap-1 px-2 py-1 text-xs font-bold text-zinc-400 transition group-hover:text-white",
-      tx("Åpne ›", "Open ›")
+      "button",
+      "inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/15 hover:text-white",
+      tx("Kapitler ›", "Chapters ›")
     );
+    openHint.type = "button";
+    openHint.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openAudiobookDetailModal(book.book_uid);
+    });
     actions.appendChild(openHint);
 
     footer.appendChild(actions);

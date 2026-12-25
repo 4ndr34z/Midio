@@ -230,6 +230,12 @@ class MidioStateEngine:
         self._tv_remote_cond = threading.Condition()
         self._tv_remote_seq = 1
         self._tv_remote_events: collections.deque[dict[str, Any]] = collections.deque(maxlen=64)
+        self._cinema_hud_lock = threading.RLock()
+        self._cinema_hud_open = False
+        self._cinema_hud_until = 0.0
+        self._cinema_hud_idx = 0
+        self._cinema_hud_notice = ""
+        self._cinema_hud_worker_running = False
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1084,14 +1090,10 @@ class MidioStateEngine:
         v_kind = getattr(self.video, "_active_media_kind", "idle")
         ux_mirroring = bool(getattr(self.video, "_uxplay_client_connected", False))
 
-        # Når en HDMI-film eller DVD spilles aktivt på TV-en, lar vi piltaster og OK styre filmen direkte
+        # Når en HDMI-film, DVD eller nettvideo spilles i fullskjerm på TV-en: styr filmen med interaktiv Kino-HUD
         if v_kind == "video":
-            if key in {"left", "right"}:
-                self.seek_media(-15 if key == "left" else 30)
-                return
-            if key == "select":
-                self.video.toggle_pause()
-                return
+            self._handle_cec_cinema_video_key(key)
+            return
 
         # Interaktiv Web-app på TV: videresend navigasjons-, farge-, tall- og medietaster til TV-nettleseren i sanntid
         if (
@@ -3624,6 +3626,7 @@ class MidioStateEngine:
         ok = self.video.play_video(target, volume=vol, muted=muted)
         if ok:
             threading.Thread(target=self._reconcile_live_output_engines, name="video-audio-bridge", daemon=True).start()
+            self._schedule_initial_cinema_hud()
         return {"ok": ok, "status": self.get_status()}
 
     def _on_webrtc_stop(self) -> None:
@@ -3959,6 +3962,7 @@ class MidioStateEngine:
 
         self._apply_tv_movie_cinema_lights(paused=False)
         threading.Thread(target=self._reconcile_live_output_engines, name="movie-tv-audio", daemon=True).start()
+        self._schedule_initial_cinema_hud()
         return {"ok": True, "tv_movie": tv_movie_meta, "status": self.get_status()}
 
     def control_tv_movie(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -4102,7 +4106,398 @@ class MidioStateEngine:
             return {"ok": ok, "status": self.get_status()}
         return {"ok": False, "error": "Ukjent filmhandling."}
 
+    _CINEMA_DSP_PROFILES: tuple[tuple[str, str], ...] = (
+        ("action", "Action"),
+        ("voice", "Tale / Dialog"),
+        ("night", "Nattmodus"),
+        ("warm", "Varm"),
+        ("bass", "Bass"),
+        ("flat", "Flat"),
+    )
+
+    def _dsp_profile_short_label(self, profile: str) -> str:
+        clean = (profile or "flat").strip().lower()
+        for pid, lbl in self._CINEMA_DSP_PROFILES:
+            if pid == clean:
+                return lbl
+        if clean == "custom":
+            return "Egen EQ"
+        return "Flat"
+
+    def _build_cinema_hud_snapshot(self, selected_idx: int = 0, notice: str = "") -> dict[str, Any]:
+        prog = self.video.get_playback_progress()
+        dsp_st = self.backend.get_dsp_status()
+        dsp_prof = str(dsp_st.get("profile") or "flat").strip().lower()
+        dsp_lbl = self._dsp_profile_short_label(dsp_prof)
+
+        with self._lock:
+            tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else {}
+            title = str(tm.get("title") or self.track_title or "Midio Kino")
+            live_p = int(prog.get("position_sec") or 0) if prog.get("active") else 0
+            pos_sec = live_p if live_p > 0 else int(tm.get("position_sec") or self.media_position_sec or 0)
+            dur_sec = int(prog.get("duration_sec") or tm.get("duration_sec") or self.media_duration_sec or 0)
+            paused = bool(prog.get("paused") if prog.get("active") else tm.get("paused", False))
+            vol = int(self.volume)
+            muted = bool(self.muted)
+
+        vol_lbl = "Dempet" if muted else f"{vol}%"
+
+        # Undertekst-etikett
+        sub_tracks = list(tm.get("subtitle_tracks") or [])
+        cur_sub_key = str(tm.get("sub_key") or "")
+        sub_lbl = "Av"
+        if cur_sub_key and sub_tracks:
+            for st in sub_tracks:
+                if str(st.get("key")) == cur_sub_key:
+                    sub_lbl = str(st.get("label") or "På")[:16]
+                    break
+        elif not sub_tracks:
+            sub_lbl = "Ingen"
+
+        # Lydspor-etikett
+        audio_tracks = list(tm.get("audio_tracks") or [])
+        cur_a_idx = int(tm.get("audio_idx") or 0)
+        if audio_tracks and 0 <= cur_a_idx < len(audio_tracks):
+            audio_lbl = str(audio_tracks[cur_a_idx].get("label") or f"Spor {cur_a_idx + 1}")[:16]
+        elif audio_tracks:
+            audio_lbl = f"Spor 1/{len(audio_tracks)}"
+        else:
+            audio_lbl = "Standard"
+
+        # Lydutgang-etikett
+        out_mode = str(tm.get("tv_audio_mode") or "airplay_lipsync")
+        out_lbl = "Kun HDMI-TV" if out_mode == "hdmi" else "TV + Rom"
+
+        # Kinolys / Eksplosjonslys
+        c_lights = bool(tm.get("cinema_lights", False))
+        c_fx = bool(tm.get("cinema_fx", False))
+        if c_lights and c_fx:
+            lights_lbl = "Lys + FX"
+        elif c_lights:
+            lights_lbl = "Kun lys"
+        else:
+            lights_lbl = "Av"
+
+        buttons = [
+            {
+                "id": "play_pause",
+                "label": "AVSPILLING",
+                "value": "Spill videre" if paused else "Pause",
+                "hint": "OK: PAUSE ELLER FORTSETT FILMEN  •  TILBAKE: SKJUL KINO-HUD",
+            },
+            {
+                "id": "seek",
+                "label": "TIDSLINJE",
+                "value": "-30s / +30s",
+                "hint": "OK: SPOL +30 SEK  •  PIL OPP: +60 SEK  •  PIL NED: -30 SEK",
+            },
+            {
+                "id": "volume",
+                "label": "VOLUM",
+                "value": vol_lbl,
+                "hint": "PIL OPP / OK: HØYERE VOLUM (+5%)  •  PIL NED: LAVERE VOLUM (-5%)  •  GRØNN: VOLUM",
+            },
+            {
+                "id": "dsp",
+                "label": "LYDMODUS",
+                "value": dsp_lbl,
+                "hint": "OK ELLER PIL OPP/NED: BYTT LYD (ACTION • TALE • NATT • VARM • BASS • FLAT)  •  GUL: LYDMODUS",
+            },
+            {
+                "id": "subtitles",
+                "label": "UNDERTEKST",
+                "value": sub_lbl,
+                "hint": "OK ELLER PIL OPP/NED: BYTT UNDERTEKST / SKRU AV  •  BLÅ: UNDERTEKST",
+            },
+            {
+                "id": "audio_track",
+                "label": "LYDSPOR",
+                "value": audio_lbl,
+                "hint": "OK ELLER PIL OPP/NED: BYTT LYDSPOR PÅ FILMEN ELLER DVD-EN",
+            },
+            {
+                "id": "audio_out",
+                "label": "LYDUTGANG",
+                "value": out_lbl,
+                "hint": "OK ELLER PIL OPP/NED: VEKSLE MELLOM TV + ROMHØYTTALERE (SYNK) OG KUN HDMI-TV",
+            },
+            {
+                "id": "cinema_lights",
+                "label": "KINOLYS",
+                "value": lights_lbl,
+                "hint": "OK ELLER RØD TAST: VEKSLE SMARTHJEM-KINOLYS OG EKSPLOSJONSLYS (LYS+FX / KUN LYS / AV)",
+            },
+            {
+                "id": "stop",
+                "label": "AVSLUTT",
+                "value": "Stopp film",
+                "hint": "TRYKK OK FOR Å AVSLUTTE FILMEN OG GÅ TILBAKE TIL MIDIO",
+            },
+        ]
+        idx_c = selected_idx % len(buttons)
+        active_hint = notice or str(buttons[idx_c].get("hint") or "")
+        return {
+            "title": title,
+            "paused": paused,
+            "position_sec": pos_sec,
+            "duration_sec": dur_sec,
+            "dsp_profile": dsp_prof,
+            "dsp_label": dsp_lbl,
+            "vol_label": vol_lbl,
+            "selected_idx": idx_c,
+            "buttons": buttons,
+            "hint": active_hint,
+        }
+
+    def _schedule_initial_cinema_hud(self) -> None:
+        def _delayed() -> None:
+            time.sleep(0.95)
+            if getattr(self.video, "_active_media_kind", "") == "video":
+                self._show_cinema_hud(
+                    duration_sec=5.5,
+                    idx=0,
+                    notice="KINO-HUD: TRYKK OK ELLER PIL OPP/NED FOR LYDMODUS, VOLUM, TEKST OG SPOLING",
+                )
+
+        threading.Thread(target=_delayed, name="cinema-hud-intro", daemon=True).start()
+
+    def _show_cinema_hud(self, duration_sec: float = 6.5, idx: int | None = None, notice: str = "") -> None:
+        with self._cinema_hud_lock:
+            if idx is not None:
+                self._cinema_hud_idx = idx % 9
+            self._cinema_hud_open = True
+            self._cinema_hud_until = time.monotonic() + max(2.0, float(duration_sec))
+            self._cinema_hud_notice = notice
+            cur_idx = self._cinema_hud_idx
+            need_worker = not self._cinema_hud_worker_running
+            if need_worker:
+                self._cinema_hud_worker_running = True
+
+        snap = self._build_cinema_hud_snapshot(selected_idx=cur_idx, notice=notice)
+        self.video.render_video_osd_hud(snap)
+
+        if need_worker:
+            threading.Thread(target=self._cinema_hud_refresh_loop, name="cinema-hud-loop", daemon=True).start()
+
+    def _hide_cinema_hud(self) -> None:
+        with self._cinema_hud_lock:
+            self._cinema_hud_open = False
+            self._cinema_hud_until = 0.0
+            self._cinema_hud_notice = ""
+        self.video.clear_video_osd_hud()
+
+    def _cinema_hud_refresh_loop(self) -> None:
+        try:
+            while not self._stop_event.is_set():
+                time.sleep(1.0)
+                if getattr(self.video, "_active_media_kind", "") != "video":
+                    self._hide_cinema_hud()
+                    return
+                with self._cinema_hud_lock:
+                    if not self._cinema_hud_open:
+                        return
+                    if time.monotonic() >= self._cinema_hud_until:
+                        self._cinema_hud_open = False
+                        self._cinema_hud_notice = ""
+                        expired = True
+                        cur_idx = self._cinema_hud_idx
+                        cur_notice = ""
+                    else:
+                        expired = False
+                        cur_idx = self._cinema_hud_idx
+                        cur_notice = self._cinema_hud_notice
+                if expired:
+                    self.video.clear_video_osd_hud()
+                    return
+                snap = self._build_cinema_hud_snapshot(selected_idx=cur_idx, notice=cur_notice)
+                self.video.render_video_osd_hud(snap)
+        finally:
+            with self._cinema_hud_lock:
+                self._cinema_hud_worker_running = False
+
+    def _cycle_cinema_dsp_profile(self, step: int = 1) -> str:
+        cur = str(self.backend.get_dsp_status().get("profile") or "flat").strip().lower()
+        ids = [p[0] for p in self._CINEMA_DSP_PROFILES]
+        next_idx = (ids.index(cur) + step) % len(ids) if cur in ids else 0
+        chosen_id, chosen_lbl = self._CINEMA_DSP_PROFILES[next_idx]
+        self.backend.set_dsp_profile(chosen_id)
+        with self._lock:
+            self._bump_rev_locked()
+        return chosen_lbl
+
+    def _cycle_cinema_subtitle(self, step: int = 1) -> str:
+        with self._lock:
+            tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+        if not tm:
+            return "Ingen undertekster"
+        tracks = list(tm.get("subtitle_tracks") or [])
+        if not tracks:
+            return "Ingen undertekster på denne filmen"
+        keys = [""] + [str(t.get("key") or "") for t in tracks if t.get("key")]
+        labels = ["Av"] + [str(t.get("label") or "På") for t in tracks if t.get("key")]
+        cur_k = str(tm.get("sub_key") or "")
+        next_i = (keys.index(cur_k) + step) % len(keys) if cur_k in keys else (1 if len(keys) > 1 else 0)
+        self.control_tv_movie({"action": "set_sub", "sub_key": keys[next_i]})
+        return labels[next_i]
+
+    def _cycle_cinema_audio_track(self, step: int = 1) -> str:
+        with self._lock:
+            tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+        if not tm:
+            return "Standard lydspor"
+        tracks = list(tm.get("audio_tracks") or [])
+        if len(tracks) <= 1:
+            return str(tracks[0].get("label") if tracks else "Kun 1 lydspor")
+        cur_a = int(tm.get("audio_idx") or 0)
+        next_a = (cur_a + step) % len(tracks)
+        self.control_tv_movie({"action": "set_audio", "audio_idx": next_a})
+        return str(tracks[next_a].get("label") or f"Spor {next_a + 1}")
+
+    def _toggle_cinema_audio_out_mode(self) -> str:
+        with self._lock:
+            tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+        cur_m = str((tm or {}).get("tv_audio_mode") or "airplay_lipsync")
+        next_m = "hdmi" if cur_m != "hdmi" else "airplay_lipsync"
+        self.control_tv_movie({"action": "set_tv_audio_mode", "tv_audio_mode": next_m})
+        return "Kun HDMI-TV" if next_m == "hdmi" else "TV + Romhøyttalere (Synk)"
+
+    def _cycle_cinema_lights_and_fx(self) -> str:
+        with self._lock:
+            tm = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+        c_on = bool((tm or {}).get("cinema_lights", False))
+        fx_on = bool((tm or {}).get("cinema_fx", False))
+        if c_on and fx_on:
+            self.control_tv_movie({"action": "set_cinema_fx", "enabled": False})
+            return "Kun dempet kinolys (Eksplosjonslys av)"
+        if c_on and not fx_on:
+            self.control_tv_movie({"action": "set_cinema_lights", "enabled": False})
+            return "Kinolys av"
+        self.control_tv_movie({"action": "set_cinema_lights", "enabled": True})
+        self.control_tv_movie({"action": "set_cinema_fx", "enabled": True})
+        return "Kinolys + Eksplosjonslys på"
+
+    def _handle_cec_cinema_video_key(self, key: str) -> None:
+        """Håndterer alle TV-fjernkontrolltaster under fullskjerms HDMI-video med interaktiv Kino-HUD."""
+        with self._cinema_hud_lock:
+            is_open = bool(self._cinema_hud_open and time.monotonic() < self._cinema_hud_until)
+            cur_idx = self._cinema_hud_idx
+
+        # 1. Direkte medietaster, volum og fargetast-snarveier (fungerer både med lukket og åpen HUD!)
+        if key == "stop":
+            self._hide_cinema_hud()
+            self.stop_all()
+            return
+        if key in {"play", "pause", "play_pause"}:
+            res_p = self.control_tv_movie({"action": "toggle_pause"})
+            is_p = bool(res_p.get("paused", self.video._paused))
+            self._show_cinema_hud(duration_sec=(25.0 if is_p else 4.5), idx=0)
+            return
+        if key in {"volume_up", "volume_down"}:
+            self._hw_volume_step(4 if key == "volume_up" else -4)
+            self._show_cinema_hud(duration_sec=5.0, idx=2)
+            return
+        if key == "mute":
+            self._hw_toggle_mute()
+            self._show_cinema_hud(duration_sec=5.0, idx=2)
+            return
+        if key in {"forward", "rewind", "next", "prev", "channel_up", "channel_down"}:
+            delta = 30 if key in {"forward", "next", "channel_up"} else -15
+            self.control_tv_movie({"action": "seek_rel", "delta_sec": delta})
+            lbl = "+30 sek" if delta > 0 else "-15 sek"
+            self._show_cinema_hud(duration_sec=4.5, idx=1, notice=f"SPOLTE {lbl}")
+            return
+        if key == "f_yellow":
+            new_dsp = self._cycle_cinema_dsp_profile(1)
+            self._show_cinema_hud(duration_sec=6.0, idx=3, notice=f"LYDMODUS SATT TIL: {new_dsp.upper()}")
+            return
+        if key == "f_green":
+            self._show_cinema_hud(duration_sec=7.0, idx=2)
+            return
+        if key == "f_blue":
+            new_sub = self._cycle_cinema_subtitle(1)
+            self._show_cinema_hud(duration_sec=6.0, idx=4, notice=f"UNDERTEKST: {new_sub.upper()}")
+            return
+        if key == "f_red":
+            new_fx = self._cycle_cinema_lights_and_fx()
+            self._show_cinema_hud(duration_sec=6.0, idx=7, notice=new_fx.upper())
+            return
+
+        # 2. Når Kino-HUD er LUKKET: åpne ved OK / Opp / Ned, spol direkte ved Venstre / Høyre
+        if not is_open:
+            if key in {"select", "up", "down"}:
+                self._show_cinema_hud(duration_sec=7.5, idx=0)
+                return
+            if key in {"left", "right"}:
+                delta = -15 if key == "left" else 30
+                self.control_tv_movie({"action": "seek_rel", "delta_sec": delta})
+                self._show_cinema_hud(
+                    duration_sec=4.5,
+                    idx=1,
+                    notice=f"SPOLTE {'+30 SEK' if delta > 0 else '-15 SEK'}  •  PIL OPP/NED FOR KINO-MENY",
+                )
+                return
+            if key == "back":
+                self._show_cinema_hud(
+                    duration_sec=7.0,
+                    idx=8,
+                    notice="TRYKK OK FOR Å AVSLUTTE FILMEN  •  ELLER TILBAKE IGJEN FOR Å LUKKE MENYEN",
+                )
+                return
+            return
+
+        # 3. Når Kino-HUD er ÅPEN: full navigasjon langs alle 9 kontroller
+        if key == "back":
+            self._hide_cinema_hud()
+            return
+        if key in {"left", "right"}:
+            step = -1 if key == "left" else 1
+            self._show_cinema_hud(duration_sec=7.5, idx=(cur_idx + step) % 9)
+            return
+
+        if key in {"select", "up", "down"}:
+            step_dir = -1 if key == "down" else 1
+            if cur_idx == 0:  # Avspilling (Pause / Spill)
+                if key == "up":
+                    self._hide_cinema_hud()
+                    return
+                res_p = self.control_tv_movie({"action": "toggle_pause"})
+                is_p = bool(res_p.get("paused", self.video._paused))
+                self._show_cinema_hud(duration_sec=(25.0 if is_p else 5.0), idx=0)
+            elif cur_idx == 1:  # Tidslinje / Spoling
+                delta = -30 if key == "down" else (60 if key == "up" else 30)
+                self.control_tv_movie({"action": "seek_rel", "delta_sec": delta})
+                sign_s = f"+{delta}s" if delta > 0 else f"{delta}s"
+                self._show_cinema_hud(duration_sec=7.0, idx=1, notice=f"SPOLTE {sign_s}")
+            elif cur_idx == 2:  # Volum
+                v_delta = -5 if key == "down" else 5
+                self._hw_volume_step(v_delta)
+                self._show_cinema_hud(duration_sec=7.0, idx=2, notice=f"VOLUM: {self.volume}%")
+            elif cur_idx == 3:  # Lydmodus (Action / Tale / Natt / Varm / Bass / Flat)
+                new_dsp = self._cycle_cinema_dsp_profile(step_dir)
+                self._show_cinema_hud(duration_sec=7.5, idx=3, notice=f"LYDMODUS SATT TIL: {new_dsp.upper()}")
+            elif cur_idx == 4:  # Undertekst
+                new_sub = self._cycle_cinema_subtitle(step_dir)
+                self._show_cinema_hud(duration_sec=7.5, idx=4, notice=f"UNDERTEKST: {new_sub.upper()}")
+            elif cur_idx == 5:  # Lydspor
+                new_aud = self._cycle_cinema_audio_track(step_dir)
+                self._show_cinema_hud(duration_sec=7.5, idx=5, notice=f"LYDSPOR: {new_aud.upper()}")
+            elif cur_idx == 6:  # Lydutgang (TV + Rom vs. Kun HDMI-TV)
+                new_out = self._toggle_cinema_audio_out_mode()
+                self._show_cinema_hud(duration_sec=7.5, idx=6, notice=f"LYDUTGANG: {new_out.upper()}")
+            elif cur_idx == 7:  # Kinolys & Eksplosjonslys
+                new_l = self._cycle_cinema_lights_and_fx()
+                self._show_cinema_hud(duration_sec=7.5, idx=7, notice=new_l.upper())
+            elif cur_idx == 8:  # Avslutt film
+                if key == "select":
+                    self._hide_cinema_hud()
+                    self.stop_all()
+                elif key == "up":
+                    self._hide_cinema_hud()
+                else:
+                    self._show_cinema_hud(duration_sec=7.0, idx=8)
+
     def _on_video_stop(self) -> None:
+        self._hide_cinema_hud()
         need_reconcile = False
         with self._lock:
             self._finalize_active_tv_movie_locked()
