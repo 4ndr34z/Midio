@@ -192,20 +192,27 @@ for line in (res.stdout or "").splitlines():
     elif cur_out:
         m = re.search(r"(\\d+x\\d+)\\s+px,\\s+([0-9.]+)\\s+Hz", line)
         if m:
-            modes_by_out[cur_out].append((m.group(1), float(m.group(2))))
+            modes_by_out[cur_out].append((m.group(1), float(m.group(2)), m.group(2)))
 
 for out_name, modes in modes_by_out.items():
-    matching = [hz for (res_s, hz) in modes if res_s == target_res and 49.0 <= hz <= 61.0]
+    matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res and 49.0 <= hz_f <= 61.0]
     if not matching:
-        matching = [hz for (res_s, hz) in modes if res_s == target_res]
+        matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res]
     if matching:
-        best_hz = sorted(matching, key=lambda h: abs(h - 60.0))[0]
-        subprocess.run(
-            [wlr, "--output", out_name, "--mode", f"{{target_res}}@{{best_hz:.3f}}Hz"],
+        best_hz_f, best_hz_s = sorted(matching, key=lambda pair: abs(pair[0] - 60.0))[0]
+        r1 = subprocess.run(
+            [wlr, "--output", out_name, "--mode", f"{{target_res}}@{{best_hz_s}}Hz"],
             capture_output=True,
             timeout=3.0,
             check=False,
         )
+        if r1.returncode != 0:
+            subprocess.run(
+                [wlr, "--output", out_name, "--mode", target_res],
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
 """
     script_path.write_text(script_code, encoding="utf-8")
     os.chmod(script_path, 0o700)
