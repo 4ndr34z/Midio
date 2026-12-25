@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import queue
@@ -194,6 +195,10 @@ _EVDEV_KEY_MAP: dict[int, str] = {
     521: "num_9",        # KEY_NUMERIC_9
 }
 _INPUT_EVENT_STRUCT = struct.Struct("llHHi")
+# Linux input.h EVIOCGRAB (_IOW('E', 0x90, int)) – gir midio-hostd eksklusiv tilgang til
+# vc4-hdmi CEC rc_core-enheter slik at Wayland/labwc aldri mottar dupliserte piltast-hendelser,
+# mens fysiske USB/Bluetooth-tastaturer på andre /dev/input/event*-noder fungerer helt normalt.
+_EVIOCGRAB = 0x40044590
 
 
 def parse_cec_monitor_key(line: str) -> str | None:
@@ -247,9 +252,9 @@ def _find_hdmi_cec_evdev_paths() -> list[str]:
             dev_name = name_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
         except OSError:
             continue
-        if "jack" in dev_name:
+        if "jack" in dev_name or "keyboard" in dev_name or "mouse" in dev_name:
             continue
-        if "hdmi" in dev_name or "cec" in dev_name:
+        if "vc4-hdmi" in dev_name or "cec" in dev_name or dev_name.startswith("hdmi"):
             dev_node = Path("/dev/input") / ev_dir.name
             if dev_node.exists() and os.access(dev_node, os.R_OK):
                 found.append(str(dev_node))
@@ -431,16 +436,13 @@ class CecRemoteListener:
                 return
 
             # 1. 1-til-1 tvilling-deduplisering mellom Linux kjerne-evdev (rc0) og cec-follower:
-            #    Absorberer nøyaktig 1 matchende tvilling fra den andre kilden innen 0.62 s uten å svelge raske nye trykk!
+            #    Maks 1 ventende tvilling innen 0.32 s slik at teller aldri kan hope seg opp og svelge nye trykk.
             if source in {"evdev", "follower"}:
                 pend = self._cross_twin_pending.get(key)
-                if pend is not None and (now - pend[2]) < 0.62:
+                if pend is not None and (now - pend[2]) < 0.32:
                     p_src, p_cnt, _p_ts = pend
                     if p_src != source and p_cnt > 0:
-                        if p_cnt <= 1:
-                            self._cross_twin_pending.pop(key, None)
-                        else:
-                            self._cross_twin_pending[key] = (p_src, p_cnt - 1, now)
+                        self._cross_twin_pending.pop(key, None)
                         return
 
             # 2. Samme-kilde prellvern: tillat naturlige klikk på piltaster, men stopp ufrivillig dobbelttrykk
@@ -449,19 +451,15 @@ class CecRemoteListener:
             if source == "evdev" and released_before and is_nav:
                 same_gap = 0.08
             elif is_nav:
-                same_gap = 0.13
+                same_gap = 0.12
             else:
-                same_gap = 0.24
+                same_gap = 0.22
             if (now - prev_same) < same_gap:
                 return
 
             self._source_key_ts[(source, key)] = now
             if source in {"evdev", "follower"}:
-                pend2 = self._cross_twin_pending.get(key)
-                if pend2 is not None and pend2[0] == source and (now - pend2[2]) < 0.62:
-                    self._cross_twin_pending[key] = (source, min(6, pend2[1] + 1), now)
-                else:
-                    self._cross_twin_pending[key] = (source, 1, now)
+                self._cross_twin_pending[key] = (source, 1, now)
             self._last_key = key
             self._last_key_ts = now
             self._events_received += 1
@@ -633,12 +631,19 @@ class CecRemoteListener:
                 continue
 
             fds: list[int] = []
+            grabbed_fds: set[int] = set()
             try:
                 for p in paths:
                     try:
-                        fds.append(os.open(p, os.O_RDONLY | os.O_NONBLOCK))
+                        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
                     except OSError:
                         continue
+                    try:
+                        fcntl.ioctl(fd, _EVIOCGRAB, 1)
+                        grabbed_fds.add(fd)
+                    except OSError as exc:
+                        logger.debug("EVIOCGRAB ikke tilgjengelig på %s: %s", p, exc)
+                    fds.append(fd)
                 if not fds:
                     self._stop_event.wait(6.0)
                     continue
@@ -694,6 +699,11 @@ class CecRemoteListener:
                                     self._dispatch_key(mapped, source="evdev", released_before=False)
             finally:
                 for fd in fds:
+                    if fd in grabbed_fds:
+                        try:
+                            fcntl.ioctl(fd, _EVIOCGRAB, 0)
+                        except OSError:
+                            pass
                     try:
                         os.close(fd)
                     except OSError:

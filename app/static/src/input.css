@@ -2605,13 +2605,21 @@ html.tv-remote-active #spatial-bottom-chrome {
   display: none !important;
 }
 
-/* Vis fast, oversiktlig 10-fots Apple TV-fanelinje øverst i headeren */
+/* Vis fast, oversiktlig 10-fots Apple TV-fanelinje på én rett horisontal rad øverst i headeren */
 html.tv-kiosk-mode #midio-top-header-pill .roon-masthead-nav,
 html.tv-remote-active #midio-top-header-pill .roon-masthead-nav {
   display: flex !important;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  flex-wrap: nowrap !important;
+  gap: 0.28rem;
+}
+
+html.tv-kiosk-mode #open-help-header-btn {
+  display: none !important;
+}
+
+html.tv-kiosk-mode #top-dynamic-island {
+  max-width: 13.5rem !important;
 }
 
 html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill,
@@ -2625,10 +2633,11 @@ html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill .roon-nav-lin
 html:not([data-theme="roon"]).tv-remote-active #midio-top-header-pill .roon-nav-link {
   color: #e4e4e7 !important;
   background: rgba(255, 255, 255, 0.06) !important;
-  padding: 0.42rem 0.9rem !important;
+  padding: 0.38rem 0.72rem !important;
   border-radius: 9999px !important;
-  font-size: 0.82rem !important;
+  font-size: 0.78rem !important;
   font-weight: 700 !important;
+  white-space: nowrap !important;
 }
 
 html:not([data-theme="roon"]).tv-kiosk-mode #midio-top-header-pill .roon-nav-link.is-active,

@@ -2710,12 +2710,28 @@ def player_tv_stream_remote_events():
     except ValueError:
         return jsonify({"ok": False, "error": "Ugyldig klientadresse."}), 403
 
+    raw_last_id = (request.headers.get("Last-Event-ID") or request.args.get("since") or "0").strip()
+    try:
+        resume_seq = max(0, int(raw_last_id))
+    except ValueError:
+        resume_seq = 0
+
     def _gen() -> Generator[str, None, None]:
-        init_resp = hostd_rpc({"cmd": "tv_remote_poll", "since_seq": 0, "wait_sec": 0.0}, timeout=3.0)
-        cur_seq = max(1, int(init_resp.get("seq") or 1))
-        yield f"data: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+        yield "retry: 350\n\n"
+        init_resp = hostd_rpc({"cmd": "tv_remote_poll", "since_seq": resume_seq, "wait_sec": 0.0}, timeout=3.0)
+        if init_resp.get("ok"):
+            cur_seq = max(1, int(init_resp.get("seq") or 1))
+            yield f"id: {cur_seq}\ndata: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+            if resume_seq > 0 and not init_resp.get("reset"):
+                for ev in init_resp.get("events") or []:
+                    ev_seq = int(ev.get("seq") or cur_seq)
+                    yield f"id: {ev_seq}\ndata: {json.dumps({'type': 'key', 'seq': ev_seq, 'key': ev.get('key')})}\n\n"
+        else:
+            cur_seq = max(0, resume_seq)
+            yield f"data: {json.dumps({'type': 'waiting'})}\n\n"
+
         started = time.monotonic()
-        # Forny SSE-strømmen rent etter 150s (godt innenfor Gunicorn 180s worker-timeout)
+        # Forny SSE-strømmen rent etter 150s (godt innenfor Gunicorn 180s worker-timeout) med Last-Event-ID-kontinuitet
         while (time.monotonic() - started) < 150.0:
             resp = hostd_rpc(
                 {"cmd": "tv_remote_poll", "since_seq": cur_seq, "wait_sec": 12.0},
@@ -2723,13 +2739,19 @@ def player_tv_stream_remote_events():
             )
             if not resp.get("ok"):
                 yield ": keepalive\n\n"
-                time.sleep(1.0)
+                time.sleep(0.8)
                 continue
-            cur_seq = max(cur_seq, int(resp.get("seq") or cur_seq))
+            host_seq = max(1, int(resp.get("seq") or 1))
+            if cur_seq <= 0:
+                cur_seq = host_seq
+                yield f"id: {cur_seq}\ndata: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+                continue
+            cur_seq = host_seq
             events = resp.get("events") or []
             if events:
                 for ev in events:
-                    yield f"data: {json.dumps({'type': 'key', 'seq': ev.get('seq'), 'key': ev.get('key')})}\n\n"
+                    ev_seq = int(ev.get("seq") or cur_seq)
+                    yield f"id: {ev_seq}\ndata: {json.dumps({'type': 'key', 'seq': ev_seq, 'key': ev.get('key')})}\n\n"
             else:
                 yield ": ping\n\n"
 

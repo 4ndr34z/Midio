@@ -76,15 +76,20 @@ def _is_hdmi_connected() -> bool:
 
 
 def _wait_for_local_web(timeout_sec: float = 18.0) -> None:
-    """Venter kort på at lokal Nginx/web-tjener svarer på 127.0.0.1 før kiosken åpner skjermen."""
+    """Venter kort på at både lokal Nginx/web-tjener og midio-hostd IPC-socket er klare før kiosken åpner skjermen."""
     deadline = time.monotonic() + timeout_sec
+    hostd_sock = Path("/run/midio/hostd.sock")
+    web_ok = False
     while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen("http://127.0.0.1/healthz", timeout=1.5) as resp:
-                if 200 <= resp.status < 500:
-                    return
-        except Exception:
-            pass
+        if not web_ok:
+            try:
+                with urllib.request.urlopen("http://127.0.0.1/healthz", timeout=1.5) as resp:
+                    if 200 <= resp.status < 500:
+                        web_ok = True
+            except Exception:
+                pass
+        if web_ok and hostd_sock.exists():
+            return
         time.sleep(0.35)
 
 

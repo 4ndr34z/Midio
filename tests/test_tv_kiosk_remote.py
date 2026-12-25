@@ -366,8 +366,41 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             time.sleep(0.05)
             cec._dispatch_key("down", source="evdev", released_before=True, sync=True)
             self.assertEqual(dispatched, ["down", "down"])
+
+            # Sikre at mange enkelt-kilde-trykk (f.eks. kun evdev aktiv med EVIOCGRAB) aldri hoper opp en teller
+            # som sluker neste trykk fra motsatt kilde etter 0.35s:
+            for _ in range(4):
+                time.sleep(0.14)
+                cec._dispatch_key("down", source="evdev", released_before=True, sync=True)
+            self.assertEqual(len(dispatched), 6)
+            time.sleep(0.35)
+            cec._dispatch_key("down", source="follower", sync=True)
+            self.assertEqual(len(dispatched), 7)
         finally:
             cec.stop()
+
+    def test_daemon_remote_poll_recovers_immediately_after_seq_reset(self) -> None:
+        """Sikrer at SSE/long-poll med høy since_seq (f.eks. 104 etter omstart av hostd) resynkroniserer uten å miste trykk."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            try:
+                daemon.handle_rpc({"cmd": "tv_ui_mode_set", "tv_ui_mode": "webapp"})
+                daemon._handle_cec_remote_key("select")
+                t0 = time.monotonic()
+                res = daemon.poll_tv_remote_events(since_seq=104, wait_sec=5.0)
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 0.5)
+                self.assertTrue(res.get("ok"))
+                self.assertTrue(res.get("reset"))
+                self.assertEqual([e["key"] for e in res["events"]], ["select"])
+            finally:
+                daemon._stop_event.set()
+                daemon.video._stop_event.set()
 
 
 if __name__ == "__main__":

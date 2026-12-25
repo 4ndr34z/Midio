@@ -1073,6 +1073,15 @@ class MidioStateEngine:
                     "events": [],
                     "tv_ui_mode": self.video.get_tv_ui_mode(),
                 }
+            if since_seq > self._tv_remote_seq:
+                # midio-hostd har startet på nytt siden klientens forrige sekvens -> resynkroniser uten å blokkere
+                return {
+                    "ok": True,
+                    "seq": self._tv_remote_seq,
+                    "events": list(self._tv_remote_events),
+                    "reset": True,
+                    "tv_ui_mode": self.video.get_tv_ui_mode(),
+                }
             events = [ev for ev in self._tv_remote_events if int(ev["seq"]) > since_seq]
             if not events and wait_clamped > 0.0:
                 self._tv_remote_cond.wait(timeout=wait_clamped)

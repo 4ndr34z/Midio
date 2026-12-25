@@ -422,6 +422,7 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
             daemon_engine.airplay_sender.has_local_sync_output = lambda: True  # type: ignore[method-assign]
             daemon_engine.airplay_sender.set_local_sync_output = lambda **kw: True  # type: ignore[method-assign]
 
+            daemon_engine.movies.update_config({"tv_audio_mode": "airplay_lipsync"})
             daemon_engine.video.play_movie_target = _spy_play_target  # type: ignore[method-assign]
             dvd_play_res = daemon_engine.handle_rpc(
                 {
@@ -1032,7 +1033,8 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
             self.assertIn("--demuxer-readahead-secs=30", movie_cmd)
             self.assertIn("--demuxer-max-bytes=160MiB", movie_cmd)
             self.assertIn("--cache-pause-initial=yes", movie_cmd)
-            self.assertIn("--autosync=30", movie_cmd)
+            self.assertIn("--audio-buffer=0.35", movie_cmd)
+            self.assertNotIn("--autosync=30", movie_cmd)
 
             self.assertTrue(vp._ensure_mpv_video(low_latency=True))
             cast_cmd = spawned_cmds[-1]
