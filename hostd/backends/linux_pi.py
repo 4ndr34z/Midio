@@ -365,7 +365,7 @@ class MpvIpcController:
                 "--cache=yes",
                 "--cache-secs=12",
                 "--demuxer-readahead-secs=10",
-                "--audio-buffer=0.25",
+                "--audio-buffer=0.40",
                 "--cdda-device=/dev/sr0",
                 "--cdda-paranoia=0",
                 "--cdda-sector-size=8",
@@ -1257,6 +1257,7 @@ class LinuxPiBackend:
             logger.warning("Kunne ikke lagre bt_speakers.json: %s", exc)
 
     def _stop_bt_loopbacks_locked(self) -> None:
+        self._active_loopback_sig = ()
         for proc in self._bt_loopback_procs:
             if proc.poll() is None:
                 try:
@@ -2089,7 +2090,6 @@ class LinuxPiBackend:
             selected_entries = [dict(v) for v in self._bt_speakers.values() if v.get("selected")]
             hdmi_selected = bool(self._hdmi_selected)
             hdmi_vol = max(0, min(100, int(self._hdmi_volume)))
-            self._stop_bt_loopbacks_locked()
 
         sinks = self._get_pipewire_audio_sinks(force_refresh=True)
         bus = self._ensure_input_bus_sink(sinks)
@@ -2197,6 +2197,7 @@ class LinuxPiBackend:
             sink_names_set = {s["name"] for s in sinks}
             seen_names: set[str] = set()
             new_eq_slots: dict[str, str] = {}
+            desired_loopbacks: list[tuple[str, str, int]] = []
             with self._bt_lock:
                 for dst, kind, eq_slot, eq_key, eq_vol in loop_entries:
                     if dst["name"] in seen_names:
@@ -2226,30 +2227,10 @@ class LinuxPiBackend:
                     )
                     if play_target_name.startswith("midio_eq_"):
                         new_eq_slots[eq_slot] = eq_key
-
-                    cmd = [
-                        "pw-loopback",
-                        "--latency",
-                        "30",
-                        "--capture-props",
-                        "stream.capture.sink=true",
-                        "-C",
-                        capture_bus_name,
-                        "-P",
-                        play_target_name,
-                    ]
-                    if delay_ms > 5:
-                        cmd.extend(["--delay", f"{delay_ms / 1000.0:.3f}"])
-                    try:
-                        proc = subprocess.Popen(
-                            cmd,
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        self._bt_loopback_procs.append(proc)
-                    except OSError:
-                        pass
+                    # Minst 35 ms (~1680 samples ved 48 kHz) ringbuffer-pute mellom midio_input_bus (CLOCK_MONOTONIC)
+                    # og vc4-hdmi/ALSA maskinvareklokke, slik at klokkedrift aldri gir 21 ms kvante-underrun!
+                    eff_delay_ms = max(35, int(delay_ms))
+                    desired_loopbacks.append((capture_bus_name, play_target_name, eff_delay_ms))
 
                 # Dedikert 2.1 Linkwitz-Riley 24 dB/okt Subwoofer-lavpass + fase + TrueRoom sub-EQ
                 if xo_active_now and sub_sink is not None and cal_ov is None:
@@ -2263,30 +2244,43 @@ class LinuxPiBackend:
                     )
                     if sub_play_target.startswith("midio_eq_"):
                         new_eq_slots["subwoofer"] = "subwoofer"
-                    sub_delay = max(0, min(2000, int(delays["hdmi_delay_ms"]) + int(xo_cfg.get("sub_delay_ms", 0))))
-                    sub_cmd = [
-                        "pw-loopback",
-                        "--latency",
-                        "30",
-                        "--capture-props",
-                        "stream.capture.sink=true",
-                        "-C",
-                        capture_bus_name,
-                        "-P",
-                        sub_play_target,
-                    ]
-                    if sub_delay > 5:
-                        sub_cmd.extend(["--delay", f"{sub_delay / 1000.0:.3f}"])
-                    try:
-                        sub_proc = subprocess.Popen(
-                            sub_cmd,
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        self._bt_loopback_procs.append(sub_proc)
-                    except OSError:
-                        pass
+                    sub_delay = max(35, min(2000, int(delays["hdmi_delay_ms"]) + int(xo_cfg.get("sub_delay_ms", 0))))
+                    desired_loopbacks.append((capture_bus_name, sub_play_target, sub_delay))
+
+                desired_sig = tuple(desired_loopbacks)
+                prev_sig = getattr(self, "_active_loopback_sig", ())
+                already_healthy = (
+                    desired_sig == prev_sig
+                    and len(self._bt_loopback_procs) == len(desired_loopbacks)
+                    and all(p.poll() is None for p in self._bt_loopback_procs)
+                )
+                if not already_healthy:
+                    self._stop_bt_loopbacks_locked()
+                    for cap_src, play_dst, d_ms in desired_loopbacks:
+                        cmd = [
+                            "pw-loopback",
+                            "--latency",
+                            "43",
+                            "--delay",
+                            f"{d_ms / 1000.0:.3f}",
+                            "--capture-props",
+                            "stream.capture.sink=true",
+                            "-C",
+                            cap_src,
+                            "-P",
+                            play_dst,
+                        ]
+                        try:
+                            proc = subprocess.Popen(
+                                cmd,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            self._bt_loopback_procs.append(proc)
+                        except OSError:
+                            pass
+                    self._active_loopback_sig = desired_sig
 
             self._active_eq_slots = new_eq_slots
             self.eq.prune_unused_pipewire_slots(set(new_eq_slots.keys()))
@@ -2294,6 +2288,8 @@ class LinuxPiBackend:
             return
 
         # Reserve-ruting dersom pw-cli / pw-loopback ikke er tilgjengelig
+        with self._bt_lock:
+            self._stop_bt_loopbacks_locked()
         self._active_eq_slots = {}
         self.eq.stop_all_pipewire_filters()
         fallback_target = hdmi_sink or (active_bt_sinks[0][0] if active_bt_sinks else wired_target)

@@ -346,6 +346,29 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
 
+    def test_cec_remote_twin_dedup_prevents_every_other_press_double_jump(self) -> None:
+        """Sikrer 1-til-1 tvilling-absorbering mellom evdev og follower uten dobbelthopp eller svelging av raske klikk."""
+        from hostd.backends.cec_remote import CecRemoteListener
+
+        dispatched: list[str] = []
+        cec = CecRemoteListener(on_remote_key=dispatched.append, is_simulator=True)
+        try:
+            # Trykk 1: evdev ankommer, etterfulgt av forsinket follower-tvilling 240 ms senere -> kun 1 steg!
+            cec._dispatch_key("down", source="evdev", released_before=True, sync=True)
+            time.sleep(0.24)
+            cec._dispatch_key("down", source="follower", sync=True)
+            self.assertEqual(dispatched, ["down"])
+
+            # Trykk 2 kun 180 ms senere (selv før 0.55s gammelt vindu ville ha utløpt, og med omvendt rekkefølge):
+            # skal registreres som steg 2, og tvillingen skal absorberes!
+            time.sleep(0.18)
+            cec._dispatch_key("down", source="follower", sync=True)
+            time.sleep(0.05)
+            cec._dispatch_key("down", source="evdev", released_before=True, sync=True)
+            self.assertEqual(dispatched, ["down", "down"])
+        finally:
+            cec.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

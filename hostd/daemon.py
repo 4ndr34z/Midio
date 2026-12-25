@@ -2204,7 +2204,7 @@ class MidioStateEngine:
                         t_mode = str(self._active_tv_movie.get("tv_audio_mode") or "hdmi")
                         cfg_d = float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
                         eff_d = cfg_d if (t_mode == "airplay_lipsync" and ap_on) else 0.0
-                        apply_bus_comp = -0.050 if (bus_unity_now and not ap_on) else 0.0
+                        apply_bus_comp = -0.075 if (bus_unity_now and not ap_on) else 0.0
                         self._active_tv_movie["airplay_active"] = ap_on
                         self._active_tv_movie["configured_delay_sec"] = cfg_d
                         if float(self._active_tv_movie.get("audio_delay_sec", 0.0)) != eff_d:
@@ -3969,7 +3969,7 @@ class MidioStateEngine:
         self._active_engine_targets()
         self.backend.set_master_volume(vol, muted)
         bus_unity = self._is_video_bus_unity_gain()
-        bus_comp = -0.050 if (bus_unity and not ap_active) else 0.0
+        bus_comp = -0.075 if (bus_unity and not ap_active) else 0.0
 
         try:
             ok = self.video.play_movie_target(
@@ -4110,7 +4110,7 @@ class MidioStateEngine:
             delay, ap_on, cfg_d = self._compute_effective_tv_audio_delay(mode)
             if mode == "hdmi" or (not ap_on and not self.backend.has_selected_bluetooth_speakers()):
                 self.backend.set_hdmi_speaker_state(selected=True)
-            bus_comp = -0.050 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             self.video.set_audio_delay(delay, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
@@ -4131,7 +4131,7 @@ class MidioStateEngine:
                     else "hdmi"
                 )
             eff_d, ap_on, _ = self._compute_effective_tv_audio_delay(cur_mode)
-            bus_comp = -0.050 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             ok = self.video.set_audio_delay(eff_d, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):

@@ -280,7 +280,9 @@ class CecRemoteListener:
         self._last_key = ""
         self._last_key_ts = 0.0
         self._source_key_ts: dict[tuple[str, str], float] = {}
+        self._cross_twin_pending: dict[str, tuple[str, int, float]] = {}
         self._evdev_pressed_since: dict[str, float] = {}
+        self._evdev_last_repeat_ts: dict[str, float] = {}
         self._events_received = 0
         self._dispatch_queue: queue.Queue[str] = queue.Queue(maxsize=48)
 
@@ -428,25 +430,38 @@ class CecRemoteListener:
             if key in {"volume_up", "volume_down", "mute"} and not self._volume_sync_enabled:
                 return
 
-            # 1. Eksakt kryss-deduplisering mellom Linux kjerne-evdev (rc0) og cec-follower (samme fysiske CEC-melding!)
+            # 1. 1-til-1 tvilling-deduplisering mellom Linux kjerne-evdev (rc0) og cec-follower:
+            #    Absorberer nøyaktig 1 matchende tvilling fra den andre kilden innen 0.62 s uten å svelge raske nye trykk!
             if source in {"evdev", "follower"}:
-                other = "follower" if source == "evdev" else "evdev"
-                if (now - self._source_key_ts.get((other, key), -9.0)) < 0.55:
-                    return
+                pend = self._cross_twin_pending.get(key)
+                if pend is not None and (now - pend[2]) < 0.62:
+                    p_src, p_cnt, _p_ts = pend
+                    if p_src != source and p_cnt > 0:
+                        if p_cnt <= 1:
+                            self._cross_twin_pending.pop(key, None)
+                        else:
+                            self._cross_twin_pending[key] = (p_src, p_cnt - 1, now)
+                        return
 
-            # 2. Samme-kilde prellvern: tillat lynraske klikk på piltaster, men stopp ufrivillig dobbelttrykk på OK/Back
+            # 2. Samme-kilde prellvern: tillat naturlige klikk på piltaster, men stopp ufrivillig dobbelttrykk
             prev_same = self._source_key_ts.get((source, key), -9.0)
             is_nav = key in {"up", "down", "left", "right", "volume_up", "volume_down"} or key.startswith("num_")
             if source == "evdev" and released_before and is_nav:
-                same_gap = 0.06
+                same_gap = 0.08
             elif is_nav:
-                same_gap = 0.10
+                same_gap = 0.13
             else:
                 same_gap = 0.24
             if (now - prev_same) < same_gap:
                 return
 
             self._source_key_ts[(source, key)] = now
+            if source in {"evdev", "follower"}:
+                pend2 = self._cross_twin_pending.get(key)
+                if pend2 is not None and pend2[0] == source and (now - pend2[2]) < 0.62:
+                    self._cross_twin_pending[key] = (source, min(6, pend2[1] + 1), now)
+                else:
+                    self._cross_twin_pending[key] = (source, 1, now)
             self._last_key = key
             self._last_key_ts = now
             self._events_received += 1
@@ -655,19 +670,27 @@ class CecRemoteListener:
                             if ev_val == 0:
                                 with self._lock:
                                     self._evdev_pressed_since.pop(mapped, None)
+                                    self._evdev_last_repeat_ts.pop(mapped, None)
                             elif ev_val == 1:
                                 with self._lock:
                                     was_released = mapped not in self._evdev_pressed_since
                                     self._evdev_pressed_since[mapped] = time.monotonic()
+                                    self._evdev_last_repeat_ts.pop(mapped, None)
                                 self._dispatch_key(mapped, source="evdev", released_before=was_released)
                             elif ev_val == 2 and mapped in {"up", "down", "left", "right", "volume_up", "volume_down"}:
-                                # Ignorer første 440 ms kjerne-autorepeat på piltaster (så enkeltklikk på trege CEC-TV-er aldri gir dobbelthopp),
-                                # men tillat jevn og rask blaing når brukeren bevisst holder pilen inne!
+                                # VIKTIG: Linux rc_core har REP_DELAY=500 ms mens HDMI-CEC slippgrense er 550 ms!
+                                # Ved å kreve >= 780 ms sammenhengende hold før autorepeat (og maks 1 steg per 165 ms)
+                                # elimineres falske dobbelthopp ved enkeltklikk på trege CEC-TV-er 100 %.
                                 now_ev = time.monotonic()
+                                fire_rep = False
                                 with self._lock:
                                     held_dur = now_ev - self._evdev_pressed_since.get(mapped, now_ev)
-                                min_hold = 0.60 if mapped in {"volume_up", "volume_down"} else 0.44
-                                if held_dur >= min_hold:
+                                    prev_rep = self._evdev_last_repeat_ts.get(mapped, 0.0)
+                                    min_hold = 0.80 if mapped in {"volume_up", "volume_down"} else 0.78
+                                    if held_dur >= min_hold and (now_ev - prev_rep) >= 0.165:
+                                        self._evdev_last_repeat_ts[mapped] = now_ev
+                                        fire_rep = True
+                                if fire_rep:
                                     self._dispatch_key(mapped, source="evdev", released_before=False)
             finally:
                 for fd in fds:

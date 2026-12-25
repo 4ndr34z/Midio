@@ -145,11 +145,11 @@ class PipeWireAudioMeter:
     def _is_wanted_locked(self) -> bool:
         if not self._playing_hint:
             return False
-        return self._tv_viz_active or ((time.monotonic() - self._last_subscriber_ts) < 8.0)
+        return self._tv_viz_active or ((time.monotonic() - self._last_subscriber_ts) < 25.0)
 
     def is_wanted(self, tv_viz_active: bool = False) -> bool:
         with self._lock:
-            return bool(tv_viz_active) or ((time.monotonic() - self._last_subscriber_ts) < 8.0)
+            return bool(tv_viz_active) or ((time.monotonic() - self._last_subscriber_ts) < 25.0)
 
     def get_snapshot(self, mark_subscriber: bool = True) -> dict[str, Any]:
         now = time.monotonic()
@@ -297,7 +297,7 @@ class PipeWireAudioMeter:
                 f"--rate={SAMPLE_RATE}",
                 "--channels=2",
                 "--format=s16",
-                "--latency=45ms",
+                "--latency=64ms",
                 "-P",
                 "stream.capture.sink=true",
             ]

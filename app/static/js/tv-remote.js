@@ -60,10 +60,11 @@
   let lastActiveLayerId = "root";
   const returnFocusStack = [];
 
-  // Deduplisering på tvers av kilder (Linux rc_core DOM keydown vs. midio-hostd CEC-strøm)
-  let lastHandledKey = "";
-  let lastHandledSource = "";
-  let lastHandledTs = 0;
+  // 1-til-1 tvilling-deduplisering mellom Wayland kjerne-evdev (dom) og midio-hostd SSE (cec),
+  // samt sperre mot falsk 500 ms kjerne-autorepeat på enkeltklikk fra HDMI-CEC fjernkontroll
+  const crossTwinPending = new Map(); // cmd -> { source: string, count: number, ts: number }
+  const domHeldSince = new Map(); // cmd -> performance.now() ved første fysiske keydown
+  const domLastRepeatTs = new Map(); // cmd -> performance.now() ved forrige godkjente repeat
 
   let pollAbortCtrl = null;
   let pollRunning = false;
@@ -255,11 +256,20 @@
       scrollParent = scrollParent.parentElement;
     }
 
-    // Komfortsone midt på TV-skjermen (24%–68% av høyden) slik at brukeren alltid ser neste rad under og raden over!
+    // Komfortsone midt på TV-skjermen (24%–68% av høyden) for vanlige rader, og full plakatvisning for høye filmkort!
     const vh = window.innerHeight;
-    const headerBottom = headerEl ? Math.max(82, headerEl.getBoundingClientRect().bottom + 18) : 92;
-    const comfortTop = Math.max(headerBottom, Math.round(vh * 0.24));
-    const comfortBottom = Math.min(vh - 88, Math.round(vh * 0.68));
+    const headerBottom = headerEl ? Math.max(82, Math.round(headerEl.getBoundingClientRect().bottom + 14)) : 90;
+    const footerTop = vh - 56;
+    const comfortTop = Math.max(headerBottom, Math.round(vh * 0.22));
+    const comfortBottom = Math.min(footerTop, Math.round(vh * 0.72));
+
+    if (rect.height > comfortBottom - comfortTop - 16) {
+      // Høye filmplakatkort (~550 px på 800 px skalert viewport): ankres rent rett under topplinjen så hele plakaten + knappen synes
+      if (rect.top < headerBottom || rect.bottom > footerTop) {
+        window.scrollBy(0, rect.top - headerBottom);
+      }
+      return;
+    }
 
     if (rect.top < comfortTop) {
       window.scrollBy(0, rect.top - comfortTop);
@@ -1033,13 +1043,25 @@
   function dispatchRemoteCommand(cmd, source) {
     if (!enabled) return;
     const now = performance.now();
-    // Dedupliser identisk kommando som ankommer fra både kjerne-evdev (dom) og hostd CEC innenfor 190 ms
-    if (cmd === lastHandledKey && source !== lastHandledSource && now - lastHandledTs < 190) {
-      return;
+    // 1-til-1 tvilling-absorbering (opptil 720 ms): når Wayland kjerne-evdev ("dom") og hostd SSE ("cec")
+    // leverer samme fysiske fjernkontrolltrykk, absorberes tvillingen selv om lazy-lasting av filmplakater
+    // forsinker SSE-hendelsen forbi 200 ms – mens raske ekte dobbeltklikk fra samme kilde går rett igjennom!
+    if (source === "dom" || source === "cec") {
+      const pend = crossTwinPending.get(cmd);
+      if (pend && now - pend.ts < 720) {
+        if (pend.source !== source && pend.count > 0) {
+          pend.count -= 1;
+          if (pend.count <= 0) {
+            crossTwinPending.delete(cmd);
+          }
+          return;
+        }
+        pend.count = Math.min(6, pend.count + 1);
+        pend.ts = now;
+      } else {
+        crossTwinPending.set(cmd, { source, count: 1, ts: now });
+      }
     }
-    lastHandledKey = cmd;
-    lastHandledSource = source;
-    lastHandledTs = now;
 
     if (cmd === "up" || cmd === "down" || cmd === "left" || cmd === "right") {
       if (editingSliderEl && isElementVisible(editingSliderEl)) {
@@ -1106,6 +1128,33 @@
   }
 
   // --- Tastatur- og USB/BT-fjernkontroll-lytter ---
+  function mapDomKeyToRemoteCmd(key, typingDirectly) {
+    if (key === "ArrowUp") return "up";
+    if (key === "ArrowDown") return "down";
+    if (key === "ArrowLeft" && !typingDirectly) return "left";
+    if (key === "ArrowRight" && !typingDirectly) return "right";
+    if (key === "Enter" && !typingDirectly) return "select";
+    if (key === "Escape" || key === "BrowserBack" || key === "GoBack" || (key === "Backspace" && !typingDirectly)) return "back";
+    if (key === "MediaPlayPause") return "play_pause";
+    if (key === "MediaStop") return "stop";
+    if ((key === "MediaTrackNext" || key === "ChannelUp" || key === "PageUp") && !typingDirectly) return "channel_up";
+    if ((key === "MediaTrackPrevious" || key === "ChannelDown" || key === "PageDown") && !typingDirectly) return "channel_down";
+    if (key === "ColorF0Red" || key === "F1") return "f_red";
+    if (key === "ColorF1Green" || key === "F2") return "f_green";
+    if (key === "ColorF2Yellow" || key === "F3") return "f_yellow";
+    if (key === "ColorF3Blue" || key === "F4") return "f_blue";
+    if (/^[0-9]$/.test(key) && !typingDirectly) return "num_" + key;
+    return "";
+  }
+
+  function onGlobalKeyUp(ev) {
+    const cmd = mapDomKeyToRemoteCmd(ev.key, false);
+    if (cmd) {
+      domHeldSince.delete(cmd);
+      domLastRepeatTs.delete(cmd);
+    }
+  }
+
   function onGlobalKeyDown(ev) {
     if (!enabled) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
@@ -1117,57 +1166,30 @@
       (activeTag === "input" || activeTag === "textarea") &&
       !["range", "checkbox", "radio", "button", "submit"].includes((active.type || "").toLowerCase());
 
-    const key = ev.key;
-    if (key === "ArrowUp") {
-      ev.preventDefault();
-      dispatchRemoteCommand("up", "dom");
-    } else if (key === "ArrowDown") {
-      ev.preventDefault();
-      dispatchRemoteCommand("down", "dom");
-    } else if (key === "ArrowLeft" && !typingDirectly) {
-      ev.preventDefault();
-      dispatchRemoteCommand("left", "dom");
-    } else if (key === "ArrowRight" && !typingDirectly) {
-      ev.preventDefault();
-      dispatchRemoteCommand("right", "dom");
-    } else if (key === "Enter" && !typingDirectly) {
-      ev.preventDefault();
-      dispatchRemoteCommand("select", "dom");
-    } else if (key === "Escape" || key === "BrowserBack" || key === "GoBack" || (key === "Backspace" && !typingDirectly)) {
-      ev.preventDefault();
-      dispatchRemoteCommand("back", "dom");
-    } else if (key === "MediaPlayPause") {
-      ev.preventDefault();
-      dispatchRemoteCommand("play_pause", "dom");
-    } else if (key === "MediaStop") {
-      ev.preventDefault();
-      dispatchRemoteCommand("stop", "dom");
-    } else if (key === "MediaTrackNext" || key === "ChannelUp" || key === "PageUp") {
-      if (!typingDirectly) {
-        ev.preventDefault();
-        dispatchRemoteCommand("channel_up", "dom");
+    const cmd = mapDomKeyToRemoteCmd(ev.key, typingDirectly);
+    if (!cmd) return;
+
+    ev.preventDefault();
+    const now = performance.now();
+    const isNavRepeatAllowed = cmd === "up" || cmd === "down" || cmd === "left" || cmd === "right";
+    if (ev.repeat) {
+      // Ignorer falsk 500 ms Linux rc_core autorepeat som fyres før HDMI-CEC sin 550 ms slippgrense ved enkeltklikk
+      if (!isNavRepeatAllowed) return;
+      const heldStart = domHeldSince.get(cmd);
+      if (heldStart === undefined || now - heldStart < 780) {
+        return;
       }
-    } else if (key === "MediaTrackPrevious" || key === "ChannelDown" || key === "PageDown") {
-      if (!typingDirectly) {
-        ev.preventDefault();
-        dispatchRemoteCommand("channel_down", "dom");
+      const prevRep = domLastRepeatTs.get(cmd) || 0;
+      if (now - prevRep < 165) {
+        return;
       }
-    } else if (key === "ColorF0Red" || key === "F1") {
-      ev.preventDefault();
-      dispatchRemoteCommand("f_red", "dom");
-    } else if (key === "ColorF1Green" || key === "F2") {
-      ev.preventDefault();
-      dispatchRemoteCommand("f_green", "dom");
-    } else if (key === "ColorF2Yellow" || key === "F3") {
-      ev.preventDefault();
-      dispatchRemoteCommand("f_yellow", "dom");
-    } else if (key === "ColorF3Blue" || key === "F4") {
-      ev.preventDefault();
-      dispatchRemoteCommand("f_blue", "dom");
-    } else if (/^[0-9]$/.test(key) && !typingDirectly) {
-      ev.preventDefault();
-      dispatchRemoteCommand("num_" + key, "dom");
+      domLastRepeatTs.set(cmd, now);
+    } else {
+      domHeldSince.set(cmd, now);
+      domLastRepeatTs.delete(cmd);
     }
+
+    dispatchRemoteCommand(cmd, "dom");
   }
 
   // --- Vedvarende Sanntids SSE-strøm (/api/player/tv/remote-stream) med Long-Poll-fallback ---
@@ -1359,6 +1381,7 @@
       applyStoredTvZoom(0);
     }
     window.addEventListener("keydown", onGlobalKeyDown, true);
+    window.addEventListener("keyup", onGlobalKeyUp, true);
     setTimeout(() => {
       ensureValidFocus();
       startCecRealtimeStream();
@@ -1378,6 +1401,10 @@
     }
     if (hintBarEl) hintBarEl.classList.add("hidden");
     window.removeEventListener("keydown", onGlobalKeyDown, true);
+    window.removeEventListener("keyup", onGlobalKeyUp, true);
+    domHeldSince.clear();
+    domLastRepeatTs.clear();
+    crossTwinPending.clear();
     if (remoteEventSource) {
       try {
         remoteEventSource.close();
