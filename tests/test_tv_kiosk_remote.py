@@ -80,13 +80,20 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (prof / "SingletonLock").write_text("stale", encoding="utf-8")
+            (prof / "Default" / "Login Data").write_bytes(b"sqlite")
 
             _prepare_clean_chromium_profile(prof)
 
             prefs = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
             self.assertEqual(prefs["profile"]["exit_type"], "Normal")
             self.assertTrue(prefs["profile"]["exited_cleanly"])
+            self.assertFalse(prefs["credentials_enable_service"])
+            self.assertFalse(prefs["credentials_enable_autosignin"])
+            self.assertFalse(prefs["password_manager"]["passwords_leak_detection_enabled"])
+            self.assertFalse(prefs["autofill"]["profile_enabled"])
+            self.assertFalse(prefs["autofill"]["credit_card_enabled"])
             self.assertFalse((prof / "SingletonLock").exists())
+            self.assertFalse((prof / "Default" / "Login Data").exists())
 
     def test_invisible_1x1_xcursor_theme_generation(self) -> None:
         raw = _build_transparent_1x1_xcursor_bytes()

@@ -154,10 +154,35 @@ def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
     prefs["translate"] = {"enabled": False}
     prefs["browser"] = {"has_seen_welcome_page": True, "check_default_browser": False}
 
+    # Deaktiver Chromiums passordlagring («Save password?»), autoinnlogging og skjemautfylling 100 % i TV-kiosk
+    prefs["credentials_enable_service"] = False
+    prefs["credentials_enable_autosignin"] = False
+    pm_sec = prefs.get("password_manager")
+    if not isinstance(pm_sec, dict):
+        pm_sec = {}
+    pm_sec["passwords_leak_detection_enabled"] = False
+    prefs["password_manager"] = pm_sec
+
+    af_sec = prefs.get("autofill")
+    if not isinstance(af_sec, dict):
+        af_sec = {}
+    af_sec["profile_enabled"] = False
+    af_sec["credit_card_enabled"] = False
+    af_sec["iban_enabled"] = False
+    prefs["autofill"] = af_sec
+
     try:
         prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+
+    for cred_file in ("Login Data", "Login Data-journal", "Login Data For Account", "Login Data For Account-journal"):
+        cp = default_dir / cred_file
+        if cp.exists() or cp.is_symlink():
+            try:
+                cp.unlink()
+            except OSError:
+                pass
 
     for lock_name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
         lp = profile_dir / lock_name
@@ -290,9 +315,10 @@ def main() -> int:
         "--noerrdialogs",
         "--disable-infobars",
         "--disable-session-crashed-bubble",
+        "--disable-save-password-bubble",
         "--disable-restore-session-state",
         "--disable-translate",
-        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider",
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,PasswordManagerOnboarding,PasswordLeakDetection,AutofillServerCommunication",
         "--disable-background-networking",
         "--disable-sync",
         "--disable-component-update",

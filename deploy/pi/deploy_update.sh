@@ -181,6 +181,19 @@ WantedBy=multi-user.target
 EOF
     fi
     sudo chmod +x /opt/midio/hostd/hooks/run_tv_kiosk.py 2>/dev/null || true
+    for pol_dir in /etc/chromium/policies/managed /etc/chromium-browser/policies/managed; do
+      sudo mkdir -p "${pol_dir}"
+      sudo tee "${pol_dir}/midio-tv-kiosk.json" >/dev/null <<'POLEOF'
+{
+  "PasswordManagerEnabled": false,
+  "PasswordLeakDetectionEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "TranslateEnabled": false
+}
+POLEOF
+      sudo chmod 0644 "${pol_dir}/midio-tv-kiosk.json"
+    done
     sudo tee /etc/systemd/system/midio-tv-kiosk.service >/dev/null <<EOF
 [Unit]
 Description=Midio Interactive TV Web App Kiosk (Wayland + Chromium)

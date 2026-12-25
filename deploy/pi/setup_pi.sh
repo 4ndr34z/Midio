@@ -328,6 +328,19 @@ EOF
 fi
 
 chmod +x "${MIDIO_ROOT}/hostd/hooks/run_tv_kiosk.py" 2>/dev/null || true
+for pol_dir in /etc/chromium/policies/managed /etc/chromium-browser/policies/managed; do
+  mkdir -p "${pol_dir}"
+  cat >"${pol_dir}/midio-tv-kiosk.json" <<'POLEOF'
+{
+  "PasswordManagerEnabled": false,
+  "PasswordLeakDetectionEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "TranslateEnabled": false
+}
+POLEOF
+  chmod 0644 "${pol_dir}/midio-tv-kiosk.json"
+done
 cat >/etc/systemd/system/midio-tv-kiosk.service <<EOF
 [Unit]
 Description=Midio Interactive TV Web App Kiosk (Wayland + Chromium)
