@@ -8273,11 +8273,33 @@
         type="submit"
         id="tv-device-login-submit-btn"
         class="w-full rounded-2xl bg-emerald-500 px-4 py-3 text-sm font-black text-zinc-950 shadow-lg transition hover:bg-emerald-400"
-      >📲 Logg inn på TV nå</button>
+      >📲 Logg inn med passord på TV</button>
     </form>
 
-    <div class="mt-4 rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
-      <label for="tv-device-login-otp" class="block text-[11px] font-extrabold uppercase tracking-wider text-amber-200">2FA / 6-sifret engangskode (Apple / Prime / Disney+)</label>
+    <div class="mt-3.5 rounded-2xl border border-sky-400/30 bg-sky-500/[0.08] p-3.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-sky-200">🔑 Passkey (uten passord)</span>
+        <span class="text-[10px] font-semibold text-sky-300/80">Prime Video • Apple TV+</span>
+      </div>
+      <p class="mt-1 text-[11px] leading-snug text-zinc-300">Fyll inn e-post/Apple-ID over (for 2-trinns sider) og trykk knappen under – så åpnes tjenestens egen Passkey-QR på TV-skjermen klar for mobilkameraet.</p>
+      <button
+        type="button"
+        id="tv-device-login-passkey-btn"
+        class="mt-2.5 w-full rounded-xl border border-sky-400/45 bg-sky-500/20 px-3.5 py-2.5 text-xs font-black text-sky-100 transition hover:bg-sky-500/30"
+      >🔑 Logg inn med Passkey (vis Passkey-QR på TV)</button>
+      <div id="tv-device-login-passkey-banner" class="mt-2.5 hidden rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-2.5 text-[11px] text-emerald-100">
+        <div class="font-extrabold">📷 Passkey-QR åpnes nå midt på TV-skjermen!</div>
+        <div class="mt-0.5 text-emerald-200/90">Åpne <strong>Kamera-appen</strong> på mobilen og skann QR-koden på TV-en for å godkjenne med Face ID / Touch ID.</div>
+        <button
+          type="button"
+          id="tv-device-login-cancel-passkey-btn"
+          class="mt-2 rounded-lg border border-white/20 bg-black/40 px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-black/60"
+        >✕ Avbryt Passkey-dialog på TV</button>
+      </div>
+    </div>
+
+    <div class="mt-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+      <label for="tv-device-login-otp" class="block text-[11px] font-extrabold uppercase tracking-wider text-amber-200">2FA / 6-sifret engangskode (SMS / E-post / Apple)</label>
       <div class="mt-1.5 flex items-center gap-2">
         <input
           id="tv-device-login-otp"
@@ -8295,12 +8317,7 @@
       </div>
     </div>
 
-    <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2">
-      <button
-        type="button"
-        id="tv-device-login-passkey-btn"
-        class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25"
-      >🔑 Velg Passkey / Kode på TV</button>
+    <div class="mt-3 flex items-center justify-end">
       <button
         type="button"
         id="tv-device-login-open-pad-btn"

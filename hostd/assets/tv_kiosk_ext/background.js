@@ -128,9 +128,11 @@ let reconnectTimer = null;
 let remoteSeq = 0;
 let attachedTabId = null;
 
-// Kortlivet (maks 25 s) steg-2 passord kun i RAM for 2-trinns innlogging (Amazon / Apple ID / Disney+ / NRK)
-let pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
+// Kortlivet (maks 30 s) mellomtrinns-tilstand kun i RAM for 2-trinns innlogging & Passkey (Amazon / Apple ID / Disney+ / NRK)
+let pendingStep2Auth = { tabId: null, username: "", password: "", expiresAt: 0 };
+let pendingStep2Passkey = { tabId: null, username: "", expiresAt: 0 };
 let activeSubframeAuthTabId = null;
+let activeSubframeAuthFrameId = 0;
 
 async function claimDeviceLoginTicket(ticket) {
   if (!ticket) return null;
@@ -234,18 +236,34 @@ async function sendCdp(tabId, method, params) {
   }
 }
 
-function sendHudMessage(tabId, payload) {
+function sendHudMessage(tabId, payload, opts) {
   if (!tabId) return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      chrome.tabs.sendMessage(tabId, payload, (resp) => {
+      const cb = (resp) => {
         void chrome.runtime.lastError;
         resolve(resp || null);
-      });
+      };
+      if (opts && typeof opts.frameId === "number") {
+        chrome.tabs.sendMessage(tabId, payload, { frameId: opts.frameId }, cb);
+      } else {
+        chrome.tabs.sendMessage(tabId, payload, cb);
+      }
     } catch (_e) {
       resolve(null);
     }
   });
+}
+
+async function sendFrameLoginRequest(tabId, payload) {
+  if (!tabId) return null;
+  if (activeSubframeAuthTabId === tabId && activeSubframeAuthFrameId > 0) {
+    const subRes = await sendHudMessage(tabId, payload, { frameId: activeSubframeAuthFrameId });
+    if (subRes && subRes.handled) return subRes;
+  }
+  const anyRes = await sendHudMessage(tabId, payload);
+  if (anyRes && anyRes.handled) return anyRes;
+  return sendHudMessage(tabId, payload, { frameId: 0 });
 }
 
 async function navigateToUrl(targetUrl) {
@@ -557,14 +575,37 @@ async function handleBrowserCommand(action, payload) {
   if (action === "device_login_ready" && data.ticket) {
     const claimed = await claimDeviceLoginTicket(String(data.ticket));
     if (!claimed) return;
-    await sendHudMessage(tabId, { type: "device_login_applied" });
-    const frameRes = await sendHudMessage(tabId, {
+    const mode = String(claimed.mode || "credentials");
+    await sendHudMessage(tabId, { type: "device_login_applied", mode }, { frameId: 0 });
+    const frameRes = await sendFrameLoginRequest(tabId, {
       type: "perform_frame_login",
-      mode: claimed.mode || "credentials",
+      mode,
       username: claimed.username || "",
       password: claimed.password || "",
       otp: claimed.otp || "",
     });
+    if (mode === "passkey") {
+      if (frameRes && frameRes.stage === "need_username") {
+        await sendHudMessage(
+          tabId,
+          {
+            type: "auth_notice",
+            text: "🔑 Fyll inn e-post/Apple-ID på mobilen først og trykk «Logg inn med Passkey» på nytt",
+          },
+          { frameId: 0 }
+        );
+      } else if (!frameRes || !frameRes.handled) {
+        await sendHudMessage(
+          tabId,
+          {
+            type: "auth_notice",
+            text: "🔑 Gå til «Logg inn»-siden først (eller fyll inn e-post på mobilen og trykk Passkey)",
+          },
+          { frameId: 0 }
+        );
+      }
+      return;
+    }
     // Fallback dersom brukeren allerede har satt markøren manuelt i et felt som ikke ble gjenkjent
     if (!frameRes || !frameRes.handled) {
       const fallbackTxt = claimed.otp || claimed.username || claimed.password || "";
@@ -644,13 +685,85 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return true;
   }
-  if (msg.type === "auth_store_step2_password" && tabId && typeof msg.password === "string") {
+  if (msg.type === "auth_cdp_activate_control" && tabId) {
+    (async () => {
+      if (!msg.isSubframe && typeof msg.cx === "number" && typeof msg.cy === "number") {
+        await clickAtCoords(tabId, msg.cx, msg.cy, false);
+        sendResponse({ ok: true, method: "top_click" });
+        return;
+      }
+      if (msg.isSubframe) {
+        const off = await sendHudMessage(
+          tabId,
+          { type: "get_subframe_offset", host: String(msg.host || "") },
+          { frameId: 0 }
+        );
+        if (
+          off &&
+          off.found &&
+          typeof off.left === "number" &&
+          typeof off.top === "number" &&
+          typeof msg.cx === "number" &&
+          typeof msg.cy === "number"
+        ) {
+          await clickAtCoords(tabId, Math.round(off.left + msg.cx), Math.round(off.top + msg.cy), false);
+          sendResponse({ ok: true, method: "subframe_click" });
+          return;
+        }
+        await dispatchTrustedKey(tabId, "Enter");
+        sendResponse({ ok: true, method: "subframe_enter" });
+        return;
+      }
+      await dispatchTrustedKey(tabId, "Enter");
+      sendResponse({ ok: true, method: "enter" });
+    })();
+    return true;
+  }
+  if (msg.type === "webauthn_modal_state" && tabId) {
+    const isAct = Boolean(msg.active);
+    sendStreamingMediaAction({ sub_action: "set_webauthn_active", active: isAct });
+    sendHudMessage(tabId, { type: "webauthn_modal_state", active: isAct, ok: Boolean(msg.ok) }, { frameId: 0 });
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "auth_store_step2_password" && tabId) {
     pendingStep2Auth = {
       tabId,
-      password: msg.password,
-      expiresAt: Date.now() + 25000,
+      username: typeof msg.username === "string" ? msg.username : "",
+      password: typeof msg.password === "string" ? msg.password : "",
+      expiresAt: Date.now() + 30000,
     };
     sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "auth_peek_step2_credentials" && tabId) {
+    if (pendingStep2Auth.tabId === tabId && Date.now() < pendingStep2Auth.expiresAt) {
+      sendResponse({
+        ok: Boolean(pendingStep2Auth.username || pendingStep2Auth.password),
+        hasUsername: Boolean(pendingStep2Auth.username),
+        hasPassword: Boolean(pendingStep2Auth.password),
+      });
+    } else {
+      pendingStep2Auth = { tabId: null, username: "", password: "", expiresAt: 0 };
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+  if (msg.type === "auth_consume_step1_username" && tabId) {
+    if (
+      pendingStep2Auth.tabId === tabId &&
+      pendingStep2Auth.username &&
+      Date.now() < pendingStep2Auth.expiresAt
+    ) {
+      const un = pendingStep2Auth.username;
+      pendingStep2Auth.username = "";
+      if (!pendingStep2Auth.password) {
+        pendingStep2Auth = { tabId: null, username: "", password: "", expiresAt: 0 };
+      }
+      sendResponse({ ok: true, username: un });
+    } else {
+      sendResponse({ ok: false });
+    }
     return false;
   }
   if (msg.type === "auth_consume_step2_password" && tabId) {
@@ -660,10 +773,55 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       Date.now() < pendingStep2Auth.expiresAt
     ) {
       const pw = pendingStep2Auth.password;
-      pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
-      sendResponse({ ok: true, password: pw });
+      const un = pendingStep2Auth.username;
+      pendingStep2Auth = { tabId: null, username: "", password: "", expiresAt: 0 };
+      sendResponse({ ok: true, username: un, password: pw });
     } else {
-      pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
+      pendingStep2Auth = { tabId: null, username: "", password: "", expiresAt: 0 };
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+  if (msg.type === "auth_store_step2_passkey" && tabId) {
+    pendingStep2Passkey = {
+      tabId,
+      username: typeof msg.username === "string" ? msg.username.trim() : "",
+      expiresAt: Date.now() + 30000,
+    };
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "auth_peek_step2_passkey" && tabId) {
+    if (pendingStep2Passkey.tabId === tabId && Date.now() < pendingStep2Passkey.expiresAt) {
+      sendResponse({ ok: true, username: pendingStep2Passkey.username || "" });
+    } else {
+      pendingStep2Passkey = { tabId: null, username: "", expiresAt: 0 };
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+  if (msg.type === "auth_consume_step1_passkey_username" && tabId) {
+    if (
+      pendingStep2Passkey.tabId === tabId &&
+      pendingStep2Passkey.username &&
+      Date.now() < pendingStep2Passkey.expiresAt
+    ) {
+      const un = pendingStep2Passkey.username;
+      pendingStep2Passkey.username = "";
+      pendingStep2Passkey.expiresAt = Date.now() + 25000;
+      sendResponse({ ok: true, username: un });
+    } else {
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+  if (msg.type === "auth_consume_step2_passkey" && tabId) {
+    if (pendingStep2Passkey.tabId === tabId && Date.now() < pendingStep2Passkey.expiresAt) {
+      const un = pendingStep2Passkey.username || "";
+      pendingStep2Passkey = { tabId: null, username: "", expiresAt: 0 };
+      sendResponse({ ok: true, username: un });
+    } else {
+      pendingStep2Passkey = { tabId: null, username: "", expiresAt: 0 };
       sendResponse({ ok: false });
     }
     return false;
@@ -671,19 +829,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "auth_state_report" && tabId) {
     const stage = String(msg.stage || "");
     if (msg.isSubframe) {
-      activeSubframeAuthTabId = stage ? tabId : (activeSubframeAuthTabId === tabId ? null : activeSubframeAuthTabId);
+      if (stage) {
+        activeSubframeAuthTabId = tabId;
+        activeSubframeAuthFrameId = typeof sender.frameId === "number" ? sender.frameId : 0;
+      } else if (activeSubframeAuthTabId === tabId) {
+        activeSubframeAuthTabId = null;
+        activeSubframeAuthFrameId = 0;
+      }
     }
-    sendHudMessage(tabId, {
-      type: "auth_state_update",
-      stage,
-      isSubframe: Boolean(msg.isSubframe),
-      host: String(msg.host || ""),
-    });
+    sendHudMessage(
+      tabId,
+      {
+        type: "auth_state_update",
+        stage,
+        isSubframe: Boolean(msg.isSubframe),
+        host: String(msg.host || ""),
+      },
+      { frameId: 0 }
+    );
     sendResponse({ ok: true });
     return false;
   }
   if (msg.type === "hud_trigger_passkey" && tabId) {
-    sendHudMessage(tabId, { type: "perform_frame_login", mode: "passkey" }).then((r) =>
+    sendFrameLoginRequest(tabId, { type: "perform_frame_login", mode: "passkey", username: "" }).then((r) =>
       sendResponse({ ok: Boolean(r && r.handled) })
     );
     return true;

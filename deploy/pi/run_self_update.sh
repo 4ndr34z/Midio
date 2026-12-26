@@ -203,6 +203,10 @@ if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y libdvd-pkg >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive libdvd-pkg >/dev/null 2>&1 || true
 fi
+if ! command -v wtype >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends wtype >/dev/null 2>&1 || true
+fi
 if [[ ! -f /opt/WidevineCdm/manifest.json ]]; then
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends libwidevinecdm0 >/dev/null 2>&1 || true

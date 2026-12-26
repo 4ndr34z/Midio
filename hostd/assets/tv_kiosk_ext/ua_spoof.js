@@ -63,4 +63,71 @@
   } catch (_err) {
     // Stille fallback
   }
+
+  // Varsle Midio TV-kiosk når en nettside (f.eks. Amazon Prime / Apple ID) åpner eller lukker Chromiums innebygde FIDO2 Passkey-QR-dialog,
+  // slik at TV-fjernkontrollen (Tilbake / Piler / OK) og mobil-fjernkontrollen kan styre dialogen direkte via Wayland (wtype).
+  try {
+    const creds = navigator.credentials;
+    if (creds) {
+      const wrapWebAuthnMethod = (methodName) => {
+        const orig = creds[methodName];
+        if (typeof orig !== "function") return;
+        const wrapped = function (options) {
+          const isModalWebAuthn = Boolean(
+            options &&
+              typeof options === "object" &&
+              options.publicKey &&
+              options.mediation !== "conditional" &&
+              options.mediation !== "silent"
+          );
+          if (isModalWebAuthn) {
+            try {
+              window.postMessage({ __midio_webauthn_modal: true }, "*");
+            } catch (_e) {}
+          }
+          let p;
+          try {
+            p = Reflect.apply(orig, this, arguments);
+          } catch (syncErr) {
+            if (isModalWebAuthn) {
+              try {
+                window.postMessage({ __midio_webauthn_modal: false, ok: false }, "*");
+              } catch (_e) {}
+            }
+            throw syncErr;
+          }
+          if (isModalWebAuthn && p && typeof p.then === "function") {
+            p.then(
+              (res) => {
+                try {
+                  window.postMessage({ __midio_webauthn_modal: false, ok: Boolean(res) }, "*");
+                } catch (_e) {}
+              },
+              () => {
+                try {
+                  window.postMessage({ __midio_webauthn_modal: false, ok: false }, "*");
+                } catch (_e) {}
+              }
+            );
+          }
+          return p;
+        };
+        try {
+          Object.defineProperty(Object.getPrototypeOf(creds), methodName, {
+            value: wrapped,
+            configurable: true,
+            writable: true,
+          });
+        } catch (_e) {
+          try {
+            creds[methodName] = wrapped;
+          } catch (_e2) {}
+        }
+      };
+      wrapWebAuthnMethod("get");
+      wrapWebAuthnMethod("create");
+    }
+  } catch (_err2) {
+    // Stille fallback
+  }
 })();

@@ -22298,6 +22298,7 @@
     const devLoginUser = document.getElementById("tv-device-login-user");
     const devLoginPass = document.getElementById("tv-device-login-pass");
     const devLoginOtp = document.getElementById("tv-device-login-otp");
+    const devLoginPasskeyBanner = document.getElementById("tv-device-login-passkey-banner");
 
     const formatDevCode = (raw) => {
       const c = String(raw || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -22308,12 +22309,14 @@
       if (!devLoginModal) return;
       devLoginModal.classList.add("hidden");
       devLoginModal.classList.remove("flex");
+      devLoginPasskeyBanner?.classList.add("hidden");
       if (devLoginPass) devLoginPass.value = "";
       if (devLoginOtp) devLoginOtp.value = "";
     };
 
     const openTvDeviceLoginModal = async (prefilledCode = "") => {
       if (!devLoginModal || document.documentElement.classList.contains("tv-kiosk-mode")) return;
+      devLoginPasskeyBanner?.classList.add("hidden");
       let cleanCode = String(prefilledCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
       let svcName = String(lastKnownStatus?.tv_streaming?.name || "");
       try {
@@ -22406,16 +22409,29 @@
       }
     });
     document.getElementById("tv-device-login-passkey-btn")?.addEventListener("click", async () => {
+      const username = (devLoginUser?.value || "").trim();
       try {
         await apiRequest("/api/player/tv/streaming", "POST", {
           action: "device_login",
           code: activeTvDeviceLoginCode,
           login_mode: "passkey",
+          username,
         });
-        showToast(tx("Åpner Passkey / QR-valg på TV-skjermen...", "Triggering Passkey / code sign-in on TV..."));
+        devLoginPasskeyBanner?.classList.remove("hidden");
+        showToast(
+          tx(
+            "Passkey-QR åpnes nå på TV-skjermen! Skann QR-koden på TV-en med mobilens Kamera-app.",
+            "Passkey QR is opening on the TV screen! Scan the QR code on the TV with your phone's Camera app."
+          )
+        );
       } catch (err) {
         showToast(err.message, true);
       }
+    });
+    document.getElementById("tv-device-login-cancel-passkey-btn")?.addEventListener("click", async () => {
+      devLoginPasskeyBanner?.classList.add("hidden");
+      await sendTvStreamingMediaAction({ sub_action: "cancel_webauthn" });
+      showToast(tx("Lukket Passkey-dialogen på TV-skjermen.", "Closed the Passkey dialog on the TV screen."));
     });
 
     // Åpne Enhetsinnlogging automatisk når brukeren skanner QR-koden (?tv_login=KODE) fra TV-skjermen

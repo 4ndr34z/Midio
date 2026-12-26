@@ -487,7 +487,9 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 ext_dir=DEFAULT_EXT_DIR,
             )
             self.assertNotIn("--mute-audio", argv)
-            self.assertIn("--deny-permission-prompts", argv)
+            # WebAuthn FIDO2 Passkey-QR krever at --deny-permission-prompts og --disable-background-networking IKKE settes
+            self.assertNotIn("--deny-permission-prompts", argv)
+            self.assertNotIn("--disable-background-networking", argv)
             self.assertIn(f"--user-agent={WINDOWS_CHROME_UA}", argv)
             self.assertIn("X11; CrOS aarch64", WINDOWS_CHROME_UA)
             self.assertIn("Chrome/156.0.0.0", WINDOWS_CHROME_UA)
@@ -1023,6 +1025,104 @@ print(f"{{d0}},{{d_play}},{{d_rec}}")
                     {"cmd": "tv_streaming_control", "action": "claim_device_login", "ticket": ticket}
                 )
                 self.assertFalse(claim2["ok"])
+            finally:
+                daemon.shutdown()
+
+    def test_passkey_webauthn_wayland_control_2step_and_https_domain_qr(self) -> None:
+        """Sikrer HTTPS QR-lenke (f.eks. midio.f20.be), 2-stegs Passkey-billett med e-post og Wayland wtype-styring av Passkey-dialog."""
+        self.assertEqual(
+            MidioStateEngine._extract_tls_domain_from_openssl_text(
+                "subject=CN=midio.f20.be\nX509v3 Subject Alternative Name:\n    DNS:midio.f20.be\n"
+            ),
+            "midio.f20.be",
+        )
+        self.assertEqual(
+            MidioStateEngine._extract_tls_domain_from_openssl_text("subject=CN=localhost\n    DNS:localhost, DNS:midio.local\n"),
+            "",
+        )
+        self.assertEqual(MidioStateEngine._sanitize_https_domain("192.168.16.74:443"), "")
+        self.assertEqual(MidioStateEngine._sanitize_https_domain("https://midio.f20.be:443/"), "midio.f20.be")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(run_dir=tpath / "run", state_dir=tpath / "state", env_mode="dev")
+            try:
+                daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": "prime_video"})
+
+                # Når brukeren åpner Midio via HTTPS-domene (f.eks. midio.f20.be), skal også TV-ens QR-kode bruke HTTPS-domenet
+                st_https = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "get_media_state",
+                        "preferred_https_host": "midio.f20.be:443",
+                    }
+                )
+                self.assertTrue(st_https["ok"])
+                code = st_https["device_login_code"]
+                self.assertEqual(st_https["device_login_host"], "midio.f20.be")
+                self.assertEqual(st_https["device_login_url"], f"https://midio.f20.be/?tv_login={code}")
+
+                # Påfølgende kall fra lokal TV-kiosk (127.0.0.1 uten preferred_https_host) beholder HTTPS-domenet
+                st_kiosk = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"})
+                self.assertEqual(st_kiosk["device_login_url"], f"https://midio.f20.be/?tv_login={code}")
+
+                # 2-stegs Passkey (e-post + login_mode='passkey') leveres kryptert via engangsbillett
+                pk_req = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "device_login",
+                        "code": code,
+                        "login_mode": "passkey",
+                        "username": "passkey.bruker@eksempel.no",
+                    }
+                )
+                self.assertTrue(pk_req["ok"])
+                polled = daemon.poll_tv_remote_events(since_seq=int(pk_req["seq"]) - 1, wait_sec=0.0)
+                self.assertNotIn("passkey.bruker@eksempel.no", json.dumps(polled))
+                ticket = polled["events"][-1]["payload"]["ticket"]
+                claimed = daemon.handle_rpc(
+                    {"cmd": "tv_streaming_control", "action": "claim_device_login", "ticket": ticket}
+                )
+                self.assertTrue(claimed["ok"])
+                self.assertEqual(claimed["mode"], "passkey")
+                self.assertEqual(claimed["username"], "passkey.bruker@eksempel.no")
+
+                # Når Chromiums innebygde FIDO2 Passkey-dialog er aktiv, skal TV-fjernkontroll og mobil styre Wayland (wtype)
+                act_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_webauthn_active",
+                        "active": True,
+                    }
+                )
+                self.assertTrue(act_res["ok"])
+                self.assertTrue(daemon._is_tv_webauthn_modal_active())
+
+                daemon._handle_cec_remote_key("down")
+                daemon._handle_cec_remote_key("back")
+                self.assertEqual(daemon._sim_last_wayland_keys[-2:], ["Down", "Escape"])
+                self.assertFalse(daemon._is_tv_webauthn_modal_active())
+
+                # Test eksplisitt avbryt-knapp fra mobilmodalen (cancel_webauthn)
+                daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_webauthn_active",
+                        "active": True,
+                    }
+                )
+                cancel_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "cancel_webauthn",
+                    }
+                )
+                self.assertTrue(cancel_res["ok"])
+                self.assertEqual(daemon._sim_last_wayland_keys[-1], "Escape")
+                self.assertFalse(daemon._is_tv_webauthn_modal_active())
             finally:
                 daemon.shutdown()
 

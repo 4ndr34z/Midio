@@ -247,6 +247,11 @@ class MidioStateEngine:
         self._tv_device_login_code = ""
         self._tv_device_login_exp_mono = 0.0
         self._pending_tv_device_login: dict[str, Any] | None = None
+        self._tv_webauthn_active_until_mono = 0.0
+        self._learned_https_domain = ""
+        self._cached_tls_domain = ""
+        self._cached_tls_domain_exp_mono = 0.0
+        self._sim_last_wayland_keys: list[str] = []
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1242,6 +1247,148 @@ class MidioStateEngine:
             pass
         return delay_usec
 
+    _ALLOWED_WAYLAND_WTYPE_KEYS: set[str] = {
+        "Escape",
+        "Return",
+        "Tab",
+        "Up",
+        "Down",
+        "Left",
+        "Right",
+    }
+
+    def _is_tv_webauthn_modal_active(self) -> bool:
+        with self._lock:
+            return time.monotonic() < float(self._tv_webauthn_active_until_mono or 0.0)
+
+    def _send_wayland_key_to_tv_kiosk(self, wtype_key: str) -> bool:
+        """Sender ekte Wayland virtuelt tastetrykk (wtype) til Chromiums innebygde C++ FIDO2 Passkey-dialog på TV-en."""
+        if wtype_key not in self._ALLOWED_WAYLAND_WTYPE_KEYS:
+            return False
+        if self.backend.is_simulator:
+            self._sim_last_wayland_keys.append(wtype_key)
+            return True
+        wtype_bin = shutil.which("wtype")
+        if not wtype_bin:
+            return False
+        xdg_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        if not xdg_dir.is_dir():
+            return False
+        w_sock_name = ""
+        if (xdg_dir / "wayland-0").exists():
+            w_sock_name = "wayland-0"
+        else:
+            try:
+                for p in sorted(xdg_dir.glob("wayland-*")):
+                    if not p.name.endswith(".lock"):
+                        w_sock_name = p.name
+                        break
+            except OSError:
+                return False
+        if not w_sock_name:
+            return False
+        env = dict(os.environ)
+        env["XDG_RUNTIME_DIR"] = str(xdg_dir)
+        env["WAYLAND_DISPLAY"] = w_sock_name
+        try:
+            res = subprocess.run(
+                [wtype_bin, "-k", wtype_key],
+                env=env,
+                capture_output=True,
+                timeout=1.5,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
+    def _sanitize_https_domain(candidate: str) -> str:
+        raw = str(candidate or "").strip().lower()
+        if not raw:
+            return ""
+        if "://" in raw:
+            raw = raw.split("://", 1)[1]
+        raw = raw.split("/", 1)[0].strip()
+        if raw.startswith("["):
+            return ""
+        if ":" in raw:
+            raw = raw.split(":", 1)[0].strip()
+        raw = raw.strip(".")
+        if not raw or len(raw) > 253:
+            return ""
+        try:
+            ipaddress.ip_address(raw)
+            return ""
+        except ValueError:
+            pass
+        if raw == "localhost" or raw.endswith((".localhost", ".local", ".invalid", ".example")):
+            return ""
+        if not re.match(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$", raw):
+            return ""
+        return raw
+
+    @classmethod
+    def _extract_tls_domain_from_openssl_text(cls, cert_text: str) -> str:
+        txt = str(cert_text or "")
+        for m in re.finditer(r"DNS:([^\s,]+)", txt):
+            cand = m.group(1).strip()
+            if cand.startswith("*."):
+                continue
+            clean = cls._sanitize_https_domain(cand)
+            if clean:
+                return clean
+        for m in re.finditer(r"CN\s*=\s*([^\s,/\r\n]+)", txt):
+            cand = m.group(1).strip()
+            if cand.startswith("*."):
+                continue
+            clean = cls._sanitize_https_domain(cand)
+            if clean:
+                return clean
+        return ""
+
+    def _detect_local_tls_domain(self) -> str:
+        for env_k in ("MIDIO_PUBLIC_DOMAIN", "MIDIO_TLS_DOMAIN"):
+            env_dom = self._sanitize_https_domain(os.environ.get(env_k, ""))
+            if env_dom:
+                return env_dom
+        with self._lock:
+            if self._learned_https_domain:
+                return self._learned_https_domain
+            now_m = time.monotonic()
+            if now_m < self._cached_tls_domain_exp_mono:
+                return self._cached_tls_domain
+        if self.backend.is_simulator:
+            return ""
+
+        detected = ""
+        openssl_bin = shutil.which("openssl")
+        if openssl_bin:
+            try:
+                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ssl_ctx.check_hostname = False
+                ssl_ctx.verify_mode = ssl.CERT_NONE
+                with socket.create_connection(("127.0.0.1", 443), timeout=0.30) as raw_sock:
+                    with ssl_ctx.wrap_socket(raw_sock) as tls_sock:
+                        der_bytes = tls_sock.getpeercert(binary_form=True)
+                if der_bytes:
+                    res = subprocess.run(
+                        [openssl_bin, "x509", "-inform", "DER", "-noout", "-ext", "subjectAltName", "-subject"],
+                        input=der_bytes,
+                        capture_output=True,
+                        timeout=1.2,
+                        check=False,
+                    )
+                    if res.returncode == 0 and res.stdout:
+                        detected = self._extract_tls_domain_from_openssl_text(res.stdout.decode("utf-8", "ignore"))
+            except (OSError, ssl.SSLError, subprocess.SubprocessError):
+                detected = ""
+
+        with self._lock:
+            self._cached_tls_domain = detected
+            self._cached_tls_domain_exp_mono = time.monotonic() + 300.0
+        return detected
+
     def _ensure_tv_device_login_code_locked(self, *, rotate: bool = False) -> str:
         now_m = time.monotonic()
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -1270,6 +1417,7 @@ class MidioStateEngine:
         lan_ip = self._detect_primary_lan_ip()
         raw_host = socket.gethostname().split(".")[0].strip() or "midio"
         mdns_host = f"{raw_host}.local"
+        tls_domain = self._detect_local_tls_domain()
         with self._lock:
             ts = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
             m_cfg = self.movies.get_config()
@@ -1281,14 +1429,23 @@ class MidioStateEngine:
             bridge_on = bool(self.inbound_airplay_bridge_active)
             lipsync_sec = round(abs(float(m_cfg.get("airplay_lipsync_delay_sec", -2.20))), 2)
             dev_code = self._ensure_tv_device_login_code_locked()
-        qr_host = lan_ip or mdns_host
+            webauthn_act = time.monotonic() < float(self._tv_webauthn_active_until_mono or 0.0)
+        if tls_domain:
+            login_url = f"https://{tls_domain}/?tv_login={dev_code}"
+            login_host = tls_domain
+        else:
+            qr_host = lan_ip or mdns_host
+            login_url = f"http://{qr_host}/?tv_login={dev_code}"
+            login_host = mdns_host
         return {
             "ok": True,
             "tv_streaming": ts,
             "device_login_code": dev_code,
-            "device_login_url": f"http://{qr_host}/?tv_login={dev_code}",
-            "device_login_host": mdns_host,
+            "device_login_url": login_url,
+            "device_login_host": login_host,
+            "device_login_tls_domain": tls_domain,
             "device_login_ip": lan_ip,
+            "webauthn_active": webauthn_act,
             "volume": vol,
             "muted": muted,
             "dsp_profile": dsp_prof,
@@ -1398,6 +1555,7 @@ class MidioStateEngine:
                     "cinema_fx": c_fx,
                     "tv_audio_mode": a_mode,
                 }
+                self._tv_webauthn_active_until_mono = 0.0
                 stream_snap = dict(self._active_tv_streaming)
                 self._save_tv_streaming_state(stream_snap)
                 self._last_user_activity_mono = time.monotonic()
@@ -1429,6 +1587,7 @@ class MidioStateEngine:
 
         if action == "home":
             with self._lock:
+                self._tv_webauthn_active_until_mono = 0.0
                 self._clear_active_tv_streaming_locked(send_home_cmd=False)
                 self._last_user_activity_mono = time.monotonic()
                 self._bump_rev_locked()
@@ -1464,6 +1623,30 @@ class MidioStateEngine:
                 k_name = str(req.get("key") or "").strip()
                 if k_name not in self._ALLOWED_STREAMING_INPUT_KEYS:
                     return {"ok": False, "error": "Ugyldig tastekommando."}
+                if self._is_tv_webauthn_modal_active():
+                    input_wtype_map = {
+                        "Escape": "Escape",
+                        "BrowserBack": "Escape",
+                        "Enter": "Return",
+                        "Tab": "Tab",
+                        "ArrowUp": "Up",
+                        "ArrowDown": "Down",
+                        "ArrowLeft": "Left",
+                        "ArrowRight": "Right",
+                    }
+                    if k_name in input_wtype_map:
+                        if k_name in {"Escape", "BrowserBack"}:
+                            with self._lock:
+                                self._tv_webauthn_active_until_mono = 0.0
+                        ok_w = self._send_wayland_key_to_tv_kiosk(input_wtype_map[k_name])
+                        self._last_user_activity_mono = time.monotonic()
+                        self._cec_auto_standby_sent = False
+                        return {
+                            "ok": True,
+                            "seq": self._tv_remote_seq,
+                            "wayland_key": input_wtype_map[k_name],
+                            "delivered": ok_w,
+                        }
                 payload_out["key"] = k_name
             elif kind == "text":
                 raw_txt = str(req.get("text") or "")
@@ -1545,12 +1728,28 @@ class MidioStateEngine:
             }
 
         if action == "get_media_state":
+            pref_https = self._sanitize_https_domain(str(req.get("preferred_https_host") or ""))
+            if pref_https:
+                with self._lock:
+                    self._learned_https_domain = pref_https
             return self._build_tv_streaming_media_snapshot()
 
         if action == "media":
             sub = str(req.get("sub_action") or "").strip().lower()
             self._last_user_activity_mono = time.monotonic()
             self._cec_auto_standby_sent = False
+
+            if sub == "set_webauthn_active":
+                is_act = bool(req.get("active", False))
+                with self._lock:
+                    self._tv_webauthn_active_until_mono = (time.monotonic() + 120.0) if is_act else 0.0
+                return {"ok": True, "webauthn_active": is_act}
+
+            if sub == "cancel_webauthn":
+                with self._lock:
+                    self._tv_webauthn_active_until_mono = 0.0
+                ok_w = self._send_wayland_key_to_tv_kiosk("Escape")
+                return {"ok": True, "webauthn_active": False, "delivered": ok_w}
 
             if sub == "set_dsp":
                 prof = str(req.get("profile") or "").strip().lower()
@@ -1736,6 +1935,21 @@ class MidioStateEngine:
                 self._hw_toggle_mute()
                 self._push_tv_remote_event(key)
                 return
+            if self._active_tv_streaming is not None and self._is_tv_webauthn_modal_active():
+                cec_wtype_map = {
+                    "back": "Escape",
+                    "select": "Return",
+                    "up": "Up",
+                    "down": "Down",
+                    "left": "Left",
+                    "right": "Right",
+                }
+                if key in cec_wtype_map:
+                    if key == "back":
+                        with self._lock:
+                            self._tv_webauthn_active_until_mono = 0.0
+                    self._send_wayland_key_to_tv_kiosk(cec_wtype_map[key])
+                    return
             if key == "eject":
                 threading.Thread(target=self.usb_cd.eject_disc, name="cec-eject", daemon=True).start()
                 self._push_tv_remote_event(key)

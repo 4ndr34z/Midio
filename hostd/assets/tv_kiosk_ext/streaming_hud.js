@@ -393,7 +393,8 @@
   const authHintPill = document.createElement("button");
   authHintPill.type = "button";
   authHintPill.className = "auth-hint-pill hidden";
-  authHintPill.appendChild(makeHudItem("dot-green", "📱 Enhetsinnlogging: Trykk GRØNN tast for å logge inn med mobil (QR)"));
+  const authHintTextItem = makeHudItem("dot-green", "📱 Enhetsinnlogging: Trykk GRØNN tast for å logge inn med mobil (QR)");
+  authHintPill.appendChild(authHintTextItem);
   authHintPill.addEventListener("click", () => openKeyboard());
   shadow.appendChild(authHintPill);
 
@@ -402,11 +403,14 @@
   let hudTimer = null;
   let cursorTimer = null;
   let focusFadeTimer = null;
+  let authNoticeTimer = null;
   let overlayState = "none"; // "none" | "kbd" | "switcher" | "audio"
   let currentMode = "spatial"; // "spatial" | "pointer"
   let kbdUpper = false;
   let kbdSymbols = false;
   let activeAuthStage = "";
+  let webauthnModalActive = false;
+  let transientAuthNotice = "";
   let kbdRows = [];
   let focusR = 0;
   let focusC = 0;
@@ -416,7 +420,24 @@
   let focusVisible = false;
   let lastUrlHref = window.location.href;
 
+  function setAuthHintLabel(txt) {
+    const spans = authHintTextItem.querySelectorAll("span");
+    const lblSpan = spans.length > 1 ? spans[spans.length - 1] : authHintTextItem;
+    lblSpan.textContent = txt;
+  }
+
   function syncAuthHintVisibility() {
+    if (webauthnModalActive) {
+      setAuthHintLabel("🔑 Skann Passkey-QR midt på TV-en med mobilkameraet • Tilbake avbryter");
+      authHintPill.classList.remove("hidden");
+      return;
+    }
+    if (transientAuthNotice) {
+      setAuthHintLabel(transientAuthNotice);
+      authHintPill.classList.remove("hidden");
+      return;
+    }
+    setAuthHintLabel("📱 Enhetsinnlogging: Trykk GRØNN tast for å logge inn med mobil (QR)");
     const showHint = Boolean(activeAuthStage) && overlayState === "none" && !isActiveFullscreenOrLargeVideo();
     authHintPill.classList.toggle("hidden", !showHint);
   }
@@ -456,13 +477,16 @@
     }, 3800);
   }
 
-  function updateFocusFramePosition() {
+    function updateFocusFramePosition() {
     if (!focusedEl || currentMode !== "spatial" || !document.contains(focusedEl)) {
       focusFrameEl.classList.add("is-hidden");
       focusVisible = false;
       return null;
     }
-    const r = focusedEl.getBoundingClientRect();
+    const visFocused =
+      (focusedEl.classList && focusedEl.classList.contains("a-button-input") && focusedEl.closest && focusedEl.closest(".a-button")) ||
+      focusedEl;
+    const r = visFocused.getBoundingClientRect();
     const vw = window.innerWidth || 1920;
     const vh = window.innerHeight || 1080;
     if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) {
@@ -533,19 +557,24 @@
 
   function isElementCandidateUsable(el, vw, vh) {
     if (!el || el === host || host.contains(el)) return false;
-    if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+    const isAmazonBtnInput = Boolean(el.classList && el.classList.contains("a-button-input"));
+    if (!isAmazonBtnInput && el.getAttribute("aria-hidden") === "true") {
       return false;
     }
     const tag = el.tagName ? el.tagName.toLowerCase() : "";
     if (tag === "input" && (el.type || "").toLowerCase() === "hidden") return false;
 
-    const r = el.getBoundingClientRect();
+    const visEl = (isAmazonBtnInput && el.closest && el.closest(".a-button")) || el;
+    const r = visEl.getBoundingClientRect();
     if (r.width < 20 || r.height < 18) return false;
     // Ignorer store bakgrunns-containere som dekker hele skjermen
     if (r.width > vw * 0.92 && r.height > vh * 0.72) return false;
     if (r.bottom < -40 || r.top > vh + 340 || r.right < -60 || r.left > vw + 280) return false;
 
-    const st = window.getComputedStyle(el);
+    const st = window.getComputedStyle(visEl);
     if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.06) {
       return false;
     }
@@ -1690,6 +1719,63 @@
 
     if (msg.type === "open_device_login_overlay") {
       openKeyboard();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === "get_subframe_offset") {
+      const wantHost = String(msg.host || "").toLowerCase();
+      const iframes = Array.from(document.querySelectorAll("iframe"));
+      let best = null;
+      let bestArea = 0;
+      for (let i = 0; i < iframes.length; i += 1) {
+        const fr = iframes[i];
+        const st = window.getComputedStyle(fr);
+        if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.05) {
+          continue;
+        }
+        const r = fr.getBoundingClientRect();
+        if (r.width < 120 || r.height < 100) continue;
+        const src = String(fr.getAttribute("src") || "").toLowerCase();
+        const hostMatch = Boolean(wantHost && src.includes(wantHost));
+        const area = r.width * r.height + (hostMatch ? 10000000 : 0);
+        if (area > bestArea) {
+          bestArea = area;
+          best = r;
+        }
+      }
+      if (best) {
+        sendResponse({
+          found: true,
+          left: best.left,
+          top: best.top,
+          width: best.width,
+          height: best.height,
+        });
+      } else {
+        sendResponse({ found: false });
+      }
+      return false;
+    }
+
+    if (msg.type === "webauthn_modal_state") {
+      webauthnModalActive = Boolean(msg.active);
+      if (webauthnModalActive && overlayState !== "none") {
+        closeOverlay();
+      }
+      syncAuthHintVisibility();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === "auth_notice") {
+      transientAuthNotice = String(msg.text || "");
+      if (authNoticeTimer) clearTimeout(authNoticeTimer);
+      syncAuthHintVisibility();
+      authNoticeTimer = setTimeout(() => {
+        transientAuthNotice = "";
+        syncAuthHintVisibility();
+      }, 8500);
       sendResponse({ ok: true });
       return false;
     }

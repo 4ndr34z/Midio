@@ -1,6 +1,6 @@
 /* Midio Enhetsinnlogging & Innloggingsramme-hjelper (kjører i alle rammer inkl. Apple ID idmsa.apple.com, Amazon EU og Disney SSO)
- * - Oppdager innloggings- og 2FA/engangskode-skjemaer både i hovedside og kryss-domene iframes
- * - Utfører 1-stegs, 2-stegs (E-post -> Fortsett -> Passord) og 6-sifret OTP-utfylling med ekte CDP-tastetrykk
+ * - Oppdager innloggings-, Passkey- og 2FA/engangskode-skjemaer både i hovedside og kryss-domene iframes
+ * - Støtter 1-stegs, 2-stegs (E-post -> Fortsett -> Passord eller Passkey) og landingsside -> Innlogging med ekte CDP-aktivering
  * - Gir også TV-fjernkontrollen piltast-fokus inne i kryss-domene innloggings-iframes (f.eks. tv.apple.com -> idmsa.apple.com)
  */
 (function () {
@@ -11,23 +11,88 @@
   let subFocusIdx = -1;
   let subFocusedEl = null;
   let step2CheckTimer = null;
+  let step2AutoBusy = false;
+
+  // Videresend WebAuthn-modaltilstand fra ua_spoof.js (MAIN world) til background.js -> hostd (Wayland wtype-styring)
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window || !ev.data || typeof ev.data !== "object") return;
+    if (typeof ev.data.__midio_webauthn_modal === "boolean") {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: "webauthn_modal_state",
+            active: Boolean(ev.data.__midio_webauthn_modal),
+            ok: Boolean(ev.data.ok),
+          },
+          () => void chrome.runtime.lastError
+        );
+      } catch (_e) {}
+    }
+  });
+
+  function getEffectiveVisualElement(el) {
+    if (!el) return null;
+    if (el.classList && el.classList.contains("a-button-input") && el.closest) {
+      const wrap = el.closest(".a-button");
+      if (wrap) return wrap;
+    }
+    return el;
+  }
 
   function isVisibleInputOrBtn(el) {
-    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
+    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+    const isAmazonBtnInput = Boolean(el.classList && el.classList.contains("a-button-input"));
+    if (!isAmazonBtnInput && el.getAttribute("aria-hidden") === "true") {
       return false;
     }
     const tag = (el.tagName || "").toLowerCase();
     if (tag === "input" && (el.type || "").toLowerCase() === "hidden") return false;
-    const r = el.getBoundingClientRect();
+
+    const visEl = getEffectiveVisualElement(el) || el;
+    const r = visEl.getBoundingClientRect();
     if (r.width < 18 || r.height < 16) return false;
     const vw = window.innerWidth || 800;
     const vh = window.innerHeight || 600;
-    if (r.bottom < 0 || r.top > vh + 40 || r.right < 0 || r.left > vw + 40) return false;
-    const st = window.getComputedStyle(el);
+    if (r.bottom < 0 || r.top > vh + 80 || r.right < 0 || r.left > vw + 60) return false;
+    const st = window.getComputedStyle(visEl);
     if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.05) {
       return false;
     }
     return true;
+  }
+
+  function getControlSearchText(el) {
+    if (!el) return "";
+    const parts = [
+      el.id || "",
+      el.name || "",
+      el.getAttribute("data-testid") || "",
+      el.getAttribute("data-uia") || "",
+      el.getAttribute("data-automation-id") || "",
+      el.textContent || "",
+      el.value || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("title") || "",
+    ];
+    const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+    if (labelledBy) {
+      const ids = labelledBy.split(/\s+/);
+      for (let i = 0; i < ids.length; i += 1) {
+        const refEl = ids[i] ? document.getElementById(ids[i]) : null;
+        if (refEl && refEl.textContent) {
+          parts.push(refEl.textContent);
+        }
+      }
+    }
+    if (el.closest) {
+      const aBtn = el.closest(".a-button");
+      if (aBtn && aBtn.textContent) {
+        parts.push(aBtn.textContent);
+      }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
   function inspectAuthFields() {
@@ -111,14 +176,15 @@
       }
     }
 
+    const passkeyBtn = findPasskeyOrCodeButton();
     let stage = "";
     if (otpFields.length > 0) stage = "otp";
     else if (userField && passField) stage = "both";
     else if (passField) stage = "password";
-    else if (userField && isLikelyAuthUrl()) stage = "username";
-    else if (userField && findAuthSubmitButton()) stage = "username";
+    else if (userField && (isLikelyAuthUrl() || findAuthSubmitButton())) stage = "username";
+    else if (passkeyBtn && isLikelyAuthUrl()) stage = "passkey";
 
-    return { stage, userField, passField, otpFields };
+    return { stage, userField, passField, otpFields, passkeyBtn };
   }
 
   function isLikelyAuthUrl() {
@@ -131,6 +197,8 @@
       h.includes("my.disney.com") ||
       p.includes("/signin") ||
       p.includes("/ap/signin") ||
+      p.includes("/ap/cvf") ||
+      p.includes("/ap/mfa") ||
       p.includes("/login") ||
       p.includes("/logginn") ||
       p.includes("/auth") ||
@@ -140,13 +208,15 @@
 
   function findAuthSubmitButton() {
     const selectors = [
+      "input#signInSubmit",
       "#signInSubmit",
-      "#continue",
       "input#continue",
-      "#sign-in",
+      "#continue input.a-button-input",
+      "#continue",
       "button#sign-in",
+      "#sign-in",
       "button[type='submit']",
-      "input[type='submit']",
+      "input[type='submit']:not([id*='passkey'])",
       "[data-uia*='login-submit']",
       "[data-uia*='submit']",
       "[data-testid*='submit']",
@@ -155,13 +225,22 @@
     ];
     for (let i = 0; i < selectors.length; i += 1) {
       const el = document.querySelector(selectors[i]);
-      if (el && isVisibleInputOrBtn(el)) return el;
+      if (!el || !isVisibleInputOrBtn(el)) continue;
+      const stxt = getControlSearchText(el);
+      if (stxt.includes("passkey") || stxt.includes("passnøkkel") || stxt.includes("create your amazon account")) {
+        continue;
+      }
+      return el;
     }
-    const buttons = Array.from(document.querySelectorAll("button, [role='button'], input[type='button']"));
+    const buttons = Array.from(
+      document.querySelectorAll("button, [role='button'], input[type='button'], input[type='submit'], input.a-button-input")
+    );
     for (let i = 0; i < buttons.length; i += 1) {
       const b = buttons[i];
       if (!isVisibleInputOrBtn(b)) continue;
       const txt = ((b.textContent || "") + " " + (b.value || "") + " " + (b.getAttribute("aria-label") || "")).trim().toLowerCase();
+      const fullTxt = txt || getControlSearchText(b);
+      if (fullTxt.includes("passkey") || fullTxt.includes("passnøkkel")) continue;
       if (
         txt === "fortsett" ||
         txt === "continue" ||
@@ -171,7 +250,9 @@
         txt === "neste" ||
         txt === "next" ||
         txt === "bekreft" ||
-        txt === "verify"
+        txt === "verify" ||
+        fullTxt.endsWith(" continue") ||
+        fullTxt.endsWith(" fortsett")
       ) {
         return b;
       }
@@ -180,24 +261,134 @@
   }
 
   function findPasskeyOrCodeButton() {
-    const nodes = Array.from(document.querySelectorAll("button, a[href], [role='button'], input[type='button'], input[type='submit']"));
+    const directSelectors = [
+      "input#auth-signin-via-passkey-btn",
+      "#auth-signin-via-passkey-btn input.a-button-input",
+      "#auth-signin-via-passkey-btn",
+      "button[id*='passkey' i]",
+      "input[id*='passkey' i]",
+      "[data-testid*='passkey' i]",
+      "[data-uia*='passkey' i]",
+      "[data-automation-id*='passkey' i]",
+    ];
+    for (let i = 0; i < directSelectors.length; i += 1) {
+      const el = document.querySelector(directSelectors[i]);
+      if (el && isVisibleInputOrBtn(el)) return el;
+    }
+
+    const nodes = Array.from(
+      document.querySelectorAll(
+        "button, a[href], [role='button'], input[type='button'], input[type='submit'], input.a-button-input"
+      )
+    );
+    // Prioriter ekte Passkey-knapper først, deretter innloggingskode / Vipps
+    let fallbackCodeBtn = null;
     for (let i = 0; i < nodes.length; i += 1) {
       const b = nodes[i];
       if (!isVisibleInputOrBtn(b)) continue;
-      const txt = ((b.textContent || "") + " " + (b.value || "") + " " + (b.getAttribute("aria-label") || "")).trim().toLowerCase();
-      if (
-        txt.includes("passkey") ||
-        txt.includes("passnøkkel") ||
-        txt.includes("sign-in code") ||
-        txt.includes("innloggingskode") ||
-        txt.includes("bruk en kode") ||
-        txt.includes("vipps") ||
-        txt.includes("qr")
-      ) {
+      const txt = getControlSearchText(b);
+      if (txt.includes("passkey") || txt.includes("passnøkkel")) {
         return b;
       }
+      if (
+        !fallbackCodeBtn &&
+        (txt.includes("sign-in code") ||
+          txt.includes("innloggingskode") ||
+          txt.includes("bruk en kode") ||
+          txt.includes("vipps") ||
+          txt.includes("qr-kode") ||
+          txt.includes("qr code"))
+      ) {
+        fallbackCodeBtn = b;
+      }
+    }
+    return fallbackCodeBtn;
+  }
+
+  function findLandingSignInAction() {
+    if (IS_SUBFRAME || isLikelyAuthUrl()) return null;
+    // Ikke klikk bakgrunnens «Logg på»-knapp på nytt dersom en kryss-domene innloggings-iframe (f.eks. idmsa.apple.com) allerede er åpen
+    const openAuthIframe = document.querySelector(
+      "iframe[src*='apple.com'], iframe[id*='aid-auth'], [aria-modal='true'] iframe, [role='dialog'] iframe"
+    );
+    if (openAuthIframe) {
+      const ifrRect = openAuthIframe.getBoundingClientRect();
+      if (ifrRect.width >= 120 && ifrRect.height >= 100) return null;
+    }
+    const candidates = Array.from(
+      document.querySelectorAll(
+        "button, a[href], [role='button'], [data-testid*='sign-in' i], [data-testid*='signin' i], [data-uia*=' login' i]"
+      )
+    );
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (!isVisibleInputOrBtn(el)) continue;
+      const label = ((el.textContent || "") + " " + (el.getAttribute("aria-label") || "")).replace(/\s+/g, " ").trim().toLowerCase();
+      if (
+        label === "logg på" ||
+        label === "logg inn" ||
+        label === "sign in" ||
+        label === "log in" ||
+        label === "logg på apple tv" ||
+        label === "sign in to prime"
+      ) {
+        return { kind: "element", el };
+      }
+    }
+    // Prime Video skjuler ofte selve «Sign In»-lenken inne i profilmenyen øverst til høyre før muse-hover:
+    const hiddenSignInLink = document.querySelector(
+      "a[href*='/auth-redirect'], a[href*='/ap/signin'], a[data-automation-id*='signin' i][href]"
+    );
+    if (hiddenSignInLink && hiddenSignInLink.href && /^https?:\/\//i.test(hiddenSignInLink.href)) {
+      return { kind: "url", url: hiddenSignInLink.href };
     }
     return null;
+  }
+
+  function activateControlWithTrustedCdp(el) {
+    if (!el) return Promise.resolve(false);
+    const visEl = getEffectiveVisualElement(el) || el;
+    try {
+      visEl.scrollIntoView({ block: "center", inline: "center" });
+    } catch (_e) {}
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_e2) {}
+
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const r = visEl.getBoundingClientRect();
+        const cx = Math.round(r.left + r.width * 0.5);
+        const cy = Math.round(r.top + r.height * 0.5);
+        try {
+          chrome.runtime.sendMessage(
+            {
+              type: "auth_cdp_activate_control",
+              isSubframe: IS_SUBFRAME,
+              cx,
+              cy,
+              host: window.location.hostname || "",
+            },
+            (resp) => {
+              void chrome.runtime.lastError;
+              if (resp && resp.ok) {
+                resolve(true);
+              } else {
+                try {
+                  el.click();
+                } catch (_e3) {}
+                resolve(true);
+              }
+            }
+          );
+        } catch (_err) {
+          try {
+            el.click();
+          } catch (_e4) {}
+          resolve(true);
+        }
+      }, 55);
+    });
   }
 
   function clearInputValueCompat(el) {
@@ -241,9 +432,7 @@
     const btn = findAuthSubmitButton();
     if (btn) {
       setTimeout(() => {
-        try {
-          btn.click();
-        } catch (_e) {}
+        activateControlWithTrustedCdp(btn);
       }, 90);
       return true;
     }
@@ -268,26 +457,121 @@
     const clickedBtn = shouldSubmit ? findAuthSubmitButton() : null;
     await askBgTypeIntoFocused(value, Boolean(shouldSubmit && !clickedBtn));
     if (shouldSubmit && clickedBtn) {
-      setTimeout(() => {
-        try {
-          clickedBtn.click();
-        } catch (_e) {}
-      }, 110);
+      await new Promise((r) => setTimeout(r, 95));
+      await activateControlWithTrustedCdp(clickedBtn);
     } else if (shouldSubmit) {
       triggerSubmit(el);
     }
     return true;
   }
 
-  async function tryConsumeStep2Password() {
-    const info = inspectAuthFields();
-    if (!info.passField) return;
-    chrome.runtime.sendMessage({ type: "auth_consume_step2_password" }, async (resp) => {
-      void chrome.runtime.lastError;
-      if (resp && resp.ok && resp.password) {
-        await fillFieldWithTrustedCdp(info.passField, resp.password, true);
+  function schedulePendingFollowupPolls() {
+    if (step2CheckTimer) clearInterval(step2CheckTimer);
+    let ticks = 0;
+    step2CheckTimer = setInterval(() => {
+      ticks += 1;
+      tryAdvancePendingMultiStepAuth();
+      if (ticks >= 24) {
+        clearInterval(step2CheckTimer);
+        step2CheckTimer = null;
       }
-    });
+    }, 420);
+  }
+
+  async function tryAdvancePendingMultiStepAuth() {
+    if (step2AutoBusy) return;
+    const info = inspectAuthFields();
+
+    // 1. Sjekk om brukeren venter på 2-stegs Passkey (f.eks. Prime Video Steg 1 E-post -> Steg 2 «Sign in with a passkey»,
+    //    eller Apple TV+ «Logg på» -> idmsa.apple.com iframe -> «Logg på med passnøkkel»)
+    if (info.passkeyBtn || info.userField) {
+      chrome.runtime.sendMessage({ type: "auth_peek_step2_passkey" }, async (pkState) => {
+        void chrome.runtime.lastError;
+        if (!pkState || !pkState.ok || step2AutoBusy) return;
+
+        if (info.passkeyBtn) {
+          step2AutoBusy = true;
+          chrome.runtime.sendMessage({ type: "auth_consume_step2_passkey" }, async (consumed) => {
+            void chrome.runtime.lastError;
+            try {
+              if (consumed && consumed.ok) {
+                if (info.userField && consumed.username && !String(info.userField.value || "").trim()) {
+                  await fillFieldWithTrustedCdp(info.userField, consumed.username, false);
+                }
+                await activateControlWithTrustedCdp(info.passkeyBtn);
+              }
+            } finally {
+              setTimeout(() => {
+                step2AutoBusy = false;
+              }, 900);
+            }
+          });
+          return;
+        }
+
+        if (info.userField && pkState.username) {
+          step2AutoBusy = true;
+          chrome.runtime.sendMessage({ type: "auth_consume_step1_passkey_username" }, async (uResp) => {
+            void chrome.runtime.lastError;
+            try {
+              if (uResp && uResp.ok && uResp.username) {
+                await fillFieldWithTrustedCdp(info.userField, uResp.username, true);
+                schedulePendingFollowupPolls();
+              }
+            } finally {
+              setTimeout(() => {
+                step2AutoBusy = false;
+              }, 900);
+            }
+          });
+        }
+      });
+    }
+
+    // 2. Sjekk om brukeren venter på 2-stegs brukernavn/passord
+    if (info.passField || info.userField) {
+      chrome.runtime.sendMessage({ type: "auth_peek_step2_credentials" }, async (credSt) => {
+        void chrome.runtime.lastError;
+        if (!credSt || !credSt.ok || step2AutoBusy) return;
+
+        if (info.passField && credSt.hasPassword) {
+          step2AutoBusy = true;
+          chrome.runtime.sendMessage({ type: "auth_consume_step2_password" }, async (resp) => {
+            void chrome.runtime.lastError;
+            try {
+              if (resp && resp.ok && resp.password) {
+                if (info.userField && resp.username && !String(info.userField.value || "").trim()) {
+                  await fillFieldWithTrustedCdp(info.userField, resp.username, false);
+                }
+                await fillFieldWithTrustedCdp(info.passField, resp.password, true);
+              }
+            } finally {
+              setTimeout(() => {
+                step2AutoBusy = false;
+              }, 900);
+            }
+          });
+          return;
+        }
+
+        if (info.userField && !info.passField && credSt.hasUsername) {
+          step2AutoBusy = true;
+          chrome.runtime.sendMessage({ type: "auth_consume_step1_username" }, async (uResp) => {
+            void chrome.runtime.lastError;
+            try {
+              if (uResp && uResp.ok && uResp.username) {
+                await fillFieldWithTrustedCdp(info.userField, uResp.username, true);
+                schedulePendingFollowupPolls();
+              }
+            } finally {
+              setTimeout(() => {
+                step2AutoBusy = false;
+              }, 900);
+            }
+          });
+        }
+      });
+    }
   }
 
   function reportAuthStatusIfChanged() {
@@ -306,15 +590,17 @@
         );
       } catch (_e) {}
     }
-    if (info.passField) {
-      tryConsumeStep2Password();
+    if (info.stage) {
+      tryAdvancePendingMultiStepAuth();
     }
   }
 
   // Subframe fokusring for fjernkontroll (f.eks. Apple ID idmsa.apple.com iframe på tv.apple.com)
   function collectSubframeControls() {
     return Array.from(
-      document.querySelectorAll("input, button, a[href], select, [role='button'], [tabindex]:not([tabindex='-1'])")
+      document.querySelectorAll(
+        "input, button, a[href], select, [role='button'], input.a-button-input, [tabindex]:not([tabindex='-1'])"
+      )
     ).filter(isVisibleInputOrBtn);
   }
 
@@ -340,16 +626,70 @@
     if (msg.type === "perform_frame_login") {
       const info = inspectAuthFields();
       const mode = String(msg.mode || "credentials");
+      const u = String(msg.username || "").trim();
+      const p = String(msg.password || "");
 
       if (mode === "passkey") {
-        const pkBtn = findPasskeyOrCodeButton();
+        const pkBtn = info.passkeyBtn || findPasskeyOrCodeButton();
         if (pkBtn) {
-          try {
-            pkBtn.click();
-          } catch (_e) {}
-          sendResponse({ handled: true, stage: "passkey" });
-          return false;
+          (async () => {
+            if (info.userField && u && String(info.userField.value || "").trim() !== u) {
+              await fillFieldWithTrustedCdp(info.userField, u, false);
+            }
+            await activateControlWithTrustedCdp(pkBtn);
+            sendResponse({ handled: true, stage: "passkey_triggered" });
+          })();
+          return true;
         }
+
+        // 2-stegs Passkey (f.eks. Amazon Prime Video Steg 1 der kun #ap_email + Fortsett vises før Passkey-knappen på Steg 2!)
+        if (info.userField) {
+          const existingVal = String(info.userField.value || "").trim();
+          const effUser = u || existingVal;
+          if (!effUser) {
+            try {
+              info.userField.focus({ preventScroll: false });
+            } catch (_e) {}
+            sendResponse({ handled: true, stage: "need_username" });
+            return false;
+          }
+          (async () => {
+            chrome.runtime.sendMessage(
+              { type: "auth_store_step2_passkey", username: "" },
+              () => void chrome.runtime.lastError
+            );
+            if (u && u !== existingVal) {
+              await fillFieldWithTrustedCdp(info.userField, u, true);
+            } else {
+              const sb = findAuthSubmitButton();
+              if (sb) await activateControlWithTrustedCdp(sb);
+              else triggerSubmit(info.userField);
+            }
+            schedulePendingFollowupPolls();
+            sendResponse({ handled: true, stage: "passkey_step1_submitted" });
+          })();
+          return true;
+        }
+
+        // Hvis brukeren står på landingssiden (f.eks. primevideo.com eller tv.apple.com/no) før «Logg på» er trykket:
+        const landingAct = findLandingSignInAction();
+        if (landingAct) {
+          (async () => {
+            chrome.runtime.sendMessage(
+              { type: "auth_store_step2_passkey", username: u },
+              () => void chrome.runtime.lastError
+            );
+            if (landingAct.kind === "url" && landingAct.url) {
+              window.location.assign(landingAct.url);
+            } else if (landingAct.el) {
+              await activateControlWithTrustedCdp(landingAct.el);
+            }
+            schedulePendingFollowupPolls();
+            sendResponse({ handled: true, stage: "passkey_opening_signin" });
+          })();
+          return true;
+        }
+
         return false;
       }
 
@@ -373,12 +713,27 @@
       }
 
       if (!info.userField && !info.passField) {
+        const landingAct = (u || p) ? findLandingSignInAction() : null;
+        if (landingAct) {
+          (async () => {
+            chrome.runtime.sendMessage(
+              { type: "auth_store_step2_password", username: u, password: p },
+              () => void chrome.runtime.lastError
+            );
+            if (landingAct.kind === "url" && landingAct.url) {
+              window.location.assign(landingAct.url);
+            } else if (landingAct.el) {
+              await activateControlWithTrustedCdp(landingAct.el);
+            }
+            schedulePendingFollowupPolls();
+            sendResponse({ handled: true, stage: "opening_signin" });
+          })();
+          return true;
+        }
         return false;
       }
 
       (async () => {
-        const u = String(msg.username || "");
-        const p = String(msg.password || "");
         if (info.userField && info.passField) {
           if (u) await fillFieldWithTrustedCdp(info.userField, u, false);
           if (p) await fillFieldWithTrustedCdp(info.passField, p, true);
@@ -389,23 +744,14 @@
         if (info.userField && !info.passField) {
           if (p) {
             chrome.runtime.sendMessage(
-              { type: "auth_store_step2_password", password: p },
+              { type: "auth_store_step2_password", username: "", password: p },
               () => void chrome.runtime.lastError
             );
           }
           if (u) {
             await fillFieldWithTrustedCdp(info.userField, u, true);
             if (p) {
-              if (step2CheckTimer) clearInterval(step2CheckTimer);
-              let ticks = 0;
-              step2CheckTimer = setInterval(() => {
-                ticks += 1;
-                tryConsumeStep2Password();
-                if (ticks >= 16) {
-                  clearInterval(step2CheckTimer);
-                  step2CheckTimer = null;
-                }
-              }, 450);
+              schedulePendingFollowupPolls();
             }
             sendResponse({ handled: true, stage: "username_step1" });
             return;
@@ -416,6 +762,7 @@
           sendResponse({ handled: true, stage: "password_only" });
           return;
         }
+        sendResponse({ handled: false });
       })();
       return true;
     }
@@ -448,9 +795,7 @@
           sendResponse({ handled: true, openTopKeyboard: true });
           return false;
         }
-        try {
-          target.click();
-        } catch (_e) {}
+        activateControlWithTrustedCdp(target);
         sendResponse({ handled: true });
         return false;
       }
@@ -458,6 +803,6 @@
     return false;
   });
 
-  setTimeout(reportAuthStatusIfChanged, 550);
-  setInterval(reportAuthStatusIfChanged, 1100);
+  setTimeout(reportAuthStatusIfChanged, 450);
+  setInterval(reportAuthStatusIfChanged, 950);
 })();

@@ -2822,7 +2822,17 @@ def player_tv_streaming_state():
     """Returnerer sanntids lydprofil (DSP), kinolys/eksplosjonsmodus, multirom-høyttalere og gyldig nøkkel for TV-strømme-HUD."""
     from app.auth import is_local_tv_kiosk_extension_request, issue_tv_kiosk_token
 
-    resp = hostd_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"}, timeout=5.0)
+    xf_proto = str(request.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+    is_https_req = bool(request.is_secure or xf_proto == "https")
+    pref_host = str(request.host or "").strip()[:255] if is_https_req else ""
+    resp = hostd_rpc(
+        {
+            "cmd": "tv_streaming_control",
+            "action": "get_media_state",
+            "preferred_https_host": pref_host,
+        },
+        timeout=5.0,
+    )
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error") or "Kunne ikke hente TV-strømmetilstand."}), 502
     resp["csrf_token"] = get_csrf_token()
@@ -2892,9 +2902,13 @@ def player_tv_streaming_control():
             "set_volume",
             "adjust_lipsync",
             "adjust_room_sync",
+            "set_webauthn_active",
+            "cancel_webauthn",
         }:
             return jsonify({"ok": False, "error": "Ugyldig lyd-/stemningshandling."}), 400
         rpc_payload["sub_action"] = sub
+        if "active" in body and body["active"] is not None:
+            rpc_payload["active"] = bool(body["active"])
         if "profile" in body:
             rpc_payload["profile"] = str(body.get("profile") or "").strip().lower()[:24]
         if "enabled" in body and body["enabled"] is not None:

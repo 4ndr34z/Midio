@@ -114,10 +114,10 @@ PY
         sudo systemctl stop nfs-server.service 2>/dev/null || true
       fi
     fi
-    if { ! command -v labwc >/dev/null 2>&1 && ! command -v cage >/dev/null 2>&1; } || ! command -v wlr-randr >/dev/null 2>&1 || { ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; }; then
+    if { ! command -v labwc >/dev/null 2>&1 && ! command -v cage >/dev/null 2>&1; } || ! command -v wlr-randr >/dev/null 2>&1 || ! command -v wtype >/dev/null 2>&1 || { ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; }; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
-      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends labwc wlr-randr chromium >/dev/null 2>&1 \
-        || sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends cage wlr-randr chromium-browser >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends labwc wlr-randr wtype chromium >/dev/null 2>&1 \
+        || sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends cage wlr-randr wtype chromium-browser >/dev/null 2>&1 || true
     fi
     if [[ ! -f /opt/WidevineCdm/manifest.json ]]; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true

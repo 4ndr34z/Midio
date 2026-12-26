@@ -92,8 +92,8 @@ apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils nfs-common n
 systemctl stop nfs-server.service 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia lsdvd eject 7zip flac rtl-sdr squeezelite 2>/dev/null || true
-apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc wlr-randr chromium 2>/dev/null \
-  || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage wlr-randr chromium-browser 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc wlr-randr wtype chromium 2>/dev/null \
+  || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage wlr-randr wtype chromium-browser 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends libwidevinecdm0 2>/dev/null || true
 if [[ -d /opt/WidevineCdm ]]; then
   for _chr_lib in /usr/lib/chromium /usr/lib/chromium-browser; do
