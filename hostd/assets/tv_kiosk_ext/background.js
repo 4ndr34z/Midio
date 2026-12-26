@@ -61,7 +61,7 @@ let attachedTabId = null;
 // Virtuell peker-posisjon på 1920x1080 TV-flate
 let pointerX = 960;
 let pointerY = 520;
-let navMode = "pointer"; // "pointer" | "arrows"
+let navMode = "spatial"; // "spatial" (TV-fokus kort-til-kort) | "pointer" (fri peker)
 let lastMoveTs = 0;
 let stepAccel = 0;
 
@@ -154,7 +154,7 @@ async function navigateToUrl(targetUrl) {
   }
   pointerX = 960;
   pointerY = 520;
-  navMode = "pointer";
+  navMode = "spatial";
   await chrome.tabs.update(tab.id, { url: targetUrl });
 }
 
@@ -242,7 +242,22 @@ async function movePointerBy(tabId, dx, dy) {
   });
 }
 
-async function clickAtPointer(tabId) {
+async function hoverAtCoords(tabId, x, y) {
+  pointerX = Math.max(8, Math.round(Number(x) || pointerX));
+  pointerY = Math.max(8, Math.round(Number(y) || pointerY));
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: pointerX,
+    y: pointerY,
+    button: "none",
+  });
+}
+
+async function clickAtCoords(tabId, x, y, showReticle) {
+  if (typeof x === "number" && typeof y === "number") {
+    pointerX = Math.max(8, Math.round(x));
+    pointerY = Math.max(8, Math.round(y));
+  }
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
     x: pointerX,
@@ -269,7 +284,12 @@ async function clickAtPointer(tabId) {
     type: "pointer_clicked",
     x: pointerX,
     y: pointerY,
+    showReticle: Boolean(showReticle),
   });
+}
+
+async function clickAtPointer(tabId) {
+  await clickAtCoords(tabId, pointerX, pointerY, true);
 }
 
 async function handleStreamingCecKey(tab, key) {
@@ -279,10 +299,34 @@ async function handleStreamingCecKey(tab, key) {
     return;
   }
 
-  // Gi HUD-skjermtastatur eller tjenestevelger førsterett hvis en av dem er åpen
+  if (key === "f_yellow") {
+    navMode = navMode === "spatial" ? "pointer" : "spatial";
+    await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
+    return;
+  }
+
+  // Gi HUD (TV-Fokus, skjermtastatur og tjenestevelger) førsterett
   const hudRes = await sendHudMessage(tabId, { type: "cec_key", key, mode: navMode });
   if (hudRes && hudRes.handled) {
-    if (hudRes.action === "insert_text" && typeof hudRes.text === "string") {
+    if (hudRes.action === "hover_at") {
+      await hoverAtCoords(tabId, hudRes.x, hudRes.y);
+    } else if (hudRes.action === "click_at") {
+      await clickAtCoords(tabId, hudRes.x, hudRes.y, false);
+    } else if (hudRes.action === "wake_player_controls") {
+      const wx = Math.round(Number(hudRes.x) || 960);
+      const wy = Math.round(Number(hudRes.y) || 880);
+      await hoverAtCoords(tabId, Math.max(40, wx - 36), wy);
+      await hoverAtCoords(tabId, wx, wy);
+      setTimeout(() => {
+        sendHudMessage(tabId, { type: "focus_player_controls" }).then((follow) => {
+          if (follow && follow.action === "hover_at") {
+            hoverAtCoords(tabId, follow.x, follow.y);
+          }
+        });
+      }, 115);
+    } else if (hudRes.action === "trusted_key" && hudRes.key) {
+      await dispatchTrustedKey(tabId, String(hudRes.key));
+    } else if (hudRes.action === "insert_text" && typeof hudRes.text === "string") {
       await sendCdp(tabId, "Input.insertText", { text: hudRes.text });
     } else if (hudRes.action === "backspace") {
       await dispatchTrustedKey(tabId, "Backspace");
@@ -292,15 +336,15 @@ async function handleStreamingCecKey(tab, key) {
       await navigateToUrl(hudRes.url);
     } else if (hudRes.action === "go_home") {
       await navigateToUrl(MIDIO_HOME_URL);
+    } else if (hudRes.action === "go_back") {
+      try {
+        await chrome.tabs.goBack(tabId);
+      } catch (_e) {
+        await navigateToUrl(MIDIO_HOME_URL);
+      }
     } else if (hudRes.action === "set_mode" && hudRes.mode) {
       navMode = hudRes.mode;
     }
-    return;
-  }
-
-  if (key === "f_yellow") {
-    navMode = navMode === "pointer" ? "arrows" : "pointer";
-    await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
     return;
   }
 
@@ -415,6 +459,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "hud_navigate" && msg.url) {
     navigateToUrl(String(msg.url)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "hud_hover_at" && tabId) {
+    hoverAtCoords(tabId, msg.x, msg.y).then(() => sendResponse({ ok: true }));
     return true;
   }
   if (msg.type === "hud_insert_text" && tabId && typeof msg.text === "string") {

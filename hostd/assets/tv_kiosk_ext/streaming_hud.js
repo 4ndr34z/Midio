@@ -1,5 +1,6 @@
-/* Midio Streaming TV HUD (lukket Shadow DOM på NRK TV, Netflix, Prime Video & Disney+)
- * - Viser høy-kontrast smart-peker, hurtigmeny-linje og innebygd norsk skjermtastatur for innlogging/søk
+/* Midio Streaming TV HUD & 10-Fots Romlig D-Pad Navigasjon (lukket Shadow DOM)
+ * - Lar deg navigere NRK TV, Netflix, Prime Video og Disney+ kort-til-kort med piltaster + OK akkurat som i et TV-grensesnitt
+ * - Gul tast veksler mellom «TV-Fokus» (standard) og «Peker»
  * - 100 % isolert fra nettsidens egen CSS/React med ren DOM-bygging (createElement / textContent)
  */
 (function () {
@@ -16,6 +17,41 @@
     { id: "home", label: "↩ Tilbake til Midio", url: "http://127.0.0.1/?tv_kiosk=1#tv_home=1" },
   ];
 
+  const CANDIDATE_SELECTOR = [
+    "a[href]",
+    "button",
+    "input",
+    "select",
+    "textarea",
+    "summary",
+    "[role='button']",
+    "[role='link']",
+    "[role='tab']",
+    "[role='menuitem']",
+    "[role='option']",
+    "[role='radio']",
+    "[role='checkbox']",
+    "[role='switch']",
+    "[role='slider']",
+    "[tabindex]:not([tabindex='-1'])",
+    "[data-uia]",
+    "[data-testid]",
+    "[data-automation-id]",
+  ].join(",");
+
+  const PRIMARY_TAGS = new Set(["a", "button", "input", "select", "textarea", "summary"]);
+  const INTERACTIVE_ROLES = new Set([
+    "button",
+    "link",
+    "tab",
+    "menuitem",
+    "option",
+    "radio",
+    "checkbox",
+    "switch",
+    "slider",
+  ]);
+
   const host = document.createElement("div");
   host.id = "__midio_tv_stream_host__";
   host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;";
@@ -24,6 +60,26 @@
   const style = document.createElement("style");
   style.textContent = `
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    .focus-frame {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+      border-radius: 14px;
+      border: 3.5px solid #ffffff;
+      box-shadow: 0 0 0 4px #f59e0b, 0 12px 34px rgba(0, 0, 0, 0.88);
+      background: rgba(245, 158, 11, 0.08);
+      pointer-events: none;
+      transition: left 75ms ease-out, top 75ms ease-out, width 75ms ease-out, height 75ms ease-out, opacity 180ms ease;
+      z-index: 9;
+    }
+    .focus-frame.is-hidden { opacity: 0; }
+    .focus-frame.is-clicking {
+      box-shadow: 0 0 0 5px #38bdf8, 0 8px 24px rgba(0, 0, 0, 0.9);
+      background: rgba(56, 189, 248, 0.18);
+    }
+
     .cursor-ring {
       position: fixed;
       width: 26px;
@@ -70,7 +126,7 @@
       box-shadow: 0 10px 28px rgba(0,0,0,0.75);
       pointer-events: auto;
       transition: opacity 0.25s ease;
-      z-index: 9;
+      z-index: 11;
     }
     .hud-pill.is-faded { opacity: 0; pointer-events: none; }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 9999px; margin-right: 5px; }
@@ -162,6 +218,10 @@
   `;
   shadow.appendChild(style);
 
+  const focusFrameEl = document.createElement("div");
+  focusFrameEl.className = "focus-frame is-hidden";
+  shadow.appendChild(focusFrameEl);
+
   const cursorEl = document.createElement("div");
   cursorEl.className = "cursor-ring is-hidden";
   cursorEl.style.left = "960px";
@@ -185,7 +245,7 @@
   homeBtn.addEventListener("click", () => {
     chrome.runtime.sendMessage({ type: "hud_go_home" });
   });
-  const modeSpan = makeHudItem("dot-yellow", "Modus: Peker");
+  const modeSpan = makeHudItem("dot-yellow", "Modus: TV-Fokus");
   hudPill.appendChild(homeBtn);
   hudPill.appendChild(makeHudItem("dot-green", "Tastatur"));
   hudPill.appendChild(modeSpan);
@@ -203,26 +263,493 @@
 
   let hudTimer = null;
   let cursorTimer = null;
+  let focusFadeTimer = null;
   let overlayState = "none"; // "none" | "kbd" | "switcher"
+  let currentMode = "spatial"; // "spatial" | "pointer"
   let kbdUpper = false;
-  let kbdRows = []; // 2D array of { label, onPick, el }
+  let kbdRows = [];
   let focusR = 0;
   let focusC = 0;
+
+  // Romlig D-Pad fokustilstand
+  let focusedEl = null;
+  let focusVisible = false;
+  let lastUrlHref = window.location.href;
+
+  function isActiveFullscreenOrLargeVideo() {
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    const vids = document.querySelectorAll("video");
+    for (let i = 0; i < vids.length; i += 1) {
+      const v = vids[i];
+      if (v.paused || v.ended || v.readyState < 2) continue;
+      const r = v.getBoundingClientRect();
+      if (r.width >= vw * 0.55 && r.height >= vh * 0.5) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function scheduleFocusAutoHideIfVideo() {
+    if (focusFadeTimer) clearTimeout(focusFadeTimer);
+    focusFadeTimer = setTimeout(() => {
+      if (isActiveFullscreenOrLargeVideo() && overlayState === "none") {
+        focusFrameEl.classList.add("is-hidden");
+        focusVisible = false;
+      }
+    }, 3800);
+  }
+
+  function updateFocusFramePosition() {
+    if (!focusedEl || currentMode !== "spatial" || !document.contains(focusedEl)) {
+      focusFrameEl.classList.add("is-hidden");
+      focusVisible = false;
+      return null;
+    }
+    const r = focusedEl.getBoundingClientRect();
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) {
+      focusFrameEl.classList.add("is-hidden");
+      focusVisible = false;
+      return null;
+    }
+    const pad = 4;
+    const left = Math.max(2, Math.round(r.left - pad));
+    const top = Math.max(2, Math.round(r.top - pad));
+    const width = Math.min(vw - left - 2, Math.round(r.width + pad * 2));
+    const height = Math.min(vh - top - 2, Math.round(r.height + pad * 2));
+    focusFrameEl.style.left = left + "px";
+    focusFrameEl.style.top = top + "px";
+    focusFrameEl.style.width = width + "px";
+    focusFrameEl.style.height = height + "px";
+    const br = Math.min(22, Math.max(10, Math.round(Math.min(width, height) * 0.14)));
+    focusFrameEl.style.borderRadius = br + "px";
+    focusFrameEl.classList.remove("is-hidden");
+    focusVisible = true;
+    return {
+      cx: Math.round(r.left + r.width * 0.5),
+      cy: Math.round(r.top + r.height * 0.5),
+      rect: r,
+    };
+  }
+
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (focusVisible && focusedEl) updateFocusFramePosition();
+    },
+    { passive: true, capture: true }
+  );
+  window.addEventListener(
+    "resize",
+    () => {
+      if (focusVisible && focusedEl) updateFocusFramePosition();
+    },
+    { passive: true }
+  );
 
   function wakeHud(showCursor) {
     hudPill.classList.remove("is-faded");
     if (hudTimer) clearTimeout(hudTimer);
     hudTimer = setTimeout(() => {
       if (overlayState === "none") hudPill.classList.add("is-faded");
-    }, 4500);
+    }, 4200);
 
     if (showCursor) {
       cursorEl.classList.remove("is-hidden");
       if (cursorTimer) clearTimeout(cursorTimer);
       cursorTimer = setTimeout(() => {
         cursorEl.classList.add("is-hidden");
-      }, 3400);
+      }, 3200);
+    } else {
+      cursorEl.classList.add("is-hidden");
     }
+  }
+
+  function isPrimaryInteractive(el) {
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (PRIMARY_TAGS.has(tag)) return true;
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    if (INTERACTIVE_ROLES.has(role)) return true;
+    return false;
+  }
+
+  function isElementCandidateUsable(el, vw, vh) {
+    if (!el || el === host || host.contains(el)) return false;
+    if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
+      return false;
+    }
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (tag === "input" && (el.type || "").toLowerCase() === "hidden") return false;
+
+    const r = el.getBoundingClientRect();
+    if (r.width < 20 || r.height < 18) return false;
+    // Ignorer store bakgrunns-containere som dekker hele skjermen
+    if (r.width > vw * 0.92 && r.height > vh * 0.72) return false;
+    if (r.bottom < -40 || r.top > vh + 340 || r.right < -60 || r.left > vw + 280) return false;
+
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.06) {
+      return false;
+    }
+    if (st.pointerEvents === "none") return false;
+
+    if (!isPrimaryInteractive(el) && !el.hasAttribute("tabindex")) {
+      // For data-uia / data-testid / data-automation-id: krev cursor: pointer så vi kun tar ekte klikkbare kort
+      if (st.cursor !== "pointer") return false;
+    }
+    return true;
+  }
+
+  function findActiveModalScope() {
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    const modals = document.querySelectorAll(
+      "[aria-modal='true'], [role='dialog'], .previewModal--container, .previewModal--wrapper, [data-uia='preview-modal-container']"
+    );
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < modals.length; i += 1) {
+      const m = modals[i];
+      if (host.contains(m)) continue;
+      const st = window.getComputedStyle(m);
+      if (!st || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") <= 0.1) {
+        continue;
+      }
+      const r = m.getBoundingClientRect();
+      if (r.width >= 240 && r.height >= 160 && r.bottom > 40 && r.top < vh - 40 && r.right > 40 && r.left < vw - 40) {
+        const area = r.width * r.height;
+        if (area >= bestArea) {
+          bestArea = area;
+          best = m;
+        }
+      }
+    }
+    return best;
+  }
+
+  function collectSpatialCandidates() {
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    const modalScope = findActiveModalScope();
+    let rawNodes = modalScope ? modalScope.querySelectorAll(CANDIDATE_SELECTOR) : null;
+    if (!rawNodes || rawNodes.length === 0) {
+      rawNodes = document.querySelectorAll(CANDIDATE_SELECTOR);
+    }
+    const prelim = [];
+    for (let i = 0; i < rawNodes.length; i += 1) {
+      const el = rawNodes[i];
+      if (!isElementCandidateUsable(el, vw, vh)) continue;
+      const r = el.getBoundingClientRect();
+      prelim.push({
+        el,
+        rect: r,
+        area: r.width * r.height,
+        cx: r.left + r.width * 0.5,
+        cy: r.top + r.height * 0.5,
+        primary: isPrimaryInteractive(el),
+      });
+    }
+
+    // Prioriter primære interaktive elementer (a/button/input/role=button) foran ytre/indre div-wrappere
+    prelim.sort((a, b) => {
+      if (a.primary !== b.primary) return a.primary ? -1 : 1;
+      return a.area - b.area;
+    });
+
+    const accepted = [];
+    for (let i = 0; i < prelim.length; i += 1) {
+      const cand = prelim[i];
+      let duplicate = false;
+      for (let j = 0; j < accepted.length; j += 1) {
+        const ex = accepted[j];
+        if (Math.abs(cand.cx - ex.cx) < 14 && Math.abs(cand.cy - ex.cy) < 14) {
+          duplicate = true;
+          break;
+        }
+        if (ex.el.contains(cand.el) || cand.el.contains(ex.el)) {
+          const minA = Math.min(cand.area, ex.area);
+          const maxA = Math.max(cand.area, ex.area);
+          if (minA / Math.max(1, maxA) >= 0.42 || ex.primary) {
+            duplicate = true;
+            break;
+          }
+        }
+      }
+      if (!duplicate) {
+        accepted.push(cand);
+      }
+    }
+    return accepted;
+  }
+
+  function findScrollableAncestor(el, axis) {
+    let cur = el ? el.parentElement : null;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = window.getComputedStyle(cur);
+      if (axis === "y") {
+        const ovy = st.overflowY;
+        if ((ovy === "auto" || ovy === "scroll") && cur.scrollHeight > cur.clientHeight + 24) {
+          return cur;
+        }
+      } else {
+        const ovx = st.overflowX;
+        if ((ovx === "auto" || ovx === "scroll") && cur.scrollWidth > cur.clientWidth + 24) {
+          return cur;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function ensureElementComfortablyInView(el) {
+    if (!el) return;
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    const r = el.getBoundingClientRect();
+    const topMargin = 88;
+    const botMargin = 104;
+
+    let dy = 0;
+    if (r.top < topMargin) {
+      dy = r.top - topMargin - 36;
+    } else if (r.bottom > vh - botMargin) {
+      dy = r.bottom - (vh - botMargin) + 44;
+    }
+    if (Math.abs(dy) > 4) {
+      const scY = findScrollableAncestor(el, "y");
+      if (scY) {
+        scY.scrollTop += dy;
+      } else {
+        window.scrollBy(0, dy);
+      }
+    }
+
+    const r2 = el.getBoundingClientRect();
+    let dx = 0;
+    if (r2.left < 48) {
+      dx = r2.left - 72;
+    } else if (r2.right > vw - 48) {
+      dx = r2.right - (vw - 72);
+    }
+    if (Math.abs(dx) > 4) {
+      const scX = findScrollableAncestor(el, "x");
+      if (scX) {
+        scX.scrollLeft += dx;
+      }
+    }
+  }
+
+  function applySpatialFocus(el) {
+    if (!el) return null;
+    focusedEl = el;
+    ensureElementComfortablyInView(el);
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_e) {}
+    const pos = updateFocusFramePosition();
+    scheduleFocusAutoHideIfVideo();
+    if (!pos) return null;
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    return {
+      x: Math.max(12, Math.min(vw - 12, pos.cx)),
+      y: Math.max(12, Math.min(vh - 12, pos.cy)),
+    };
+  }
+
+  function pickInitialCandidate(candidates, preferPlayerControls) {
+    if (!candidates || candidates.length === 0) return null;
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    const inView = candidates.filter(
+      (c) => c.rect.top >= 0 && c.rect.bottom <= vh + 40 && c.rect.left >= 0 && c.rect.right <= vw + 40
+    );
+    const pool = inView.length > 0 ? inView : candidates;
+
+    if (preferPlayerControls) {
+      // Prioriter «Hopp over intro» / «Neste episode» eller avspillingskontroller i nedre del av skjermen
+      let bestCtrl = null;
+      let bestScore = Infinity;
+      for (let i = 0; i < pool.length; i += 1) {
+        const c = pool[i];
+        const txt = ((c.el.textContent || "") + " " + (c.el.getAttribute("aria-label") || "")).toLowerCase();
+        const isSkipOrNext =
+          txt.includes("hopp over") ||
+          txt.includes("skip") ||
+          txt.includes("neste") ||
+          txt.includes("next");
+        const score = isSkipOrNext ? -5000 + c.cx : Math.abs(c.cy - vh * 0.86) * 2 + c.cx * 0.3;
+        if (score < bestScore) {
+          bestScore = score;
+          bestCtrl = c;
+        }
+      }
+      if (bestCtrl) return bestCtrl.el;
+    }
+
+    // Velg første naturlige hovedkort i innholdsflaten (under toppmenyen hvis det finnes kort der, f.eks. profilkort / filmkort)
+    const contentCards = pool.filter((c) => c.rect.top >= 82 && c.rect.height >= 34);
+    const targetPool = contentCards.length > 0 ? contentCards : pool;
+    targetPool.sort((a, b) => a.rect.top * 2.2 + a.rect.left - (b.rect.top * 2.2 + b.rect.left));
+    return targetPool[0].el;
+  }
+
+  function findBestDirectionalCandidate(curRect, dir, candidates) {
+    const curCx = curRect.left + curRect.width * 0.5;
+    const curCy = curRect.top + curRect.height * 0.5;
+    let best = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i];
+      if (c.el === focusedEl) continue;
+      const dx = c.cx - curCx;
+      const dy = c.cy - curCy;
+      if (Math.hypot(dx, dy) < 12) continue;
+
+      const overlapY = Math.max(0, Math.min(curRect.bottom, c.rect.bottom) - Math.max(curRect.top, c.rect.top));
+      const overlapX = Math.max(0, Math.min(curRect.right, c.rect.right) - Math.max(curRect.left, c.rect.left));
+
+      let primaryDist = 0;
+      let crossDist = 0;
+      let score = Infinity;
+
+      if (dir === "right") {
+        if (dx <= 8 && c.rect.left <= curRect.left + 8) continue;
+        // Ikke hopp til en helt annen rad når du blar sidelengs hvis avstanden i Y er stor
+        if (overlapY <= 0 && Math.abs(dy) > Math.max(curRect.height, c.rect.height) * 0.95) continue;
+        primaryDist = Math.max(1, c.rect.left >= curRect.right - 4 ? c.rect.left - curRect.right : dx);
+        crossDist = overlapY > 6 ? Math.abs(dy) * 0.35 : Math.abs(dy) * 4.5 + 140;
+        score = primaryDist + crossDist;
+      } else if (dir === "left") {
+        if (dx >= -8 && c.rect.right >= curRect.right - 8) continue;
+        if (overlapY <= 0 && Math.abs(dy) > Math.max(curRect.height, c.rect.height) * 0.95) continue;
+        primaryDist = Math.max(1, c.rect.right <= curRect.left + 4 ? curRect.left - c.rect.right : -dx);
+        crossDist = overlapY > 6 ? Math.abs(dy) * 0.35 : Math.abs(dy) * 4.5 + 140;
+        score = primaryDist + crossDist;
+      } else if (dir === "down") {
+        if (dy <= 10 || overlapY > Math.min(curRect.height, c.rect.height) * 0.55) continue;
+        primaryDist = Math.max(1, c.rect.top >= curRect.bottom - 6 ? c.rect.top - curRect.bottom : dy);
+        crossDist = overlapX > 8 ? Math.abs(dx) * 0.45 : Math.abs(dx) * 1.95;
+        score = primaryDist * 1.15 + crossDist;
+      } else if (dir === "up") {
+        if (dy >= -10 || overlapY > Math.min(curRect.height, c.rect.height) * 0.55) continue;
+        primaryDist = Math.max(1, c.rect.bottom <= curRect.top + 6 ? curRect.top - c.rect.bottom : -dy);
+        crossDist = overlapX > 8 ? Math.abs(dx) * 0.45 : Math.abs(dx) * 1.95;
+        score = primaryDist * 1.15 + crossDist;
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best ? best.el : null;
+  }
+
+  function scrollPageOrCarouselOnEdge(dir) {
+    const vh = window.innerHeight || 1080;
+    if (dir === "down" || dir === "up") {
+      const step = Math.round(vh * 0.46) * (dir === "down" ? 1 : -1);
+      const scY = focusedEl ? findScrollableAncestor(focusedEl, "y") : null;
+      if (scY) {
+        scY.scrollTop += step;
+      } else {
+        window.scrollBy(0, step);
+      }
+      return true;
+    }
+    if ((dir === "right" || dir === "left") && focusedEl) {
+      const scX = findScrollableAncestor(focusedEl, "x");
+      if (scX) {
+        scX.scrollLeft += Math.round(scX.clientWidth * 0.68) * (dir === "right" ? 1 : -1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function handleSpatialDirection(dir, sendResponse) {
+    if (window.location.href !== lastUrlHref) {
+      lastUrlHref = window.location.href;
+      if (focusedEl && !document.contains(focusedEl)) {
+        focusedEl = null;
+      }
+    }
+
+    const videoPlaying = isActiveFullscreenOrLargeVideo();
+    // Under aktiv film/episode uten synlige spillerkontroller: Venstre/Høyre spoler direkte, Opp/Ned vekker spillerens HUD
+    if (videoPlaying && !focusVisible) {
+      if (dir === "left" || dir === "right") {
+        sendResponse({
+          handled: true,
+          action: "trusted_key",
+          key: dir === "left" ? "ArrowLeft" : "ArrowRight",
+        });
+        return false;
+      }
+      const vw = window.innerWidth || 1920;
+      const vh = window.innerHeight || 1080;
+      sendResponse({
+        handled: true,
+        action: "wake_player_controls",
+        x: Math.round(vw * 0.5),
+        y: Math.round(vh * 0.85),
+      });
+      return false;
+    }
+
+    const candidates = collectSpatialCandidates();
+    if (!focusedEl || !document.contains(focusedEl) || !isElementCandidateUsable(focusedEl, window.innerWidth || 1920, window.innerHeight || 1080)) {
+      const initEl = pickInitialCandidate(candidates, videoPlaying);
+      if (initEl) {
+        const coords = applySpatialFocus(initEl);
+        if (coords) {
+          sendResponse({ handled: true, action: "hover_at", x: coords.x, y: coords.y });
+          return false;
+        }
+      }
+      scrollPageOrCarouselOnEdge(dir);
+      sendResponse({ handled: true, action: "noop" });
+      return false;
+    }
+
+    const curRect = focusedEl.getBoundingClientRect();
+    const nextEl = findBestDirectionalCandidate(curRect, dir, candidates);
+    if (nextEl) {
+      const coords = applySpatialFocus(nextEl);
+      if (coords) {
+        sendResponse({ handled: true, action: "hover_at", x: coords.x, y: coords.y });
+        return false;
+      }
+    }
+
+    // Ved kant (f.eks. nederste synlige rad på Netflix/Disney+/NRK): rull ned så neste rad lazy-loades, og fokuser den!
+    if (scrollPageOrCarouselOnEdge(dir)) {
+      setTimeout(() => {
+        const afterCands = collectSpatialCandidates();
+        const freshRect = focusedEl && document.contains(focusedEl) ? focusedEl.getBoundingClientRect() : curRect;
+        const revealed = findBestDirectionalCandidate(freshRect, dir, afterCands);
+        if (revealed) {
+          const coords = applySpatialFocus(revealed);
+          if (coords) {
+            chrome.runtime.sendMessage({ type: "hud_hover_at", x: coords.x, y: coords.y });
+          }
+        } else {
+          updateFocusFramePosition();
+        }
+      }, 95);
+      sendResponse({ handled: true, action: "noop" });
+      return false;
+    }
+
+    updateFocusFramePosition();
+    sendResponse({ handled: true, action: "noop" });
+    return false;
   }
 
   function clearChildren(node) {
@@ -241,7 +768,10 @@
     overlayState = "none";
     modalWrap.classList.add("hidden");
     kbdRows = [];
-    wakeHud(false);
+    wakeHud(currentMode === "pointer");
+    if (currentMode === "spatial" && focusedEl) {
+      updateFocusFramePosition();
+    }
   }
 
   function openSwitcher() {
@@ -264,9 +794,10 @@
         closeOverlay();
         if (sv.id === "home") {
           chrome.runtime.sendMessage({ type: "hud_go_home" });
-        } else {
-          chrome.runtime.sendMessage({ type: "hud_navigate", url: sv.url });
+          return { action: "go_home" };
         }
+        chrome.runtime.sendMessage({ type: "hud_navigate", url: sv.url });
+        return { action: "navigate", url: sv.url };
       };
       b.addEventListener("click", pick);
       rowEl.appendChild(b);
@@ -322,7 +853,7 @@
     botDiv.className = "kbd-bottom";
     const botSpecs = [
       {
-        label: kbdUpper ? "⇧ a→a" : "⇧ a→A",
+        label: kbdUpper ? "⇧ A→a" : "⇧ a→A",
         cls: "",
         onPick: () => {
           kbdUpper = !kbdUpper;
@@ -389,6 +920,15 @@
     hudPill.classList.remove("is-faded");
   }
 
+  // Auto-marker første profilkort/filmkort når strømmesiden er ferdig lastet
+  setTimeout(() => {
+    if (currentMode === "spatial" && !focusedEl && !isActiveFullscreenOrLargeVideo()) {
+      const cands = collectSpatialCandidates();
+      const first = pickInitialCandidate(cands, false);
+      if (first) applySpatialFocus(first);
+    }
+  }, 850);
+
   wakeHud(false);
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -396,6 +936,20 @@
 
     if (msg.type === "get_viewport") {
       sendResponse({ vw: window.innerWidth || 1920, vh: window.innerHeight || 1080 });
+      return false;
+    }
+
+    if (msg.type === "focus_player_controls") {
+      const cands = collectSpatialCandidates();
+      const ctrl = pickInitialCandidate(cands, true);
+      if (ctrl) {
+        const coords = applySpatialFocus(ctrl);
+        if (coords) {
+          sendResponse({ ok: true, action: "hover_at", x: coords.x, y: coords.y });
+          return false;
+        }
+      }
+      sendResponse({ ok: false });
       return false;
     }
 
@@ -408,9 +962,31 @@
     }
 
     if (msg.type === "pointer_clicked") {
-      cursorEl.classList.add("is-clicking");
-      setTimeout(() => cursorEl.classList.remove("is-clicking"), 140);
-      setTimeout(() => {
+      if (msg.showReticle) {
+        cursorEl.classList.add("is-clicking");
+        setTimeout(() => cursorEl.classList.remove("is-clicking"), 140);
+      } else {
+        focusFrameEl.classList.add("is-clicking");
+        setTimeout(() => focusFrameEl.classList.remove("is-clicking"), 140);
+      }
+      const r = setTimeout(() => {
+        const modalNow = findActiveModalScope();
+        const lostFocus =
+          !focusedEl ||
+          !document.contains(focusedEl) ||
+          (modalNow && !modalNow.contains(focusedEl)) ||
+          !isElementCandidateUsable(focusedEl, window.innerWidth || 1920, window.innerHeight || 1080);
+        if (currentMode === "spatial" && lostFocus && !isActiveFullscreenOrLargeVideo()) {
+          const cands = collectSpatialCandidates();
+          const nextFirst = pickInitialCandidate(cands, false);
+          if (nextFirst) applySpatialFocus(nextFirst);
+          else {
+            focusedEl = null;
+            focusFrameEl.classList.add("is-hidden");
+          }
+        } else if (currentMode === "spatial" && focusedEl) {
+          updateFocusFramePosition();
+        }
         const act = document.activeElement;
         const tag = act && act.tagName ? act.tagName.toLowerCase() : "";
         const tp = act && act.type ? String(act.type).toLowerCase() : "text";
@@ -421,20 +997,37 @@
         if (isEditable && overlayState === "none") {
           openKeyboard();
         }
-      }, 120);
+      }, 280);
+      void r;
       sendResponse({ ok: true });
       return false;
     }
 
     if (msg.type === "mode_changed") {
-      modeSpan.lastChild.nodeValue = msg.mode === "arrows" ? "Modus: Video/Piler" : "Modus: Peker";
-      wakeHud(msg.mode === "pointer");
+      currentMode = msg.mode === "pointer" ? "pointer" : "spatial";
+      modeSpan.lastChild.nodeValue = currentMode === "pointer" ? "Modus: Peker" : "Modus: TV-Fokus";
+      if (currentMode === "pointer") {
+        focusFrameEl.classList.add("is-hidden");
+        focusVisible = false;
+        cursorEl.style.left = (msg.x || 960) + "px";
+        cursorEl.style.top = (msg.y || 520) + "px";
+        wakeHud(true);
+      } else {
+        wakeHud(false);
+        const cands = collectSpatialCandidates();
+        const target = (focusedEl && document.contains(focusedEl) ? focusedEl : null) || pickInitialCandidate(cands, false);
+        if (target) applySpatialFocus(target);
+      }
       sendResponse({ ok: true });
       return false;
     }
 
     if (msg.type === "cec_key") {
       const k = msg.key;
+      if (msg.mode) {
+        currentMode = msg.mode === "pointer" ? "pointer" : "spatial";
+      }
+
       if (k === "f_green") {
         if (overlayState === "kbd") closeOverlay();
         else openKeyboard();
@@ -490,6 +1083,87 @@
         }
         if (k.startsWith("num_") && k.length === 5 && overlayState === "kbd") {
           sendResponse({ handled: true, action: "insert_text", text: k.slice(4) });
+          return false;
+        }
+      }
+
+      // 10-Fots Romlig TV-Fokus (kort-til-kort navigering)
+      if (currentMode === "spatial") {
+        if (k === "up" || k === "down" || k === "left" || k === "right") {
+          return handleSpatialDirection(k, sendResponse);
+        }
+
+        if (k === "select") {
+          const videoPlaying = isActiveFullscreenOrLargeVideo();
+          if (videoPlaying && !focusVisible) {
+            const vw = window.innerWidth || 1920;
+            const vh = window.innerHeight || 1080;
+            sendResponse({
+              handled: true,
+              action: "wake_player_controls",
+              x: Math.round(vw * 0.5),
+              y: Math.round(vh * 0.85),
+            });
+            return false;
+          }
+          if (!focusedEl || !document.contains(focusedEl)) {
+            const initEl = pickInitialCandidate(collectSpatialCandidates(), videoPlaying);
+            if (initEl) applySpatialFocus(initEl);
+          }
+          const pos = updateFocusFramePosition();
+          if (pos) {
+            scheduleFocusAutoHideIfVideo();
+            sendResponse({ handled: true, action: "click_at", x: pos.cx, y: pos.cy });
+            return false;
+          }
+        }
+
+        if (k === "back") {
+          if (document.fullscreenElement) {
+            sendResponse({ handled: true, action: "trusted_key", key: "Escape" });
+            return false;
+          }
+          const activeModal = findActiveModalScope();
+          if (activeModal) {
+            const closeBtn = activeModal.querySelector(
+              "[data-uia='previewModal-closebtn'], button[aria-label*='Lukk'], button[aria-label*='lukk'], button[aria-label*='Close'], button[aria-label*='close']"
+            );
+            if (closeBtn) {
+              const r = closeBtn.getBoundingClientRect();
+              if (r.width >= 12 && r.height >= 12) {
+                sendResponse({
+                  handled: true,
+                  action: "click_at",
+                  x: Math.round(r.left + r.width * 0.5),
+                  y: Math.round(r.top + r.height * 0.5),
+                });
+                return false;
+              }
+            }
+            sendResponse({ handled: true, action: "trusted_key", key: "Escape" });
+            return false;
+          }
+          // Hvis strømmespilleren har en eksplisitt «Tilbake»-knapp på /watch-siden, klikk den eller bruk nettleser-tilbake
+          const watchBackBtn = document.querySelector(
+            "[data-uia='control-nav-back'], button[aria-label='Tilbake til bla gjennom'], button[aria-label='Back to Browse']"
+          );
+          if (watchBackBtn) {
+            const wr = watchBackBtn.getBoundingClientRect();
+            if (wr.width >= 14 && wr.height >= 14) {
+              sendResponse({
+                handled: true,
+                action: "click_at",
+                x: Math.round(wr.left + wr.width * 0.5),
+                y: Math.round(wr.top + wr.height * 0.5),
+              });
+              return false;
+            }
+          }
+          if (window.history.length > 1) {
+            sendResponse({ handled: true, action: "go_back" });
+          } else {
+            sendResponse({ handled: true, action: "go_home" });
+          }
           return false;
         }
       }
