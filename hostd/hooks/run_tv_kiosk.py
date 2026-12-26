@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -157,9 +158,27 @@ def _resolve_persistent_profile_dir(uid: int) -> Path:
     return p
 
 
+def _compute_ext_dir_digest(ext_dir: Path | None) -> str:
+    """Beregner SHA-256 over alle filer i TV-utvidelsen slik at MV3 Service Worker alltid lastes ferskt ved oppdatering."""
+    if ext_dir is None or not ext_dir.is_dir():
+        return ""
+    h = hashlib.sha256()
+    try:
+        for p in sorted(ext_dir.iterdir(), key=lambda x: x.name):
+            if p.is_file():
+                h.update(p.name.encode("utf-8"))
+                h.update(b"\0")
+                h.update(p.read_bytes())
+                h.update(b"\0")
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
 def _prepare_clean_chromium_profile(
     profile_dir: Path,
     widevine_dir: Path = Path("/opt/WidevineCdm"),
+    ext_dir: Path | None = DEFAULT_EXT_DIR,
 ) -> None:
     """Sikrer Widevine DRM, lydfri gjenoppretting og 100 % deaktivert passordboble uten å slette strømmecookies."""
     default_dir = profile_dir / "Default"
@@ -242,6 +261,33 @@ def _prepare_clean_chromium_profile(
     af_sec["credit_card_enabled"] = False
     af_sec["iban_enabled"] = False
     prefs["autofill"] = af_sec
+
+    # Hvis TV-utvidelsen (background.js / streaming_hud.js / manifest.json) er oppdatert på disk:
+    # tøm utvidelsens MV3 Service Worker-registrering og ScriptCache (uten å røre Cookies/Local Storage for Netflix-innlogging!)
+    ext_digest = _compute_ext_dir_digest(ext_dir)
+    ext_marker = profile_dir / ".midio_ext_sha256"
+    prev_digest = ""
+    if ext_marker.is_file():
+        try:
+            prev_digest = ext_marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            prev_digest = ""
+    if ext_digest and ext_digest != prev_digest:
+        ext_sec = prefs.get("extensions")
+        if isinstance(ext_sec, dict):
+            ext_settings = ext_sec.get("settings")
+            if isinstance(ext_settings, dict):
+                for _eid, einfo in ext_settings.items():
+                    if isinstance(einfo, dict) and "tv_kiosk_ext" in str(einfo.get("path") or ""):
+                        einfo.pop("service_worker_registration_info", None)
+                        einfo.pop("manifest", None)
+        sw_script_cache = default_dir / "Service Worker" / "ScriptCache"
+        if sw_script_cache.is_dir():
+            shutil.rmtree(sw_script_cache, ignore_errors=True)
+        try:
+            ext_marker.write_text(ext_digest + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     try:
         prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")

@@ -1183,6 +1183,7 @@
 
   function openAudioMoodOverlay() {
     overlayState = "audio";
+    kbdRows = [];
     clearChildren(panelEl);
     const loading = document.createElement("div");
     loading.className = "panel-head";
@@ -1444,9 +1445,13 @@
         return false;
       }
 
-      if (overlayState !== "none" && kbdRows.length > 0) {
+      if (overlayState !== "none") {
         if (k === "back") {
           closeOverlay();
+          sendResponse({ handled: true, action: "noop" });
+          return false;
+        }
+        if (kbdRows.length === 0) {
           sendResponse({ handled: true, action: "noop" });
           return false;
         }

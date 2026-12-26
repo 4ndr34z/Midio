@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Midio TV Streaming & DRM Bridge",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local HDMI-CEC remote navigation, Widevine desktop User-Agent profile, auto-allowed streaming permissions, and return-to-Midio HUD.",
   "permissions": [
     "debugger",
@@ -62,7 +62,7 @@
         "https://*.disneyplus.com/*"
       ],
       "js": ["streaming_hud.js"],
-      "run_at": "document_idle",
+      "run_at": "document_end",
       "all_frames": false
     }
   ]

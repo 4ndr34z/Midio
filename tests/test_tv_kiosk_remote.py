@@ -494,6 +494,33 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             self.assertIn("--silent-debugger-extension-api", argv)
             self.assertIn(f"--load-extension={DEFAULT_EXT_DIR}", argv)
             self.assertTrue((prof / ".midio_drm_ua_v3").is_file())
+            self.assertTrue((prof / ".midio_ext_sha256").is_file())
+
+            # Verifiser at oppdatering av TV-utvidelsen tømmer mellomlagret MV3 Service Worker ScriptCache,
+            # men lar Cookies (Netflix/NRK/Prime/Disney+-innlogging) ligge 100 % urørt!
+            cookies_file = prof / "Default" / "Cookies"
+            cookies_file.write_bytes(b"SQLite format 3\x00netflix_session_ok")
+            sw_cache = prof / "Default" / "Service Worker" / "ScriptCache"
+            sw_cache.mkdir(parents=True, exist_ok=True)
+            (sw_cache / "old_bg.js").write_text("stale_v1_1_0", encoding="utf-8")
+            prefs_with_sw = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+            prefs_with_sw["extensions"] = {
+                "settings": {
+                    "dodaponpcgklhcdinmfhcodblbpdejhb": {
+                        "path": "/opt/midio/hostd/assets/tv_kiosk_ext",
+                        "service_worker_registration_info": {"version": "1.1.0"},
+                    }
+                }
+            }
+            (prof / "Default" / "Preferences").write_text(json.dumps(prefs_with_sw), encoding="utf-8")
+            (prof / ".midio_ext_sha256").write_text("old_sha256\n", encoding="utf-8")
+
+            _prepare_clean_chromium_profile(prof, widevine_dir=fake_wv)
+            self.assertFalse(sw_cache.exists())
+            self.assertTrue(cookies_file.is_file())
+            prefs_after = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+            ext_entry = prefs_after["extensions"]["settings"]["dodaponpcgklhcdinmfhcodblbpdejhb"]
+            self.assertNotIn("service_worker_registration_info", ext_entry)
 
         ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("contentSettings", ext_manifest["permissions"])
