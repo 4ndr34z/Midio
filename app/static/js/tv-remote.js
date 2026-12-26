@@ -101,6 +101,8 @@
     document.documentElement.style.setProperty("--midio-tv-zoom", cur + "%");
     const zoomLbl = document.getElementById("tv-kiosk-zoom-label");
     if (zoomLbl) zoomLbl.textContent = cur + "%";
+    const menuZoomLbl = document.getElementById("tv-kiosk-menu-zoom-label");
+    if (menuZoomLbl) menuZoomLbl.textContent = cur + "%";
     return cur;
   }
 
@@ -281,7 +283,7 @@
   function scrollFocusedIntoComfortableView(el) {
     if (!el) return;
     const headerEl = document.getElementById("midio-top-header-pill");
-    if (headerEl && headerEl.contains(el)) {
+    if ((headerEl && headerEl.contains(el)) || (hintBarEl && hintBarEl.contains(el))) {
       return;
     }
 
@@ -694,13 +696,15 @@
 
       const r0 = getNavigationRect(fromEl);
 
-      // Sone-separasjon på rot-nivå: Topplinjen (#midio-top-header-pill) vs. Hovedinnholdet (<main>)
+      // Sone-separasjon på rot-nivå: Topplinjen (#midio-top-header-pill), Hovedinnholdet (<main>) og Bunnlinjen (#tv-remote-hint-bar)
       if (layer.id === "root") {
         const topHeader = document.getElementById("midio-top-header-pill");
         const mainContent = document.querySelector("main");
+        const hintCands = hintBarEl ? getOrderedHeaderCandidates(hintBarEl, candidates) : [];
         if (topHeader && mainContent) {
           const inHeader = topHeader.contains(fromEl);
           const inMain = mainContent.contains(fromEl);
+          const inHintBar = Boolean(hintBarEl && hintBarEl.contains(fromEl));
 
           if (inHeader) {
             const headerCands = getOrderedHeaderCandidates(topHeader, candidates);
@@ -726,20 +730,60 @@
             if (dir === "up") {
               const rHeaderEl = fromEl.getBoundingClientRect();
               const upperHeaderCands = headerCands.filter((c) => c.getBoundingClientRect().bottom <= rHeaderEl.top + 4);
-              return upperHeaderCands.length > 0
-                ? findBestDirectionalCandidate(fromEl, rHeaderEl, upperHeaderCands, "up")
-                : null;
+              if (upperHeaderCands.length > 0) {
+                const inUpper = findBestDirectionalCandidate(fromEl, rHeaderEl, upperHeaderCands, "up");
+                if (inUpper) return inUpper;
+              }
+              // Hurtighopp: Trykk Opp fra topplinjen for å hoppe rett til bunnlinjen (A− / A+ / Klassisk TV-hvileskjerm)!
+              return hintCands[0] || null;
             }
           }
 
           if (inMain) {
             const mainCands = candidates.filter((c) => mainContent.contains(c));
-            if (dir === "left" || dir === "right" || dir === "down") {
+            if (dir === "left" || dir === "right") {
               return findBestDirectionalCandidate(fromEl, r0, mainCands, dir);
+            }
+            if (dir === "down") {
+              const downInMain = findBestDirectionalCandidate(fromEl, r0, mainCands, "down");
+              if (downInMain) return downInMain;
+              // Nederst i hovedinnholdet -> gå rett ned til bunnlinjen (A− / A+ / Klassisk TV-hvileskjerm)
+              return hintCands[0] || null;
             }
             if (dir === "up") {
               const upInMain = findBestDirectionalCandidate(fromEl, r0, mainCands, "up");
               if (upInMain) return upInMain;
+              window.scrollTo(0, 0);
+              const activeTab =
+                topHeader.querySelector(".main-view-tab.is-active") ||
+                topHeader.querySelector(".main-view-tab");
+              if (activeTab && isElementVisible(activeTab)) return activeTab;
+              const headerCands = getOrderedHeaderCandidates(topHeader, candidates);
+              return headerCands[0] || null;
+            }
+          }
+
+          if (inHintBar) {
+            const curIdx = hintCands.indexOf(fromEl);
+            if (dir === "right") {
+              return curIdx >= 0 && curIdx + 1 < hintCands.length ? hintCands[curIdx + 1] : null;
+            }
+            if (dir === "left") {
+              return curIdx > 0 ? hintCands[curIdx - 1] : null;
+            }
+            if (dir === "up") {
+              const mainCands = candidates.filter((c) => mainContent.contains(c));
+              if (mainCands.length > 0) {
+                const upMain = findBestDirectionalCandidate(fromEl, r0, mainCands, "up");
+                if (upMain) return upMain;
+                return mainCands[mainCands.length - 1];
+              }
+              const activeTab =
+                topHeader.querySelector(".main-view-tab.is-active") ||
+                topHeader.querySelector(".main-view-tab");
+              return activeTab && isElementVisible(activeTab) ? activeTab : null;
+            }
+            if (dir === "down") {
               window.scrollTo(0, 0);
               const activeTab =
                 topHeader.querySelector(".main-view-tab.is-active") ||
@@ -1641,6 +1685,46 @@
     }
     hintBarEl.appendChild(right);
     document.body.appendChild(hintBarEl);
+
+    // Legg også A− / A+ skalering inn i ☰ Hurtigmenyen øverst til høyre slik at den alltid nås fra toppen med 2 klikk
+    if (isTvKiosk && !document.getElementById("tv-kiosk-quick-zoom-row")) {
+      const quickPop = document.getElementById("quick-prefs-popover");
+      if (quickPop) {
+        const qRow = document.createElement("div");
+        qRow.id = "tv-kiosk-quick-zoom-row";
+        qRow.className =
+          "mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/25 bg-amber-500/10 px-3 py-2";
+        const qTitle = document.createElement("span");
+        qTitle.className = "text-[11px] font-extrabold text-amber-100";
+        qTitle.textContent = tx("TV-størrelse", "TV Scale");
+
+        const qCtrls = document.createElement("div");
+        qCtrls.className = "inline-flex items-center gap-1";
+        const qMinus = document.createElement("button");
+        qMinus.type = "button";
+        qMinus.className = "rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/15";
+        qMinus.textContent = "A−";
+        qMinus.addEventListener("click", () => applyStoredTvZoom(-1));
+
+        const qVal = document.createElement("span");
+        qVal.id = "tv-kiosk-menu-zoom-label";
+        qVal.className = "min-w-[2.8rem] text-center font-mono text-[11px] font-extrabold text-amber-300";
+        qVal.textContent = "100%";
+
+        const qPlus = document.createElement("button");
+        qPlus.type = "button";
+        qPlus.className = "rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-white/15";
+        qPlus.textContent = "A+";
+        qPlus.addEventListener("click", () => applyStoredTvZoom(1));
+
+        qCtrls.appendChild(qMinus);
+        qCtrls.appendChild(qVal);
+        qCtrls.appendChild(qPlus);
+        qRow.appendChild(qTitle);
+        qRow.appendChild(qCtrls);
+        quickPop.insertBefore(qRow, quickPop.children[1] || null);
+      }
+    }
   }
 
   function enableRemoteMode() {
