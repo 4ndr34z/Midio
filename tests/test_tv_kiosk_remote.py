@@ -519,8 +519,10 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             self.assertFalse(sw_cache.exists())
             self.assertTrue(cookies_file.is_file())
             prefs_after = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
-            ext_entry = prefs_after["extensions"]["settings"]["dodaponpcgklhcdinmfhcodblbpdejhb"]
-            self.assertNotIn("service_worker_registration_info", ext_entry)
+            self.assertNotIn(
+                "dodaponpcgklhcdinmfhcodblbpdejhb",
+                prefs_after["extensions"]["settings"],
+            )
 
         ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("contentSettings", ext_manifest["permissions"])

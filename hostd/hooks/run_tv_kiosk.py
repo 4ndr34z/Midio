@@ -277,13 +277,16 @@ def _prepare_clean_chromium_profile(
         if isinstance(ext_sec, dict):
             ext_settings = ext_sec.get("settings")
             if isinstance(ext_settings, dict):
-                for _eid, einfo in ext_settings.items():
-                    if isinstance(einfo, dict) and "tv_kiosk_ext" in str(einfo.get("path") or ""):
-                        einfo.pop("service_worker_registration_info", None)
-                        einfo.pop("manifest", None)
-        sw_script_cache = default_dir / "Service Worker" / "ScriptCache"
-        if sw_script_cache.is_dir():
-            shutil.rmtree(sw_script_cache, ignore_errors=True)
+                stale_eids = [
+                    _eid
+                    for _eid, einfo in ext_settings.items()
+                    if isinstance(einfo, dict) and "tv_kiosk_ext" in str(einfo.get("path") or "")
+                ]
+                for _eid in stale_eids:
+                    ext_settings.pop(_eid, None)
+        sw_dir = default_dir / "Service Worker"
+        if sw_dir.is_dir():
+            shutil.rmtree(sw_dir, ignore_errors=True)
         try:
             ext_marker.write_text(ext_digest + "\n", encoding="utf-8")
         except OSError:
