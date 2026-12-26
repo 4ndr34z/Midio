@@ -165,9 +165,28 @@ class TvKioskAndRemoteTests(unittest.TestCase):
         self.assertIn("js/tv-remote.js", base_html)
         self.assertIn('id="tv-ui-mode-classic-btn"', index_html)
         self.assertIn('id="tv-ui-mode-webapp-btn"', index_html)
+        self.assertIn('id="global-search-scope-bar"', index_html)
         self.assertNotIn("innerHTML", tv_js)
+        self.assertIn("activeRectCache", tv_js)
+        self.assertIn("collectCandidatesFromScope", tv_js)
         for forbidden_cdn in ("https://cdn.", "unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com"):
             self.assertNotIn(forbidden_cdn, tv_js)
+
+        app_js = (REPO_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("resolveContextualSearchScope", app_js)
+        self.assertIn("wantMovies", app_js)
+        self.assertIn('data-search-scope', app_js)
+
+        input_css = (REPO_ROOT / "app" / "static" / "src" / "input.css").read_text(encoding="utf-8")
+        self.assertIn("transition-duration: 0ms !important;", input_css)
+
+        from hostd.hooks.run_tv_kiosk import _write_wlr_mode_lock_script
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_py = _write_wlr_mode_lock_script(Path(tmp), low_mem=False)
+            lock_src = lock_py.read_text(encoding="utf-8")
+            self.assertIn('"--watch"', lock_src)
+            self.assertIn("AF_NETLINK", lock_src)
+            self.assertIn("'1920x1080'", lock_src)
 
     def test_fullscreen_cinema_osd_hud_navigation_and_action_dsp_mode(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -322,10 +341,10 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                             ln, buf = buf.split(b"\n", 1)
                             msg = json.loads(ln.decode("utf-8"))
                             received_cmds.append(msg["command"])
-                            req_id = msg.get("request_id", 0)
-                            conn.sendall((json.dumps({"data": {}, "request_id": req_id, "error": "success"}) + "\n").encode("utf-8"))
                             if len(received_cmds) == 2:
                                 still_connected_after_two = True
+                            req_id = msg.get("request_id", 0)
+                            conn.sendall((json.dumps({"data": {}, "request_id": req_id, "error": "success"}) + "\n").encode("utf-8"))
 
             th = threading.Thread(target=_mock_mpv, daemon=True)
             th.start()

@@ -1918,7 +1918,7 @@
       if (lastSeenLibraryRev > 0 && incomingLibRev !== lastSeenLibraryRev && !mediaMutationInFlight) {
         loadMoviesOverview(false);
         loadAudiobooksOverview(false);
-        const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+        const curQ = document.getElementById("library-search")?.value?.trim() || "";
         loadLocalLibrary(curQ);
       }
       lastSeenLibraryRev = incomingLibRev;
@@ -5454,7 +5454,7 @@
       showToast(tx(`Flyttet «${tr.title || "sang"}» til ${destLbl}!`, `Moved "${tr.title || "track"}" to ${destLbl}!`));
     } catch (err) {
       showToast(err.message, true);
-      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      const curQ = document.getElementById("library-search")?.value?.trim() || "";
       await loadLocalLibrary(curQ);
     } finally {
       mediaMutationInFlight = false;
@@ -5485,7 +5485,7 @@
       showToast(tx(`Slettet «${tr.title || "sang"}».`, `Deleted "${tr.title || "track"}".`));
     } catch (err) {
       showToast(err.message, true);
-      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      const curQ = document.getElementById("library-search")?.value?.trim() || "";
       await loadLocalLibrary(curQ);
     } finally {
       mediaMutationInFlight = false;
@@ -12541,7 +12541,7 @@
       if (ripBar) ripBar.value = Number(rip.percent || 0);
     } else if (lastCdRipWasActive) {
       lastCdRipWasActive = false;
-      const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
+      const curQ = document.getElementById("library-search")?.value?.trim() || "";
       loadLocalLibrary(curQ);
       if (rip.error) {
         showToast(rip.error, true);
@@ -14071,118 +14071,412 @@
     document.getElementById("pill-prev-btn")?.addEventListener("click", () => stepOrSeekFromPill(-1));
     document.getElementById("pill-next-btn")?.addEventListener("click", () => stepOrSeekFromPill(1));
 
-    // 5. Globalt Spotlight-søk (🔍 i topplinjen + Cmd/Ctrl+K)
+    // 5. Kontekststyrt & Globalt Spotlight-søk (🔍 i topplinjen, Blå tast på TV-fjernkontroll + Cmd/Ctrl+K)
     const searchModal = document.getElementById("global-search-modal");
     const searchInput = document.getElementById("global-search-input");
     const searchResults = document.getElementById("global-search-results");
+    const searchScopeBar = document.getElementById("global-search-scope-bar");
     let cachedHistoryForSearch = [];
+    let cachedPodcastsForSearch = [];
+    let livePodcastSearchHits = [];
+    let livePodcastSearchQuery = "";
+    let livePodcastSearchTimer = null;
+    let activeGlobalSearchScope = "all"; // "all" | "tv" | "audiobooks" | "radio" | "podcasts" | "library"
+
+    const resolveContextualSearchScope = (viewName) => {
+      if (viewName === "tv") return "tv";
+      if (viewName === "audiobooks") return "audiobooks";
+      if (viewName === "radio") return "radio";
+      if (viewName === "podcasts") return "podcasts";
+      if (viewName === "library") return "library";
+      return "all";
+    };
+
+    const getSearchPlaceholderForScope = (scope) => {
+      if (scope === "tv") {
+        return tx("Søk i filmer og serier (tittel, skuespiller, sjanger, år)...", "Search movies & series (title, actor, genre, year)...");
+      }
+      if (scope === "audiobooks") {
+        return tx("Søk i lydbøker (tittel, forfatter, innleser)...", "Search audiobooks (title, author, narrator)...");
+      }
+      if (scope === "radio") {
+        return tx("Søk etter radiokanal...", "Search radio stations...");
+      }
+      if (scope === "podcasts") {
+        return tx("Søk etter podkaster og episoder...", "Search podcasts & episodes...");
+      }
+      if (scope === "library") {
+        return tx("Søk i musikkbibliotek og CD-spor...", "Search music library & CD tracks...");
+      }
+      return tx("Søk i filmer, lydbøker, radio, podkast og musikk...", "Search movies, audiobooks, radio, podcasts & music...");
+    };
+
+    const syncSearchScopeUi = () => {
+      if (searchInput) {
+        searchInput.placeholder = getSearchPlaceholderForScope(activeGlobalSearchScope);
+      }
+      if (!searchScopeBar) return;
+      clearChildren(searchScopeBar);
+      const scopes = [
+        { id: "tv", label: tx("🎬 Filmer", "🎬 Movies") },
+        { id: "audiobooks", label: tx("📖 Lydbøker", "📖 Audiobooks") },
+        { id: "radio", label: tx("📻 Radio", "📻 Radio") },
+        { id: "podcasts", label: tx("🎙️ Podkaster", "🎙️ Podcasts") },
+        { id: "library", label: tx("🎵 Musikk", "🎵 Music") },
+        { id: "all", label: tx("✨ Alt", "✨ All") },
+      ];
+      scopes.forEach((sc) => {
+        const isAct = sc.id === activeGlobalSearchScope;
+        const chip = el(
+          "button",
+          isAct
+            ? "rounded-full border border-amber-400/70 bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+            : "rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/15 hover:text-white",
+          sc.label
+        );
+        chip.type = "button";
+        chip.setAttribute("data-search-scope", sc.id);
+        chip.addEventListener("click", () => {
+          activeGlobalSearchScope = sc.id;
+          syncSearchScopeUi();
+          ensureCatalogsLoadedForScope(sc.id);
+          renderGlobalSearchHits(searchInput?.value || "");
+        });
+        searchScopeBar.appendChild(chip);
+      });
+    };
 
     const closeGlobalSearch = () => {
+      if (livePodcastSearchTimer) {
+        clearTimeout(livePodcastSearchTimer);
+        livePodcastSearchTimer = null;
+      }
       searchModal?.classList.add("hidden");
       searchModal?.classList.remove("flex");
     };
+
+    const scheduleLivePodcastCatalogSearch = (rawQ) => {
+      const q = String(rawQ || "").trim();
+      if (livePodcastSearchTimer) {
+        clearTimeout(livePodcastSearchTimer);
+        livePodcastSearchTimer = null;
+      }
+      if (q.length < 2 || (activeGlobalSearchScope !== "podcasts" && activeGlobalSearchScope !== "all")) {
+        livePodcastSearchHits = [];
+        livePodcastSearchQuery = "";
+        return;
+      }
+      if (q.toLowerCase() === livePodcastSearchQuery) return;
+      livePodcastSearchTimer = setTimeout(async () => {
+        livePodcastSearchTimer = null;
+        try {
+          const data = await apiRequest(`/api/player/podcasts/search?q=${encodeURIComponent(q)}&source=all`);
+          if (String(searchInput?.value || "").trim().toLowerCase() !== q.toLowerCase()) return;
+          livePodcastSearchQuery = q.toLowerCase();
+          const eps = Array.isArray(data?.episodes) ? data.episodes.slice(0, 6) : [];
+          const sers = Array.isArray(data?.series) ? data.series.slice(0, 6) : [];
+          livePodcastSearchHits = [
+            ...eps.map((ep) => ({ kind: "ep", item: ep })),
+            ...sers.map((sr) => ({ kind: "series", item: sr })),
+          ];
+          if (searchModal && !searchModal.classList.contains("hidden")) {
+            renderGlobalSearchHits(searchInput?.value || "");
+          }
+        } catch (_e) {
+          // Ignorer ved offline lokalnett
+        }
+      }, 240);
+    };
+
     const renderGlobalSearchHits = (rawQ) => {
       if (!searchResults) return;
       clearChildren(searchResults);
       const q = String(rawQ || "").trim().toLowerCase();
+      const sc = activeGlobalSearchScope;
+      const wantMovies = sc === "tv" || sc === "all";
+      const wantAudiobooks = sc === "audiobooks" || sc === "all";
+      const wantRadio = sc === "radio" || sc === "all";
+      const wantPodcasts = sc === "podcasts" || sc === "all";
+      const wantMusic = sc === "library" || sc === "all";
+      const wantHistory = sc === "all";
 
       const hits = [];
-      const seenSlugs = new Set();
-      document.querySelectorAll("[data-station-card][data-slug]").forEach((card) => {
-        const slug = card.getAttribute("data-slug") || "";
-        if (!slug || seenSlugs.has(slug)) return;
-        const name = (card.getAttribute("data-station-name") || card.textContent || "").trim();
-        const hay = `${name} ${slug}`.toLowerCase();
-        if (!q || hay.includes(q)) {
-          seenSlugs.add(slug);
-          hits.push({
-            badge: "RADIO",
-            badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/30",
-            title: card.getAttribute("data-station-name") || slug,
-            sub: card.getAttribute("data-category")?.toUpperCase() || "Direkteradio",
-            onPick: () => {
-              closeGlobalSearch();
-              playStation(slug);
-            },
-          });
-        }
-      });
 
-      document.querySelectorAll("[data-spatial-podcast-id]").forEach((tile) => {
-        const fid = Number(tile.getAttribute("data-spatial-podcast-id") || 0);
-        const title = (tile.querySelector("p")?.textContent || "").trim();
-        if (fid > 0 && title && (!q || title.toLowerCase().includes(q))) {
-          hits.push({
-            badge: "PODKAST",
-            badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
-            title,
-            sub: tx("Åpne episodeliste", "Open episodes"),
-            onPick: () => {
-              closeGlobalSearch();
-              switchMainView("podcasts");
-              openPodcastFeed(fid);
-            },
-          });
-        }
-      });
-
-      cachedAudiobooksForSearch.forEach((ab) => {
-        const hay = `${ab.title || ""} ${ab.author || ""} ${ab.narrator || ""} ${ab.description || ""}`.toLowerCase();
-        if (!q || hay.includes(q)) {
-          hits.push({
-            badge: tx("LYDBOK", "AUDIOBOOK"),
-            badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
-            title: ab.title || "Lydbok",
-            sub: [ab.author, ab.narrator ? `${tx("Lest av", "Read by")} ${ab.narrator}` : ""].filter(Boolean).join(" • "),
-            onPick: () => {
-              closeGlobalSearch();
-              switchMainView("audiobooks");
-              openAudiobookDetailModal(ab.book_uid);
-            },
-          });
-        }
-      });
-
-      if (lastUsbCdStateCache?.disc?.tracks) {
-        const d = lastUsbCdStateCache.disc;
-        d.tracks.forEach((tr) => {
-          const tTitle = tr.title || `Spor ${tr.number}`;
-          const hay = `${tTitle} ${d.artist || ""} ${d.album || ""}`.toLowerCase();
-          if (q && hay.includes(q)) {
+      if (wantMovies) {
+        if (movieState.dvd?.disc_present && movieState.dvd?.disc) {
+          const dTitle = movieState.dvd.disc.title || "DVD-film";
+          if (!q || `${dTitle} dvd`.toLowerCase().includes(q)) {
             hits.push({
-              badge: "CD",
-              badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/30",
-              title: `${tr.number}. ${tTitle}`,
-              sub: `${d.artist || "Lyd-CD"} – ${d.album || ""}`,
-              onPick: async () => {
+              badge: "DVD",
+              badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
+              title: dTitle,
+              sub: tx("Optisk DVD-plate klar til avspilling", "Optical DVD disc ready to play"),
+              onPick: () => {
                 closeGlobalSearch();
-                const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.number }).catch(() => null);
-                if (res?.usb_cd) renderUsbCdView(res.usb_cd);
-                if (res?.status) renderStatus(res.status);
+                const mainT = Number(movieState.dvd?.disc?.main_title_num || 1);
+                playMovieOrDvdOnTv({ kind: "dvd", dvdTitle: mainT });
+              },
+            });
+          }
+        }
+
+        const seriesList = Array.isArray(movieState.series) ? movieState.series : [];
+        seriesList.forEach((sr) => {
+          const eps = Array.isArray(sr.episodes) ? sr.episodes : [];
+          const hay = `${sr.title || ""} serie tv-serie`.toLowerCase();
+          if (!q || hay.includes(q)) {
+            hits.push({
+              badge: tx("SERIE", "SERIES"),
+              badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
+              title: sr.title || "TV-serie",
+              sub: `${eps.length} ${tx("episoder", "episodes")}`,
+              thumbUrl: sr.poster_uid ? `/api/player/movies/${encodeURIComponent(sr.poster_uid)}/poster` : "",
+              onPick: () => {
+                closeGlobalSearch();
+                switchMainView("tv");
+                switchTvSubtab("movies");
+                openSeriesDrawer(sr.series_key);
+              },
+            });
+          }
+        });
+
+        const moviesList = Array.isArray(movieState.movies) ? movieState.movies : [];
+        moviesList.forEach((mov) => {
+          if (!q && mov.is_series) return;
+          const hay = `${mov.title || ""} ${mov.official_title || ""} ${mov.clean_name || ""} ${mov.series_title || ""} ${mov.year || ""} ${mov.genre || ""} ${mov.starring || ""} ${mov.director || ""} ${mov.description || ""} ${mov.imdb_id || ""}`.toLowerCase();
+          if (!q || hay.includes(q)) {
+            const pos = Number(mov.progress?.position_sec || 0);
+            const dur = Math.max(Number(mov.duration_sec || 0), Number(mov.progress?.duration_sec || 0));
+            const subParts = [];
+            if (mov.year) subParts.push(String(mov.year));
+            if (dur >= 60) subParts.push(`${Math.round(dur / 60)} min`);
+            if (mov.genre) {
+              const shortG = String(mov.genre).split(",").slice(0, 2).map((g) => g.trim()).filter(Boolean).join(", ");
+              if (shortG) subParts.push(shortG);
+            }
+            if (mov.starring) {
+              const shortCast = String(mov.starring).split(",").slice(0, 2).map((c) => c.trim()).filter(Boolean).join(", ");
+              if (shortCast) subParts.push(`★ ${shortCast}`);
+            }
+            const epCode = mov.is_series
+              ? `S${String(mov.season_num || 1).padStart(2, "0")}E${String(mov.episode_num || 1).padStart(2, "0")}`
+              : "";
+            hits.push({
+              badge: epCode || tx("FILM", "MOVIE"),
+              badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
+              title: mov.is_series && mov.series_title ? `${mov.series_title} · ${mov.episode_title || mov.title}` : (mov.title || "Film"),
+              sub: subParts.join(" • ") || (mov.format_badge || "HDMI / Nettleser"),
+              thumbUrl: mov.uid ? `/api/player/movies/${encodeURIComponent(mov.uid)}/poster` : "",
+              onPick: () => {
+                closeGlobalSearch();
+                if (document.documentElement.classList.contains("tv-kiosk-mode")) {
+                  playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
+                } else {
+                  switchMainView("tv");
+                  switchTvSubtab("movies");
+                  openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
+                }
               },
             });
           }
         });
       }
 
-      cachedHistoryForSearch.forEach((it) => {
-        const subMeta = [it.station_name || it.station_or_album, it.album, it.time_str].filter(Boolean).join(" · ");
-        const hay = `${it.title || ""} ${it.artist || ""} ${it.album || ""} ${it.station_name || ""} ${it.station_or_album || ""}`.toLowerCase();
-        if (q && hay.includes(q)) {
-          hits.push({
-            badge: "HISTORIKK",
-            badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
-            title: `${it.artist ? it.artist + " – " : ""}${it.title || ""}`,
-            sub: subMeta || it.source || "",
-            onPick: () => {
-              closeGlobalSearch();
-              document.getElementById("open-history-modal-btn")?.click();
-            },
+      if (wantAudiobooks) {
+        cachedAudiobooksForSearch.forEach((ab) => {
+          const hay = `${ab.title || ""} ${ab.author || ""} ${ab.narrator || ""} ${ab.description || ""}`.toLowerCase();
+          if (!q || hay.includes(q)) {
+            hits.push({
+              badge: tx("LYDBOK", "AUDIOBOOK"),
+              badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
+              title: ab.title || "Lydbok",
+              sub: [ab.author, ab.narrator ? `${tx("Lest av", "Read by")} ${ab.narrator}` : ""].filter(Boolean).join(" • "),
+              thumbUrl: ab.has_cover && ab.book_uid ? `/api/player/audiobooks/${encodeURIComponent(ab.book_uid)}/cover` : "",
+              onPick: () => {
+                closeGlobalSearch();
+                switchMainView("audiobooks");
+                openAudiobookDetailModal(ab.book_uid);
+              },
+            });
+          }
+        });
+      }
+
+      if (wantRadio) {
+        const seenSlugs = new Set();
+        document.querySelectorAll("[data-station-card][data-slug]").forEach((card) => {
+          const slug = card.getAttribute("data-slug") || "";
+          if (!slug || seenSlugs.has(slug)) return;
+          const name = (card.getAttribute("data-station-name") || card.textContent || "").trim();
+          const cat = card.getAttribute("data-category") || "";
+          const hay = `${name} ${slug} ${cat}`.toLowerCase();
+          if (!q || hay.includes(q)) {
+            seenSlugs.add(slug);
+            hits.push({
+              badge: "RADIO",
+              badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/30",
+              title: card.getAttribute("data-station-name") || slug,
+              sub: cat ? cat.toUpperCase() : tx("Direkteradio", "Live Radio"),
+              onPick: () => {
+                closeGlobalSearch();
+                playStation(slug);
+              },
+            });
+          }
+        });
+      }
+
+      if (wantPodcasts) {
+        const seenFeedIds = new Set();
+        cachedPodcastsForSearch.forEach((fd) => {
+          const fid = Number(fd.id || 0);
+          const title = String(fd.title || "").trim();
+          const hay = `${title} ${fd.author || ""} ${fd.description || ""}`.toLowerCase();
+          if (fid > 0 && title && (!q || hay.includes(q))) {
+            seenFeedIds.add(fid);
+            hits.push({
+              badge: tx("PODKAST", "PODCAST"),
+              badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
+              title,
+              sub: fd.author || tx("Åpne episodeliste", "Open episodes"),
+              onPick: () => {
+                closeGlobalSearch();
+                switchMainView("podcasts");
+                openPodcastFeed(fid);
+              },
+            });
+          }
+        });
+
+        document.querySelectorAll("[data-spatial-podcast-id]").forEach((tile) => {
+          const fid = Number(tile.getAttribute("data-spatial-podcast-id") || 0);
+          if (!fid || seenFeedIds.has(fid)) return;
+          const title = (tile.querySelector("p")?.textContent || "").trim();
+          if (title && (!q || title.toLowerCase().includes(q))) {
+            seenFeedIds.add(fid);
+            hits.push({
+              badge: tx("PODKAST", "PODCAST"),
+              badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
+              title,
+              sub: tx("Åpne episodeliste", "Open episodes"),
+              onPick: () => {
+                closeGlobalSearch();
+                switchMainView("podcasts");
+                openPodcastFeed(fid);
+              },
+            });
+          }
+        });
+
+        if (q.length >= 2 && livePodcastSearchQuery === q) {
+          livePodcastSearchHits.forEach((entry) => {
+            if (entry.kind === "ep") {
+              const ep = entry.item;
+              hits.push({
+                badge: "NRK EPISODE",
+                badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
+                title: ep.title || "Episode",
+                sub: ep.series_title || "NRK Radio",
+                onPick: () => {
+                  closeGlobalSearch();
+                  playPodcastEpisode({
+                    feed_id: 0,
+                    feed_title: ep.series_title || "NRK Radio",
+                    episode_uid: ep.episode_uid,
+                    title: ep.title,
+                    subtitle: ep.series_title || "NRK Radio",
+                    nrk_series_id: ep.nrk_series_id,
+                    nrk_episode_id: ep.nrk_episode_id,
+                    nrk_kind: ep.nrk_kind || "podcast",
+                    artwork_url: ep.artwork_url || "",
+                    duration_sec: ep.duration_sec || 0,
+                    resume: true,
+                  });
+                },
+              });
+            } else if (entry.kind === "series") {
+              const sr = entry.item;
+              hits.push({
+                badge: tx("PODKAST-KATALOG", "PODCAST CATALOG"),
+                badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
+                title: sr.title || "Podkast",
+                sub: sr.author || tx("Åpne i Podkaster", "Open in Podcasts"),
+                onPick: () => {
+                  closeGlobalSearch();
+                  switchMainView("podcasts");
+                  const podInp = document.getElementById("apple-podcast-query");
+                  if (podInp) {
+                    podInp.value = sr.title || q;
+                    searchApplePodcastsCatalog(podInp.value);
+                  }
+                },
+              });
+            }
           });
         }
-      });
+      }
 
-      const capped = hits.slice(0, q ? 24 : 10);
+      if (wantMusic) {
+        localLibraryAllTracks.forEach((tr, idx) => {
+          const hay = `${tr.title || ""} ${tr.artist || ""} ${tr.album || ""} ${tr.folder || ""}`.toLowerCase();
+          if (!q || hay.includes(q)) {
+            hits.push({
+              badge: tr.is_smb ? "MUSIKK • NAS" : (tr.codec || "MUSIKK"),
+              badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
+              title: tr.title || "Låt",
+              sub: [tr.artist, tr.album].filter(Boolean).join(" • ") || tx("Musikkbibliotek", "Music Library"),
+              onPick: () => {
+                closeGlobalSearch();
+                playLocalLibraryTrackAt(localLibraryAllTracks, idx);
+              },
+            });
+          }
+        });
+
+        if (lastUsbCdStateCache?.disc?.tracks) {
+          const d = lastUsbCdStateCache.disc;
+          d.tracks.forEach((tr) => {
+            const tTitle = tr.title || `Spor ${tr.number}`;
+            const hay = `${tTitle} ${d.artist || ""} ${d.album || ""}`.toLowerCase();
+            if (!q || hay.includes(q)) {
+              hits.push({
+                badge: "CD",
+                badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/30",
+                title: `${tr.number}. ${tTitle}`,
+                sub: `${d.artist || "Lyd-CD"} – ${d.album || ""}`,
+                onPick: async () => {
+                  closeGlobalSearch();
+                  const res = await apiRequest("/api/player/cd/play", "POST", { track_num: tr.number }).catch(() => null);
+                  if (res?.usb_cd) renderUsbCdView(res.usb_cd);
+                  if (res?.status) renderStatus(res.status);
+                },
+              });
+            }
+          });
+        }
+      }
+
+      if (wantHistory) {
+        cachedHistoryForSearch.forEach((it) => {
+          const subMeta = [it.station_name || it.station_or_album, it.album, it.time_str].filter(Boolean).join(" · ");
+          const hay = `${it.title || ""} ${it.artist || ""} ${it.album || ""} ${it.station_name || ""} ${it.station_or_album || ""}`.toLowerCase();
+          if (q && hay.includes(q)) {
+            hits.push({
+              badge: tx("HISTORIKK", "HISTORY"),
+              badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
+              title: `${it.artist ? it.artist + " – " : ""}${it.title || ""}`,
+              sub: subMeta || it.source || "",
+              onPick: () => {
+                closeGlobalSearch();
+                document.getElementById("open-history-modal-btn")?.click();
+              },
+            });
+          }
+        });
+      }
+
+      const capped = hits.slice(0, q ? 30 : 12);
       if (!capped.length) {
         searchResults.appendChild(
           el("p", "py-6 text-center text-xs text-zinc-400", tx("Ingen treff – prøv et annet søkeord.", "No matches – try another search term."))
@@ -14196,6 +14490,13 @@
           "flex w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5 text-left transition hover:bg-white/[0.09]"
         );
         btn.type = "button";
+        if (h.thumbUrl) {
+          const thumb = el("img", "h-11 w-8 shrink-0 rounded-lg bg-zinc-900 object-cover");
+          thumb.loading = "lazy";
+          thumb.src = h.thumbUrl;
+          thumb.alt = "";
+          btn.appendChild(thumb);
+        }
         const left = el("div", "min-w-0 flex-1");
         left.appendChild(el("p", "truncate text-xs font-extrabold text-white sm:text-sm", h.title));
         if (h.sub) left.appendChild(el("p", "truncate text-[11px] text-zinc-400", h.sub));
@@ -14207,22 +14508,61 @@
       });
     };
 
+    const ensureCatalogsLoadedForScope = (scope) => {
+      const refreshIfOpen = () => {
+        if (searchModal && !searchModal.classList.contains("hidden")) {
+          renderGlobalSearchHits(searchInput?.value || "");
+        }
+      };
+      if ((scope === "tv" || scope === "all") && (!Array.isArray(movieState.movies) || movieState.movies.length === 0)) {
+        loadMoviesOverview(false).then(refreshIfOpen).catch(() => {});
+      }
+      if ((scope === "audiobooks" || scope === "all") && cachedAudiobooksForSearch.length === 0) {
+        loadAudiobooksOverview(false).then(refreshIfOpen).catch(() => {});
+      }
+      if ((scope === "library" || scope === "all") && localLibraryAllTracks.length === 0) {
+        loadLocalLibrary("").then(refreshIfOpen).catch(() => {});
+      }
+      if ((scope === "podcasts" || scope === "all") && cachedPodcastsForSearch.length === 0) {
+        apiRequest("/api/player/podcasts")
+          .then((data) => {
+            if (Array.isArray(data?.feeds)) {
+              cachedPodcastsForSearch = data.feeds;
+              refreshIfOpen();
+            }
+          })
+          .catch(() => {});
+      }
+      if (scope === "all" && cachedHistoryForSearch.length === 0) {
+        apiRequest("/api/player/history")
+          .then((histRes) => {
+            const histItems = histRes?.history || histRes?.items;
+            if (Array.isArray(histItems)) {
+              cachedHistoryForSearch = histItems;
+              if (searchInput?.value) refreshIfOpen();
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
     const openGlobalSearch = async () => {
       closeQuickPrefs();
       if (!searchModal) return;
+      activeGlobalSearchScope = resolveContextualSearchScope(activeMainView);
+      syncSearchScopeUi();
       searchModal.classList.remove("hidden");
       searchModal.classList.add("flex");
       if (searchInput) {
         searchInput.value = "";
+        livePodcastSearchHits = [];
+        livePodcastSearchQuery = "";
         renderGlobalSearchHits("");
-        setTimeout(() => searchInput.focus(), 30);
+        if (!document.documentElement.classList.contains("tv-kiosk-mode")) {
+          setTimeout(() => searchInput.focus(), 30);
+        }
       }
-      const histRes = await apiRequest("/api/player/history").catch(() => null);
-      const histItems = histRes?.history || histRes?.items;
-      if (Array.isArray(histItems)) {
-        cachedHistoryForSearch = histItems;
-        if (searchInput?.value) renderGlobalSearchHits(searchInput.value);
-      }
+      ensureCatalogsLoadedForScope(activeGlobalSearchScope);
     };
 
     document.getElementById("open-global-search-btn")?.addEventListener("click", openGlobalSearch);
@@ -14230,7 +14570,10 @@
     searchModal?.addEventListener("click", (ev) => {
       if (ev.target === searchModal) closeGlobalSearch();
     });
-    searchInput?.addEventListener("input", () => renderGlobalSearchHits(searchInput.value));
+    searchInput?.addEventListener("input", () => {
+      renderGlobalSearchHits(searchInput.value);
+      scheduleLivePodcastCatalogSearch(searchInput.value);
+    });
 
     // 6. Temavelger-galleri (alle 5 Midio UX-konsepter: Nordic, Spatial, Hi-Fi Rack, Roon, Familie Bento)
     const themeModal = document.getElementById("theme-picker-modal");

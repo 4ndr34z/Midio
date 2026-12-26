@@ -49,6 +49,7 @@
 
   let enabled = false;
   let currentEl = null;
+  let currentFocusedCard = null;
   let editingSliderEl = null;
   let sliderBadgeEl = null;
   let hintBarEl = null;
@@ -59,6 +60,8 @@
   let selectOverlayEl = null;
   let lastActiveLayerId = "root";
   const returnFocusStack = [];
+  let activeRectCache = null;
+  let activeCardCache = null;
 
   // Tilstandsløs motkilde-vakt (dersom både USB/DOM og CEC er aktive samtidig i testmiljø)
   let lastHandledKey = "";
@@ -74,14 +77,14 @@
   let remoteSeq = 0;
   let lastFocusMemory = null; // { cx: number, cy: number, zone: "header" | "main" | "other" }
 
-  const TV_ZOOM_STEPS = [100, 118, 132, 146];
-  const TV_ZOOM_STORAGE_KEY = "midio_tv_kiosk_zoom_pct";
+  const TV_ZOOM_STEPS = [88, 100, 114, 128];
+  const TV_ZOOM_STORAGE_KEY = "midio_tv_kiosk_zoom_v2_pct";
 
   function applyStoredTvZoom(deltaStep) {
-    if (!isTvKiosk) return 118;
-    let cur = 118;
+    if (!isTvKiosk) return 100;
+    let cur = 100;
     try {
-      const saved = parseInt(window.localStorage.getItem(TV_ZOOM_STORAGE_KEY) || "118", 10);
+      const saved = parseInt(window.localStorage.getItem(TV_ZOOM_STORAGE_KEY) || "100", 10);
       if (TV_ZOOM_STEPS.includes(saved)) cur = saved;
     } catch (_e) {
       // Ignorer
@@ -119,13 +122,15 @@
 
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
-    if (el.offsetWidth < 6 || el.offsetHeight < 6) return false;
+    if (el.classList && el.classList.contains("hidden")) return false;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
     if (el.closest(".hidden, [hidden], [aria-hidden='true']")) return false;
     const closedDetails = el.closest("details:not([open])");
     if (closedDetails) {
       const sum = closedDetails.querySelector(":scope > summary");
       if (el !== sum && (!sum || !sum.contains(el))) return false;
     }
+    if (el.offsetWidth < 6 || el.offsetHeight < 6) return false;
     return true;
   }
 
@@ -133,11 +138,11 @@
     for (let i = 0; i < LAYER_PRIORITY_IDS.length; i += 1) {
       const id = LAYER_PRIORITY_IDS[i];
       const el = document.getElementById(id);
-      if (el && isElementVisible(el)) {
+      if (el && !el.classList.contains("hidden") && isElementVisible(el)) {
         return { id, root: el };
       }
     }
-    const genericDialogs = document.querySelectorAll("[role='dialog'][aria-modal='true']");
+    const genericDialogs = document.querySelectorAll("[role='dialog'][aria-modal='true']:not(.hidden)");
     for (let i = genericDialogs.length - 1; i >= 0; i -= 1) {
       const dlg = genericDialogs[i];
       if (isElementVisible(dlg)) {
@@ -149,49 +154,93 @@
 
   function getCardContainer(el) {
     if (!el || !el.closest) return null;
-    return el.closest(
+    if (activeCardCache && activeCardCache.has(el)) {
+      return activeCardCache.get(el);
+    }
+    const card = el.closest(
       ".tv-media-card, .station-card, [data-book-uid], .spatial-showcase-card, .podcast-feed-card, .spatial-fav-item"
     );
+    if (activeCardCache) activeCardCache.set(el, card);
+    return card;
   }
 
   function getNavigationRect(el) {
-    const card = getCardContainer(el);
-    if (card && isElementVisible(card)) {
-      // Dersom kortet har flere synlige primærknapper ved siden av hverandre (f.eks. Lydbok: Spill + Kapitler, eller NRK + ⟲),
-      // bruk selve knappens rektangel slik at Venstre/Høyre mellom de to knappene i kortet fungerer naturlig.
-      const innerBtns = card.querySelectorAll("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore])");
-      let visCount = 0;
-      for (let i = 0; i < innerBtns.length; i += 1) {
-        if (isElementVisible(innerBtns[i])) visCount += 1;
-        if (visCount > 1) return el.getBoundingClientRect();
-      }
-      return card.getBoundingClientRect();
+    if (activeRectCache && activeRectCache.has(el)) {
+      return activeRectCache.get(el);
     }
-    return el.getBoundingClientRect();
+    let rect;
+    const card = getCardContainer(el);
+    if (card && !card.classList.contains("hidden")) {
+      let multi = card.dataset.tvMultiBtn;
+      if (!multi) {
+        const innerBtns = card.querySelectorAll("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore]):not(.tv-kiosk-hide)");
+        let visCount = 0;
+        for (let i = 0; i < innerBtns.length; i += 1) {
+          if (isElementVisible(innerBtns[i])) visCount += 1;
+          if (visCount > 1) break;
+        }
+        multi = visCount > 1 ? "2" : "1";
+        card.dataset.tvMultiBtn = multi;
+      }
+      rect = multi === "2" ? el.getBoundingClientRect() : card.getBoundingClientRect();
+    } else {
+      rect = el.getBoundingClientRect();
+    }
+    if (activeRectCache) activeRectCache.set(el, rect);
+    return rect;
   }
 
-  function getFocusableCandidates(rootEl) {
-    const scope = rootEl || document.body;
+  function collectCandidatesFromScope(scope, list) {
+    if (!scope || scope.classList?.contains("hidden")) return;
     const raw = scope.querySelectorAll(FOCUSABLE_SELECTOR);
-    const list = [];
     for (let i = 0; i < raw.length; i += 1) {
       const el = raw[i];
       if (el.hasAttribute("data-tv-ignore") || el.hasAttribute("data-tv-secondary")) continue;
-      // Unngå dobbeltfokus på små dekorative underknapper inne i kort som selv er en klikkbar role="button" (f.eks. Kilder på Hjem-siden)
+      if (isTvKiosk && el.classList.contains("tv-kiosk-hide")) continue;
+      if (el.closest(".hidden, [hidden], [aria-hidden='true']")) continue;
       const outerRoleBtn = el.parentElement?.closest("[role='button'][tabindex='0']");
-      if (outerRoleBtn && outerRoleBtn !== el && scope.contains(outerRoleBtn) && isElementVisible(outerRoleBtn)) {
+      if (outerRoleBtn && outerRoleBtn !== el && scope.contains(outerRoleBtn) && !outerRoleBtn.classList.contains("hidden")) {
         continue;
       }
       if (!isElementVisible(el)) continue;
       list.push(el);
     }
+  }
+
+  function getFocusableCandidates(rootEl) {
+    const scope = rootEl || document.body;
+    const list = [];
+    if (scope === document.body) {
+      // Skann KUN aktiv topplinje, aktiv hovedseksjon og bunnlinje – hopper over tusenvis av skjulte noder i andre faner/modaler!
+      collectCandidatesFromScope(document.getElementById("midio-top-header-pill"), list);
+      const mainEl = document.querySelector("main");
+      if (mainEl) {
+        const activeViews = mainEl.querySelectorAll(":scope > div:not(.hidden), :scope > section:not(.hidden)");
+        if (activeViews.length > 0) {
+          for (let i = 0; i < activeViews.length; i += 1) {
+            collectCandidatesFromScope(activeViews[i], list);
+          }
+        } else {
+          collectCandidatesFromScope(mainEl, list);
+        }
+      } else {
+        collectCandidatesFromScope(document.getElementById("lock-app-root") || document.body, list);
+      }
+      collectCandidatesFromScope(hintBarEl, list);
+      return list;
+    }
+    collectCandidatesFromScope(scope, list);
     return list;
   }
 
   function clearVisualFocus() {
-    document.querySelectorAll(".tv-remote-focused, .tv-card-focused, .tv-slider-editing").forEach((node) => {
-      node.classList.remove("tv-remote-focused", "tv-card-focused", "tv-slider-editing");
-    });
+    if (currentEl) {
+      currentEl.classList.remove("tv-remote-focused", "tv-slider-editing");
+    }
+    if (currentFocusedCard) {
+      currentFocusedCard.classList.remove("tv-card-focused");
+      currentFocusedCard = null;
+    }
   }
 
   function updateSliderBadge() {
@@ -347,6 +396,7 @@
     const parentCard = getCardContainer(el);
     if (parentCard) {
       parentCard.classList.add("tv-card-focused");
+      currentFocusedCard = parentCard;
     }
     if (editingSliderEl === el) {
       el.classList.add("tv-slider-editing");
@@ -632,77 +682,81 @@
   }
 
   function findNextSpatialTarget(fromEl, dir) {
-    const layer = getActiveFocusRoot();
-    const candidates = getFocusableCandidates(layer.root);
-    if (candidates.length === 0) return null;
-    if (!fromEl || !isElementVisible(fromEl) || !layer.root.contains(fromEl)) {
-      return candidates[0];
-    }
+    activeRectCache = new Map();
+    activeCardCache = new Map();
+    try {
+      const layer = getActiveFocusRoot();
+      const candidates = getFocusableCandidates(layer.root);
+      if (candidates.length === 0) return null;
+      if (!fromEl || !isElementVisible(fromEl) || !layer.root.contains(fromEl)) {
+        return candidates[0];
+      }
 
-    const r0 = getNavigationRect(fromEl);
+      const r0 = getNavigationRect(fromEl);
 
-    // Sone-separasjon på rot-nivå: Topplinjen (#midio-top-header-pill) vs. Hovedinnholdet (<main>)
-    if (layer.id === "root") {
-      const topHeader = document.getElementById("midio-top-header-pill");
-      const mainContent = document.querySelector("main");
-      if (topHeader && mainContent) {
-        const inHeader = topHeader.contains(fromEl);
-        const inMain = mainContent.contains(fromEl);
+      // Sone-separasjon på rot-nivå: Topplinjen (#midio-top-header-pill) vs. Hovedinnholdet (<main>)
+      if (layer.id === "root") {
+        const topHeader = document.getElementById("midio-top-header-pill");
+        const mainContent = document.querySelector("main");
+        if (topHeader && mainContent) {
+          const inHeader = topHeader.contains(fromEl);
+          const inMain = mainContent.contains(fromEl);
 
-        if (inHeader) {
-          const headerCands = getOrderedHeaderCandidates(topHeader, candidates);
-          const curIdx = headerCands.indexOf(fromEl);
-          if (dir === "right") {
-            return curIdx >= 0 && curIdx + 1 < headerCands.length ? headerCands[curIdx + 1] : null;
-          }
-          if (dir === "left") {
-            return curIdx > 0 ? headerCands[curIdx - 1] : null;
-          }
-          if (dir === "down") {
-            const rHeaderEl = fromEl.getBoundingClientRect();
-            const lowerHeaderCands = headerCands.filter((c) => c.getBoundingClientRect().top >= rHeaderEl.bottom - 4);
-            if (lowerHeaderCands.length > 0) {
-              const inLowerHeader = findBestDirectionalCandidate(fromEl, rHeaderEl, lowerHeaderCands, "down");
-              if (inLowerHeader) return inLowerHeader;
-            }
-            // Dersom brukeren står på en annen hovedfane og trykker Ned, åpnes seksjonen automatisk når man går inn i den!
-            if (fromEl.classList.contains("main-view-tab") && !fromEl.classList.contains("is-active")) {
-              fromEl.click();
-            }
-            return pickFirstPrimaryMainTarget(mainContent, null);
-          }
-          if (dir === "up") {
-            const rHeaderEl = fromEl.getBoundingClientRect();
-            const upperHeaderCands = headerCands.filter((c) => c.getBoundingClientRect().bottom <= rHeaderEl.top + 4);
-            return upperHeaderCands.length > 0
-              ? findBestDirectionalCandidate(fromEl, rHeaderEl, upperHeaderCands, "up")
-              : null;
-          }
-        }
-
-        if (inMain) {
-          const mainCands = candidates.filter((c) => mainContent.contains(c));
-          if (dir === "left" || dir === "right" || dir === "down") {
-            return findBestDirectionalCandidate(fromEl, r0, mainCands, dir);
-          }
-          if (dir === "up") {
-            const upInMain = findBestDirectionalCandidate(fromEl, r0, mainCands, "up");
-            if (upInMain) return upInMain;
-            // Øverst i hovedinnholdet -> løft fokus rett opp til aktiv fane i topplinjen!
-            window.scrollTo(0, 0);
-            const activeTab =
-              topHeader.querySelector(".main-view-tab.is-active") ||
-              topHeader.querySelector(".main-view-tab");
-            if (activeTab && isElementVisible(activeTab)) return activeTab;
+          if (inHeader) {
             const headerCands = getOrderedHeaderCandidates(topHeader, candidates);
-            return headerCands[0] || null;
+            const curIdx = headerCands.indexOf(fromEl);
+            if (dir === "right") {
+              return curIdx >= 0 && curIdx + 1 < headerCands.length ? headerCands[curIdx + 1] : null;
+            }
+            if (dir === "left") {
+              return curIdx > 0 ? headerCands[curIdx - 1] : null;
+            }
+            if (dir === "down") {
+              const rHeaderEl = fromEl.getBoundingClientRect();
+              const lowerHeaderCands = headerCands.filter((c) => c.getBoundingClientRect().top >= rHeaderEl.bottom - 4);
+              if (lowerHeaderCands.length > 0) {
+                const inLowerHeader = findBestDirectionalCandidate(fromEl, rHeaderEl, lowerHeaderCands, "down");
+                if (inLowerHeader) return inLowerHeader;
+              }
+              if (fromEl.classList.contains("main-view-tab") && !fromEl.classList.contains("is-active")) {
+                fromEl.click();
+              }
+              return pickFirstPrimaryMainTarget(mainContent, null);
+            }
+            if (dir === "up") {
+              const rHeaderEl = fromEl.getBoundingClientRect();
+              const upperHeaderCands = headerCands.filter((c) => c.getBoundingClientRect().bottom <= rHeaderEl.top + 4);
+              return upperHeaderCands.length > 0
+                ? findBestDirectionalCandidate(fromEl, rHeaderEl, upperHeaderCands, "up")
+                : null;
+            }
+          }
+
+          if (inMain) {
+            const mainCands = candidates.filter((c) => mainContent.contains(c));
+            if (dir === "left" || dir === "right" || dir === "down") {
+              return findBestDirectionalCandidate(fromEl, r0, mainCands, dir);
+            }
+            if (dir === "up") {
+              const upInMain = findBestDirectionalCandidate(fromEl, r0, mainCands, "up");
+              if (upInMain) return upInMain;
+              window.scrollTo(0, 0);
+              const activeTab =
+                topHeader.querySelector(".main-view-tab.is-active") ||
+                topHeader.querySelector(".main-view-tab");
+              if (activeTab && isElementVisible(activeTab)) return activeTab;
+              const headerCands = getOrderedHeaderCandidates(topHeader, candidates);
+              return headerCands[0] || null;
+            }
           }
         }
       }
-    }
 
-    // Inne i modaler, skuffer og skjermtastatur:
-    return findBestDirectionalCandidate(fromEl, r0, candidates, dir);
+      return findBestDirectionalCandidate(fromEl, r0, candidates, dir);
+    } finally {
+      activeRectCache = null;
+      activeCardCache = null;
+    }
   }
 
   function stepSliderValue(sliderEl, dir) {
@@ -849,6 +903,18 @@
             form.requestSubmit();
           } else {
             form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+          }
+        }
+        // Ved «✓ Ferdig» i søkemodalen: flytt fokus rett ned til første søketreff så OK starter filmen/lydboken/kanalen med en gang!
+        if (target.id === "global-search-input") {
+          const firstHit = document.querySelector("#global-search-results button");
+          if (firstHit && isElementVisible(firstHit)) {
+            if (returnFocusStack.length > 0 && returnFocusStack[returnFocusStack.length - 1] === target) {
+              returnFocusStack.pop();
+            }
+            lastActiveLayerId = "global-search-modal";
+            setFocusElement(firstHit);
+            return;
           }
         }
       }
@@ -1359,11 +1425,11 @@
       // Ignorer falsk 500 ms Linux rc_core autorepeat som fyres før HDMI-CEC sin 550 ms slippgrense ved enkeltklikk
       if (!isNavRepeatAllowed) return;
       const heldStart = domHeldSince.get(cmd);
-      if (heldStart === undefined || now - heldStart < 780) {
+      if (heldStart === undefined || now - heldStart < 600) {
         return;
       }
       const prevRep = domLastRepeatTs.get(cmd) || 0;
-      if (now - prevRep < 165) {
+      if (now - prevRep < 115) {
         return;
       }
       domLastRepeatTs.set(cmd, now);
@@ -1546,7 +1612,7 @@
       const zLbl = document.createElement("span");
       zLbl.id = "tv-kiosk-zoom-label";
       zLbl.className = "min-w-[2.8rem] text-center font-mono text-[10px] font-bold text-amber-300";
-      zLbl.textContent = "118%";
+      zLbl.textContent = "100%";
       const zInBtn = document.createElement("button");
       zInBtn.type = "button";
       zInBtn.className = "rounded-lg px-2 py-0.5 text-xs font-extrabold text-zinc-200 hover:bg-white/15";

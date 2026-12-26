@@ -194,55 +194,108 @@ def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
 
 
 def _write_wlr_mode_lock_script(labwc_dir: Path, low_mem: bool) -> Path:
-    """Skriver hjelpeskript som låser 4K-TV-er til silkemyk 1920x1080@60Hz (1280x720@60Hz på RPi 3) via wlr-randr."""
+    """Skriver hjelpeskript som låser 4K-TV-er til silkemyk 1920x1080@60Hz (også etter HDMI-CEC hvile/vekking)."""
     target_res = "1280x720" if low_mem else "1920x1080"
     script_path = labwc_dir / "lock_1080p60.py"
     script_code = f"""#!/usr/bin/env python3
-import re, shutil, subprocess, time
+import os, re, select, shutil, socket, subprocess, sys, time
 
 wlr = shutil.which("wlr-randr")
 if not wlr:
     raise SystemExit(0)
 
 target_res = {target_res!r}
-for _ in range(12):
-    res = subprocess.run([wlr], capture_output=True, text=True, timeout=3.0, check=False)
-    if res.returncode == 0 and res.stdout.strip():
-        break
-    time.sleep(0.25)
-else:
-    raise SystemExit(0)
 
-cur_out = ""
-modes_by_out = {{}}
-for line in (res.stdout or "").splitlines():
-    if line and not line[0].isspace():
-        cur_out = line.split()[0].strip()
-        modes_by_out.setdefault(cur_out, [])
-    elif cur_out:
-        m = re.search(r"(\\d+x\\d+)\\s+px,\\s+([0-9.]+)\\s+Hz", line)
-        if m:
-            modes_by_out[cur_out].append((m.group(1), float(m.group(2)), m.group(2)))
 
-for out_name, modes in modes_by_out.items():
-    matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res and 49.0 <= hz_f <= 61.0]
-    if not matching:
-        matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res]
-    if matching:
-        best_hz_f, best_hz_s = sorted(matching, key=lambda pair: abs(pair[0] - 60.0))[0]
-        r1 = subprocess.run(
-            [wlr, "--output", out_name, "--mode", f"{{target_res}}@{{best_hz_s}}Hz"],
-            capture_output=True,
-            timeout=3.0,
-            check=False,
-        )
-        if r1.returncode != 0:
-            subprocess.run(
-                [wlr, "--output", out_name, "--mode", target_res],
+def apply_mode_once() -> bool:
+    res = None
+    for _ in range(12):
+        res = subprocess.run([wlr], capture_output=True, text=True, timeout=3.0, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            break
+        time.sleep(0.25)
+    if not res or res.returncode != 0 or not res.stdout.strip():
+        return False
+
+    cur_out = ""
+    modes_by_out = {{}}
+    current_by_out = {{}}
+    for line in (res.stdout or "").splitlines():
+        if line and not line[0].isspace():
+            cur_out = line.split()[0].strip()
+            modes_by_out.setdefault(cur_out, [])
+        elif cur_out:
+            m = re.search(r"(\\d+x\\d+)\\s+px,\\s+([0-9.]+)\\s+Hz(.*)", line)
+            if m:
+                res_s, hz_s, tail = m.group(1), m.group(2), m.group(3) or ""
+                hz_f = float(hz_s)
+                modes_by_out[cur_out].append((res_s, hz_f, hz_s))
+                if "current" in tail:
+                    current_by_out[cur_out] = (res_s, hz_f)
+
+    changed = False
+    for out_name, modes in modes_by_out.items():
+        cur_pair = current_by_out.get(out_name)
+        if cur_pair and cur_pair[0] == target_res and 49.0 <= cur_pair[1] <= 61.0:
+            continue
+        matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res and 49.0 <= hz_f <= 61.0]
+        if not matching:
+            matching = [(hz_f, hz_s) for (res_s, hz_f, hz_s) in modes if res_s == target_res]
+        if matching:
+            _best_hz_f, best_hz_s = sorted(matching, key=lambda pair: abs(pair[0] - 60.0))[0]
+            r1 = subprocess.run(
+                [wlr, "--output", out_name, "--mode", f"{{target_res}}@{{best_hz_s}}Hz"],
                 capture_output=True,
                 timeout=3.0,
                 check=False,
             )
+            if r1.returncode != 0:
+                subprocess.run(
+                    [wlr, "--output", out_name, "--mode", target_res],
+                    capture_output=True,
+                    timeout=3.0,
+                    check=False,
+                )
+            changed = True
+    return changed
+
+
+apply_mode_once()
+
+if "--watch" in sys.argv:
+    # Null-CPU kjerne-netlink vakt som re-låser 1080p@60Hz med en gang TV-en vekkes fra HDMI-CEC standby
+    nl_sock = None
+    try:
+        nl_sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15)
+        nl_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        nl_sock.bind((0, 1))
+        nl_sock.setblocking(False)
+    except OSError:
+        nl_sock = None
+
+    while True:
+        if nl_sock is not None:
+            rlist, _, _ = select.select([nl_sock], [], [], 30.0)
+            if rlist:
+                hotplug = False
+                while True:
+                    try:
+                        pkt = nl_sock.recv(16384)
+                    except OSError:
+                        break
+                    txt = pkt.decode("utf-8", "ignore").lower()
+                    if "drm" in txt or "hdmi" in txt or "hotplug" in txt:
+                        hotplug = True
+                if hotplug:
+                    time.sleep(0.45)
+                    apply_mode_once()
+                    time.sleep(1.2)
+                    apply_mode_once()
+            else:
+                apply_mode_once()
+        else:
+            time.sleep(20.0)
+            apply_mode_once()
 """
     script_path.write_text(script_code, encoding="utf-8")
     os.chmod(script_path, 0o700)
@@ -293,8 +346,8 @@ def main() -> int:
 
     _wait_for_local_web(timeout_sec=16.0)
 
-    # 1.35x skalering på 1080p60 (1.0x på 720p) gir stor, sylskarp 10-fots sofa-lesbarhet på store 55–85" TV-er
-    scale_factor = "1.0" if low_mem else "1.35"
+    # 1.0x native 1080p60-skalering gir oversiktlig høy-oppløst TV-GUI med plass til mange kort ved silkemyk 60 FPS
+    scale_factor = "1.0"
 
     chromium_argv = [
         chromium_bin,
@@ -354,7 +407,7 @@ def main() -> int:
         launcher_sh = labwc_dir / "launch_browser.sh"
         quoted_cmd = " ".join(shlex.quote(arg) for arg in chromium_argv)
         launcher_sh.write_text(
-            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\nexec {quoted_cmd}\n",
+            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\n/usr/bin/python3 {shlex.quote(str(mode_script))} --watch >/dev/null 2>&1 &\nexec {quoted_cmd}\n",
             encoding="utf-8",
         )
         os.chmod(launcher_sh, 0o700)

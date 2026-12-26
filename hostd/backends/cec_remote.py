@@ -684,15 +684,15 @@ class CecRemoteListener:
                                 self._dispatch_key(mapped, source="evdev", released_before=was_released)
                             elif ev_val == 2 and mapped in {"up", "down", "left", "right", "volume_up", "volume_down"}:
                                 # VIKTIG: Linux rc_core har REP_DELAY=500 ms mens HDMI-CEC slippgrense er 550 ms!
-                                # Ved å kreve >= 780 ms sammenhengende hold før autorepeat (og maks 1 steg per 165 ms)
-                                # elimineres falske dobbelthopp ved enkeltklikk på trege CEC-TV-er 100 %.
+                                # Ved å kreve >= 600 ms sammenhengende hold før autorepeat (og 115 ms per steg)
+                                # elimineres falske dobbelthopp ved enkeltklikk samtidig som rulling går raskt.
                                 now_ev = time.monotonic()
                                 fire_rep = False
                                 with self._lock:
                                     held_dur = now_ev - self._evdev_pressed_since.get(mapped, now_ev)
                                     prev_rep = self._evdev_last_repeat_ts.get(mapped, 0.0)
-                                    min_hold = 0.80 if mapped in {"volume_up", "volume_down"} else 0.78
-                                    if held_dur >= min_hold and (now_ev - prev_rep) >= 0.165:
+                                    min_hold = 0.65 if mapped in {"volume_up", "volume_down"} else 0.60
+                                    if held_dur >= min_hold and (now_ev - prev_rep) >= 0.115:
                                         self._evdev_last_repeat_ts[mapped] = now_ev
                                         fire_rep = True
                                 if fire_rep:

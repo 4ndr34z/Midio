@@ -532,6 +532,10 @@ if [[ "${HEALTHY}" -ne 1 ]]; then
   rollback_on_failure "Web-tjenesten bestod ikke /healthz innen 60 sekunder"
 fi
 
+if systemctl is-active --quiet midio-tv-kiosk.service; then
+  systemctl restart midio-tv-kiosk.service 2>/dev/null || true
+fi
+
 # --- 5b. Slett gammel Docker build-cache, ubrukte images og midlertidig snapshot ---
 write_state "1" "cleaning_cache" "96" "Sletter gammel Docker build-cache og ubrukte byggefiler..." "${OLD_SHA}" "${NEW_SHA}"
 cleanup_docker_build_cache

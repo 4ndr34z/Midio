@@ -2587,8 +2587,18 @@ html[data-theme="bento"] #midio-top-header-pill {
 
 /* --- 10-FOTS INTERAKTIV TV-KIOSK & FJERNKONTROLL-NAVIGASJON (60 FPS HØY-KONTRAST) --- */
 html.tv-kiosk-mode {
-  font-size: var(--midio-tv-zoom, 118%);
+  font-size: var(--midio-tv-zoom, 100%);
   scroll-behavior: auto !important;
+}
+
+/* Romslig, oversiktlig høy-oppløst rutenett på widescreen 1080p60 TV */
+@media (min-width: 1500px) {
+  html.tv-kiosk-mode #movies-catalog-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  }
+  html.tv-kiosk-mode #ab-shelf-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
 }
 
 html.tv-kiosk-mode,
@@ -2669,12 +2679,18 @@ html.tv-kiosk-mode .tv-kiosk-primary-btn {
   font-size: 0.8rem !important;
 }
 
-/* Slå av kostbar sanntids GPU backdrop-blur på RPi V3D i TV-kiosk til fordel for lynraske 60 FPS høy-kontrast flater */
+/* Slå av kostbar sanntids GPU backdrop-blur og trege 150–300 ms CSS-transitions på RPi V3D i TV-kiosk for 0 ms øyeblikkelig fokusrespons */
 html.tv-kiosk-mode *,
 html.tv-kiosk-mode *::before,
 html.tv-kiosk-mode *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}
+
+html.tv-kiosk-mode .cd-disc-spinning {
+  animation: none !important;
 }
 
 html:not([data-theme="roon"]).tv-kiosk-mode .glass-panel,
@@ -2690,18 +2706,18 @@ html.tv-remote-active body {
   padding-bottom: 4.5rem !important;
 }
 
-/* Kritthvit + Himmelblå 10-fots fokusramme som skiller seg skarpt ut mot både mørke flater og gule knapper */
+/* Kritthvit + Himmelblå 10-fots fokusramme (0 px blur i TV-kiosk for øyeblikkelig 60 FPS V3D-opptegning) */
 .tv-remote-focused {
   outline: 3px solid #ffffff !important;
   outline-offset: 2px !important;
-  box-shadow: 0 0 0 6px #38bdf8, 0 0 22px rgba(56, 189, 248, 0.8) !important;
+  box-shadow: 0 0 0 6px #38bdf8 !important;
   position: relative;
   z-index: 15;
 }
 
 .tv-card-focused {
   border-color: #38bdf8 !important;
-  box-shadow: 0 0 0 3px #ffffff, 0 0 0 7px #38bdf8, 0 18px 36px rgba(0, 0, 0, 0.8) !important;
+  box-shadow: 0 0 0 3px #ffffff, 0 0 0 7px #38bdf8 !important;
   position: relative;
   z-index: 14;
 }

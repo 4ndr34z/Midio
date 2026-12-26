@@ -441,5 +441,8 @@ PY
     sudo docker image prune -af || true
     sudo apt-get clean >/dev/null 2>&1 || true
     sudo systemctl restart midio-hostd.service
+    if sudo systemctl is-active --quiet midio-tv-kiosk.service; then
+      sudo systemctl restart midio-tv-kiosk.service 2>/dev/null || true
+    fi
     echo "==> Ferdig! AirPlay 2 Multi-rom og Oppgraderingstjenesten er nå aktiv på Midio."
 REMOTE_EOF
