@@ -280,8 +280,48 @@ HOSTD_USER="${HOSTD_USER:-pi}"
 HOSTD_UID="$(id -u "${HOSTD_USER}" 2>/dev/null || echo 1000)"
 chown "${HOSTD_USER}:${HOSTD_USER}" /var/lib/midio/owntone.conf 2>/dev/null || true
 
-# Aktiver lokal PipeWire-Pulse TCP (127.0.0.1:4713) og ruting til midio_owntone_out før OwnTone restartes
-mkdir -p /etc/pipewire/pipewire-pulse.conf.d
+# Aktiver PipeWire kvantelås (1024), WirePlumber ALSA-headroom (2048, null suspend) og lokal PipeWire-Pulse TCP (127.0.0.1:4713)
+PW_SELF_CHANGED=0
+mkdir -p /etc/pipewire/pipewire.conf.d /etc/pipewire/pipewire-pulse.conf.d /etc/wireplumber/wireplumber.conf.d
+cat >/tmp/50-midio-quantum.conf <<'EOF'
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 44100 48000 ]
+    default.clock.quantum       = 1024
+    default.clock.min-quantum   = 1024
+    default.clock.max-quantum   = 2048
+}
+EOF
+if ! cmp -s /tmp/50-midio-quantum.conf /etc/pipewire/pipewire.conf.d/50-midio-quantum.conf; then
+  mv -f /tmp/50-midio-quantum.conf /etc/pipewire/pipewire.conf.d/50-midio-quantum.conf
+  PW_SELF_CHANGED=1
+else
+  rm -f /tmp/50-midio-quantum.conf
+fi
+cat >/tmp/51-midio-hdmi-alsa.conf <<'EOF'
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.period-size            = 1024
+        api.alsa.headroom               = 2048
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]
+EOF
+if ! cmp -s /tmp/51-midio-hdmi-alsa.conf /etc/wireplumber/wireplumber.conf.d/51-midio-hdmi-alsa.conf; then
+  mv -f /tmp/51-midio-hdmi-alsa.conf /etc/wireplumber/wireplumber.conf.d/51-midio-hdmi-alsa.conf
+  PW_SELF_CHANGED=1
+else
+  rm -f /tmp/51-midio-hdmi-alsa.conf
+fi
 cat >/tmp/50-midio-local-tcp.conf <<'EOF'
 pulse.properties = {
     server.address = [
@@ -306,12 +346,16 @@ pulse.rules = [
 EOF
 if ! cmp -s /tmp/50-midio-local-tcp.conf /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf; then
   mv -f /tmp/50-midio-local-tcp.conf /etc/pipewire/pipewire-pulse.conf.d/50-midio-local-tcp.conf
-  XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" sudo -u "${HOSTD_USER}" XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" systemctl --user restart pipewire-pulse 2>/dev/null || true
+  PW_SELF_CHANGED=1
+else
+  rm -f /tmp/50-midio-local-tcp.conf
+fi
+if [[ "${PW_SELF_CHANGED}" -eq 1 ]]; then
+  XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" sudo -u "${HOSTD_USER}" XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" systemctl --user restart pipewire pipewire-pulse wireplumber 2>/dev/null || true
   sleep 0.8
   # shairport-sync mister sin pa_context når pipewire-pulse restartes – koble alltid til på nytt!
   systemctl try-restart shairport-sync.service midio-librespot.service midio-dlna.service midio-uxplay.service 2>/dev/null || true
 else
-  rm -f /tmp/50-midio-local-tcp.conf
   if systemctl is-active --quiet shairport-sync.service && ! sudo -u "${HOSTD_USER}" XDG_RUNTIME_DIR="/run/user/${HOSTD_UID}" wpctl status 2>/dev/null | grep -q "Shairport Sync"; then
     systemctl restart shairport-sync.service 2>/dev/null || true
   fi

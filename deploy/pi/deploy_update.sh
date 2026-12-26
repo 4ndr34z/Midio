@@ -365,6 +365,46 @@ WPEOF
     else
       sudo rm -f /tmp/50-midio-headless-bluetooth.conf
     fi
+    sudo tee /tmp/51-midio-hdmi-alsa.conf >/dev/null <<'WPAEOF'
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.period-size            = 1024
+        api.alsa.headroom               = 2048
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]
+WPAEOF
+    if ! sudo cmp -s /tmp/51-midio-hdmi-alsa.conf /etc/wireplumber/wireplumber.conf.d/51-midio-hdmi-alsa.conf; then
+      sudo mv -f /tmp/51-midio-hdmi-alsa.conf /etc/wireplumber/wireplumber.conf.d/51-midio-hdmi-alsa.conf
+      PW_CFG_CHANGED=1
+    else
+      sudo rm -f /tmp/51-midio-hdmi-alsa.conf
+    fi
+    sudo mkdir -p /etc/pipewire/pipewire.conf.d
+    sudo tee /tmp/50-midio-quantum.conf >/dev/null <<'PWQEOF'
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 44100 48000 ]
+    default.clock.quantum       = 1024
+    default.clock.min-quantum   = 1024
+    default.clock.max-quantum   = 2048
+}
+PWQEOF
+    if ! sudo cmp -s /tmp/50-midio-quantum.conf /etc/pipewire/pipewire.conf.d/50-midio-quantum.conf; then
+      sudo mv -f /tmp/50-midio-quantum.conf /etc/pipewire/pipewire.conf.d/50-midio-quantum.conf
+      PW_CFG_CHANGED=1
+    else
+      sudo rm -f /tmp/50-midio-quantum.conf
+    fi
     if [[ -f /etc/bluetooth/main.conf ]]; then
       sudo sed -i "s/^#\?Class *=.*/Class = 0x200414/" /etc/bluetooth/main.conf
       sudo sed -i "s/^#\?JustWorksRepairing *=.*/JustWorksRepairing = always/" /etc/bluetooth/main.conf
@@ -403,7 +443,7 @@ PWE
       sudo rm -f /tmp/50-midio-local-tcp.conf
     fi
     if [[ "${PW_CFG_CHANGED}" -eq 1 ]]; then
-      XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
+      XDG_RUNTIME_DIR="/run/user/${PI_ID}" systemctl --user restart pipewire pipewire-pulse wireplumber 2>/dev/null || true
       sleep 0.8
       # shairport-sync (audio_pa) mister pa_context hvis pipewire-pulse restartes – koble alltid til på nytt!
       sudo systemctl try-restart shairport-sync.service midio-librespot.service midio-dlna.service midio-uxplay.service 2>/dev/null || true

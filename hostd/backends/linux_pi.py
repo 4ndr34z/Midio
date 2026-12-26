@@ -67,6 +67,35 @@ pulse.rules = [
 ]
 """
 
+_PIPEWIRE_QUANTUM_STABILITY_CONF = """# Midio: Lås minimum lydkvante til 1024 frames (21.3 ms @ 48 kHz) så strømming/Widevine aldri utløser kvantehopp eller HDMI-XRUN
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 44100 48000 ]
+    default.clock.quantum       = 1024
+    default.clock.min-quantum   = 1024
+    default.clock.max-quantum   = 2048
+}
+"""
+
+_WIREPLUMBER_ALSA_HEADROOM_CONF = """# Midio: Gi vc4-hdmi / ALSA trygt DMA-headroom (2048 frames) og deaktiver hvile-suspend så TV-lyd aldri faller ut i 0,5 s
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.period-size            = 1024
+        api.alsa.headroom               = 2048
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]
+"""
+
 
 def compute_sync_delays_ms(
     has_airplay: bool,
@@ -1774,23 +1803,44 @@ class LinuxPiBackend:
             return False
 
     def _ensure_pipewire_pulse_local_tcp(self) -> None:
-        """Aktiverer 127.0.0.1:4713 og OwnTone-rutingsregel i brukerens pipewire-pulse (uten sudo) for <2 ms multirom-synk."""
+        """Sikrer PipeWire kvantestabilitet (1024 frames), vc4-hdmi ALSA-headroom (null XRUN/suspend) og lokal Pulse TCP 4713."""
         if not shutil.which("systemctl"):
             return
-        conf_dir = Path.home() / ".config" / "pipewire" / "pipewire-pulse.conf.d"
-        conf_file = conf_dir / "50-midio-local-tcp.conf"
-        changed = False
-        try:
-            conf_dir.mkdir(parents=True, exist_ok=True)
-            existing = conf_file.read_text(encoding="utf-8") if conf_file.is_file() else ""
-            if existing != _PIPEWIRE_PULSE_LOCAL_TCP_CONF:
-                conf_file.write_text(_PIPEWIRE_PULSE_LOCAL_TCP_CONF, encoding="utf-8")
-                changed = True
-        except OSError as exc:
-            logger.debug("Kunne ikke skrive %s: %s", conf_file, exc)
+        cfg_root = Path.home() / ".config"
+        pw_pulse_file = cfg_root / "pipewire" / "pipewire-pulse.conf.d" / "50-midio-local-tcp.conf"
+        pw_quantum_file = cfg_root / "pipewire" / "pipewire.conf.d" / "50-midio-quantum.conf"
+        wp_alsa_file = cfg_root / "wireplumber" / "wireplumber.conf.d" / "51-midio-hdmi-alsa.conf"
+
+        pulse_changed = False
+        core_or_wp_changed = False
+        for target_file, expected_text, is_core in (
+            (pw_pulse_file, _PIPEWIRE_PULSE_LOCAL_TCP_CONF, False),
+            (pw_quantum_file, _PIPEWIRE_QUANTUM_STABILITY_CONF, True),
+            (wp_alsa_file, _WIREPLUMBER_ALSA_HEADROOM_CONF, True),
+        ):
+            try:
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                existing = target_file.read_text(encoding="utf-8") if target_file.is_file() else ""
+                if existing != expected_text:
+                    target_file.write_text(expected_text, encoding="utf-8")
+                    if is_core:
+                        core_or_wp_changed = True
+                    else:
+                        pulse_changed = True
+            except OSError as exc:
+                logger.debug("Kunne ikke skrive %s: %s", target_file, exc)
+
+        if core_or_wp_changed:
+            logger.info("Oppdaterer PipeWire kvantelås (1024) og WirePlumber HDMI ALSA-headroom (2048, null suspend)...")
+            self._run_quiet(["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"], timeout=6.0)
+            for _ in range(12):
+                if self._is_local_tcp_port_open(4713):
+                    break
+                time.sleep(0.2)
+            self._pw_sinks_cache = None
             return
 
-        if changed or not self._is_local_tcp_port_open(4713):
+        if pulse_changed or not self._is_local_tcp_port_open(4713):
             logger.info("Aktiverer lokal PipeWire-Pulse TCP (127.0.0.1:4713) for OwnTone Master-synk...")
             self._run_quiet(["systemctl", "--user", "restart", "pipewire-pulse.service"], timeout=4.0)
             for _ in range(10):
@@ -2227,9 +2277,11 @@ class LinuxPiBackend:
                     )
                     if play_target_name.startswith("midio_eq_"):
                         new_eq_slots[eq_slot] = eq_key
-                    # Minst 35 ms (~1680 samples ved 48 kHz) ringbuffer-pute mellom midio_input_bus (CLOCK_MONOTONIC)
-                    # og vc4-hdmi/ALSA maskinvareklokke, slik at klokkedrift aldri gir 21 ms kvante-underrun!
-                    eff_delay_ms = max(35, int(delay_ms))
+                    # Når ekstra romsynk-forsinkelse er 0 ms (vanlig HDMI-TV / strømming / film), bruk synkron 0-delay
+                    # direkte i samme PipeWire-graf (node.group på vc4-hdmi-klokken -> 0 % sjanse for ringbuffer-underrun!).
+                    # Når multi-rom krever forsinkelse (> 0 ms), hold delay >= 45 ms (> 2x 21 ms kvante).
+                    raw_d = int(delay_ms)
+                    eff_delay_ms = 0 if raw_d <= 0 else max(45, raw_d)
                     desired_loopbacks.append((capture_bus_name, play_target_name, eff_delay_ms))
 
                 # Dedikert 2.1 Linkwitz-Riley 24 dB/okt Subwoofer-lavpass + fase + TrueRoom sub-EQ
@@ -2244,7 +2296,8 @@ class LinuxPiBackend:
                     )
                     if sub_play_target.startswith("midio_eq_"):
                         new_eq_slots["subwoofer"] = "subwoofer"
-                    sub_delay = max(35, min(2000, int(delays["hdmi_delay_ms"]) + int(xo_cfg.get("sub_delay_ms", 0))))
+                    raw_sub_d = int(delays["hdmi_delay_ms"]) + int(xo_cfg.get("sub_delay_ms", 0))
+                    sub_delay = 0 if raw_sub_d <= 0 else max(45, min(2000, raw_sub_d))
                     desired_loopbacks.append((capture_bus_name, sub_play_target, sub_delay))
 
                 desired_sig = tuple(desired_loopbacks)
@@ -2260,16 +2313,18 @@ class LinuxPiBackend:
                         cmd = [
                             "pw-loopback",
                             "--latency",
-                            "43",
-                            "--delay",
-                            f"{d_ms / 1000.0:.3f}",
+                            "21",
+                        ]
+                        if d_ms > 0:
+                            cmd.extend(["--delay", f"{d_ms / 1000.0:.3f}"])
+                        cmd.extend([
                             "--capture-props",
                             "stream.capture.sink=true",
                             "-C",
                             cap_src,
                             "-P",
                             play_dst,
-                        ]
+                        ])
                         try:
                             proc = subprocess.Popen(
                                 cmd,

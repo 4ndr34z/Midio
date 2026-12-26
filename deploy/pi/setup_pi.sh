@@ -604,7 +604,18 @@ pulse.rules = [
 ]
 EOF
 
-# Konfigurer Headless Bluetooth A2DP Lydmottaker (WirePlumber uten fysisk skjerm-innlogging + BlueZ Høyttalerklasse)
+mkdir -p /etc/pipewire/pipewire.conf.d
+cat >/etc/pipewire/pipewire.conf.d/50-midio-quantum.conf <<'EOF'
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 44100 48000 ]
+    default.clock.quantum       = 1024
+    default.clock.min-quantum   = 1024
+    default.clock.max-quantum   = 2048
+}
+EOF
+
+# Konfigurer Headless Bluetooth A2DP Lydmottaker (WirePlumber uten fysisk skjerm-innlogging + BlueZ Høyttalerklasse) + HDMI ALSA-headroom
 mkdir -p /etc/wireplumber/wireplumber.conf.d
 cat >/etc/wireplumber/wireplumber.conf.d/50-midio-headless-bluetooth.conf <<'EOF'
 wireplumber.profiles = {
@@ -612,6 +623,24 @@ wireplumber.profiles = {
     monitor.bluez.seat-monitoring = disabled
   }
 }
+EOF
+cat >/etc/wireplumber/wireplumber.conf.d/51-midio-hdmi-alsa.conf <<'EOF'
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.period-size            = 1024
+        api.alsa.headroom               = 2048
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]
 EOF
 
 if [[ -f /etc/bluetooth/main.conf ]]; then
@@ -623,7 +652,7 @@ fi
 /usr/sbin/rfkill unblock bluetooth 2>/dev/null || true
 systemctl enable --now bluetooth.service 2>/dev/null || true
 systemctl restart bluetooth.service 2>/dev/null || true
-XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart pipewire-pulse wireplumber 2>/dev/null || true
+XDG_RUNTIME_DIR="/run/user/${PI_UID}" sudo -u "${PI_USER}" XDG_RUNTIME_DIR="/run/user/${PI_UID}" systemctl --user restart pipewire pipewire-pulse wireplumber 2>/dev/null || true
 sleep 0.8
 systemctl try-restart shairport-sync.service midio-librespot.service midio-dlna.service 2>/dev/null || true
 

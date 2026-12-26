@@ -414,7 +414,7 @@ class PipeWireAudioMeter:
                 f"--rate={SAMPLE_RATE}",
                 "--channels=2",
                 "--format=s16",
-                "--latency=32ms",
+                "--latency=43ms",
                 "-P",
                 "stream.capture.sink=true",
             ]

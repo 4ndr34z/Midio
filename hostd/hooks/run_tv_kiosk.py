@@ -407,6 +407,7 @@ def _build_chromium_argv(
         "--kiosk",
         f"--app={TARGET_URL}",
         "--autoplay-policy=no-user-gesture-required",
+        "--audio-buffer-size=2048",
         "--no-first-run",
         "--no-default-browser-check",
         "--noerrdialogs",
@@ -513,7 +514,7 @@ if "--watch" in sys.argv:
 
     while True:
         if nl_sock is not None:
-            rlist, _, _ = select.select([nl_sock], [], [], 30.0)
+            rlist, _, _ = select.select([nl_sock], [], [])
             if rlist:
                 hotplug = False
                 while True:
@@ -529,10 +530,8 @@ if "--watch" in sys.argv:
                     apply_mode_once()
                     time.sleep(1.2)
                     apply_mode_once()
-            else:
-                apply_mode_once()
         else:
-            time.sleep(20.0)
+            time.sleep(180.0)
             apply_mode_once()
 """
     script_path.write_text(script_code, encoding="utf-8")
@@ -621,7 +620,7 @@ def main() -> int:
         quoted_cmd = " ".join(shlex.quote(arg) for arg in chromium_argv)
         preload_line = f"export LD_PRELOAD={shlex.quote(str(preload_so))}\n" if preload_so else ""
         launcher_sh.write_text(
-            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\n/usr/bin/python3 {shlex.quote(str(mode_script))} --watch >/dev/null 2>&1 &\n{preload_line}exec {quoted_cmd}\n",
+            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\n/usr/bin/python3 {shlex.quote(str(mode_script))} --watch >/dev/null 2>&1 &\nexport PULSE_LATENCY_MSEC=80\n{preload_line}exec {quoted_cmd}\n",
             encoding="utf-8",
         )
         os.chmod(launcher_sh, 0o700)
@@ -629,6 +628,7 @@ def main() -> int:
         return 0
 
     assert cage_bin is not None
+    os.environ["PULSE_LATENCY_MSEC"] = "80"
     if preload_so:
         os.environ["LD_PRELOAD"] = str(preload_so)
     os.execv(cage_bin, [cage_bin, "-d", "-s", "--", *chromium_argv])

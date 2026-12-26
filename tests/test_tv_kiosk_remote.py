@@ -893,6 +893,56 @@ print(f"{{d0}},{{d_play}},{{d_rec}}")
             out = subprocess.check_output([sys.executable, "-c", runner_py], env=env, text=True).strip()
             self.assertEqual(out, "42000,2242000,42000")
 
+    def test_streaming_audio_dropout_hardening_rt_eq_alsa_headroom_and_chromium_buffers(self) -> None:
+        """Sikrer RT-prioritet på EQ-kjeden, 1024-kvantelås, ALSA HDMI-headroom, Chromium-lydbuffer og 0 bakgrunnsavbrudd."""
+        from hostd.backends.eq_engine import build_pipewire_filter_chain_conf
+        from hostd.backends.linux_pi import (
+            _PIPEWIRE_QUANTUM_STABILITY_CONF,
+            _WIREPLUMBER_ALSA_HEADROOM_CONF,
+        )
+        from hostd.hooks.run_tv_kiosk import _build_chromium_argv, _write_wlr_mode_lock_script
+
+        # 1. PipeWire EQ filter-chain MÅ laste libpipewire-module-rt (rt.prio = 88) så Widevine aldri sulter ut HDMI-DSP
+        eq_conf = build_pipewire_filter_chain_conf(
+            node_name="midio_eq_hdmi",
+            node_desc="Midio 10-Band EQ (hdmi)",
+            target_sink_name="alsa_output.platform-107c701400.hdmi.hdmi-stereo",
+            eff_bands=[0.0] * 10,
+            preamp_db=0.0,
+        )
+        self.assertIn("libpipewire-module-rt", eq_conf)
+        self.assertIn("rt.prio    = 88", eq_conf)
+        self.assertIn("ifexists nofail", eq_conf)
+
+        # 2. PipeWire kvantelås (min-quantum 1024) + WirePlumber vc4-hdmi ALSA-headroom (2048) og null suspend
+        self.assertIn("default.clock.min-quantum   = 1024", _PIPEWIRE_QUANTUM_STABILITY_CONF)
+        self.assertIn("api.alsa.headroom               = 2048", _WIREPLUMBER_ALSA_HEADROOM_CONF)
+        self.assertIn("session.suspend-timeout-seconds = 0", _WIREPLUMBER_ALSA_HEADROOM_CONF)
+
+        # 3. Chromium TV-kiosk bruker --audio-buffer-size=2048 og netlink-vakt uten 30s periodisk wlr-randr-polling
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            argv = _build_chromium_argv(
+                chromium_bin="/usr/bin/chromium",
+                profile_dir=tpath / "prof",
+                cache_dir=tpath / "cache",
+            )
+            self.assertIn("--audio-buffer-size=2048", argv)
+            lock_script = _write_wlr_mode_lock_script(tpath, low_mem=False).read_text(encoding="utf-8")
+            self.assertIn("select.select([nl_sock], [], [])", lock_script)
+            self.assertNotIn("select.select([nl_sock], [], [], 30.0)", lock_script)
+
+            # 4. Mens Netflix strømmer skal shairport-sync wpctl-helbrederen IKKE kalle wpctl status i bakgrunnen
+            daemon = MidioStateEngine(run_dir=tpath / "run", state_dir=tpath / "state", env_mode="dev")
+            try:
+                daemon.backend.is_simulator = False
+                daemon._active_tv_streaming = {"service": "netflix", "name": "Netflix", "tv_audio_mode": "hdmi"}
+                with unittest.mock.patch("hostd.daemon.subprocess.run") as mock_run:
+                    daemon._tick_inbound_bridge_watchdog()
+                    mock_run.assert_not_called()
+            finally:
+                daemon.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

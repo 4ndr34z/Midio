@@ -2797,7 +2797,7 @@ class MidioStateEngine:
                         t_mode = str(self._active_tv_movie.get("tv_audio_mode") or "hdmi")
                         cfg_d = float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20))
                         eff_d = cfg_d if (t_mode == "airplay_lipsync" and ap_on) else 0.0
-                        apply_bus_comp = -0.075 if (bus_unity_now and not ap_on) else 0.0
+                        apply_bus_comp = -0.030 if (bus_unity_now and not ap_on) else 0.0
                         self._active_tv_movie["airplay_active"] = ap_on
                         self._active_tv_movie["configured_delay_sec"] = cfg_d
                         if float(self._active_tv_movie.get("audio_delay_sec", 0.0)) != eff_d:
@@ -4563,7 +4563,7 @@ class MidioStateEngine:
         self._active_engine_targets()
         self.backend.set_master_volume(vol, muted)
         bus_unity = self._is_video_bus_unity_gain()
-        bus_comp = -0.075 if (bus_unity and not ap_active) else 0.0
+        bus_comp = -0.030 if (bus_unity and not ap_active) else 0.0
 
         try:
             ok = self.video.play_movie_target(
@@ -4704,7 +4704,7 @@ class MidioStateEngine:
             delay, ap_on, cfg_d = self._compute_effective_tv_audio_delay(mode)
             if mode == "hdmi" or (not ap_on and not self.backend.has_selected_bluetooth_speakers()):
                 self.backend.set_hdmi_speaker_state(selected=True)
-            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.030 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             self.video.set_audio_delay(delay, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
@@ -4725,7 +4725,7 @@ class MidioStateEngine:
                     else "hdmi"
                 )
             eff_d, ap_on, _ = self._compute_effective_tv_audio_delay(cur_mode)
-            bus_comp = -0.075 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
+            bus_comp = -0.030 if (self._is_video_bus_unity_gain() and not ap_on) else 0.0
             ok = self.video.set_audio_delay(eff_d, bus_latency_comp_sec=bus_comp)
             with self._lock:
                 if isinstance(self._active_tv_movie, dict):
@@ -5935,7 +5935,7 @@ class MidioStateEngine:
                     self._tick_nightly_auto_update()
                 if tick_count % 60 == 0:
                     with self._lock:
-                        idle_now = not self.playing and self.source == "idle"
+                        idle_now = not self.playing and self.source == "idle" and self._active_tv_streaming is None
                     if idle_now:
                         self.airplay_sender.sync_owntone_config(allow_restart=True)
             except Exception as exc:
@@ -6195,10 +6195,14 @@ class MidioStateEngine:
 
         # Selvreparasjon: hvis pipewire-pulse noen gang har blitt restartet mister shairport-sync (audio_pa)
         # sin faste pa_context og forsvinner fra wpctl status selv om systemd-tjenesten kjører.
-        if not self.backend.is_simulator and shutil.which("wpctl"):
+        # Unngå hyppige wpctl-kall (maks 1 gang per 60 s, og aldri mens TV-strømming eller film spiller aktivt!).
+        with self._lock:
+            tv_media_busy = bool(self._active_tv_streaming is not None or (self.playing and self.source == "video"))
+        if not self.backend.is_simulator and not tv_media_busy and shutil.which("wpctl"):
             now = time.monotonic()
             last_heal = getattr(self, "_last_shairport_heal_ts", 0.0)
-            if (now - last_heal) >= 30.0:
+            if (now - last_heal) >= 60.0:
+                self._last_shairport_heal_ts = now
                 try:
                     sp_act = subprocess.run(
                         ["systemctl", "is-active", "--quiet", "shairport-sync.service"],
@@ -6218,7 +6222,6 @@ class MidioStateEngine:
                             check=False,
                         )
                         if wp.returncode == 0 and "PipeWire" in wp.stdout and "Shairport Sync" not in wp.stdout:
-                            self._last_shairport_heal_ts = now
                             logger.warning("shairport-sync mangler PipeWire-tilkobling – restarter shairport-sync.service automatisk.")
                             subprocess.run(
                                 ["sudo", "-n", "/usr/bin/systemctl", "restart", "shairport-sync.service"],
@@ -6239,7 +6242,7 @@ class MidioStateEngine:
             return
 
         with self._lock:
-            if self.playing or self.source != "idle":
+            if self.playing or self.source != "idle" or self._active_tv_streaming is not None:
                 return
             alarms_snapshot = list(self.alarms)
 
