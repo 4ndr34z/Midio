@@ -8,7 +8,7 @@
         {
           "header": "User-Agent",
           "operation": "set",
-          "value": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+          "value": "Mozilla/5.0 (X11; CrOS aarch64 16181.47.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
         },
         {
           "header": "Sec-CH-UA",
@@ -23,17 +23,17 @@
         {
           "header": "Sec-CH-UA-Platform",
           "operation": "set",
-          "value": "\"Linux\""
+          "value": "\"Chrome OS\""
         },
         {
           "header": "Sec-CH-UA-Platform-Version",
           "operation": "set",
-          "value": "\"6.12.0\""
+          "value": "\"16181.47.0\""
         },
         {
           "header": "Sec-CH-UA-Arch",
           "operation": "set",
-          "value": "\"x86\""
+          "value": "\"arm\""
         },
         {
           "header": "Sec-CH-UA-Bitness",

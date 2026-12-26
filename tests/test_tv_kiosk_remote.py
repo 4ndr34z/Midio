@@ -489,11 +489,11 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             self.assertNotIn("--mute-audio", argv)
             self.assertIn("--deny-permission-prompts", argv)
             self.assertIn(f"--user-agent={WINDOWS_CHROME_UA}", argv)
-            self.assertIn("X11; Linux x86_64", WINDOWS_CHROME_UA)
+            self.assertIn("X11; CrOS aarch64", WINDOWS_CHROME_UA)
             self.assertIn("Chrome/156.0.0.0", WINDOWS_CHROME_UA)
             self.assertIn("--silent-debugger-extension-api", argv)
             self.assertIn(f"--load-extension={DEFAULT_EXT_DIR}", argv)
-            self.assertTrue((prof / ".midio_drm_ua_v2").is_file())
+            self.assertTrue((prof / ".midio_drm_ua_v3").is_file())
 
         ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("contentSettings", ext_manifest["permissions"])

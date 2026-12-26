@@ -15,11 +15,11 @@ from pathlib import Path
 
 _PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
 TARGET_URL = "http://127.0.0.1/?tv_kiosk=1"
-# Offisiell 64-bit Desktop Google Chrome (X11; Linux x86_64) profil:
-# - Skjuler ARM64/Raspberry Pi og åpen Chromium-merking for NRK TV, Netflix, Prime Video og Disney+
-# - Matcher Linux Widevine L3 CDM (SW_SECURE_CRYPTO + midlertidige EME-sesjoner uten krav om Windows VMP .sig / persistent-license)
+# ChromeOS ARM64 (X11; CrOS aarch64) Google Chrome-profil:
+# - Matcher 100 % den innebygde plattformsignaturen (os_name="ChromeOS", architecture_name="arm64") i /opt/WidevineCdm (libwidevinecdm0)
+# - Forhindrer Netflix «Feilkode E100» på ARM64 og støttes offisielt av NRK TV, Netflix, Prime Video og Disney+
 DESKTOP_CHROME_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) "
+    "Mozilla/5.0 (X11; CrOS aarch64 16181.47.0) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/156.0.0.0 Safari/537.36"
 )
@@ -264,15 +264,15 @@ def _prepare_clean_chromium_profile(
             except OSError:
                 pass
 
-    # Engangsopprydding av lokalt mellomlagret DRM/ESN-tilstand (beholder Cookies/innlogging!) ved overgang til Linux Desktop Chrome DRM-profil
-    ua_mig_marker = profile_dir / ".midio_drm_ua_v2"
+    # Engangsopprydding av lokalt mellomlagret DRM/ESN-tilstand (beholder Cookies/innlogging!) ved overgang til ChromeOS ARM64 Widevine-profil
+    ua_mig_marker = profile_dir / ".midio_drm_ua_v3"
     if not ua_mig_marker.is_file():
         for stale_sub in ("Local Storage", "Session Storage", "IndexedDB", "Service Worker"):
             sp = default_dir / stale_sub
             if sp.is_dir():
                 shutil.rmtree(sp, ignore_errors=True)
         try:
-            ua_mig_marker.write_text("linux_x86_64_chrome_156\n", encoding="utf-8")
+            ua_mig_marker.write_text("cros_aarch64_chrome_156\n", encoding="utf-8")
         except OSError:
             pass
 
@@ -311,7 +311,6 @@ def _build_chromium_argv(
         "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,PasswordManagerOnboarding,PasswordLeakDetection,AutofillServerCommunication",
         "--disable-background-networking",
         "--disable-sync",
-        "--disable-component-update",
         "--check-for-update-interval=31536000",
         "--password-store=basic",
         f"--user-data-dir={profile_dir}",
