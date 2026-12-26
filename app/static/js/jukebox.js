@@ -2,8 +2,9 @@
 (() => {
   "use strict";
 
-  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
   const tx = (nb, en) => (document.documentElement.lang === "en" ? en : nb);
+  let jbConnDegraded = false;
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -16,32 +17,86 @@
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
 
-  async function api(url, method = "GET", body = null) {
+  function clearErrorBannerIfHealed() {
+    const box = document.getElementById("jb-toast");
+    if (box && box.dataset.isError === "1") {
+      box.classList.add("hidden");
+      box.dataset.isError = "0";
+    }
+  }
+
+  async function api(url, method = "GET", body = null, _retried = false) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), method === "GET" ? 10000 : 18000) : null;
     const opts = {
       method,
+      cache: "no-store",
       credentials: "same-origin",
       headers: { Accept: "application/json" },
+      signal: ctrl ? ctrl.signal : undefined,
     };
     if (method !== "GET" && csrfToken) opts.headers["X-CSRF-Token"] = csrfToken;
     if (body !== null) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(url, opts);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || data.ok === false) {
-      const err = new Error(data.error || `HTTP ${resp.status}`);
-      err.status = resp.status;
-      err.payload = data;
+    try {
+      const resp = await fetch(url, opts);
+      if (timer) clearTimeout(timer);
+      const data = await resp.json().catch(() => ({}));
+      if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+        csrfToken = data.csrf_token;
+      }
+      if (!resp.ok || data.ok === false) {
+        if (!_retried && method !== "GET" && (resp.status === 400 || resp.status === 403) && /csrf/i.test(String(data.error || ""))) {
+          const st = await fetch("/api/player/status", { cache: "no-store", credentials: "same-origin" }).then((r) => r.json()).catch(() => null);
+          if (st && st.csrf_token) {
+            csrfToken = st.csrf_token;
+            return api(url, method, body, true);
+          }
+        }
+        if (!_retried && method === "GET" && resp.status >= 502 && resp.status <= 504) {
+          await new Promise((r) => setTimeout(r, 450));
+          return api(url, method, body, true);
+        }
+        const err = new Error(
+          resp.status >= 502 && resp.status <= 504
+            ? tx("Gjenoppretter kontakt med Midio…", "Reconnecting to Midio…")
+            : (data.error || `HTTP ${resp.status}`)
+        );
+        err.status = resp.status;
+        err.payload = data;
+        err.transient = resp.status >= 502 && resp.status <= 504;
+        if (err.transient) jbConnDegraded = true;
+        throw err;
+      }
+      if (jbConnDegraded) {
+        jbConnDegraded = false;
+        clearErrorBannerIfHealed();
+      }
+      return data;
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const isNet = !err.status;
+      if (!_retried && method === "GET" && isNet) {
+        await new Promise((r) => setTimeout(r, 450));
+        return api(url, method, body, true);
+      }
+      if (isNet) {
+        jbConnDegraded = true;
+        const friendly = new Error(tx("Gjenoppretter kontakt med Midio…", "Reconnecting to Midio…"));
+        friendly.transient = true;
+        throw friendly;
+      }
       throw err;
     }
-    return data;
   }
 
   function showBanner(msg, isError = false) {
     const box = document.getElementById("jb-toast");
     if (!box) return;
     box.textContent = msg;
+    box.dataset.isError = isError ? "1" : "0";
     box.className = isError
       ? "mt-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-200"
       : "mt-2 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200";

@@ -288,9 +288,11 @@ def player_set_ui_theme():
 @player_api_bp.get("/status")
 def player_status():
     resp = hostd_rpc({"cmd": "status"})
+    csrf_tok = get_csrf_token()
     if not resp.get("ok"):
         return jsonify({
             "ok": False,
+            "csrf_token": csrf_tok,
             "error": resp.get("error", "Lydmotor utilgjengelig"),
             "status": {
                 "device_name": "Midio",
@@ -304,7 +306,7 @@ def player_status():
             },
         }), 200
 
-    return jsonify({"ok": True, "status": _enrich_status(resp["status"])})
+    return jsonify({"ok": True, "csrf_token": csrf_tok, "status": _enrich_status(resp["status"])})
 
 
 @player_api_bp.get("/events")
@@ -2115,6 +2117,7 @@ def player_fleet_pair_initiate():
     rem_h_local = str(remote.get("hostname_local") or clean_host).strip().lower()
     rem_disp = str(remote.get("display_name") or clean_host).strip()[:48]
 
+    auto_synced_sections: list[str] = []
     with get_db_conn() as conn:
         fleet_cfg = get_or_create_fleet_identity(conn, own_disp)
         fleet_cfg["peers"][remote_id] = {
@@ -2129,8 +2132,38 @@ def player_fleet_pair_initiate():
         }
         save_fleet_config(conn, fleet_cfg)
 
+        # Synkroniser automatisk eventuelle NAS- og USB/IP-oppsett som allerede er markert med «Del i flåte»
+        try:
+            from app.services.fleet_config_sync import (
+                broadcast_fleet_config_to_peers,
+                build_local_fleet_sync_payload,
+                load_fleet_share_prefs,
+            )
+
+            prefs = load_fleet_share_prefs(conn)
+            active_secs = [
+                k for k in ("music_smb", "audiobook_nas", "movie_nas", "nas_music", "usbip") if prefs.get(k)
+            ]
+            if active_secs:
+                sync_payload = build_local_fleet_sync_payload(conn, active_secs)
+                broadcast_fleet_config_to_peers(
+                    conn,
+                    sync_payload,
+                    target_peer_id=remote_id,
+                    attach_server_usbip_on_first_peer=False,
+                )
+                auto_synced_sections = active_secs
+        except Exception:
+            auto_synced_sections = []
+
     log_audit_event("fleet_peer_paired", request.remote_addr or "0.0.0.0", {"peer_id": remote_id, "host": rem_h_local})
-    return jsonify({"ok": True, "peer_id": remote_id, "display_name": rem_disp, "hostname_local": rem_h_local})
+    return jsonify({
+        "ok": True,
+        "peer_id": remote_id,
+        "display_name": rem_disp,
+        "hostname_local": rem_h_local,
+        "auto_synced_sections": auto_synced_sections,
+    })
 
 
 @player_api_bp.delete("/fleet/peers/<peer_id>")
@@ -2319,6 +2352,46 @@ def player_fleet_clone_receive():
 
     log_audit_event("fleet_clone_received", request.remote_addr or "0.0.0.0", {"from": peer.get("hostname_local"), "counts": counts})
     return jsonify({"ok": True, "imported": counts})
+
+
+@player_api_bp.post("/fleet/config-sync")
+def player_fleet_config_sync_receive():
+    """Mottar HMAC-SHA256-signert «Del i flåte»-oppdatering (NAS-lagring & USB over Ethernet) fra en sammenkoblet Midio-boks."""
+    from app.services.fleet_config_sync import apply_incoming_fleet_config_sync
+
+    peer, raw_body = _authenticate_signed_fleet_request()
+    if peer is None:
+        return jsonify({"ok": False, "error": "Ugyldig eller utløpt flåte-signatur."}), 401
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        with get_db_conn() as conn:
+            res = apply_incoming_fleet_config_sync(conn, body, sender_peer=peer)
+    except (ValidationError, ValueError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    log_audit_event(
+        "fleet_config_synced",
+        request.remote_addr or "0.0.0.0",
+        {"from": peer.get("hostname_local"), "applied": res.get("applied")},
+    )
+    return jsonify(res)
+
+
+@player_api_bp.post("/fleet/usbip-release")
+def player_fleet_usbip_release():
+    """Mottar HMAC-signert forespørsel om å frigjøre en delt USB/IP-enhet når en annen flåteboks kobler seg til."""
+    peer, raw_body = _authenticate_signed_fleet_request()
+    if peer is None:
+        return jsonify({"ok": False, "error": "Ugyldig eller utløpt flåte-signatur."}), 401
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError:
+        return jsonify({"ok": False, "error": "Ugyldig JSON."}), 400
+    import_id = str(body.get("import_id") or "").strip()[:120]
+    if not import_id:
+        return jsonify({"ok": False, "error": "Mangler import_id."}), 400
+    resp = hostd_rpc({"cmd": "usbip_release_for_peer", "import_id": import_id}, timeout=12.0)
+    return jsonify({"ok": bool(resp.get("ok"))})
 
 
 @player_api_bp.post("/fleet/action")

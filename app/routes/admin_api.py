@@ -287,7 +287,9 @@ def admin_overview():
         nas_cfg_pub = public_nas_config_view(load_nas_config(conn))
         music_smb_pub = public_music_smb_view(load_music_smb_config(conn))
         from app.services.audiobooks import load_audiobook_nas_config, public_audiobook_nas_view
+        from app.services.fleet_config_sync import load_fleet_share_prefs
         ab_nas_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn))
+        fleet_share_prefs = load_fleet_share_prefs(conn)
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
@@ -347,6 +349,7 @@ def admin_overview():
         "wireguard": wg_state,
         "usbip": usbip_state,
         "nfs_server": nfs_state,
+        "fleet_share_prefs": fleet_share_prefs,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -1222,50 +1225,169 @@ def admin_import_backup():
 @admin_api_bp.post("/fleet/clone")
 @admin_required
 def admin_fleet_clone_to_peer():
-    """1-klikks direkte LAN-kloning av valgte kategorier til en sammenkoblet Midio-boks."""
+    """1-klikks direkte LAN-kloning og «Del i flåte» av valgte kategorier til én eller alle sammenkoblede Midio-bokser."""
+    from app.services.fleet_config_sync import (
+        broadcast_fleet_config_to_peers,
+        build_local_fleet_sync_payload,
+    )
+
     body = request.get_json(silent=True) or {}
-    peer_id = str(body.get("peer_id") or "").strip()
-    cats = body.get("categories") if isinstance(body.get("categories"), list) else list(VALID_CATEGORIES)
-    clean_cats = [str(c).strip().lower() for c in cats if str(c).strip().lower() in VALID_CATEGORIES]
-    if not clean_cats:
-        return jsonify({"ok": False, "error": "Velg minst én kategori å klone."}), 400
+    peer_id = str(body.get("peer_id") or "").strip() or "all"
+    raw_cats = body.get("categories") if isinstance(body.get("categories"), list) else list(VALID_CATEGORIES)
+    requested = [str(c).strip().lower() for c in raw_cats if str(c).strip()]
+
+    backup_cats = [c for c in requested if c in VALID_CATEGORIES]
+    want_nas_sync = "nas_storage" in requested
+    want_usbip_sync = "usbip_devices" in requested
+
+    if not backup_cats and not want_nas_sync and not want_usbip_sync:
+        return jsonify({"ok": False, "error": "Velg minst én kategori å dele i flåten."}), 400
 
     id_resp = hostd_rpc({"cmd": "device_identity_get"}, timeout=3.0)
     dev_name = str((id_resp.get("identity") or {}).get("display_name") or "Midio")
 
     with get_db_conn() as conn:
         fleet_cfg = get_or_create_fleet_identity(conn, dev_name)
-        peer = (fleet_cfg.get("peers") or {}).get(peer_id)
-        if not isinstance(peer, dict):
-            return jsonify({"ok": False, "error": "Velg en sammenkoblet Midio-boks på lokalnettet først."}), 404
-        bundle = export_backup_bundle(conn, current_app.config["LOGOS_DIR"], device_name=dev_name, categories=clean_cats)
+        peers_map: dict[str, dict[str, Any]] = fleet_cfg.get("peers") or {}
+        if not peers_map:
+            return jsonify({"ok": False, "error": "Par minst én Midio-boks i toppmenyen først."}), 404
 
-    target_host = str(peer.get("host") or peer.get("hostname_local") or peer.get("last_ip") or "").strip()
-    try:
-        remote_res = call_peer_json(
-            target_host,
-            "/api/player/fleet/clone-receive",
-            method="POST",
-            payload={"bundle": bundle, "categories": clean_cats},
-            self_id=str(fleet_cfg["self_id"]),
-            secret_hex=str(peer.get("secret_hex") or ""),
-            timeout=15.0,
+        if peer_id == "all":
+            target_peers = list(peers_map.items())
+        else:
+            p_one = peers_map.get(peer_id)
+            if not isinstance(p_one, dict):
+                return jsonify({"ok": False, "error": "Velg en sammenkoblet Midio-boks på lokalnettet først."}), 404
+            target_peers = [(peer_id, p_one)]
+
+        bundle = (
+            export_backup_bundle(conn, current_app.config["LOGOS_DIR"], device_name=dev_name, categories=backup_cats)
+            if backup_cats
+            else None
         )
-    except ValidationError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
 
-    if not remote_res.get("ok"):
-        return jsonify({"ok": False, "error": str(remote_res.get("error") or "Kloning ble avvist av mål-boksen.")}), 502
+        sync_sections: list[str] = []
+        if want_nas_sync:
+            sync_sections.extend(["music_smb", "audiobook_nas", "movie_nas", "nas_music"])
+        if want_usbip_sync:
+            sync_sections.append("usbip")
+        sync_payload = build_local_fleet_sync_payload(conn, sync_sections) if sync_sections else None
 
+        synced_names: list[str] = []
+        agg_imported: dict[str, int] = {}
+        last_err = ""
+
+        if bundle and backup_cats:
+            for _pid, peer in target_peers:
+                target_host = str(peer.get("last_ip") or peer.get("host") or peer.get("hostname_local") or "").strip()
+                try:
+                    remote_res = call_peer_json(
+                        target_host,
+                        "/api/player/fleet/clone-receive",
+                        method="POST",
+                        payload={"bundle": bundle, "categories": backup_cats},
+                        self_id=str(fleet_cfg["self_id"]),
+                        secret_hex=str(peer.get("secret_hex") or ""),
+                        timeout=16.0,
+                    )
+                    if remote_res.get("ok"):
+                        p_name = str(peer.get("display_name") or target_host)
+                        if p_name not in synced_names:
+                            synced_names.append(p_name)
+                        for k, v in (remote_res.get("imported") or {}).items():
+                            agg_imported[k] = max(agg_imported.get(k, 0), int(v or 0))
+                    else:
+                        last_err = str(remote_res.get("error") or "Kloning ble avvist av mål-boksen.")
+                except ValidationError as exc:
+                    last_err = str(exc)
+
+        if sync_payload:
+            sync_res = broadcast_fleet_config_to_peers(
+                conn,
+                sync_payload,
+                target_peer_id=peer_id,
+                attach_server_usbip_on_first_peer=False,
+            )
+            for p_name in sync_res.get("synced_peers") or []:
+                if p_name not in synced_names:
+                    synced_names.append(p_name)
+            if want_nas_sync:
+                agg_imported["nas_storage"] = 1
+            if want_usbip_sync:
+                agg_imported["usbip_devices"] = len(sync_payload.get("usbip_items") or [])
+            if sync_res.get("failed_peers") and not synced_names:
+                last_err = str(sync_res["failed_peers"][0].get("error") or last_err)
+
+    if not synced_names:
+        return jsonify({"ok": False, "error": last_err or "Fikk ikke kontakt med mål-boksen i flåten."}), 502
+
+    target_label = ", ".join(synced_names)
     log_audit_event(
         "fleet_cloned_to_peer",
         _client_ip(),
-        {"peer_id": peer_id, "host": target_host, "imported": remote_res.get("imported")},
+        {"peer_id": peer_id, "targets": synced_names, "imported": agg_imported},
     )
     return jsonify({
         "ok": True,
-        "target_name": peer.get("display_name") or target_host,
-        "imported": remote_res.get("imported", {}),
+        "target_name": target_label,
+        "synced_peers": synced_names,
+        "imported": agg_imported,
+    })
+
+
+@admin_api_bp.post("/fleet/share-config")
+@admin_required
+def admin_fleet_share_config():
+    """Lagrer «Del i flåte»-valg og synkroniserer valgte NAS- / USB over Ethernet-oppsett til sammenkoblede enheter."""
+    from app.services.fleet_config_sync import (
+        broadcast_fleet_config_to_peers,
+        build_local_fleet_sync_payload,
+        load_fleet_share_prefs,
+        save_fleet_share_prefs,
+    )
+
+    body = request.get_json(silent=True) or {}
+    peer_id = str(body.get("peer_id") or "all").strip() or "all"
+    prefs_in = body.get("prefs") if isinstance(body.get("prefs"), dict) else {}
+    sections = body.get("sections") if isinstance(body.get("sections"), list) else []
+    nfs_peer_share = body.get("nfs_peer_share") if isinstance(body.get("nfs_peer_share"), dict) else None
+    usbip_override = body.get("usbip_items") if isinstance(body.get("usbip_items"), list) else None
+
+    with get_db_conn() as conn:
+        prefs = save_fleet_share_prefs(conn, prefs_in) if prefs_in else load_fleet_share_prefs(conn)
+        clean_secs = [str(s).strip().lower() for s in sections if str(s).strip()]
+        if nfs_peer_share and "nfs_peer_share" not in clean_secs:
+            clean_secs.append("nfs_peer_share")
+        if usbip_override is not None and "usbip" not in clean_secs:
+            clean_secs.append("usbip")
+
+        sync_res: dict[str, Any] = {"ok": True, "synced_peers": [], "failed_peers": [], "peer_count": 0}
+        if clean_secs:
+            payload = build_local_fleet_sync_payload(
+                conn,
+                clean_secs,
+                usbip_override=usbip_override,
+                nfs_peer_share=nfs_peer_share,
+            )
+            try:
+                sync_res = broadcast_fleet_config_to_peers(
+                    conn,
+                    payload,
+                    target_peer_id=peer_id,
+                    attach_server_usbip_on_first_peer=bool(body.get("attach_on_peer", True)),
+                )
+            except ValidationError as exc:
+                return jsonify({"ok": False, "error": str(exc), "fleet_share_prefs": prefs}), 400
+
+    log_audit_event(
+        "fleet_config_shared",
+        _client_ip(),
+        {"sections": clean_secs, "synced_peers": sync_res.get("synced_peers")},
+    )
+    return jsonify({
+        "ok": True,
+        "fleet_share_prefs": prefs,
+        "fleet_sync": sync_res,
     })
 
 
@@ -1560,6 +1682,7 @@ def admin_save_nas_music():
         except ValidationError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
+    fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1571,8 +1694,20 @@ def admin_save_nas_music():
                 (json.dumps(new_cfg, ensure_ascii=False),),
             )
         conn.commit()
+        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
+            from app.services.fleet_config_sync import (
+                broadcast_fleet_config_to_peers,
+                build_local_fleet_sync_payload,
+                save_fleet_share_prefs,
+            )
+
+            want_share = bool(body.get("share_in_fleet", cfg_in.get("share_in_fleet", False)))
+            save_fleet_share_prefs(conn, {"nas_music": want_share})
+            if want_share:
+                p_sync = build_local_fleet_sync_payload(conn, ["nas_music"])
+                fleet_sync_info = broadcast_fleet_config_to_peers(conn, p_sync)
     log_audit_event("nas_music_updated", _client_ip(), {"enabled": enabled, "provider": provider, "base_url": clean_base})
-    return jsonify({"ok": True, "nas_music": public_nas_config_view(new_cfg), "message": test_msg})
+    return jsonify({"ok": True, "nas_music": public_nas_config_view(new_cfg), "message": test_msg, "fleet_sync": fleet_sync_info})
 
 
 @admin_api_bp.get("/music-smb")
@@ -1610,6 +1745,25 @@ def admin_save_music_smb():
     else:
         m_resp = hostd_rpc({"cmd": "music_smb_unmount"}, timeout=12.0)
 
+    fleet_sync_info: dict[str, Any] | None = None
+    with get_db_conn() as conn:
+        from app.services.fleet_config_sync import (
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+            save_fleet_share_prefs,
+        )
+
+        prefs = load_fleet_share_prefs(conn)
+        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
+            want_share = bool(body.get("share_in_fleet", cfg_in.get("share_in_fleet", False)))
+            prefs = save_fleet_share_prefs(conn, {"music_smb": want_share})
+        if prefs.get("music_smb"):
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                build_local_fleet_sync_payload(conn, ["music_smb"]),
+            )
+
     log_audit_event(
         "music_smb_updated",
         _client_ip(),
@@ -1626,6 +1780,7 @@ def admin_save_music_smb():
         "ok": True,
         "smb": public_music_smb_view(stored),
         "mount": m_resp,
+        "fleet_sync": fleet_sync_info,
     })
 
 
@@ -1716,6 +1871,25 @@ def admin_save_audiobook_nas():
     else:
         m_resp = hostd_rpc({"cmd": "audiobook_nas_unmount"}, timeout=12.0)
 
+    fleet_sync_info: dict[str, Any] | None = None
+    with get_db_conn() as conn:
+        from app.services.fleet_config_sync import (
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+            save_fleet_share_prefs,
+        )
+
+        prefs = load_fleet_share_prefs(conn)
+        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
+            want_share = bool(body.get("share_in_fleet", cfg_in.get("share_in_fleet", False)))
+            prefs = save_fleet_share_prefs(conn, {"audiobook_nas": want_share})
+        if prefs.get("audiobook_nas"):
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                build_local_fleet_sync_payload(conn, ["audiobook_nas"]),
+            )
+
     log_audit_event(
         "audiobook_nas_updated",
         _client_ip(),
@@ -1725,6 +1899,7 @@ def admin_save_audiobook_nas():
         "ok": True,
         "nas": public_audiobook_nas_view(stored),
         "mount": m_resp,
+        "fleet_sync": fleet_sync_info,
     })
 
 
@@ -1790,6 +1965,25 @@ def admin_save_and_mount_movie_nas():
             "nas": public_movie_nas_config(stored),
         }), 400
 
+    fleet_sync_info: dict[str, Any] | None = None
+    with get_db_conn() as conn:
+        from app.services.fleet_config_sync import (
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+            save_fleet_share_prefs,
+        )
+
+        prefs = load_fleet_share_prefs(conn)
+        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
+            want_share = bool(body.get("share_in_fleet", cfg_in.get("share_in_fleet", False)))
+            prefs = save_fleet_share_prefs(conn, {"movie_nas": want_share})
+        if prefs.get("movie_nas"):
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                build_local_fleet_sync_payload(conn, ["movie_nas"]),
+            )
+
     log_audit_event(
         "movie_nas_mounted",
         _client_ip(),
@@ -1799,20 +1993,32 @@ def admin_save_and_mount_movie_nas():
         "ok": True,
         "nas": public_movie_nas_config(stored),
         "mount": m_resp,
+        "fleet_sync": fleet_sync_info,
     })
 
 
 @admin_api_bp.post("/movies/nas/unmount")
 @admin_required
 def admin_unmount_movie_nas():
+    from app.services.fleet_config_sync import (
+        broadcast_fleet_config_to_peers,
+        build_local_fleet_sync_payload,
+        load_fleet_share_prefs,
+    )
     from app.services.movies import clear_movie_nas_enabled, load_movie_nas_config, public_movie_nas_config
 
+    fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
         clear_movie_nas_enabled(conn)
         cfg = public_movie_nas_config(load_movie_nas_config(conn))
+        if load_fleet_share_prefs(conn).get("movie_nas"):
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                build_local_fleet_sync_payload(conn, ["movie_nas"]),
+            )
     m_resp = hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=15.0)
     log_audit_event("movie_nas_unmounted", _client_ip(), {})
-    return jsonify({"ok": True, "nas": cfg, "mount": m_resp})
+    return jsonify({"ok": True, "nas": cfg, "mount": m_resp, "fleet_sync": fleet_sync_info})
 
 
 @admin_api_bp.get("/ui-layout-default")
@@ -2082,8 +2288,42 @@ def admin_toggle_usbip_export():
             "usbip": resp.get("usbip", {}),
         }), 400
 
+    fleet_sync_info: dict[str, Any] | None = None
+    with get_db_conn() as conn:
+        from app.services.fleet_config_sync import (
+            _detect_own_lan_host_and_name,
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+        )
+
+        want_fleet = bool(body.get("share_in_fleet")) or bool(load_fleet_share_prefs(conn).get("usbip"))
+        if want_fleet:
+            own_host, own_name = _detect_own_lan_host_and_name()
+            usbip_st = resp.get("usbip") or {}
+            tcp_p = int(usbip_st.get("tcp_port") or 3240)
+            dev_info = next((d for d in (usbip_st.get("local_devices") or []) if d.get("busid") == busid), {})
+            item_sync = {
+                "host": own_host,
+                "port": tcp_p,
+                "busid": busid,
+                "vid_pid": str(dev_info.get("vid_pid") or ""),
+                "label": str(dev_info.get("label") or busid),
+                "category": str(dev_info.get("category") or "other"),
+                "peer_name": own_name,
+                "source_is_server": True,
+                "attach_on_peer": bool(body.get("attach_on_peer", True)),
+                "remove": not export,
+            }
+            p_sync = build_local_fleet_sync_payload(conn, ["usbip"], usbip_override=[item_sync])
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                p_sync,
+                attach_server_usbip_on_first_peer=bool(body.get("attach_on_peer", True)),
+            )
+
     log_audit_event("usbip_device_export_toggled", _client_ip(), {"busid": busid, "export": export})
-    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {}), "fleet_sync": fleet_sync_info})
 
 
 @admin_api_bp.post("/usbip/scan")
@@ -2136,6 +2376,17 @@ def admin_attach_usbip_device():
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "Ugyldig TCP-port."}), 400
 
+    # Dersom en annen sammenkoblet Midio-boks i flåten holder den eksklusive USB/IP-enheten nå, frigjør den først for sømløs 1-klikks overtakelse
+    eff_port = port_val or 3240
+    if bool(body.get("release_from_fleet", True)):
+        try:
+            from app.services.fleet_config_sync import release_usbip_on_fleet_peers
+
+            with get_db_conn() as conn:
+                release_usbip_on_fleet_peers(conn, host=host, port=eff_port, busid=busid)
+        except Exception:
+            pass
+
     resp = hostd_rpc(
         {
             "cmd": "usbip_attach",
@@ -2157,8 +2408,27 @@ def admin_attach_usbip_device():
             "usbip": resp.get("usbip", {}),
         }), 400
 
+    fleet_sync_info: dict[str, Any] | None = None
+    with get_db_conn() as conn:
+        from app.services.fleet_config_sync import (
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+            save_fleet_share_prefs,
+        )
+
+        prefs = load_fleet_share_prefs(conn)
+        if "share_in_fleet" in body:
+            prefs = save_fleet_share_prefs(conn, {"usbip": bool(body.get("share_in_fleet"))})
+        if prefs.get("usbip"):
+            fleet_sync_info = broadcast_fleet_config_to_peers(
+                conn,
+                build_local_fleet_sync_payload(conn, ["usbip"]),
+                attach_server_usbip_on_first_peer=False,
+            )
+
     log_audit_event("usbip_device_attached", _client_ip(), {"host": host, "port": port_val or 3240, "busid": busid})
-    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {}), "fleet_sync": fleet_sync_info})
 
 
 @admin_api_bp.post("/usbip/detach")
@@ -2306,12 +2576,48 @@ def admin_toggle_nfs_share():
             "nfs_server": resp.get("nfs_server", {}),
         }), 400
 
+    fleet_sync_info: dict[str, Any] | None = None
+    if bool(body.get("share_in_fleet", False)):
+        from app.services.fleet_config_sync import (
+            _detect_own_lan_host_and_name,
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+        )
+
+        nfs_st = resp.get("nfs_server") or {}
+        own_host, _ = _detect_own_lan_host_and_name()
+        exp_path = ""
+        target_mount = str(body.get("fleet_target") or "").strip().lower()
+        if kind == "local":
+            sh_match = next((s for s in (nfs_st.get("local_shares") or []) if s.get("id") == share_id), None)
+            if sh_match:
+                exp_path = str(sh_match.get("export_path") or "")
+                if not target_mount and share_id in {"music", "audiobooks", "movies"}:
+                    target_mount = share_id
+        else:
+            u_match = next((u for u in (nfs_st.get("usb_devices") or []) if u.get("id") == share_id), None)
+            if u_match:
+                exp_path = str(u_match.get("export_path") or "")
+        if exp_path and target_mount in {"music", "audiobooks", "movies"}:
+            with get_db_conn() as conn:
+                p_sync = build_local_fleet_sync_payload(
+                    conn,
+                    ["nfs_peer_share"],
+                    nfs_peer_share={
+                        "target": target_mount,
+                        "host": own_host,
+                        "export_path": exp_path,
+                        "enabled": True if enabled_val is None else bool(enabled_val),
+                    },
+                )
+                fleet_sync_info = broadcast_fleet_config_to_peers(conn, p_sync)
+
     log_audit_event(
         "nfs_share_toggled",
         _client_ip(),
         {"kind": kind, "id": share_id, "enabled": enabled_val, "mode": mode_val},
     )
-    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {})})
+    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {}), "fleet_sync": fleet_sync_info})
 
 
 @admin_api_bp.post("/nfs-server/usb-mount")

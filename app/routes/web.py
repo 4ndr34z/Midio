@@ -667,26 +667,99 @@ async function serveOfflineAudiobookRange(req, bookUid, fileIdx) {{
   }}
 }}
 
+function buildSelfHealingRecoveryResponse() {{
+  const html = `<!doctype html>
+<html lang="no">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Midio – Kobler til automatisk…</title>
+  <style>
+    :root {{ color-scheme: dark; }}
+    body {{
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 25%, #1c1917 0%, #09090b 70%);
+      color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px; box-sizing: border-box;
+    }}
+    .card {{
+      max-width: 380px; width: 100%; border-radius: 24px; padding: 28px 24px; text-align: center;
+      background: rgba(24, 24, 27, 0.88); border: 1px solid rgba(251, 191, 36, 0.28);
+      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }}
+    .spin {{
+      width: 34px; height: 34px; margin: 0 auto 16px; border-radius: 999px;
+      border: 3px solid rgba(251, 191, 36, 0.2); border-top-color: #f59e0b;
+      animation: rot 0.9s linear infinite;
+    }}
+    @keyframes rot {{ to {{ transform: rotate(360deg); }} }}
+    h1 {{ margin: 0 0 8px; font-size: 17px; font-weight: 800; color: #fff; }}
+    p {{ margin: 0; font-size: 13px; line-height: 1.45; color: #a1a1aa; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="spin"></div>
+    <h1>Gjenoppretter kontakt med Midio…</h1>
+    <p>Siden laster automatisk straks Midio svarer på nettverket.</p>
+  </div>
+  <script>
+    (function () {{
+      var busy = false;
+      function probe() {{
+        if (busy) return;
+        busy = true;
+        fetch('/healthz?t=' + Date.now(), {{ cache: 'no-store' }})
+          .then(function (r) {{ if (r && r.ok) window.location.reload(); }})
+          .catch(function () {{}})
+          .finally(function () {{ busy = false; }});
+      }}
+      setInterval(probe, 1800);
+      window.addEventListener('online', probe);
+      document.addEventListener('visibilitychange', function () {{ if (!document.hidden) probe(); }});
+    }})();
+  </script>
+</body>
+</html>`;
+  return new Response(html, {{
+    status: 200,
+    headers: {{
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, max-age=0',
+    }},
+  }});
+}}
+
 async function handleNavigationRequest(req) {{
+  const u = new URL(req.url);
+  const shellKey = '/__shell__' + (u.pathname === '/' ? '/index' : u.pathname);
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 2200) : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 2400) : null;
   try {{
     const netResp = await fetch(new Request(req, {{ cache: 'no-store' }}), ctrl ? {{ signal: ctrl.signal }} : undefined);
     if (timer) clearTimeout(timer);
     if (netResp && netResp.ok) {{
-      const u = new URL(req.url);
-      if (u.pathname === '/') {{
-        const clone = netResp.clone();
-        caches.open(SHELL_CACHE).then((c) => c.put('/__app_shell__', clone)).catch(() => {{}});
-      }}
+      const clone = netResp.clone();
+      caches.open(SHELL_CACHE).then((c) => {{
+        c.put(shellKey, clone.clone());
+        if (u.pathname === '/') c.put('/__app_shell__', clone);
+      }}).catch(() => {{}});
+      return netResp;
+    }}
+    if (netResp && netResp.status >= 500) {{
+      const cache = await caches.open(SHELL_CACHE);
+      const cachedDoc = (await cache.match(shellKey)) || (u.pathname === '/' ? await cache.match('/__app_shell__') : null);
+      return cachedDoc || buildSelfHealingRecoveryResponse();
     }}
     return netResp;
   }} catch (_e) {{
     if (timer) clearTimeout(timer);
-    const cache = await caches.open(SHELL_CACHE);
-    const offlineDoc = await cache.match('/__app_shell__');
-    if (offlineDoc) return offlineDoc;
-    throw _e;
+    try {{
+      const cache = await caches.open(SHELL_CACHE);
+      const offlineDoc = (await cache.match(shellKey)) || (u.pathname === '/' ? await cache.match('/__app_shell__') : null);
+      if (offlineDoc) return offlineDoc;
+    }} catch (_ce) {{}}
+    return buildSelfHealingRecoveryResponse();
   }}
 }}
 

@@ -280,6 +280,7 @@ class UsbIpManager:
                     "category": str(item.get("category") or "other").strip()[:24],
                     "peer_name": str(item.get("peer_name") or "").strip()[:64],
                     "auto_reconnect": bool(item.get("auto_reconnect", True)),
+                    "fleet_shared": bool(item.get("fleet_shared", False)),
                 })
             self._cfg["desired_imports"] = clean_imports
 
@@ -909,6 +910,148 @@ class UsbIpManager:
         if not found:
             return False, "Fant ikke valgt USB/IP-tilkobling.", self.status(refresh=False)
         return True, "", self.status(refresh=False)
+
+    def _is_own_host_address(self, host: str) -> bool:
+        clean = (host or "").strip().lower().rstrip(".")
+        if not clean:
+            return True
+        if not self.is_simulator:
+            own_short = socket.gethostname().split(".")[0].strip().lower()
+            if clean in {own_short, f"{own_short}.local", "localhost", "127.0.0.1", "::1"}:
+                return True
+            try:
+                res = subprocess.run(
+                    ["ip", "-o", "addr", "show"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.5,
+                    check=False,
+                )
+                for tok in res.stdout.split():
+                    if "/" in tok and tok.split("/", 1)[0].strip().lower() == clean:
+                        return True
+            except Exception:
+                pass
+        return False
+
+    def sync_fleet_imports(self, items: list[dict[str, Any]]) -> tuple[bool, str, dict[str, Any]]:
+        """Synkroniserer flåtedelte USB over Ethernet-enheter fra en sammenkoblet Midio-boks."""
+        if not isinstance(items, list):
+            return False, "Ugyldig USB/IP-flåteliste.", self.status(refresh=False)
+
+        applied = 0
+        for raw in items[:24]:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                host, eff_port = parse_host_and_port(
+                    str(raw.get("host") or ""),
+                    default_port=int(raw.get("port") or USBIP_DEFAULT_PORT),
+                )
+            except (ValueError, TypeError):
+                continue
+
+            if self._is_own_host_address(host):
+                continue
+
+            clean_bus = str(raw.get("busid") or "").strip()
+            if not _BUSID_RE.match(clean_bus):
+                continue
+            imp_id = f"{host}:{eff_port}/{clean_bus}"
+
+            if bool(raw.get("remove", False)):
+                self.detach_remote_device(import_id=imp_id, forget_auto_reconnect=True)
+                applied += 1
+                continue
+
+            label = str(raw.get("label") or f"USB-enhet ({clean_bus})")[:110]
+            vid_pid = str(raw.get("vid_pid") or "").lower()[:9]
+            category = str(raw.get("category") or "other")[:24]
+            peer_name = str(raw.get("peer_name") or "")[:64]
+            attach_now = bool(raw.get("attach_now", False))
+            auto_rec = bool(raw.get("auto_reconnect", attach_now))
+
+            if attach_now:
+                ok_att, _err_att, _ = self.attach_remote_device(
+                    raw_host=host,
+                    port=eff_port,
+                    busid=clean_bus,
+                    label=label,
+                    vid_pid=vid_pid,
+                    category=category,
+                    peer_name=peer_name,
+                    auto_reconnect=auto_rec,
+                )
+                with self._lock:
+                    found_imp = next((i for i in self._cfg["desired_imports"] if i.get("id") == imp_id), None)
+                    if found_imp is not None:
+                        found_imp["fleet_shared"] = True
+                        self._save_config_locked()
+                    elif not ok_att:
+                        self._cfg["desired_imports"].append({
+                            "id": imp_id,
+                            "host": host,
+                            "port": eff_port,
+                            "busid": clean_bus,
+                            "vid_pid": vid_pid,
+                            "label": label,
+                            "category": category,
+                            "peer_name": peer_name,
+                            "auto_reconnect": False,
+                            "fleet_shared": True,
+                        })
+                        self._save_config_locked()
+            else:
+                with self._lock:
+                    existing = next((i for i in self._cfg["desired_imports"] if i.get("id") == imp_id), None)
+                    if existing is not None:
+                        existing["label"] = label or existing.get("label", "")
+                        existing["vid_pid"] = vid_pid or existing.get("vid_pid", "")
+                        existing["category"] = category or existing.get("category", "other")
+                        existing["peer_name"] = peer_name or existing.get("peer_name", "")
+                        existing["fleet_shared"] = True
+                    else:
+                        self._cfg["desired_imports"].append({
+                            "id": imp_id,
+                            "host": host,
+                            "port": eff_port,
+                            "busid": clean_bus,
+                            "vid_pid": vid_pid,
+                            "label": label,
+                            "category": category,
+                            "peer_name": peer_name,
+                            "auto_reconnect": False,
+                            "fleet_shared": True,
+                        })
+                    self._save_config_locked()
+            applied += 1
+
+        self._notify_change()
+        return True, "", {**self.status(refresh=True), "applied_count": applied}
+
+    def release_import_for_peer(self, import_id: str) -> tuple[bool, str, dict[str, Any]]:
+        """Frigjør en aktivt tilkoblet USB/IP-enhet på denne boksen (beholder bokmerket) når en annen flåteboks tar over."""
+        clean_id = str(import_id or "").strip()
+        if not clean_id:
+            return False, "Mangler USB/IP-ID.", self.status(refresh=False)
+
+        sys_st = self._refresh_sys_status(force=True)
+        vhci_port: int | None = None
+        for att in sys_st.get("attached_devices") or []:
+            aid = f"{att.get('remote_host')}:{int(att.get('remote_port') or USBIP_DEFAULT_PORT)}/{att.get('remote_busid')}"
+            if aid == clean_id:
+                vhci_port = int(att["port"])
+                break
+
+        with self._lock:
+            for imp in self._cfg["desired_imports"]:
+                if imp.get("id") == clean_id:
+                    imp["auto_reconnect"] = False
+            self._save_config_locked()
+
+        if vhci_port is not None or "/" in clean_id:
+            self.detach_remote_device(vhci_port=vhci_port, import_id=clean_id, forget_auto_reconnect=False)
+        return True, "", self.status(refresh=True)
 
     def _watchdog_loop(self) -> None:
         """Gjenoppretter eksporterte USB-enheter og auto-attach-klienter ved oppstart, innplugging eller nettverksbrudd."""

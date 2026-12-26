@@ -244,7 +244,9 @@ Hver Midio-enhet kan også fungere som din egen **NAS (nettverkslagring) over NF
 ### Sikkerhet, Backup, Enhetsnavn og Oppdatering
 
 - **Bytt nettverksnavn (`.local`):** Under **Innstillinger → System & Backup** kan du gi boksen nytt visningsnavn og adresse (f.eks. fra `midio.local` til `stue.local` eller `hytte.local`) med ett klikk.
-- **Sikkerhetskopi & Kloning:** Last ned hele oppsettet (kanaler, podkaster, EQ-kurver, vekkerklokker og rom-scener) som én fil, eller klon det direkte over nettverket til en annen Midio-boks.
+- **«Del i flåte» på tvers av alle Midio-bokser:** Har du flere Midio-enheter sammenkoblet i huset, kan du huke av **`Del i flåte`** direkte på NAS-mapper (Musikk, Lydbøker, Filmer, Medieserver), innebygd NFS-deling og **USB over Ethernet**-utstyr. Da sendes og monteres konfigurasjonen automatisk på de andre boksene i flåten (og til nye bokser du parer inn senere) uten at du trenger å taste inn serveradresse eller passord på nytt.
+- **Sikkerhetskopi & Flåte-kloning:** Last ned hele oppsettet som én fil, eller synkroniser kanaler, podkaster, lydbokprofiler, EQ, vekkerklokker, NAS-oppsett og USB over Ethernet-enheter direkte til **hele Midio-flåten** (eller én valgt boks) under **Innstillinger → System & Backup**.
+- **Selvhelbredende app for fast åpen iPad og veggpanel:** Står en iPad eller skjerm fast åpen på kjøkkenbenken eller veggen, håndterer appen midlertidige Wi-Fi-brudd og omstarter helt automatisk – den rydder selv bort feilmeldinger og laster inn innholdet på nytt så snart kontakten er tilbake.
 - **Admin-PIN, Gjestelås & Ekte HTTPS:** Under **Innstillinger → Sikkerhet & VPN** velger du egen Admin-PIN, kan låse hovedsiden på bedriftsnett med egen tilgangskode, og hente gratis, gyldig HTTPS-sertifikat (Let's Encrypt) for eget domene (f.eks. via Domeneshop eller Cloudflare) helt uten å åpne porter i ruteren.
 - **Ett-klikks systemoppdatering:** Oppgrader til nyeste versjon direkte under **Innstillinger → System & Backup** (med automatisk sikkerhetskopi og tilbakerulling dersom noe skulle feile).
 

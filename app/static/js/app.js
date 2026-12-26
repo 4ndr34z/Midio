@@ -320,11 +320,206 @@
     return svg;
   }
 
+  // --- Selvhelbredende PWA-motor (forhindrer at feilmeldinger blir stående på åpen iPad / nettbrett ved midlertidig nettverksbrudd) ---
+  const midioHealState = {
+    degraded: false,
+    pendingTasks: new Set(),
+    healTimer: null,
+    probeInFlight: false,
+    lastSseActivityTs: Date.now(),
+    lastPodcastSearchQuery: "",
+    lastNrkPreviewItem: null,
+  };
+
+  function isTransientConnectionMessage(msg) {
+    const s = String(msg || "").trim().toLowerCase();
+    if (!s) return false;
+    return (
+      s === "load failed" ||
+      s.includes("failed to fetch") ||
+      s.includes("networkerror") ||
+      s.includes("network connection was lost") ||
+      s.includes("the internet connection appears to be offline") ||
+      s.includes("aborted") ||
+      s.includes("ugyldig svar fra server") ||
+      s.includes("invalid response from server") ||
+      s.includes("feilkode 502") ||
+      s.includes("feilkode 503") ||
+      s.includes("feilkode 504") ||
+      s.includes("error code 502") ||
+      s.includes("error code 503") ||
+      s.includes("error code 504") ||
+      s.includes("fikk ikke kontakt med midio-hostd") ||
+      s.includes("tidsavbrudd mot midio-hostd") ||
+      s.includes("lydmotor utilgjengelig") ||
+      s.includes("gjenoppretter kontakt med midio") ||
+      s.includes("reconnecting to midio")
+    );
+  }
+
+  function isTransientConnectionError(err) {
+    if (!err) return false;
+    if (err.transient === true) return true;
+    const st = Number(err.status || 0);
+    if (st === 502 || st === 503 || st === 504) return true;
+    if (err.name === "AbortError") return true;
+    return isTransientConnectionMessage(err.message || String(err));
+  }
+
+  function showConnectionHealingPill() {
+    const banner = document.getElementById("toast-banner");
+    if (!banner) return;
+    if (banner.dataset.healBanner === "1" && !banner.classList.contains("hidden")) return;
+    clearChildren(banner);
+    const row = el("span", "inline-flex items-center gap-2.5");
+    row.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-sky-300"));
+    row.appendChild(
+      el(
+        "span",
+        "",
+        tx("Gjenoppretter kontakt med Midio…", "Reconnecting to Midio…")
+      )
+    );
+    banner.appendChild(row);
+    banner.dataset.isError = "0";
+    banner.dataset.healBanner = "1";
+    banner.className =
+      "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-sky-400/50 bg-zinc-900/95 px-4 py-2.5 text-center text-xs font-semibold text-sky-100 shadow-2xl backdrop-blur-xl sm:text-sm";
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+
+  function clearStuckErrorAndHealUi() {
+    const banner = document.getElementById("toast-banner");
+    if (banner && (banner.dataset.isError === "1" || banner.dataset.healBanner === "1")) {
+      banner.classList.add("hidden");
+      banner.dataset.isError = "0";
+      banner.dataset.healBanner = "0";
+    }
+    document.querySelectorAll(".midio-transient-err").forEach((node) => node.remove());
+    if (inFlightPlaybackPromises.size === 0) {
+      hidePlaybackLoadingUi(true);
+    }
+  }
+
+  function ensureSelfHealLoop() {
+    if (midioHealState.healTimer) return;
+    midioHealState.healTimer = setInterval(() => {
+      runSelfHealProbe();
+    }, 2000);
+  }
+
+  function scheduleSelfHealTask(taskKey = "status") {
+    midioHealState.degraded = true;
+    if (taskKey) midioHealState.pendingTasks.add(taskKey);
+    showConnectionHealingPill();
+    ensureSelfHealLoop();
+  }
+
+  async function runSelfHealProbe() {
+    if (midioHealState.probeInFlight) return;
+    if (typeof navigator.onLine === "boolean" && !navigator.onLine) return;
+    midioHealState.probeInFlight = true;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+    try {
+      const resp = await fetch("/api/player/status", {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (!data) return;
+      if (typeof data.csrf_token === "string" && data.csrf_token) {
+        csrfToken = data.csrf_token;
+        if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
+      }
+      if (data.ok && data.status) {
+        onMidioConnectionHealed(data.status);
+      }
+    } catch (_e) {
+      if (timer) clearTimeout(timer);
+    } finally {
+      midioHealState.probeInFlight = false;
+    }
+  }
+
+  function onMidioConnectionHealed(freshStatus = null) {
+    const wasDegraded = midioHealState.degraded || midioHealState.pendingTasks.size > 0;
+    midioHealState.degraded = false;
+    if (midioHealState.healTimer) {
+      clearInterval(midioHealState.healTimer);
+      midioHealState.healTimer = null;
+    }
+    clearStuckErrorAndHealUi();
+
+    if (freshStatus) {
+      handleIncomingServerStatus(freshStatus);
+    }
+    if (!sseHealthy) {
+      connectRealtimeSSE();
+    }
+    if (!wasDegraded) return;
+
+    const tasks = Array.from(midioHealState.pendingTasks);
+    midioHealState.pendingTasks.clear();
+
+    if (tasks.includes("podcasts") || activeMainView === "podcasts") {
+      loadPodcastsOverview();
+    }
+    if (tasks.includes("podcast_feed") && currentOpenPodcastFeedId) {
+      const epPanel = document.getElementById("podcast-episodes-panel");
+      if (epPanel && !epPanel.classList.contains("hidden")) {
+        openPodcastFeed(currentOpenPodcastFeedId);
+      }
+    }
+    if (tasks.includes("nrk_preview") && midioHealState.lastNrkPreviewItem) {
+      const epPanel = document.getElementById("podcast-episodes-panel");
+      if (epPanel && !epPanel.classList.contains("hidden")) {
+        openNrkSeriesPreview(midioHealState.lastNrkPreviewItem);
+      }
+    }
+    if (tasks.includes("podcast_search") && midioHealState.lastPodcastSearchQuery) {
+      searchApplePodcastsCatalog(midioHealState.lastPodcastSearchQuery);
+    }
+    if (tasks.includes("library") || activeMainView === "library") {
+      loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+      if (tasks.includes("nas_library") || activeLibSubtab === "nas") {
+        loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+      }
+    }
+    if (tasks.includes("audiobooks") || activeMainView === "audiobooks") {
+      loadAudiobooksOverview(false);
+    }
+    if (tasks.includes("movies") || activeMainView === "tv") {
+      loadMoviesOverview(false);
+    }
+    if (tasks.includes("fleet")) {
+      loadFleetOverview(false);
+    }
+    const adminModal = document.getElementById("admin-modal");
+    if (tasks.includes("admin") || (adminModal && !adminModal.classList.contains("hidden") && isAdmin)) {
+      loadAdminOverview();
+    }
+  }
+
   function showToast(message, isError = false, isWorking = false) {
     const banner = document.getElementById("toast-banner");
     if (!banner) return;
+    if (isError && isTransientConnectionMessage(message)) {
+      scheduleSelfHealTask("status");
+      return;
+    }
     const localized = trB(message);
     clearChildren(banner);
+    banner.dataset.healBanner = "0";
+    banner.dataset.isError = isError ? "1" : "0";
     if (isWorking) {
       const row = el("span", "inline-flex items-center gap-2.5");
       row.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-amber-300"));
@@ -332,10 +527,10 @@
       banner.appendChild(row);
       banner.className =
         "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/60 bg-zinc-900/95 px-4 py-2.5 text-center text-xs font-semibold text-amber-100 shadow-2xl backdrop-blur-xl sm:text-sm";
-      if (toastTimer) {
-        clearTimeout(toastTimer);
-        toastTimer = null;
-      }
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        banner.classList.add("hidden");
+      }, 22000);
       return;
     }
 
@@ -346,6 +541,7 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       banner.classList.add("hidden");
+      banner.dataset.isError = "0";
     }, 3200);
   }
 
@@ -689,37 +885,105 @@
     return apiRequestCore(url, method, payload);
   }
 
-  async function apiRequestCore(url, method = "GET", payload = null) {
+  async function apiRequestCore(url, method = "GET", payload = null, _attempt = 0) {
+    const upperMethod = String(method || "GET").toUpperCase();
+    const isLongOp = /upload|rip|scan|update|mount|nfs-server|usbip|wireguard|clone|fleet/i.test(String(url || ""));
+    const timeoutMs = isLongOp ? 45000 : (upperMethod === "GET" ? 14000 : 28000);
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+
     const opts = {
-      method,
+      method: upperMethod,
       cache: "no-store",
       headers: {
         Accept: "application/json",
       },
       credentials: "same-origin",
+      signal: ctrl ? ctrl.signal : undefined,
     };
-    if (method !== "GET") {
+    if (upperMethod !== "GET") {
       opts.headers["X-CSRF-Token"] = csrfToken;
       if (payload !== null) {
         opts.headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(payload);
       }
     }
-    const resp = await fetch(url, opts);
-    const data = await resp.json().catch(() => ({ ok: false, error: tx("Ugyldig svar fra server.", "Invalid response from server.") }));
+
+    let resp;
+    try {
+      resp = await fetch(url, opts);
+      if (timer) clearTimeout(timer);
+    } catch (netErr) {
+      if (timer) clearTimeout(timer);
+      if (upperMethod === "GET" && _attempt < 2 && (typeof navigator.onLine !== "boolean" || navigator.onLine)) {
+        await new Promise((r) => setTimeout(r, _attempt === 0 ? 420 : 1050));
+        return apiRequestCore(url, upperMethod, payload, _attempt + 1);
+      }
+      const friendly = new Error(tx("Gjenoppretter kontakt med Midio…", "Reconnecting to Midio…"));
+      friendly.transient = true;
+      friendly.cause = netErr;
+      scheduleSelfHealTask("status");
+      throw friendly;
+    }
+
+    const data = await resp.json().catch(() => null);
     if (data && typeof data.csrf_token === "string" && data.csrf_token) {
       csrfToken = data.csrf_token;
       if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
     }
-    if (!resp.ok || data.ok === false) {
+
+    if (!resp.ok || !data || data.ok === false) {
+      // Automatisk CSRF-selvhelbredelse dersom iPad har stått åpen over sesjonsfornyelse / omstart
+      if (
+        _attempt === 0 &&
+        upperMethod !== "GET" &&
+        (resp.status === 400 || resp.status === 403) &&
+        data &&
+        /csrf/i.test(String(data.error || ""))
+      ) {
+        try {
+          const stResp = await fetch("/api/player/status", { cache: "no-store", credentials: "same-origin" });
+          const stData = await stResp.json().catch(() => null);
+          if (stData && typeof stData.csrf_token === "string" && stData.csrf_token) {
+            csrfToken = stData.csrf_token;
+            if (metaCsrf) metaCsrf.setAttribute("content", csrfToken);
+            return apiRequestCore(url, upperMethod, payload, _attempt + 1);
+          }
+        } catch (_ce) {}
+      }
+
+      const isGatewayTransient =
+        resp.status === 502 ||
+        resp.status === 503 ||
+        resp.status === 504 ||
+        (!data && resp.status >= 500) ||
+        (data && isTransientConnectionMessage(data.error));
+
+      if (isGatewayTransient && upperMethod === "GET" && _attempt < 2) {
+        await new Promise((r) => setTimeout(r, _attempt === 0 ? 450 : 1100));
+        return apiRequestCore(url, upperMethod, payload, _attempt + 1);
+      }
+
       if (resp.status === 401 && data && data.locked === true && window.location.pathname === "/") {
         window.location.replace("/");
       }
-      const err = new Error(trB(data.error || `${tx("Feilkode", "Error code")} ${resp.status}`));
+
+      const errMsg = isGatewayTransient
+        ? tx("Gjenoppretter kontakt med Midio…", "Reconnecting to Midio…")
+        : trB((data && data.error) || `${tx("Feilkode", "Error code")} ${resp.status}`);
+      const err = new Error(errMsg);
       err.status = resp.status;
-      err.serverData = data;
-      err.retryAfterSec = Number(data.retry_after_sec || 0);
+      err.serverData = data || { ok: false };
+      err.retryAfterSec = Number((data && data.retry_after_sec) || 0);
+      err.transient = Boolean(isGatewayTransient);
+      if (isGatewayTransient) {
+        scheduleSelfHealTask("status");
+      }
       throw err;
+    }
+
+    if (midioHealState.degraded && url !== "/api/player/viz") {
+      onMidioConnectionHealed(data.status || null);
     }
     return data;
   }
@@ -2813,7 +3077,9 @@
     } catch (err) {
       restoreScanBtn();
       clearChildren(list);
-      list.appendChild(el("p", "py-1 text-xs text-rose-400", trB(err.message)));
+      const errNode = el("p", "midio-transient-err py-1 text-xs text-zinc-400", trB(err.message));
+      if (!isTransientConnectionError(err)) errNode.className = "py-1 text-xs text-rose-400";
+      list.appendChild(errNode);
       showToast(err.message, true);
     }
   }
@@ -2822,6 +3088,10 @@
   function handleIncomingServerStatus(srvStatus) {
     if (!srvStatus) return;
     consecutiveStatusFailures = 0;
+    if (midioHealState.degraded) {
+      midioHealState.degraded = false;
+      clearStuckErrorAndHealUi();
+    }
     if (abState.offlineOnTheGo) {
       setOfflineOnTheGo(false);
     } else if (!didInitialOfflineSync && window.MidioOfflineAb) {
@@ -2870,14 +3140,24 @@
       sseSource = new EventSource("/api/player/events");
       sseSource.onopen = () => {
         sseHealthy = true;
+        midioHealState.lastSseActivityTs = Date.now();
         if (abState.offlineOnTheGo) setOfflineOnTheGo(false);
       };
+      sseSource.addEventListener("ping", () => {
+        sseHealthy = true;
+        midioHealState.lastSseActivityTs = Date.now();
+      });
       sseSource.onmessage = (ev) => {
         sseHealthy = true;
+        midioHealState.lastSseActivityTs = Date.now();
         try {
           const parsed = JSON.parse(ev.data);
           if (parsed && parsed.status) {
-            handleIncomingServerStatus(parsed.status);
+            if (midioHealState.degraded || midioHealState.pendingTasks.size > 0) {
+              onMidioConnectionHealed(parsed.status);
+            } else {
+              handleIncomingServerStatus(parsed.status);
+            }
           }
         } catch (_e) {
           // Ignorer ufullstendig linje
@@ -2896,11 +3176,20 @@
       setOfflineOnTheGo(true);
       return;
     }
+    // På iPad/iOS kan EventSource fryse stille etter dvale eller nettverksbytte – verifiser hjerteslag!
+    if (sseHealthy && Date.now() - midioHealState.lastSseActivityTs > 28000) {
+      sseHealthy = false;
+      connectRealtimeSSE();
+    }
     if (!force && (document.hidden || sseHealthy)) return;
     try {
       const data = await apiRequest("/api/player/status");
       if (data && data.status) {
-        handleIncomingServerStatus(data.status);
+        if (midioHealState.degraded || midioHealState.pendingTasks.size > 0) {
+          onMidioConnectionHealed(data.status);
+        } else {
+          handleIncomingServerStatus(data.status);
+        }
       }
     } catch (err) {
       if (err && err.status === 200 && err.serverData && err.serverData.status) {
@@ -2910,8 +3199,11 @@
         return;
       }
       consecutiveStatusFailures += 1;
-      if (consecutiveStatusFailures >= 2 || (force && !lastHomeServerStatus)) {
+      const hasDownloadedOfflineBooks = Boolean(abState.offlineMap && abState.offlineMap.size > 0);
+      if (consecutiveStatusFailures >= 5 && hasDownloadedOfflineBooks) {
         setOfflineOnTheGo(true);
+      } else {
+        scheduleSelfHealTask("status");
       }
     }
   }
@@ -4304,7 +4596,15 @@
       });
     } catch (err) {
       clearChildren(listEl);
-      listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
+      if (isTransientConnectionError(err)) {
+        midioHealState.lastNrkPreviewItem = item;
+        scheduleSelfHealTask("nrk_preview");
+        listEl.appendChild(
+          el("p", "midio-transient-err text-xs text-sky-300", tx("Gjenoppretter kontakt – henter episoder automatisk…", "Reconnecting – loading episodes automatically…"))
+        );
+      } else {
+        listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
+      }
     }
   }
 
@@ -4382,7 +4682,11 @@
       }
       loadNrkPopularPodcasts();
     } catch (err) {
-      showToast(err.message, true);
+      if (isTransientConnectionError(err)) {
+        scheduleSelfHealTask("podcasts");
+      } else {
+        showToast(err.message, true);
+      }
     }
   }
 
@@ -4565,7 +4869,15 @@
       }
     } catch (err) {
       clearChildren(box);
-      box.appendChild(el("p", "py-2 text-xs text-rose-400", trB(err.message)));
+      if (isTransientConnectionError(err)) {
+        midioHealState.lastPodcastSearchQuery = q;
+        scheduleSelfHealTask("podcast_search");
+        box.appendChild(
+          el("p", "midio-transient-err py-2 text-xs text-sky-300", tx("Gjenoppretter kontakt – søker på nytt automatisk…", "Reconnecting – retrying search automatically…"))
+        );
+      } else {
+        box.appendChild(el("p", "py-2 text-xs text-rose-400", trB(err.message)));
+      }
     }
   }
 
@@ -4815,7 +5127,15 @@
       });
     } catch (err) {
       clearChildren(listEl);
-      listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
+      if (isTransientConnectionError(err)) {
+        currentOpenPodcastFeedId = Number(feedId);
+        scheduleSelfHealTask("podcast_feed");
+        listEl.appendChild(
+          el("p", "midio-transient-err text-xs text-sky-300", tx("Gjenoppretter kontakt – henter episoder automatisk…", "Reconnecting – loading episodes automatically…"))
+        );
+      } else {
+        listEl.appendChild(el("p", "text-xs text-rose-400", trB(err.message)));
+      }
     }
   }
 
@@ -5328,7 +5648,11 @@
       updateLibraryDiskBadge(data.disk);
       renderLocalLibraryList(localLibraryAllTracks, folders);
     } catch (err) {
-      showToast(err.message, true);
+      if (isTransientConnectionError(err)) {
+        scheduleSelfHealTask("library");
+      } else {
+        showToast(err.message, true);
+      }
     }
   }
 
@@ -8080,8 +8404,14 @@
             "span",
             imp.connected
               ? "rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950"
-              : "rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950",
-            imp.connected ? tx("TILKOBLET", "CONNECTED") : tx("GJENOPPKOBLER…", "RECONNECTING…")
+              : (imp.auto_reconnect === false
+                  ? "rounded-md bg-sky-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950"
+                  : "rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950"),
+            imp.connected
+              ? tx("TILKOBLET", "CONNECTED")
+              : (imp.auto_reconnect === false
+                  ? tx("DELT I FLÅTE", "FLEET READY")
+                  : tx("GJENOPPKOBLER…", "RECONNECTING…"))
           )
         );
         top.appendChild(el("span", "text-[11px] font-bold text-zinc-200", usbipCategoryBadgeText(imp.category)));
@@ -8099,6 +8429,36 @@
         card.appendChild(left);
 
         const right = el("div", "flex flex-wrap items-center gap-2");
+        if (!imp.connected) {
+          const takeBtn = el(
+            "button",
+            "rounded-xl bg-sky-400 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-sky-300",
+            tx("Koble til her", "Attach here")
+          );
+          takeBtn.type = "button";
+          takeBtn.addEventListener("click", async () => {
+            takeBtn.disabled = true;
+            try {
+              const res = await apiRequest("/api/admin/usbip/attach", "POST", {
+                host: imp.host,
+                port: imp.port,
+                busid: imp.busid,
+                label: imp.label || "",
+                vid_pid: imp.vid_pid || "",
+                category: imp.category || "other",
+                peer_name: imp.peer_name || "",
+                auto_reconnect: true,
+                release_from_fleet: true,
+              });
+              if (res.usbip) renderAdminUsbIp(res.usbip, false);
+              showToast(tx(`Koblet til «${imp.label || imp.busid}» på denne boksen!`, `Attached "${imp.label || imp.busid}" on this box!`));
+            } catch (err) {
+              takeBtn.disabled = false;
+              showToast(err.message, true);
+            }
+          });
+          right.appendChild(takeBtn);
+        }
         const autoLbl = el("label", "inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-zinc-200");
         const autoCb = document.createElement("input");
         autoCb.type = "checkbox";
@@ -8245,6 +8605,42 @@
             );
             row.appendChild(shield);
           } else {
+            const btnWrap = el("div", "flex flex-wrap items-center gap-1.5");
+            const fleetBtn = el(
+              "button",
+              "rounded-xl border border-sky-400/40 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-sky-200 transition hover:bg-sky-500/25",
+              tx("Del i flåte", "Share in fleet")
+            );
+            fleetBtn.type = "button";
+            fleetBtn.addEventListener("click", async () => {
+              fleetBtn.disabled = true;
+              try {
+                const res = await apiRequest("/api/admin/usbip/export", "POST", {
+                  busid: dev.busid,
+                  export: true,
+                  share_in_fleet: true,
+                  attach_on_peer: true,
+                });
+                if (res.usbip) renderAdminUsbIp(res.usbip, true);
+                const synced = res.fleet_sync?.synced_peers || [];
+                showToast(
+                  synced.length
+                    ? tx(
+                        `Delte og synkroniserte «${dev.label}» til flåten (${synced.join(", ")})!`,
+                        `Shared and synced "${dev.label}" to fleet (${synced.join(", ")})!`
+                      )
+                    : tx(
+                        `Deler nå «${dev.label}» (par en Midio-boks i toppmenyen for flåtesynk).`,
+                        `Now sharing "${dev.label}" (pair a Midio box in top menu for fleet sync).`
+                      )
+                );
+              } catch (err) {
+                fleetBtn.disabled = false;
+                showToast(err.message, true);
+              }
+            });
+            btnWrap.appendChild(fleetBtn);
+
             const actBtn = el(
               "button",
               isExp
@@ -8271,7 +8667,8 @@
                 showToast(err.message, true);
               }
             });
-            row.appendChild(actBtn);
+            btnWrap.appendChild(actBtn);
+            row.appendChild(btnWrap);
           }
           locBox.appendChild(row);
         });
@@ -8423,6 +8820,47 @@
   // -------------------------------------------------------------------------
   // Innebygd NFS NAS-tjener (Lokal lagring + Tilkoblet USB-lagring over NFS)
   // -------------------------------------------------------------------------
+  function renderAdminFleetSharePrefs(prefs) {
+    if (!prefs || typeof prefs !== "object") return;
+    document.querySelectorAll("[data-fleet-pref-key]").forEach((cb) => {
+      const k = cb.getAttribute("data-fleet-pref-key") || "";
+      if (k && Object.prototype.hasOwnProperty.call(prefs, k)) {
+        cb.checked = Boolean(prefs[k]);
+      }
+    });
+  }
+
+  function bindFleetShareControls() {
+    document.querySelectorAll("[data-fleet-pref-key]").forEach((cb) => {
+      cb.addEventListener("change", async () => {
+        const key = cb.getAttribute("data-fleet-pref-key") || "";
+        if (!key) return;
+        const checked = Boolean(cb.checked);
+        try {
+          const res = await apiRequest("/api/admin/fleet/share-config", "POST", {
+            prefs: { [key]: checked },
+            sections: checked ? [key] : [],
+            attach_on_peer: false,
+          });
+          if (res.fleet_share_prefs) renderAdminFleetSharePrefs(res.fleet_share_prefs);
+          const synced = res.fleet_sync?.synced_peers || [];
+          if (checked) {
+            showToast(
+              synced.length
+                ? tx(`Delt i flåten (${synced.join(", ")})!`, `Shared across fleet (${synced.join(", ")})!`)
+                : tx("«Del i flåte» aktivert – synkroniserer automatisk med sammenkoblede Midio-bokser.", `"Share in fleet" enabled – auto-syncs with paired Midio devices.`)
+            );
+          } else {
+            showToast(tx("«Del i flåte» slått av for denne seksjonen.", `"Share in fleet" disabled for this section.`));
+          }
+        } catch (err) {
+          cb.checked = !checked;
+          showToast(err.message, true);
+        }
+      });
+    });
+  }
+
   function formatStorageBytes(bytes) {
     const n = Number(bytes || 0);
     if (!Number.isFinite(n) || n <= 0) return "0 GB";
@@ -8638,6 +9076,40 @@
           copyTextWithToast(uriTxt, tx(`Kopierte NFS-sti: ${uriTxt}`, `Copied NFS path: ${uriTxt}`));
         });
         right.appendChild(copyBtn);
+
+        if (["movies", "music", "audiobooks"].includes(sh.id)) {
+          const flBtn = el(
+            "button",
+            "rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25",
+            tx("Del i flåte", "Share in fleet")
+          );
+          flBtn.type = "button";
+          flBtn.addEventListener("click", async () => {
+            flBtn.disabled = true;
+            try {
+              const res = await apiRequest("/api/admin/nfs-server/share", "POST", {
+                kind: "local",
+                id: sh.id,
+                enabled: true,
+                mode: modeSel.value,
+                share_in_fleet: true,
+                fleet_target: sh.id,
+              });
+              if (res.nfs_server) renderAdminNfsServer(res.nfs_server, true);
+              const synced = res.fleet_sync?.synced_peers || [];
+              showToast(
+                synced.length
+                  ? tx(`Delte og monterte «${titleTxt}» på flåten (${synced.join(", ")})!`, `Shared and mounted "${titleTxt}" on fleet (${synced.join(", ")})!`)
+                  : tx(`Deler nå «${titleTxt}» på NFS (par en boks i toppmenyen for flåtemontering).`, `Now sharing "${titleTxt}" over NFS.`)
+              );
+            } catch (err) {
+              showToast(err.message, true);
+            } finally {
+              flBtn.disabled = false;
+            }
+          });
+          right.appendChild(flBtn);
+        }
 
         const toggleBtn = el(
           "button",
@@ -9274,7 +9746,7 @@
         }
       }
 
-      // Oppdater målvelger for 1-klikks LAN-kloning i Admin
+      // Oppdater målvelger for 1-klikks LAN-kloning & «Del i flåte» i Admin
       const cloneSel = document.getElementById("fleet-clone-target-select");
       if (cloneSel) {
         const prev = cloneSel.value;
@@ -9286,14 +9758,25 @@
           opt.textContent = tx("— Par en Midio-boks i toppmenyen først —", "— Pair a Midio box in the top menu first —");
           cloneSel.appendChild(opt);
         } else {
+          if (pairedPeers.length >= 1) {
+            const allOpt = document.createElement("option");
+            allOpt.value = "all";
+            allOpt.textContent = tx(
+              `🌐 Hele flåten (${pairedPeers.length} sammenkoblede enheter)`,
+              `🌐 Entire fleet (${pairedPeers.length} paired devices)`
+            );
+            cloneSel.appendChild(allOpt);
+          }
           pairedPeers.forEach((p) => {
             const opt = document.createElement("option");
             opt.value = p.peer_id;
             opt.textContent = `${p.display_name} (${p.hostname_local})`;
             cloneSel.appendChild(opt);
           });
-          if (prev && pairedPeers.some((p) => p.peer_id === prev)) {
+          if (prev && (prev === "all" || pairedPeers.some((p) => p.peer_id === prev))) {
             cloneSel.value = prev;
+          } else {
+            cloneSel.value = "all";
           }
         }
       }
@@ -10018,6 +10501,7 @@
       if (data.wireguard) renderAdminWireGuard(data.wireguard, true);
       if (data.usbip) renderAdminUsbIp(data.usbip, true);
       if (data.nfs_server) renderAdminNfsServer(data.nfs_server, true);
+      if (data.fleet_share_prefs) renderAdminFleetSharePrefs(data.fleet_share_prefs);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -10032,6 +10516,8 @@
         isAdmin = false;
         closeModal("admin-modal");
         openModal("login-modal");
+      } else if (isTransientConnectionError(err)) {
+        scheduleSelfHealTask("admin");
       } else {
         showToast(err.message, true);
       }
@@ -14994,12 +15480,18 @@
           password: musicSmbState.authMode === "credentials" ? (document.getElementById("music-smb-pass")?.value || "") : "",
           domain: musicSmbState.authMode === "credentials" ? (document.getElementById("music-smb-domain")?.value?.trim() || "") : "",
           smb_version: document.getElementById("music-smb-vers")?.value || "auto",
+          share_in_fleet: Boolean(document.getElementById("music-smb-share-fleet-cb")?.checked),
         });
         const pwInp = document.getElementById("music-smb-pass");
         if (pwInp) pwInp.value = "";
         musicSmbState.formTouched = false;
         renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
-        showToast(tx("SMB-musikkmappe tilkoblet! Indekserer spor...", "SMB music share mounted! Indexing tracks..."));
+        const syncedPeers = res.fleet_sync?.synced_peers || [];
+        showToast(
+          syncedPeers.length
+            ? tx(`Musikk-NAS tilkoblet og delt i flåten (${syncedPeers.join(", ")})!`, `Music NAS connected & synced to fleet (${syncedPeers.join(", ")})!`)
+            : tx("SMB-musikkmappe tilkoblet! Indekserer spor...", "SMB music share mounted! Indexing tracks...")
+        );
         await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
         if (activeLibSubtab === "nas") {
           await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
@@ -15502,11 +15994,20 @@
         password: document.getElementById("nas-pass-input")?.value || "",
       };
       try {
-        const res = await apiRequest("/api/admin/nas-music", "POST", { config: cfg, test_now: cfg.enabled });
+        const res = await apiRequest("/api/admin/nas-music", "POST", {
+          config: cfg,
+          test_now: cfg.enabled,
+          share_in_fleet: Boolean(document.getElementById("nas-music-share-fleet-cb")?.checked),
+        });
         const msgEl = document.getElementById("nas-test-msg");
         if (msgEl) msgEl.textContent = res.message || tx("Lagret!", "Saved!");
         if (document.getElementById("nas-pass-input")) document.getElementById("nas-pass-input").value = "";
-        showToast(res.message || tx("NAS-innstillinger lagret!", "NAS settings saved!"));
+        const syncedPeers = res.fleet_sync?.synced_peers || [];
+        showToast(
+          syncedPeers.length
+            ? tx(`Medieserver lagret og delt i flåten (${syncedPeers.join(", ")})!`, `Media server saved & synced to fleet (${syncedPeers.join(", ")})!`)
+            : (res.message || tx("NAS-innstillinger lagret!", "NAS settings saved!"))
+        );
       } catch (err) {
         showToast(err.message, true);
       }
@@ -18001,13 +18502,19 @@
           password: authMode === "credentials" ? (document.getElementById("ab-nas-pass")?.value || "") : "",
           domain: authMode === "credentials" ? (document.getElementById("ab-nas-domain")?.value?.trim() || "") : "",
           smb_version: document.getElementById("ab-nas-vers")?.value || "auto",
+          share_in_fleet: Boolean(document.getElementById("ab-nas-share-fleet-cb")?.checked),
         });
         const pwInp = document.getElementById("ab-nas-pass");
         if (pwInp) pwInp.value = "";
         abState.nasFormTouched = false;
         renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
         renderAdminMediaScan({ audiobooks: { scanning: true } });
-        showToast(tx("SMB/NAS-lydbokmappe tilkoblet! Indekserer bøker i bakgrunnen...", "Audiobook SMB/NAS mounted! Indexing books in background..."));
+        const syncedPeers = res.fleet_sync?.synced_peers || [];
+        showToast(
+          syncedPeers.length
+            ? tx(`Lydbok-NAS tilkoblet og delt i flåten (${syncedPeers.join(", ")})!`, `Audiobook NAS connected & synced to fleet (${syncedPeers.join(", ")})!`)
+            : tx("SMB/NAS-lydbokmappe tilkoblet! Indekserer bøker i bakgrunnen...", "Audiobook SMB/NAS mounted! Indexing books in background...")
+        );
         await loadAudiobooksOverview(false);
       } catch (err) {
         showToast(err.message, true);
@@ -21249,12 +21756,18 @@
           password: authMode === "credentials" ? (document.getElementById("movie-nas-pass")?.value || "") : "",
           domain: authMode === "credentials" ? (document.getElementById("movie-nas-domain")?.value?.trim() || "") : "",
           smb_version: document.getElementById("movie-nas-vers")?.value || "auto",
+          share_in_fleet: Boolean(document.getElementById("movie-nas-share-fleet-cb")?.checked),
         });
         const pwInp = document.getElementById("movie-nas-pass");
         if (pwInp) pwInp.value = "";
         movieState.nasFormTouched = false;
         renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
-        showToast(tx("Film-NAS tilkoblet! Skanner filmer i bakgrunnen...", "Movie NAS connected! Indexing movies in background..."));
+        const syncedPeers = res.fleet_sync?.synced_peers || [];
+        showToast(
+          syncedPeers.length
+            ? tx(`Film-NAS tilkoblet og delt i flåten (${syncedPeers.join(", ")})!`, `Movie NAS connected & synced to fleet (${syncedPeers.join(", ")})!`)
+            : tx("Film-NAS tilkoblet! Skanner filmer i bakgrunnen...", "Movie NAS connected! Indexing movies in background...")
+        );
         setTimeout(() => loadMoviesOverview(true), 1200);
       } catch (err) {
         showToast(err.message, true);
@@ -23749,6 +24262,7 @@
     bindAppleHigHomeCustomizer();
     bindUsbIpControls();
     bindNfsServerControls();
+    bindFleetShareControls();
     setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadMoviesOverview(false), 1250);
     setTimeout(() => loadFleetOverview(false), 1600);
@@ -23781,6 +24295,35 @@
       if (!document.hidden) {
         refreshPlayerStatus(true);
         if (!sseHealthy) connectRealtimeSSE();
+        if (midioHealState.degraded) runSelfHealProbe();
+      }
+    });
+    window.addEventListener("pageshow", (ev) => {
+      if (ev && ev.persisted) {
+        sseHealthy = false;
+        connectRealtimeSSE();
+        refreshPlayerStatus(true);
+      } else if (midioHealState.degraded) {
+        runSelfHealProbe();
+      }
+    });
+    window.addEventListener("focus", () => {
+      if (midioHealState.degraded || !sseHealthy) {
+        refreshPlayerStatus(true);
+      }
+    });
+    document.addEventListener(
+      "pointerdown",
+      () => {
+        if (midioHealState.degraded) runSelfHealProbe();
+      },
+      { passive: true }
+    );
+    window.addEventListener("unhandledrejection", (ev) => {
+      if (ev && isTransientConnectionError(ev.reason)) {
+        ev.preventDefault();
+        if (inFlightPlaybackPromises.size === 0) hidePlaybackLoadingUi(true);
+        scheduleSelfHealTask("status");
       }
     });
   });

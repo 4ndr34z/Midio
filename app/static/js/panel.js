@@ -2,13 +2,15 @@
 (function () {
   "use strict";
 
-  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
   const rootEl = document.getElementById("wall-panel-root");
   let showAnalogVu = false;
   let manualNightDim = false;
   let lastTouchTs = Date.now();
   let curStatus = null;
   let lastPanelGlowSrc = "";
+  let panelConnDegraded = false;
+  let panelHadTransientFailure = false;
   let vuAnimL = -42;
   let vuAnimR = -42;
   let vuTargetL = -42;
@@ -25,29 +27,96 @@
   }
 
   let toastTimer = null;
-  function showPanelToast(msg, isError) {
+  function hidePanelErrorToast() {
+    const banner = document.getElementById("toast-banner");
+    if (!banner) return;
+    if (banner.dataset.isError === "1" || banner.dataset.healBanner === "1") {
+      banner.classList.add("hidden");
+      banner.dataset.isError = "0";
+      banner.dataset.healBanner = "0";
+    }
+  }
+
+  function showPanelToast(msg, isError, isHeal = false) {
     const banner = document.getElementById("toast-banner");
     if (!banner || !msg) return;
     banner.textContent = msg;
+    banner.dataset.isError = isError ? "1" : "0";
+    banner.dataset.healBanner = isHeal ? "1" : "0";
     banner.className = isError
       ? "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-rose-400/50 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-rose-100 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm"
-      : "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-zinc-50 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm";
+      : (isHeal
+          ? "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-sky-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-sky-100 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm"
+          : "pointer-events-none fixed left-1/2 z-[75] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-amber-400/45 bg-zinc-950/95 px-4 py-2.5 text-center text-xs font-bold text-zinc-50 shadow-2xl backdrop-blur-2xl sm:max-w-md sm:text-sm");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => banner.classList.add("hidden"), 2800);
+    if (!isHeal) {
+      toastTimer = setTimeout(() => banner.classList.add("hidden"), 2800);
+    }
   }
 
-  async function api(path, method, body) {
+  async function api(path, method, body, _retried = false) {
+    const m = (method || "GET").toUpperCase();
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), m === "GET" ? 9000 : 18000) : null;
     const opts = {
-      method: method || "GET",
+      method: m,
+      cache: "no-store",
       credentials: "same-origin",
-      headers: { "X-CSRF-Token": csrfToken },
+      headers: { Accept: "application/json", "X-CSRF-Token": csrfToken },
+      signal: ctrl ? ctrl.signal : undefined,
     };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(path, opts);
-    return resp.json();
+    try {
+      const resp = await fetch(path, opts);
+      if (timer) clearTimeout(timer);
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+        csrfToken = data.csrf_token;
+      }
+      if (!_retried && m !== "GET" && (resp.status === 400 || resp.status === 403) && data && /csrf/i.test(String(data.error || ""))) {
+        const stRefresh = await fetch("/api/player/status", { cache: "no-store", credentials: "same-origin" }).then((r) => r.json()).catch(() => null);
+        if (stRefresh && stRefresh.csrf_token) {
+          csrfToken = stRefresh.csrf_token;
+          return api(path, m, body, true);
+        }
+      }
+      if (resp.status >= 502 && resp.status <= 504) {
+        if (!_retried && m === "GET") {
+          await new Promise((r) => setTimeout(r, 450));
+          return api(path, m, body, true);
+        }
+        panelConnDegraded = true;
+        panelHadTransientFailure = true;
+        return { ok: false, transient: true, error: "Gjenoppretter kontakt med Midio…" };
+      }
+      if (!data) {
+        return { ok: false, transient: true, error: "Gjenoppretter kontakt med Midio…" };
+      }
+      if (panelConnDegraded && resp.ok && data.ok !== false) {
+        panelConnDegraded = false;
+        hidePanelErrorToast();
+        if (panelHadTransientFailure) {
+          panelHadTransientFailure = false;
+          setTimeout(() => {
+            refreshNrkGuide();
+            refreshPanelAudiobookShortcut();
+          }, 120);
+        }
+      }
+      return data;
+    } catch (_err) {
+      if (timer) clearTimeout(timer);
+      if (!_retried && m === "GET") {
+        await new Promise((r) => setTimeout(r, 450));
+        return api(path, m, body, true);
+      }
+      panelConnDegraded = true;
+      panelHadTransientFailure = true;
+      throw _err;
+    }
   }
 
   async function playTileStation(tile) {
@@ -554,9 +623,27 @@
   async function pollStatusAndViz() {
     try {
       const data = await api("/api/player/status");
-      if (data && data.status) renderStatus(data.status);
-    } catch (_e) {}
+      if (data && data.status) {
+        hidePanelErrorToast();
+        renderStatus(data.status);
+      }
+    } catch (_e) {
+      showPanelToast("Gjenoppretter kontakt med Midio…", false, true);
+    }
   }
+
+  window.addEventListener("online", () => {
+    pollStatusAndViz();
+    refreshNrkGuide();
+    refreshPanelAudiobookShortcut();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      pollStatusAndViz();
+      refreshNrkGuide();
+      refreshPanelAudiobookShortcut();
+    }
+  });
 
   async function refreshNrkGuide() {
     try {

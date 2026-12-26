@@ -813,7 +813,12 @@
     "nfs_srv_local_heading": "Lokal lagring på denne enheten",
     "nfs_srv_usb_heading": "Tilkoblet USB-lagring (fysisk & USB over Ethernet)",
     "nfs_srv_fleet_heading": "Koble til NFS-delinger fra andre Midio-enheter på nettet",
-    "nfs_srv_fleet_scan_btn": "Søk i Midio-flåten"
+    "nfs_srv_fleet_scan_btn": "Søk i Midio-flåten",
+    "share_in_fleet_cb": "Del i flåte (synkroniser automatisk med sammenkoblede Midio-enheter)",
+    "share_in_fleet_short": "Del i flåte",
+    "backup_cat_nas": "NAS-tilkoblinger (Musikk, Lydbøker, Filmer & Medieserver)",
+    "backup_cat_usbip": "USB over Ethernet-enheter & tilkoblinger",
+    "backup_cat_audiobooks": "Lydbokprofiler, lytteposisjon & bokmerker"
   },
   "en": {
     "page_title": "Midio – Hi-Fi Multi-Room, Radio & Podcasts",
@@ -1625,7 +1630,12 @@
     "nfs_srv_local_heading": "Local Storage on This Device",
     "nfs_srv_usb_heading": "Attached USB Storage (Physical & USB over Ethernet)",
     "nfs_srv_fleet_heading": "Connect NFS Shares from Other Midio Devices on Your Network",
-    "nfs_srv_fleet_scan_btn": "Scan Midio Fleet"
+    "nfs_srv_fleet_scan_btn": "Scan Midio Fleet",
+    "share_in_fleet_cb": "Share in fleet (sync automatically across paired Midio devices)",
+    "share_in_fleet_short": "Share in fleet",
+    "backup_cat_nas": "NAS Connections (Music, Audiobooks, Movies & Media Server)",
+    "backup_cat_usbip": "USB over Ethernet Devices & Connections",
+    "backup_cat_audiobooks": "Audiobook Profiles, Progress & Bookmarks"
   }
 };
 

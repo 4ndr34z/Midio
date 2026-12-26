@@ -9676,6 +9676,22 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_sync_fleet_imports":
+            ok_u, err_u, st_u = self.usbip.sync_fleet_imports(
+                items=req.get("items") if isinstance(req.get("items"), list) else [],
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_release_for_peer":
+            ok_u, err_u, st_u = self.usbip.release_import_for_peer(
+                import_id=str(req.get("import_id") or ""),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
         if cmd == "nfs_server_status":
             st_n = self.nfs_server.status(refresh=bool(req.get("refresh", True)))
             fleet_sh = self.nfs_server.discover_fleet_shares() if bool(req.get("discover_fleet", False)) else []

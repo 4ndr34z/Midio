@@ -23,13 +23,20 @@ _PEER_ID_RE = re.compile(r"^[a-z0-9_-]{4,48}$")
 _FLEET_REPLAY_WINDOW_SEC = 150
 
 
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
 def _is_private_lan_ip(ip_str: str) -> bool:
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    # Tillat KUN private RFC-1918 / ULA LAN-adresser (aldri 127.0.0.1 loopback og aldri offentlige Internett-IP-er)
-    return bool(ip.is_private and not ip.is_loopback and not ip.is_link_local and not ip.is_multicast)
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_CGNAT:
+        return True
+    # Tillat KUN private RFC-1918 / ULA LAN- og WireGuard-adresser (aldri 127.0.0.1 loopback og aldri offentlige Internett-IP-er)
+    return bool(ip.is_private)
 
 
 def resolve_and_validate_lan_peer(host_or_url: str) -> tuple[str, str, int]:
@@ -183,7 +190,15 @@ def call_peer_json(
     # Prøv lokal HTTPS (443) først ved paring/kloning så Admin-PIN aldri sendes i klartekst over LAN, fallback til HTTP for kun status
     schemes = (
         ("https", "http")
-        if (port == 443 or "/pair-accept" in path or "/clone-receive" in path or "/audiobook-sync" in path or "/remote-exec" in path)
+        if (
+            port == 443
+            or "/pair-accept" in path
+            or "/clone-receive" in path
+            or "/config-sync" in path
+            or "/usbip-release" in path
+            or "/audiobook-sync" in path
+            or "/remote-exec" in path
+        )
         else ("http", "https")
     )
     last_err = "Fikk ikke svar fra Midio-boksen."

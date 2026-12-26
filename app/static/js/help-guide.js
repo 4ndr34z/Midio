@@ -858,13 +858,15 @@
           summary_en: "Name the box after its room, export or clone your setup in one tap, and upgrade safely.",
           steps_nb: [
             "Enhetsnavn: Under Innstillinger → System & Backup kan du endre både visningsnavn og nettverksadresse (f.eks. til stue.local eller hytte.local).",
-            "Sikkerhetskopi & Kloning: Eksporter hele oppsettet (kanaler, podkaster, EQ-kurver, alarmer og rom-scener) til en fil – eller klon det direkte over nettverket til en ny Midio-boks.",
-            "Systemoppdatering: Trykk «Sjekk nå» / «Oppgrader nå» for å hente siste versjon. Midio tar alltid sikkerhetskopi først og ruller automatisk tilbake dersom noe skulle feile."
+            "Del i flåte (NAS & USB over Ethernet): Kryss av for «Del i flåte» på NAS-tilkoblinger (Musikk, Lydbøker, Filmer, Medieserver), innebygd NFS NAS eller USB over Ethernet – så deles konfigurasjonen automatisk til alle sammenkoblede Midio-enheter i flåten! Parer du inn en ny boks senere, mottar den automatisk flåtedelte oppsett.",
+            "Sikkerhetskopi & Kloning: Under System & Backup kan du også dytte kanaler, podkaster, lydbokprofiler, EQ, alarmer, NAS-tilkoblinger og USB over Ethernet-enheter til hele flåten (eller én valgt boks) med ett klikk.",
+            "Selvhelbredende app (iPad / Veggpanel): Står en iPad eller skjerm åpen og mister Wi-Fi-kontakt et øyeblikk, rydder appen automatisk bort feilmeldinger og oppdaterer innholdet selv straks forbindelsen er tilbake."
           ],
           steps_en: [
             "Device Name: Under Settings → System & Backup you can rename both display name and .local address (e.g. livingroom.local).",
-            "Backup & Cloning: Export your stations, podcasts, EQ curves, alarms, and room scenes to a file – or clone them directly to another Midio box on your LAN.",
-            "System Update: Check and install updates in one click, protected by automatic backup and rollback."
+            "Share in Fleet (NAS & USB over Ethernet): Check “Share in fleet” on any NAS share (Music, Audiobooks, Movies, Media Server), built-in NFS NAS, or USB over Ethernet device to automatically sync the setup across all paired Midio devices in your fleet.",
+            "Backup & Fleet Sync: Under System & Backup you can push stations, podcasts, audiobook profiles, EQ, alarms, NAS shares, and USB over Ethernet devices to the entire fleet (or a single box) in one tap.",
+            "Self-Healing App (iPad / Wall Panel): If an open iPad briefly loses Wi-Fi or Midio restarts, the app automatically clears transient errors and refreshes itself as soon as contact returns."
           ],
           action: { type: "admin", tab: "tab-update", label_nb: "Åpne System & Backup", label_en: "Open System & Backup" },
           keywords: "navn vertsnavn local backup sikkerhetskopi klone oppdatering oppgradere versjon"

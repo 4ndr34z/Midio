@@ -5186,6 +5186,11 @@
                 </div>
               </div>
 
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100">
+                <input type="checkbox" id="music-smb-share-fleet-cb" data-fleet-pref-key="music_smb" class="h-4 w-4 accent-sky-400" />
+                <span data-i18n="share_in_fleet_cb">{{ t.share_in_fleet_cb }}</span>
+              </label>
+
               <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="submit" id="music-smb-mount-btn" data-i18n="smb_connect_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">{{ t.smb_connect_btn }}</button>
@@ -5254,6 +5259,11 @@
                 </div>
               </div>
 
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100">
+                <input type="checkbox" id="ab-nas-share-fleet-cb" data-fleet-pref-key="audiobook_nas" class="h-4 w-4 accent-sky-400" />
+                <span data-i18n="share_in_fleet_cb">{{ t.share_in_fleet_cb }}</span>
+              </label>
+
               <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="submit" id="ab-nas-mount-btn" data-i18n="smb_connect_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">{{ t.smb_connect_btn }}</button>
@@ -5321,6 +5331,11 @@
                 </div>
               </div>
 
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100">
+                <input type="checkbox" id="movie-nas-share-fleet-cb" data-fleet-pref-key="movie_nas" class="h-4 w-4 accent-sky-400" />
+                <span data-i18n="share_in_fleet_cb">{{ t.share_in_fleet_cb }}</span>
+              </label>
+
               <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="submit" id="movie-nas-mount-btn" data-i18n="smb_connect_btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">{{ t.smb_connect_btn }}</button>
@@ -5363,6 +5378,10 @@
                 <label for="nas-pass-input" class="block text-[11px] font-semibold text-zinc-400" data-i18n="nas_pass_label">{{ t.nas_pass_label }}</label>
                 <input id="nas-pass-input" type="password" maxlength="200" autocomplete="new-password" placeholder="••••••••" class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white" />
               </div>
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100 sm:col-span-4">
+                <input type="checkbox" id="nas-music-share-fleet-cb" data-fleet-pref-key="nas_music" class="h-4 w-4 accent-sky-400" />
+                <span data-i18n="share_in_fleet_cb">{{ t.share_in_fleet_cb }}</span>
+              </label>
               <div class="flex items-center gap-2 sm:col-span-4">
                 <button type="submit" data-i18n="nas_save_test_btn" class="rounded-xl bg-purple-500 px-4 py-2 text-xs font-extrabold text-zinc-950 hover:bg-purple-400">{{ t.nas_save_test_btn }}</button>
                 <p id="nas-test-msg" class="truncate text-xs text-emerald-300"></p>
@@ -5522,6 +5541,11 @@
 
                 <!-- Aktive og lagrede auto-attach USB-tilkoblinger -->
                 <div id="usbip-attached-list" class="mt-3 space-y-2"></div>
+
+                <label class="mt-3 flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100">
+                  <input type="checkbox" id="usbip-share-fleet-cb" data-fleet-pref-key="usbip" class="h-4 w-4 accent-sky-400" />
+                  <span data-i18n="share_in_fleet_cb">{{ t.share_in_fleet_cb }}</span>
+                </label>
 
                 <!-- Oppdagede delte enheter i Midio-flåten -->
                 <div id="usbip-fleet-results" class="mt-3 hidden space-y-2"></div>
@@ -6434,6 +6458,18 @@
               <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
                 <input type="checkbox" value="alarms" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
                 <span data-i18n="backup_cat_alarms">{{ t.backup_cat_alarms }}</span>
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs font-semibold text-zinc-200">
+                <input type="checkbox" value="audiobooks" checked class="backup-cat-cb h-4 w-4 accent-amber-500" />
+                <span data-i18n="backup_cat_audiobooks">{{ t.backup_cat_audiobooks }}</span>
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-3 py-2 text-xs font-semibold text-sky-100">
+                <input type="checkbox" value="nas_storage" checked class="backup-cat-cb h-4 w-4 accent-sky-400" />
+                <span data-i18n="backup_cat_nas">{{ t.backup_cat_nas }}</span>
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] px-3 py-2 text-xs font-semibold text-emerald-100 sm:col-span-2">
+                <input type="checkbox" value="usbip_devices" checked class="backup-cat-cb h-4 w-4 accent-emerald-400" />
+                <span data-i18n="backup_cat_usbip">{{ t.backup_cat_usbip }}</span>
               </label>
             </div>
 
