@@ -575,6 +575,113 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
 
+    def test_tv_streaming_dsp_cinema_fx_and_multiroom_sync_controls(self) -> None:
+        """Sikrer at strømming har sanntidskontroll for Kino-DSP, kinolys, eksplosjonsmodus og synkron multi-rom-lyd."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            try:
+                open_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": "netflix"})
+                self.assertTrue(open_res["ok"])
+                # AtmosphereEngine må regne strømming som aktiv medieavspilling for sanntids Eksplosjonsmodus
+                self.assertTrue(daemon.atmosphere._is_playing_cb())
+
+                snap0 = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"})
+                self.assertTrue(snap0["ok"])
+                self.assertIn("dsp_profile", snap0)
+                self.assertIn("cinema_lights", snap0)
+                self.assertIn("cinema_fx", snap0)
+                self.assertIn("tv_audio_mode", snap0)
+                self.assertIn("speakers", snap0)
+                self.assertEqual(snap0["tv_audio_mode"], "hdmi")
+
+                # 1. Bytt Kino-DSP / lydeffekt til Action
+                dsp_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_dsp",
+                        "profile": "action",
+                    }
+                )
+                self.assertTrue(dsp_res["ok"])
+                self.assertEqual(dsp_res["dsp_profile"], "action")
+                self.assertEqual(daemon.backend.get_dsp_status()["profile"], "action")
+
+                # Avvis ugyldig DSP-profil
+                bad_dsp = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_dsp",
+                        "profile": "invalid_eq",
+                    }
+                )
+                self.assertFalse(bad_dsp["ok"])
+
+                # 2. Slå på Kinolys og Eksplosjonsmodus (bass-/transient-reaktivt lys) under strømming
+                lights_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_cinema_lights",
+                        "enabled": True,
+                    }
+                )
+                self.assertTrue(lights_res["ok"])
+                self.assertTrue(lights_res["cinema_lights"])
+
+                fx_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_cinema_fx",
+                        "enabled": True,
+                    }
+                )
+                self.assertTrue(fx_res["ok"])
+                self.assertTrue(fx_res["cinema_fx"])
+                self.assertTrue(daemon.atmosphere.is_cinema_fx_active())
+
+                # 3. Slå på Synkron Multi-rom (AirPlay 2 + Bluetooth + TV)
+                mr_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_audio_mode",
+                        "mode": "multiroom",
+                    }
+                )
+                self.assertTrue(mr_res["ok"])
+                self.assertEqual(mr_res["tv_audio_mode"], "multiroom")
+                self.assertEqual(daemon.get_status()["tv_streaming"]["tv_audio_mode"], "multiroom")
+
+                # 4. Juster volum via strømme-HUD
+                vol_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "set_volume",
+                        "delta": -5,
+                    }
+                )
+                self.assertTrue(vol_res["ok"])
+                self.assertEqual(vol_res["volume"], 80)
+
+                # 5. Avslutt strømming -> eksplosjonsmodus-overstyring på lys deaktiveres rent
+                home_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "home"})
+                self.assertTrue(home_res["ok"])
+                self.assertIsNone(daemon.get_status()["tv_streaming"])
+                self.assertFalse(daemon.atmosphere.is_cinema_fx_active())
+                self.assertFalse(daemon.atmosphere._is_playing_cb())
+            finally:
+                daemon._stop_event.set()
+                daemon.video._stop_event.set()
+
 
 if __name__ == "__main__":
     unittest.main()

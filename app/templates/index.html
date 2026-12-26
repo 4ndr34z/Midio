@@ -2742,7 +2742,7 @@
                     type="button"
                     id="tv-streaming-toggle-pad-btn"
                     class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/25"
-                  >🖱️ Styreflate &amp; Innlogging</button>
+                  >🎛️ Styreflate, Lyd &amp; Stemning</button>
                   <button
                     type="button"
                     id="tv-streaming-home-top-btn"
@@ -2905,6 +2905,47 @@
                   data-tv-stream-key="Backspace"
                   class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-2 text-xs font-bold text-zinc-300 hover:bg-white/12"
                 >⌫</button>
+              </div>
+
+              <!-- Lydmodus (DSP), Stemning/Eksplosjonslys & Synkrone AirPlay 2 / Bluetooth-høyttalere -->
+              <div class="mt-3.5 space-y-3 rounded-2xl border border-white/10 bg-zinc-950/60 p-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">🔊 Lydeffekter, Stemning &amp; Synkron Multi-rom</span>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      id="tv-stream-cinema-lights-btn"
+                      class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10"
+                    >🕯️ Kinolys: Av</button>
+                    <button
+                      type="button"
+                      id="tv-stream-cinema-fx-btn"
+                      class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10"
+                    >💥 Eksplosjonslys: Av</button>
+                    <button
+                      type="button"
+                      id="tv-stream-audiomode-btn"
+                      class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
+                    >📺 Kun TV / Bluetooth (0 ms)</button>
+                  </div>
+                </div>
+
+                <!-- Hurtigvalg av Kino-EQ / Lydeffekter -->
+                <div class="flex flex-wrap items-center gap-1.5" id="tv-stream-dsp-bar">
+                  <span class="mr-1 text-[11px] font-bold text-zinc-400">Lydprofil:</span>
+                  <button type="button" data-tv-stream-dsp="action" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">🎬 Action</button>
+                  <button type="button" data-tv-stream-dsp="voice" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">🗣️ Tale / Dialog</button>
+                  <button type="button" data-tv-stream-dsp="night" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">🌙 Nattmodus</button>
+                  <button type="button" data-tv-stream-dsp="warm" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">🔥 Varm</button>
+                  <button type="button" data-tv-stream-dsp="bass" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">🔊 Bass</button>
+                  <button type="button" data-tv-stream-dsp="flat" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12">⚖️ Nøytral</button>
+                </div>
+
+                <!-- Høyttalere (AirPlay 2, Bluetooth & HDMI TV) -->
+                <div>
+                  <div class="mb-1.5 text-[11px] font-bold text-zinc-400">Synkrone høyttalere (trykk for å sende strømmelyden til AirPlay 2 og Bluetooth):</div>
+                  <div id="tv-stream-speakers-list" class="flex flex-wrap gap-1.5"></div>
+                </div>
               </div>
             </div>
 

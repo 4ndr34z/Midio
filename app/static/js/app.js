@@ -20379,6 +20379,85 @@
       const showCard = !document.documentElement.classList.contains("tv-kiosk-mode") && (tvStreamingPadForceOpen || autoShow);
       remoteCard.classList.toggle("hidden", !showCard);
     }
+
+    // Oppdater Lydeffekter (DSP), Kinolys, Eksplosjonsmodus og Synkrone AirPlay 2 / Bluetooth-høyttalere
+    const curDsp = String(lastKnownStatus?.dsp?.profile || "flat").toLowerCase();
+    document.querySelectorAll("[data-tv-stream-dsp]").forEach((btn) => {
+      const p = btn.getAttribute("data-tv-stream-dsp");
+      const isAct = p === curDsp;
+      btn.className = isAct
+        ? "rounded-xl border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-1.5 text-xs font-extrabold text-emerald-200 shadow"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12";
+    });
+
+    const cLights = Boolean(tvStream ? tvStream.cinema_lights : movieState?.config?.cinema_lights_enabled);
+    const cLightsBtn = document.getElementById("tv-stream-cinema-lights-btn");
+    if (cLightsBtn) {
+      cLightsBtn.textContent = cLights ? "🕯️ Kinolys: På" : "🕯️ Kinolys: Av";
+      cLightsBtn.dataset.active = cLights ? "1" : "0";
+      cLightsBtn.className = cLights
+        ? "rounded-xl border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+
+    const cFx = Boolean(tvStream ? tvStream.cinema_fx : movieState?.config?.cinema_fx_enabled);
+    const cFxBtn = document.getElementById("tv-stream-cinema-fx-btn");
+    if (cFxBtn) {
+      cFxBtn.textContent = cFx ? "💥 Eksplosjonslys: På" : "💥 Eksplosjonslys: Av";
+      cFxBtn.dataset.active = cFx ? "1" : "0";
+      cFxBtn.className = cFx
+        ? "rounded-xl border border-orange-400/50 bg-orange-500/20 px-3 py-1.5 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
+        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+    }
+
+    const aMode = String(tvStream?.tv_audio_mode || "hdmi");
+    const aModeBtn = document.getElementById("tv-stream-audiomode-btn");
+    if (aModeBtn) {
+      const isMr = aMode === "multiroom";
+      aModeBtn.textContent = isMr ? "📡 Synkron Multi-rom (AirPlay 2 + BT + TV)" : "📺 Kun TV / Bluetooth (0 ms)";
+      aModeBtn.dataset.mode = aMode;
+      aModeBtn.className = isMr
+        ? "rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
+        : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12";
+    }
+
+    const spkWrap = document.getElementById("tv-stream-speakers-list");
+    if (spkWrap) {
+      clearChildren(spkWrap);
+      const speakers = Array.isArray(lastKnownStatus?.airplay_speakers) ? lastKnownStatus.airplay_speakers : [];
+      speakers.forEach((sp) => {
+        const sel = Boolean(sp.selected);
+        const tag = sp.type === "AirPlay 2" ? "AirPlay 2" : sp.type === "Bluetooth" ? "Bluetooth" : "TV";
+        const b = el(
+          "button",
+          sel
+            ? "rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
+            : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12",
+          `${sel ? "✓ " : ""}${sp.name || "Høyttaler"} · ${tag}`
+        );
+        b.type = "button";
+        b.addEventListener("click", () => {
+          sendTvStreamingMediaAction({
+            sub_action: "toggle_speaker",
+            speaker_id: sp.id,
+            selected: !sel,
+          });
+        });
+        spkWrap.appendChild(b);
+      });
+    }
+  }
+
+  async function sendTvStreamingMediaAction(payload) {
+    try {
+      const res = await apiRequest("/api/player/tv/streaming", "POST", {
+        action: "media",
+        ...payload,
+      });
+      if (res?.status) renderStatus(res.status);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   }
 
   async function openTvStreamingService(serviceId) {
@@ -22180,6 +22259,28 @@
     });
     document.getElementById("tv-streaming-home-top-btn")?.addEventListener("click", () => closeTvStreamingToHome());
     document.getElementById("tv-stream-home-btn")?.addEventListener("click", () => closeTvStreamingToHome());
+
+    document.querySelectorAll("[data-tv-stream-dsp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prof = btn.getAttribute("data-tv-stream-dsp");
+        if (prof) sendTvStreamingMediaAction({ sub_action: "set_dsp", profile: prof });
+      });
+    });
+    document.getElementById("tv-stream-cinema-lights-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget?.dataset?.active === "1";
+      sendTvStreamingMediaAction({ sub_action: "set_cinema_lights", enabled: !cur });
+    });
+    document.getElementById("tv-stream-cinema-fx-btn")?.addEventListener("click", (ev) => {
+      const cur = ev.currentTarget?.dataset?.active === "1";
+      sendTvStreamingMediaAction({ sub_action: "set_cinema_fx", enabled: !cur });
+    });
+    document.getElementById("tv-stream-audiomode-btn")?.addEventListener("click", (ev) => {
+      const curMode = ev.currentTarget?.dataset?.mode || "hdmi";
+      sendTvStreamingMediaAction({
+        sub_action: "set_audio_mode",
+        mode: curMode === "multiroom" ? "hdmi" : "multiroom",
+      });
+    });
 
     document.querySelectorAll("[data-tv-stream-key]").forEach((btn) => {
       btn.addEventListener("click", () => {

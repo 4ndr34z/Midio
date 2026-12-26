@@ -332,7 +332,7 @@ class MidioStateEngine:
             get_audio_bands_cb=self._get_live_audio_bands,
             get_audio_frame_cb=self._get_live_audio_frame,
             get_audio_lead_sec_cb=self._get_live_audio_lead_sec,
-            is_playing_cb=lambda: bool(self.playing),
+            is_playing_cb=lambda: bool(self.playing or self._active_tv_streaming is not None),
         )
         self.follow_me = FollowMeProximityCoordinator(
             state_dir=self.state_dir,
@@ -1148,11 +1148,17 @@ class MidioStateEngine:
                 svc_id = str(raw.get("service") or "").strip().lower()
                 svc = self.TV_STREAMING_SERVICES.get(svc_id)
                 if svc:
+                    t_mode = str(raw.get("tv_audio_mode") or "hdmi").strip().lower()
+                    if t_mode not in {"hdmi", "multiroom"}:
+                        t_mode = "hdmi"
                     return {
                         "service": svc["id"],
                         "name": svc["name"],
                         "url": svc["url"],
                         "started_at": int(raw.get("started_at") or int(time.time())),
+                        "cinema_lights": bool(raw.get("cinema_lights", False)),
+                        "cinema_fx": bool(raw.get("cinema_fx", False)),
+                        "tv_audio_mode": t_mode,
                     }
         except (OSError, ValueError, TypeError):
             pass
@@ -1172,27 +1178,99 @@ class MidioStateEngine:
         except OSError:
             pass
 
+    def _apply_tv_streaming_cinema_lights(self) -> None:
+        with self._lock:
+            ts = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
+        if not ts:
+            if self._active_tv_movie is None:
+                self.atmosphere.set_cinema_override(False)
+            return
+        m_cfg = self.movies.get_config()
+        c_on = bool(ts.get("cinema_lights", False))
+        fx_on = bool(ts.get("cinema_fx", False))
+        if not c_on and not fx_on:
+            self.atmosphere.set_cinema_override(False)
+            return
+        bri = int(m_cfg.get("cinema_brightness_pct", 18) if c_on else 35)
+        fx_int = int(m_cfg.get("cinema_fx_intensity_pct", 85))
+        self.atmosphere.set_cinema_override(
+            True,
+            bri_pct=bri,
+            fx_enabled=fx_on,
+            fx_intensity_pct=fx_int,
+            paused=False,
+        )
+
+    def _build_tv_streaming_media_snapshot(self) -> dict[str, Any]:
+        dsp_st = self.backend.get_dsp_status()
+        dsp_prof = str(dsp_st.get("profile") or "flat").strip().lower()
+        speakers = self.list_all_speakers()
+        with self._lock:
+            ts = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
+            m_cfg = self.movies.get_config()
+            c_lights = bool(ts.get("cinema_lights")) if ts else bool(m_cfg.get("cinema_lights_enabled", False))
+            c_fx = bool(ts.get("cinema_fx")) if ts else bool(m_cfg.get("cinema_fx_enabled", False))
+            a_mode = str(ts.get("tv_audio_mode") or "hdmi") if ts else "hdmi"
+            vol = int(self.volume)
+            muted = bool(self.muted)
+            bridge_on = bool(self.inbound_airplay_bridge_active)
+        return {
+            "ok": True,
+            "tv_streaming": ts,
+            "volume": vol,
+            "muted": muted,
+            "dsp_profile": dsp_prof,
+            "dsp_label": self._dsp_profile_short_label(dsp_prof),
+            "dsp_profiles": [{"id": pid, "label": lbl} for pid, lbl in self._CINEMA_DSP_PROFILES],
+            "cinema_lights": c_lights,
+            "cinema_fx": c_fx,
+            "tv_audio_mode": a_mode,
+            "multiroom_bridge_active": bridge_on,
+            "speakers": [
+                {
+                    "id": str(sp.get("id") or ""),
+                    "name": str(sp.get("name") or "Høyttaler"),
+                    "type": str(sp.get("type") or ""),
+                    "selected": bool(sp.get("selected")),
+                    "volume": int(sp.get("volume", 60)),
+                }
+                for sp in speakers
+            ],
+        }
+
     def _clear_active_tv_streaming_locked(self, send_home_cmd: bool = True) -> None:
         if self._active_tv_streaming is None:
             return
+        was_multiroom = self._active_tv_streaming.get("tv_audio_mode") == "multiroom" or bool(self.inbound_airplay_bridge_active)
         self._active_tv_streaming = None
         self._save_tv_streaming_state(None)
+        if self._active_tv_movie is None:
+            self.atmosphere.set_cinema_override(False)
         snap = self._pre_streaming_vol_snap
         self._pre_streaming_vol_snap = None
+        cur_vol, cur_muted = int(self.volume), bool(self.muted)
+        prev_hdmi_restore: int | None = None
         if snap is not None:
             prev_master, prev_hdmi = snap
             self.volume = max(0, min(100, int(prev_master)))
             if not self.sleep_fade_active:
                 self.pre_fade_volume = self.volume
-            cur_vol, cur_muted = int(self.volume), bool(self.muted)
+            cur_vol = int(self.volume)
+            prev_hdmi_restore = max(0, min(100, int(prev_hdmi)))
+        if was_multiroom and not self.playing:
+            self.inbound_airplay_bridge_active = False
+            self.using_airplay_sender = False
 
-            def _restore_stream_hw_vol() -> None:
-                if not self.backend.has_selected_bluetooth_speakers():
-                    self.backend.set_hdmi_speaker_state(volume=max(0, min(100, int(prev_hdmi))))
-                self._active_engine_targets()
-                self._apply_live_volume_targets(cur_vol, cur_muted, persist_speakers=False)
+        def _restore_stream_hw() -> None:
+            if was_multiroom and not self.playing:
+                self.backend.stop_inbound_pipe_feeder()
+                self.airplay_sender.stop()
+            if prev_hdmi_restore is not None and not self.backend.has_selected_bluetooth_speakers():
+                self.backend.set_hdmi_speaker_state(volume=prev_hdmi_restore)
+            self._active_engine_targets()
+            self._apply_live_volume_targets(cur_vol, cur_muted, persist_speakers=False)
 
-            threading.Thread(target=_restore_stream_hw_vol, name="stream-vol-restore", daemon=True).start()
+        threading.Thread(target=_restore_stream_hw, name="stream-vol-restore", daemon=True).start()
         if send_home_cmd:
             self._push_tv_browser_cmd("home", {})
 
@@ -1221,6 +1299,7 @@ class MidioStateEngine:
                 self.backend.set_hdmi_speaker_state(selected=True, volume=cine_vol)
 
             with self._lock:
+                prev_stream = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
                 if not has_bt_sp:
                     if self._pre_streaming_vol_snap is None:
                         self._pre_streaming_vol_snap = (int(self.volume), cur_hdmi_vol)
@@ -1229,11 +1308,19 @@ class MidioStateEngine:
                         self.pre_fade_volume = cine_vol
                 self.muted = False
                 vol = int(self.volume)
+                c_lights = bool(prev_stream["cinema_lights"]) if prev_stream and "cinema_lights" in prev_stream else bool(m_cfg.get("cinema_lights_enabled", False))
+                c_fx = bool(prev_stream["cinema_fx"]) if prev_stream and "cinema_fx" in prev_stream else bool(m_cfg.get("cinema_fx_enabled", False))
+                a_mode = str(prev_stream.get("tv_audio_mode") or "hdmi") if prev_stream else "hdmi"
+                if a_mode not in {"hdmi", "multiroom"}:
+                    a_mode = "hdmi"
                 self._active_tv_streaming = {
                     "service": svc["id"],
                     "name": svc["name"],
                     "url": svc["url"],
                     "started_at": int(time.time()),
+                    "cinema_lights": c_lights,
+                    "cinema_fx": c_fx,
+                    "tv_audio_mode": a_mode,
                 }
                 stream_snap = dict(self._active_tv_streaming)
                 self._save_tv_streaming_state(stream_snap)
@@ -1241,9 +1328,12 @@ class MidioStateEngine:
                 self._cec_auto_standby_sent = False
                 self._bump_rev_locked()
 
-            # Rut PipeWire midio_input_bus direkte til midio_eq_hdmi -> HDMI TV (0 ms latens, OwnTone sync-buss av)
+            # Aktiver ev. kinolys/eksplosjonsmodus og rut PipeWire (direkte HDMI 0 ms eller synkron AirPlay 2 + BT + TV)
+            self._apply_tv_streaming_cinema_lights()
             self._active_engine_targets()
             self.backend.set_master_volume(vol, False)
+            if stream_snap.get("tv_audio_mode") == "multiroom":
+                threading.Thread(target=self._reconcile_live_output_engines, name="stream-open-multiroom", daemon=True).start()
             threading.Thread(
                 target=self.cec_remote.claim_active_source,
                 kwargs={"wake_tv": True},
@@ -1313,6 +1403,98 @@ class MidioStateEngine:
             self._cec_auto_standby_sent = False
             seq = self._push_tv_browser_cmd("input", payload_out)
             return {"ok": True, "seq": seq}
+
+        if action == "get_media_state":
+            return self._build_tv_streaming_media_snapshot()
+
+        if action == "media":
+            sub = str(req.get("sub_action") or "").strip().lower()
+            self._last_user_activity_mono = time.monotonic()
+            self._cec_auto_standby_sent = False
+
+            if sub == "set_dsp":
+                prof = str(req.get("profile") or "").strip().lower()
+                valid_ids = {p[0] for p in self._CINEMA_DSP_PROFILES}
+                if prof == "cycle":
+                    self._cycle_cinema_dsp_profile(1)
+                elif prof in valid_ids:
+                    self.backend.set_dsp_profile(prof)
+                    with self._lock:
+                        self._bump_rev_locked()
+                else:
+                    return {"ok": False, "error": "Ugyldig lydprofil."}
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub in {"set_cinema_lights", "set_cinema_fx"}:
+                field = "cinema_lights" if sub == "set_cinema_lights" else "cinema_fx"
+                cfg_key = "cinema_lights_enabled" if field == "cinema_lights" else "cinema_fx_enabled"
+                with self._lock:
+                    cur_val = bool((self._active_tv_streaming or {}).get(field, self.movies.get_config().get(cfg_key, False)))
+                    next_val = bool(req["enabled"]) if "enabled" in req and req["enabled"] is not None else (not cur_val)
+                    if isinstance(self._active_tv_streaming, dict):
+                        self._active_tv_streaming[field] = next_val
+                        self._save_tv_streaming_state(dict(self._active_tv_streaming))
+                    self._bump_rev_locked()
+                self.movies.update_config({cfg_key: next_val})
+                self._apply_tv_streaming_cinema_lights()
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub == "set_audio_mode":
+                mode = str(req.get("mode") or "").strip().lower()
+                if mode not in {"hdmi", "multiroom"}:
+                    return {"ok": False, "error": "Ugyldig lydruting (bruk 'hdmi' eller 'multiroom')."}
+                # Hvis brukeren slår på multiroom og ingen eksterne AirPlay-høyttalere er valgt ennå, behold klar for valg
+                with self._lock:
+                    if isinstance(self._active_tv_streaming, dict):
+                        self._active_tv_streaming["tv_audio_mode"] = mode
+                        self._save_tv_streaming_state(dict(self._active_tv_streaming))
+                    self._bump_rev_locked()
+                self._reconcile_live_output_engines()
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub == "toggle_speaker":
+                sid = str(req.get("speaker_id") or "").strip()
+                if not sid:
+                    return {"ok": False, "error": "Mangler høyttaler-ID."}
+                sel = bool(req["selected"]) if "selected" in req and req["selected"] is not None else None
+                vol_in = int(req["volume"]) if "volume" in req and req["volume"] is not None else None
+                is_remote_ap = sid.lower() != "local_hdmi" and not sid.lower().startswith("bt_")
+                if is_remote_ap and sel is True:
+                    with self._lock:
+                        if isinstance(self._active_tv_streaming, dict):
+                            self._active_tv_streaming["tv_audio_mode"] = "multiroom"
+                            self._save_tv_streaming_state(dict(self._active_tv_streaming))
+                res_sp = self.update_airplay_speaker(speaker_id=sid, selected=sel, volume=vol_in)
+                if not res_sp.get("ok"):
+                    return {"ok": False, "error": res_sp.get("error") or "Kunne ikke oppdatere høyttaler."}
+                if is_remote_ap and sel is False and not self.airplay_sender.has_selected_remote_speakers():
+                    with self._lock:
+                        if isinstance(self._active_tv_streaming, dict):
+                            self._active_tv_streaming["tv_audio_mode"] = "hdmi"
+                            self._save_tv_streaming_state(dict(self._active_tv_streaming))
+                    self._reconcile_live_output_engines()
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub == "set_volume":
+                if "delta" in req and req["delta"] is not None:
+                    self._hw_volume_step(int(req["delta"]))
+                else:
+                    v_arg = int(req["volume"]) if "volume" in req and req["volume"] is not None else None
+                    m_arg = bool(req["muted"]) if "muted" in req and req["muted"] is not None else None
+                    self.set_volume(volume=v_arg, muted=m_arg)
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            return {"ok": False, "error": "Ugyldig lyd-/stemningshandling."}
 
         return {"ok": False, "error": "Ugyldig strømmehandling."}
 
@@ -2322,9 +2504,13 @@ class MidioStateEngine:
                 if isinstance(self._active_tv_movie, dict)
                 else self.movies.get_config().get("tv_audio_mode", "hdmi")
             )
+            streaming_hdmi_only = bool(
+                self._active_tv_streaming is not None
+                and str(self._active_tv_streaming.get("tv_audio_mode") or "hdmi") != "multiroom"
+            )
             hdmi_only_video = bool(
                 (vid_active_now and tv_mode_now == "hdmi")
-                or self._active_tv_streaming is not None
+                or streaming_hdmi_only
             )
             is_muted = bool(self.muted)
         if downstream_receiver or hdmi_only_video:
@@ -2432,9 +2618,13 @@ class MidioStateEngine:
         with self._lock:
             active_src = self.source
             is_playing = self.playing
+            streaming_multiroom = bool(
+                isinstance(self._active_tv_streaming, dict)
+                and self._active_tv_streaming.get("tv_audio_mode") == "multiroom"
+            )
             is_fm_bus = active_src == "dab_fm" and sdr_mode == "fm"
             is_standalone_ss = (not is_playing or active_src == "idle") and ss_active
-            is_inbound_ext = is_standalone_ss or (
+            is_inbound_ext = is_standalone_ss or streaming_multiroom or (
                 is_playing
                 and (
                     active_src in {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd", "audiobook"}
@@ -2463,8 +2653,13 @@ class MidioStateEngine:
             with self._playback_io_lock:
                 ss_still = bool(self.atmosphere.soundscape.status().get("active"))
                 with self._lock:
+                    stream_mr_still = bool(
+                        isinstance(self._active_tv_streaming, dict)
+                        and self._active_tv_streaming.get("tv_audio_mode") == "multiroom"
+                    )
                     still_ext = (
                         ((not self.playing or self.source == "idle") and ss_still)
+                        or stream_mr_still
                         or (
                             self.playing
                             and (
@@ -2494,7 +2689,7 @@ class MidioStateEngine:
                         pipe_uri = self.airplay_sender.ensure_bridge_pipe_uri()
                         if pipe_uri and self.backend.start_inbound_pipe_feeder(self.airplay_sender.bridge_fifo_path):
                             ok_bridge = self.airplay_sender.play_stream(pipe_uri, volume=(0 if muted else vol))
-                            if ok_bridge and active_src == "video":
+                            if ok_bridge and (active_src == "video" or stream_mr_still):
                                 # Tøm PCM som samlet seg opp mens OwnTone utførte AirPlay 2 RTSP-oppkobling
                                 self.backend.flush_inbound_pipe_feeder()
                             elif not ok_bridge:
@@ -5075,6 +5270,13 @@ class MidioStateEngine:
                 toggled_room = next((r for r in ap_speakers if r["id"] == sid), None)
                 r_name = str(toggled_room["name"]) if toggled_room else ""
                 self.backend.sync_bluetooth_for_airplay_room(sid, r_name, bool(selected))
+                with self._lock:
+                    if isinstance(self._active_tv_streaming, dict):
+                        if bool(selected):
+                            self._active_tv_streaming["tv_audio_mode"] = "multiroom"
+                        elif not self.airplay_sender.has_selected_remote_speakers():
+                            self._active_tv_streaming["tv_audio_mode"] = "hdmi"
+                        self._save_tv_streaming_state(dict(self._active_tv_streaming))
 
         self._reconcile_live_output_engines()
         with self._lock:
@@ -5308,7 +5510,10 @@ class MidioStateEngine:
                     and self.source == "video"
                     and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
                 )
-                or self._active_tv_streaming is not None
+                or (
+                    isinstance(self._active_tv_streaming, dict)
+                    and self._active_tv_streaming.get("tv_audio_mode") != "multiroom"
+                )
             )
             should_persist = not self.sleep_fade_active and self.source != "alarm"
             self._bump_rev_locked()
@@ -5363,7 +5568,10 @@ class MidioStateEngine:
                     and self.source == "video"
                     and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
                 )
-                or self._active_tv_streaming is not None
+                or (
+                    isinstance(self._active_tv_streaming, dict)
+                    and self._active_tv_streaming.get("tv_audio_mode") != "multiroom"
+                )
             )
         if not hdmi_only_video and (
             use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers())
@@ -5617,16 +5825,17 @@ class MidioStateEngine:
                 w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
+                media_active_now = playing_now or streaming_now
                 tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
-                smart_light_on = playing_now and self._is_smart_light_music_reactive()
-                need_meter_tap = playing_now and (
+                smart_light_on = media_active_now and self._is_smart_light_music_reactive()
+                need_meter_tap = media_active_now and (
                     tv_viz_on
                     or smart_light_on
                     or self.audio_meter.is_wanted(tv_viz_active=tv_viz_on)
                 )
                 cap_sink = self._resolve_audio_meter_target_sink() if need_meter_tap else ""
                 self.audio_meter.set_playback_state(
-                    playing_now,
+                    media_active_now,
                     tv_viz_active=(tv_viz_on or smart_light_on),
                     capture_target=cap_sink,
                 )
@@ -5689,7 +5898,7 @@ class MidioStateEngine:
 
     def _get_live_audio_lead_sec(self) -> float:
         """Hvor mange sekunder VU-tappet PipeWire-buss ligger foran de faktiske AirPlay 2-høyttalerne / TV-bildet (låsefri)."""
-        if not self.playing:
+        if not (self.playing or self._active_tv_streaming is not None):
             return 0.0
         if getattr(self.backend, "_use_owntone_sync_bus", False):
             try:
@@ -5715,13 +5924,13 @@ class MidioStateEngine:
             return 1.8
 
     def _get_live_audio_frame(self) -> dict[str, Any]:
-        if not self.playing:
+        if not (self.playing or self._active_tv_streaming is not None):
             return {"active": False, "seq": 0, "spectrum": []}
         light_active = self._is_smart_light_music_reactive()
         return self.audio_meter.get_snapshot(mark_subscriber=light_active)
 
     def _get_live_audio_bands(self) -> tuple[float, float, float]:
-        if not self.playing:
+        if not (self.playing or self._active_tv_streaming is not None):
             return (0.0, 0.0, 0.0)
         light_active = self._is_smart_light_music_reactive()
         snap = self.audio_meter.get_snapshot(mark_subscriber=light_active)
@@ -5872,7 +6081,11 @@ class MidioStateEngine:
             bridge_on = self.inbound_airplay_bridge_active
             cur_src = self.source
             is_playing = self.playing
-            is_active = (is_playing and cur_src != "idle") or ss_active
+            stream_mr = bool(
+                isinstance(self._active_tv_streaming, dict)
+                and self._active_tv_streaming.get("tv_audio_mode") == "multiroom"
+            )
+            is_active = (is_playing and cur_src != "idle") or ss_active or stream_mr
         if is_active and bridge_on:
             if not self.backend.is_inbound_pipe_feeder_active():
                 self._reconcile_live_output_engines()

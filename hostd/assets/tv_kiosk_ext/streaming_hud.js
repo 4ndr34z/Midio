@@ -194,26 +194,75 @@
       gap: 8px;
       margin-top: 8px;
     }
+    .dsp-row {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 7px;
+      margin-top: 6px;
+    }
+    .fx-row {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 7px;
+      margin-top: 6px;
+    }
+    .spk-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 7px;
+      margin-top: 6px;
+    }
+    .sec-lbl {
+      margin-top: 10px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #94a3b8;
+    }
     .kbtn {
       border: 1.5px solid rgba(255,255,255,0.16);
       background: rgba(255,255,255,0.08);
       color: #ffffff;
       border-radius: 12px;
       padding: 10px 6px;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 800;
       text-align: center;
       cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .kbtn.is-active {
+      border-color: rgba(52, 211, 153, 0.75);
+      background: rgba(16, 185, 129, 0.24);
+      color: #d1fae5;
+    }
+    .kbtn.is-active-fx {
+      border-color: rgba(251, 146, 60, 0.85);
+      background: rgba(249, 115, 22, 0.26);
+      color: #ffedd5;
     }
     .kbtn.is-focused {
       outline: 3px solid #ffffff;
       box-shadow: 0 0 0 4px #38bdf8;
       background: #0284c7;
+      color: #ffffff;
     }
     .kbtn.primary {
       background: #f59e0b;
       color: #09090b;
       border-color: #fbbf24;
+    }
+    .pill-btn {
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: #f4f4f5;
+      padding: 2px 4px;
+      font-size: 12px;
+      font-weight: 700;
     }
   `;
   shadow.appendChild(style);
@@ -245,11 +294,38 @@
   homeBtn.addEventListener("click", () => {
     chrome.runtime.sendMessage({ type: "hud_go_home" });
   });
-  const modeSpan = makeHudItem("dot-yellow", "Modus: TV-Fokus");
+  const kbdBtn = document.createElement("button");
+  kbdBtn.type = "button";
+  kbdBtn.className = "pill-btn";
+  kbdBtn.appendChild(makeHudItem("dot-green", "Tastatur"));
+  kbdBtn.addEventListener("click", () => {
+    if (overlayState === "kbd") closeOverlay();
+    else openKeyboard();
+  });
+
+  const audioBtn = document.createElement("button");
+  audioBtn.type = "button";
+  audioBtn.className = "pill-btn";
+  const modeSpan = makeHudItem("dot-yellow", "Lyd, Stemning & Rom");
+  audioBtn.appendChild(modeSpan);
+  audioBtn.addEventListener("click", () => {
+    if (overlayState === "audio") closeOverlay();
+    else openAudioMoodOverlay();
+  });
+
+  const svcBtn = document.createElement("button");
+  svcBtn.type = "button";
+  svcBtn.className = "pill-btn";
+  svcBtn.appendChild(makeHudItem("dot-blue", "Tjeneste / Modus"));
+  svcBtn.addEventListener("click", () => {
+    if (overlayState === "switcher") closeOverlay();
+    else openSwitcher();
+  });
+
   hudPill.appendChild(homeBtn);
-  hudPill.appendChild(makeHudItem("dot-green", "Tastatur"));
-  hudPill.appendChild(modeSpan);
-  hudPill.appendChild(makeHudItem("dot-blue", "Bytt tjeneste"));
+  hudPill.appendChild(kbdBtn);
+  hudPill.appendChild(audioBtn);
+  hudPill.appendChild(svcBtn);
   shadow.appendChild(hudPill);
 
   const modalWrap = document.createElement("div");
@@ -856,7 +932,7 @@
     clearChildren(panelEl);
     const head = document.createElement("div");
     head.className = "panel-head";
-    head.textContent = "VELG STRØMMETJENESTE (Piler + OK • Tilbake lukker)";
+    head.textContent = "BYTT STRØMMETJENESTE ELLER NAVIGASJONSMODUS (Piler + OK • Tilbake lukker)";
     panelEl.appendChild(head);
 
     const rowEl = document.createElement("div");
@@ -881,12 +957,246 @@
       rowItems.push({ el: b, onPick: pick });
     });
     panelEl.appendChild(rowEl);
-    kbdRows = [rowItems];
+
+    const navRowEl = document.createElement("div");
+    navRowEl.className = "kbd-bottom";
+    const toggleModeBtn = document.createElement("button");
+    toggleModeBtn.type = "button";
+    toggleModeBtn.className = "kbtn is-active";
+    toggleModeBtn.textContent = currentMode === "spatial" ? "🎯 Modus: TV-Fokus (Bytt til Peker)" : "🖱️ Modus: Peker (Bytt til TV-Fokus)";
+    const pickMode = () => {
+      closeOverlay();
+      chrome.runtime.sendMessage({ type: "hud_toggle_nav_mode" });
+      return { action: "noop" };
+    };
+    toggleModeBtn.addEventListener("click", pickMode);
+
+    const openAudioFromSw = document.createElement("button");
+    openAudioFromSw.type = "button";
+    openAudioFromSw.className = "kbtn";
+    openAudioFromSw.textContent = "🔊 Lyd, Stemning & Rom";
+    const pickAud = () => {
+      openAudioMoodOverlay();
+      return { action: "noop" };
+    };
+    openAudioFromSw.addEventListener("click", pickAud);
+
+    const closeSwBtn = document.createElement("button");
+    closeSwBtn.type = "button";
+    closeSwBtn.className = "kbtn";
+    closeSwBtn.textContent = "Lukk";
+    const pickCloseSw = () => {
+      closeOverlay();
+      return { action: "noop" };
+    };
+    closeSwBtn.addEventListener("click", pickCloseSw);
+
+    navRowEl.appendChild(toggleModeBtn);
+    navRowEl.appendChild(openAudioFromSw);
+    navRowEl.appendChild(closeSwBtn);
+    panelEl.appendChild(navRowEl);
+
+    kbdRows = [
+      rowItems,
+      [
+        { el: toggleModeBtn, onPick: pickMode },
+        { el: openAudioFromSw, onPick: pickAud },
+        { el: closeSwBtn, onPick: pickCloseSw },
+      ],
+    ];
     focusR = 0;
     focusC = 0;
     syncGridFocus();
     modalWrap.classList.remove("hidden");
     hudPill.classList.remove("is-faded");
+  }
+
+  function renderAudioMoodPanel(state, keepR, keepC) {
+    if (overlayState !== "audio") return;
+    clearChildren(panelEl);
+    const st = state && state.ok ? state : {};
+    const curDsp = String(st.dsp_profile || "flat");
+    const cLights = Boolean(st.cinema_lights);
+    const cFx = Boolean(st.cinema_fx);
+    const aMode = String(st.tv_audio_mode || "hdmi");
+    const vol = typeof st.volume === "number" ? st.volume : 85;
+    const muted = Boolean(st.muted);
+    const speakers = Array.isArray(st.speakers) ? st.speakers : [];
+
+    const head = document.createElement("div");
+    head.className = "panel-head";
+    head.textContent = "🔊 LYD, STEMNING, EKSPLOSJONSMODUS & SYNKRON MULTI-ROM (Gul tast / Tilbake lukker)";
+    panelEl.appendChild(head);
+
+    const sendAct = (payload, rIdx, cIdx) => {
+      chrome.runtime.sendMessage({ type: "hud_media_action", payload }, (nextSt) => {
+        void chrome.runtime.lastError;
+        if (nextSt && nextSt.ok && overlayState === "audio") {
+          renderAudioMoodPanel(nextSt, rIdx, cIdx);
+        }
+      });
+      return { action: "noop" };
+    };
+
+    const rowsOut = [];
+
+    // 1. Lydeffekter / DSP-profiler
+    const lbl1 = document.createElement("div");
+    lbl1.className = "sec-lbl";
+    lbl1.textContent = "Lydeffekter & Kino-EQ";
+    panelEl.appendChild(lbl1);
+
+    const dspSpecs = [
+      { id: "action", label: "🎬 Action" },
+      { id: "voice", label: "🗣️ Tale" },
+      { id: "night", label: "🌙 Natt" },
+      { id: "warm", label: "🔥 Varm" },
+      { id: "bass", label: "🔊 Bass" },
+      { id: "flat", label: "⚖️ Nøytral" },
+    ];
+    const dspRowEl = document.createElement("div");
+    dspRowEl.className = "dsp-row";
+    const dspRowItems = [];
+    dspSpecs.forEach((d, cIdx) => {
+      const isAct = curDsp === d.id;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "kbtn" + (isAct ? " is-active" : "");
+      b.textContent = (isAct ? "✓ " : "") + d.label;
+      const pick = () => sendAct({ sub_action: "set_dsp", profile: d.id }, 0, cIdx);
+      b.addEventListener("click", pick);
+      dspRowEl.appendChild(b);
+      dspRowItems.push({ el: b, onPick: pick });
+    });
+    panelEl.appendChild(dspRowEl);
+    rowsOut.push(dspRowItems);
+
+    // 2. Stemning, Eksplosjonsmodus, Volum & Synkron Multi-rom
+    const lbl2 = document.createElement("div");
+    lbl2.className = "sec-lbl";
+    lbl2.textContent = "Stemning, Eksplosjonslys & Lydruting";
+    panelEl.appendChild(lbl2);
+
+    const fxRowEl = document.createElement("div");
+    fxRowEl.className = "fx-row";
+    const fxSpecs = [
+      {
+        label: "🔉 Vol −",
+        cls: "",
+        payload: { sub_action: "set_volume", delta: -5 },
+      },
+      {
+        label: muted ? "🔇 Lyd av" : "🔊 Vol + (" + vol + "%)",
+        cls: "",
+        payload: { sub_action: "set_volume", delta: 5 },
+      },
+      {
+        label: cLights ? "🕯️ Kinolys: På" : "🕯️ Kinolys: Av",
+        cls: cLights ? "is-active" : "",
+        payload: { sub_action: "set_cinema_lights", enabled: !cLights },
+      },
+      {
+        label: cFx ? "💥 Eksplosjon: På" : "💥 Eksplosjon: Av",
+        cls: cFx ? "is-active-fx" : "",
+        payload: { sub_action: "set_cinema_fx", enabled: !cFx },
+      },
+      {
+        label: aMode === "multiroom" ? "📡 Multi-rom: Synk" : "📺 Kun TV / BT",
+        cls: aMode === "multiroom" ? "is-active" : "",
+        payload: { sub_action: "set_audio_mode", mode: aMode === "multiroom" ? "hdmi" : "multiroom" },
+      },
+    ];
+    const fxRowItems = [];
+    fxSpecs.forEach((sp, cIdx) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "kbtn" + (sp.cls ? " " + sp.cls : "");
+      b.textContent = sp.label;
+      const pick = () => sendAct(sp.payload, 1, cIdx);
+      b.addEventListener("click", pick);
+      fxRowEl.appendChild(b);
+      fxRowItems.push({ el: b, onPick: pick });
+    });
+    panelEl.appendChild(fxRowEl);
+    rowsOut.push(fxRowItems);
+
+    // 3. Synkrone AirPlay 2-, Bluetooth- og TV-høyttalere
+    if (speakers.length > 0) {
+      const lbl3 = document.createElement("div");
+      lbl3.className = "sec-lbl";
+      lbl3.textContent = "Høyttalere – AirPlay 2, Bluetooth & TV (trykk OK for å koble inn/ut synkront)";
+      panelEl.appendChild(lbl3);
+
+      for (let i = 0; i < speakers.length; i += 4) {
+        const chunk = speakers.slice(i, i + 4);
+        const sRowEl = document.createElement("div");
+        sRowEl.className = "spk-row";
+        const rIdx = rowsOut.length;
+        const sRowItems = [];
+        chunk.forEach((spk, cIdx) => {
+          const sel = Boolean(spk.selected);
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "kbtn" + (sel ? " is-active" : "");
+          const shortType = spk.type === "AirPlay 2" ? "AirPlay" : spk.type === "Bluetooth" ? "BT" : "TV";
+          b.textContent = (sel ? "✓ " : "") + spk.name + " (" + shortType + ")";
+          const pick = () =>
+            sendAct(
+              {
+                sub_action: "toggle_speaker",
+                speaker_id: spk.id,
+                selected: !sel,
+              },
+              rIdx,
+              cIdx
+            );
+          b.addEventListener("click", pick);
+          sRowEl.appendChild(b);
+          sRowItems.push({ el: b, onPick: pick });
+        });
+        panelEl.appendChild(sRowEl);
+        rowsOut.push(sRowItems);
+      }
+    }
+
+    // 4. Lukk-rad
+    const closeRowEl = document.createElement("div");
+    closeRowEl.className = "svc-row";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "kbtn primary";
+    closeBtn.textContent = "Ferdig / Lukk";
+    const pickClose = () => {
+      closeOverlay();
+      return { action: "noop" };
+    };
+    closeBtn.addEventListener("click", pickClose);
+    closeRowEl.appendChild(closeBtn);
+    panelEl.appendChild(closeRowEl);
+    rowsOut.push([{ el: closeBtn, onPick: pickClose }]);
+
+    kbdRows = rowsOut;
+    focusR = typeof keepR === "number" ? Math.min(rowsOut.length - 1, Math.max(0, keepR)) : 0;
+    focusC = typeof keepC === "number" ? Math.min(rowsOut[focusR].length - 1, Math.max(0, keepC)) : 0;
+    syncGridFocus();
+  }
+
+  function openAudioMoodOverlay() {
+    overlayState = "audio";
+    clearChildren(panelEl);
+    const loading = document.createElement("div");
+    loading.className = "panel-head";
+    loading.textContent = "Henter lyd-, stemnings- og høyttalerstatus...";
+    panelEl.appendChild(loading);
+    modalWrap.classList.remove("hidden");
+    hudPill.classList.remove("is-faded");
+
+    chrome.runtime.sendMessage({ type: "hud_get_media_state" }, (st) => {
+      void chrome.runtime.lastError;
+      if (overlayState === "audio") {
+        renderAudioMoodPanel(st || { ok: false }, 0, 0);
+      }
+    });
   }
 
   function openKeyboard() {
@@ -1093,7 +1403,6 @@
 
     if (msg.type === "mode_changed") {
       currentMode = msg.mode === "pointer" ? "pointer" : "spatial";
-      modeSpan.lastChild.nodeValue = currentMode === "pointer" ? "Modus: Peker" : "Modus: TV-Fokus";
       if (currentMode === "pointer") {
         focusFrameEl.classList.add("is-hidden");
         focusVisible = false;
@@ -1119,6 +1428,12 @@
       if (k === "f_green") {
         if (overlayState === "kbd") closeOverlay();
         else openKeyboard();
+        sendResponse({ handled: true, action: "noop" });
+        return false;
+      }
+      if (k === "f_yellow") {
+        if (overlayState === "audio") closeOverlay();
+        else openAudioMoodOverlay();
         sendResponse({ handled: true, action: "noop" });
         return false;
       }

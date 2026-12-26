@@ -2816,16 +2816,27 @@ def player_tv_poll_remote_events():
     })
 
 
+@player_api_bp.get("/tv/streaming-state")
+@lan_session_required
+def player_tv_streaming_state():
+    """Returnerer sanntids lydprofil (DSP), kinolys/eksplosjonsmodus, multirom-høyttalere og gyldig CSRF-nøkkel for TV-strømme-HUD."""
+    resp = hostd_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"}, timeout=5.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error") or "Kunne ikke hente TV-strømmetilstand."}), 502
+    resp["csrf_token"] = get_csrf_token()
+    return jsonify(resp)
+
+
 @player_api_bp.post("/tv/streaming")
 @lan_session_required
 def player_tv_streaming_control():
-    """Åpner eller styrer DRM-strømmetjenester (NRK TV, Netflix, Prime Video, Disney+) på HDMI-TV."""
+    """Åpner eller styrer DRM-strømmetjenester (NRK TV, Netflix, Prime Video, Disney+) og tilhørende lyd/stemning/multirom."""
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
         return jsonify({"ok": False, "error": "Ugyldig JSON-payload."}), 400
 
     action = str(body.get("action") or "").strip().lower()
-    if action not in {"open", "home", "input"}:
+    if action not in {"open", "home", "input", "media"}:
         return jsonify({"ok": False, "error": "Ugyldig strømmehandling."}), 400
 
     if action in {"open", "home"}:
@@ -2845,6 +2856,35 @@ def player_tv_streaming_control():
         for k in ("dx", "dy", "key", "text", "submit"):
             if k in body:
                 rpc_payload[k] = body[k]
+    elif action == "media":
+        sub = str(body.get("sub_action") or "").strip().lower()
+        if sub not in {"set_dsp", "set_cinema_lights", "set_cinema_fx", "set_audio_mode", "toggle_speaker", "set_volume"}:
+            return jsonify({"ok": False, "error": "Ugyldig lyd-/stemningshandling."}), 400
+        rpc_payload["sub_action"] = sub
+        if "profile" in body:
+            rpc_payload["profile"] = str(body.get("profile") or "").strip().lower()[:24]
+        if "enabled" in body and body["enabled"] is not None:
+            rpc_payload["enabled"] = bool(body["enabled"])
+        if "mode" in body:
+            rpc_payload["mode"] = str(body.get("mode") or "").strip().lower()[:24]
+        if "speaker_id" in body:
+            sid = str(body.get("speaker_id") or "").strip()
+            if not SINK_ID_RE.match(sid):
+                return jsonify({"ok": False, "error": "Ugyldig høyttaler-ID."}), 400
+            rpc_payload["speaker_id"] = sid
+        if "selected" in body and body["selected"] is not None:
+            rpc_payload["selected"] = bool(body["selected"])
+        for num_k, lo, hi in (("volume", 0, 100), ("delta", -30, 30)):
+            if num_k in body and body[num_k] is not None:
+                try:
+                    v_i = int(body[num_k])
+                except (TypeError, ValueError):
+                    return jsonify({"ok": False, "error": f"Ugyldig tallverdi for {num_k}."}), 400
+                if not lo <= v_i <= hi:
+                    return jsonify({"ok": False, "error": f"Verdi for {num_k} er utenfor gyldig område."}), 400
+                rpc_payload[num_k] = v_i
+        if "muted" in body and body["muted"] is not None:
+            rpc_payload["muted"] = bool(body["muted"])
 
     resp = hostd_rpc(rpc_payload, timeout=10.0)
     if not resp.get("ok"):

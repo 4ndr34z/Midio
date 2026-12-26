@@ -6,6 +6,56 @@
 
 const MIDIO_HOME_URL = "http://127.0.0.1/?tv_kiosk=1#tv_home=1";
 const REMOTE_STREAM_URL = "http://127.0.0.1/api/player/tv/remote-stream";
+const STREAMING_STATE_URL = "http://127.0.0.1/api/player/tv/streaming-state";
+const STREAMING_CONTROL_URL = "http://127.0.0.1/api/player/tv/streaming";
+
+let cachedCsrfToken = "";
+
+async function fetchStreamingMediaState() {
+  try {
+    const resp = await fetch(STREAMING_STATE_URL, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!resp.ok) return { ok: false };
+    const data = await resp.json();
+    if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+      cachedCsrfToken = data.csrf_token;
+    }
+    return data || { ok: false };
+  } catch (_err) {
+    return { ok: false };
+  }
+}
+
+async function sendStreamingMediaAction(payload) {
+  if (!cachedCsrfToken) {
+    await fetchStreamingMediaState();
+  }
+  const doPost = async () =>
+    fetch(STREAMING_CONTROL_URL, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": cachedCsrfToken,
+      },
+      body: JSON.stringify({ action: "media", ...(payload || {}) }),
+    });
+
+  try {
+    let resp = await doPost();
+    if (resp.status === 403) {
+      await fetchStreamingMediaState();
+      resp = await doPost();
+    }
+    const data = await resp.json();
+    return data || { ok: false };
+  } catch (_err) {
+    return { ok: false };
+  }
+}
 
 const STREAMING_PERMISSION_PATTERNS = [
   "https://*.nrk.no/*",
@@ -315,15 +365,6 @@ async function handleStreamingCecKey(tab, key) {
     return;
   }
 
-  if (key === "f_yellow") {
-    navMode = navMode === "spatial" ? "pointer" : "spatial";
-    if (navMode === "spatial") {
-      await parkPointerAway(tabId);
-    }
-    await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
-    return;
-  }
-
   // I TV-Fokus: parker alltid pekeren i hjørnet (2,2) så snart brukeren blar med piltastene
   if (navMode === "spatial" && (key === "up" || key === "down" || key === "left" || key === "right")) {
     await parkPointerAway(tabId);
@@ -495,6 +536,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "hud_key" && tabId && msg.key) {
     dispatchTrustedKey(tabId, String(msg.key)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "hud_get_media_state") {
+    fetchStreamingMediaState().then((st) => sendResponse(st));
+    return true;
+  }
+  if (msg.type === "hud_media_action") {
+    sendStreamingMediaAction(msg.payload || {}).then((st) => sendResponse(st));
+    return true;
+  }
+  if (msg.type === "hud_toggle_nav_mode" && tabId) {
+    navMode = navMode === "spatial" ? "pointer" : "spatial";
+    const finalize = () =>
+      sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY }).then(() =>
+        sendResponse({ ok: true, mode: navMode })
+      );
+    if (navMode === "spatial") {
+      parkPointerAway(tabId).then(finalize);
+    } else {
+      finalize();
+    }
     return true;
   }
   return false;
