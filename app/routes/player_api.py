@@ -1866,6 +1866,13 @@ def player_fleet_hello():
         "tcp_port": int(usbip_st.get("tcp_port") or 3240),
         "exports": list(usbip_st.get("exported_devices") or []) if (usbip_st.get("server_enabled") and usbip_st.get("daemon_running")) else [],
     }
+    nfs_st = st.get("nfs_server") or {}
+    nfs_active = bool(nfs_st.get("server_enabled") and nfs_st.get("service_running"))
+    nfs_pub = {
+        "server_enabled": nfs_active,
+        "nfs_port": int(nfs_st.get("nfs_port") or 2049),
+        "shares": list(nfs_st.get("active_shares") or []) if nfs_active else [],
+    }
     return jsonify({
         "ok": True,
         "service": "midio",
@@ -1881,6 +1888,7 @@ def player_fleet_hello():
         "volume": int(st.get("volume", 55)),
         "muted": bool(st.get("muted", False)),
         "usbip": usbip_pub,
+        "nfs": nfs_pub,
     })
 
 

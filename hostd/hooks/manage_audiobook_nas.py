@@ -70,24 +70,33 @@ def _is_allowed_nas_ip(ip_str: str) -> bool:
 
 
 def parse_smb_location_fields(raw_host: str, raw_share: str, raw_subdir: str = "") -> tuple[str, str, str]:
-    """Normaliserer fleksibel brukerinput (f.eks. //server/share/sub, \\\\server\\share, smb://server/share)."""
+    """Normaliserer fleksibel brukerinput (f.eks. //server/share/sub, \\\\server\\share, smb://server/share, server:/nfs/filmer)."""
     h = str(raw_host or "").strip()
     s = str(raw_share or "").strip().replace("\\", "/")
     sub = str(raw_subdir or "").strip().replace("\\", "/").strip("/")
 
-    if h.lower().startswith(("smb://", "cifs://")):
+    if h.lower().startswith(("smb://", "cifs://", "nfs://")):
         sp = urllib.parse.urlsplit(h)
         h = (sp.hostname or "").strip()
         url_path = urllib.parse.unquote(sp.path or "").strip("/")
         if url_path:
             segs = [p for p in url_path.split("/") if p]
             if not s and segs:
-                s = segs[0]
-                if len(segs) > 1:
-                    extra = "/".join(segs[1:])
-                    sub = f"{extra}/{sub}".strip("/") if sub else extra
+                if h and raw_host.strip().lower().startswith("nfs://"):
+                    s = "/".join(segs)
+                else:
+                    s = segs[0]
+                    if len(segs) > 1:
+                        extra = "/".join(segs[1:])
+                        sub = f"{extra}/{sub}".strip("/") if sub else extra
             elif s and not sub and len(segs) > 1 and segs[0].lower() == s.strip("/").lower():
                 sub = "/".join(segs[1:])
+    elif ":/" in h and not h.startswith(("/", "\\")):
+        host_part, path_part = h.split(":/", 1)
+        h = host_part.strip()
+        nfs_clean = path_part.strip().strip("/")
+        if nfs_clean and not s:
+            s = nfs_clean
     else:
         h_norm = h.replace("\\", "/")
         if h_norm.startswith("//") or "/" in h_norm.strip("/"):

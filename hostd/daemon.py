@@ -51,6 +51,7 @@ from hostd.backends.linux_pi import LinuxPiBackend
 from hostd.backends.lyrics_client import SHARED_LYRICS_CACHE, get_active_lyric_window
 from hostd.backends.movie_engine import MovieEngine
 from hostd.backends.mqtt_bridge import MidioMqttBridge, discover_lan_homeassistant_and_mqtt
+from hostd.backends.nfs_server import NfsServerManager
 from hostd.backends.rtlsdr_radio import RtlSdrRadioController
 from hostd.backends.simulator import SimulatorBackend
 from hostd.backends.squeezelite_receiver import SqueezeliteController
@@ -295,6 +296,12 @@ class MidioStateEngine:
             on_state_change=self._on_cd_state_changed,
         )
         self.usbip = UsbIpManager(
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            on_state_change=self._on_cd_state_changed,
+            get_fleet_peers=lambda: self.discover_lan_midio_peers(force=False),
+        )
+        self.nfs_server = NfsServerManager(
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             on_state_change=self._on_cd_state_changed,
@@ -1869,6 +1876,7 @@ class MidioStateEngine:
                                 "volume": int(body.get("volume", 55)),
                                 "muted": bool(body.get("muted", False)),
                                 "usbip": body.get("usbip") if isinstance(body.get("usbip"), dict) else None,
+                                "nfs": body.get("nfs") if isinstance(body.get("nfs"), dict) else None,
                             }
                         if body.get("service") == "midio-web" and body.get("status") == "ok":
                             h_s = meta["hostname"]
@@ -6013,6 +6021,7 @@ class MidioStateEngine:
         squeezelite_st = self.squeezelite.status()
         wireguard_st = self.wireguard.status(refresh=False)
         usbip_st = self.usbip.status(refresh=False)
+        nfs_st = self.nfs_server.status(refresh=False)
         homekit_st = self.homekit.status()
         follow_me_st = self.follow_me.status()
         mqtt_st = self.mqtt.status()
@@ -6083,6 +6092,7 @@ class MidioStateEngine:
                 "squeezelite": squeezelite_st,
                 "wireguard": wireguard_st,
                 "usbip": usbip_st,
+                "nfs_server": nfs_st,
                 "jukebox": self.jukebox_status(),
                 "atmosphere": atm_st,
                 "follow_me": follow_me_st,
@@ -9666,6 +9676,48 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "nfs_server_status":
+            st_n = self.nfs_server.status(refresh=bool(req.get("refresh", True)))
+            fleet_sh = self.nfs_server.discover_fleet_shares() if bool(req.get("discover_fleet", False)) else []
+            return {"ok": True, "nfs_server": st_n, "fleet_shares": fleet_sh}
+        if cmd == "nfs_server_config":
+            ok_n, err_n, st_n = self.nfs_server.configure_server(
+                server_enabled=req.get("server_enabled"),
+                access_mode=req.get("access_mode"),
+                allowed_cidrs=req.get("allowed_cidrs"),
+                auto_share_usb=req.get("auto_share_usb"),
+                auto_usb_mode=req.get("auto_usb_mode"),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_n, "error": err_n, "nfs_server": st_n}
+        if cmd == "nfs_share_toggle":
+            ok_n, err_n, st_n = self.nfs_server.set_share_state(
+                kind=str(req.get("kind") or ""),
+                share_id=str(req.get("id") or ""),
+                enabled=req.get("enabled"),
+                mode=req.get("mode"),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_n, "error": err_n, "nfs_server": st_n}
+        if cmd == "nfs_usb_mount":
+            ok_n, err_n, st_n = self.nfs_server.mount_usb(str(req.get("id") or ""))
+            self.movies.start_background_scan(force=False, reason="usb_mount")
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_n, "error": err_n, "nfs_server": st_n}
+        if cmd == "nfs_usb_unmount":
+            ok_n, err_n, st_n = self.nfs_server.unmount_usb(str(req.get("id") or ""))
+            self.movies.start_background_scan(force=False, reason="usb_unmount")
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_n, "error": err_n, "nfs_server": st_n}
+        if cmd == "nfs_discover_fleet":
+            self.discover_lan_midio_peers(force=True)
+            return {"ok": True, "fleet_shares": self.nfs_server.discover_fleet_shares()}
         return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
 
     def shutdown(self) -> None:
@@ -9686,6 +9738,7 @@ class MidioStateEngine:
         self.squeezelite.shutdown()
         self.wireguard.shutdown()
         self.usbip.shutdown()
+        self.nfs_server.shutdown()
         self.line_in.shutdown()
         self.mqtt.shutdown()
         self.cec_remote.stop()

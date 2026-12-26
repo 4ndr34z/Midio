@@ -309,6 +309,8 @@ def admin_overview():
     wg_state = wg_resp.get("wireguard", {}) if wg_resp.get("ok") else (host_status.get("wireguard") or {})
     usbip_resp = hostd_rpc({"cmd": "usbip_status", "refresh": True, "discover_fleet": False}, timeout=6.0)
     usbip_state = usbip_resp.get("usbip", {}) if usbip_resp.get("ok") else (host_status.get("usbip") or {})
+    nfs_resp = hostd_rpc({"cmd": "nfs_server_status", "refresh": True}, timeout=6.0)
+    nfs_state = nfs_resp.get("nfs_server", {}) if nfs_resp.get("ok") else (host_status.get("nfs_server") or {})
 
     return jsonify({
         "ok": True,
@@ -344,6 +346,7 @@ def admin_overview():
         "media_scan": media_scan,
         "wireguard": wg_state,
         "usbip": usbip_state,
+        "nfs_server": nfs_state,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -2209,6 +2212,159 @@ def admin_set_usbip_autoconnect():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere auto-gjenoppkobling.")}), 400
     return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+
+
+# ---------------------------------------------------------------------------
+# Innebygd NFS NAS-tjener (del lokal lagring og tilkoblet USB-lagring over NFS)
+# ---------------------------------------------------------------------------
+@admin_api_bp.get("/nfs-server")
+@admin_required
+def admin_get_nfs_server_status():
+    """Returnerer status for NFS NAS-tjener, lokale mapper og tilkoblede USB-lagringsvolumer."""
+    refresh = str(request.args.get("refresh", "1")).strip().lower() not in {"0", "false", "no"}
+    discover_fleet = str(request.args.get("fleet", "0")).strip().lower() in {"1", "true", "yes"}
+    resp = hostd_rpc(
+        {"cmd": "nfs_server_status", "refresh": refresh, "discover_fleet": discover_fleet},
+        timeout=12.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente NFS-tjenerstatus.")}), 400
+    return jsonify({
+        "ok": True,
+        "nfs_server": resp.get("nfs_server", {}),
+        "fleet_shares": resp.get("fleet_shares", []),
+    })
+
+
+@admin_api_bp.post("/nfs-server/config")
+@admin_required
+def admin_configure_nfs_server():
+    """Aktiverer/deaktiverer NFS NAS-tjener, auto-deling av USB-disker og Zero Trust-tilgangskontroll."""
+    body = request.get_json(silent=True) or {}
+    access_mode = str(body.get("access_mode") or "lan_wg").strip().lower()
+    if access_mode not in {"lan_wg", "allowlist"}:
+        return jsonify({"ok": False, "error": "Ugyldig tilgangsmodus for NFS."}), 400
+    auto_usb_mode = "ro" if str(body.get("auto_usb_mode") or "rw").strip().lower() == "ro" else "rw"
+
+    resp = hostd_rpc(
+        {
+            "cmd": "nfs_server_config",
+            "server_enabled": bool(body.get("server_enabled", False)),
+            "access_mode": access_mode,
+            "allowed_cidrs": body.get("allowed_cidrs") or [],
+            "auto_share_usb": bool(body.get("auto_share_usb", True)),
+            "auto_usb_mode": auto_usb_mode,
+        },
+        timeout=25.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke oppdatere NFS NAS-tjener."),
+            "nfs_server": resp.get("nfs_server", {}),
+        }), 400
+
+    log_audit_event(
+        "nfs_server_configured",
+        _client_ip(),
+        {"enabled": bool(body.get("server_enabled", False)), "access_mode": access_mode},
+    )
+    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {})})
+
+
+@admin_api_bp.post("/nfs-server/share")
+@admin_required
+def admin_toggle_nfs_share():
+    """Slår NFS-deling av/på eller bytter ro/rw-modus for en lokal mappe eller tilkoblet USB-disk."""
+    body = request.get_json(silent=True) or {}
+    kind = str(body.get("kind") or "").strip().lower()
+    share_id = str(body.get("id") or "").strip()[:96]
+    if kind not in {"local", "usb"} or not share_id:
+        return jsonify({"ok": False, "error": "Ugyldig delingstype eller ID."}), 400
+
+    enabled_raw = body.get("enabled")
+    enabled_val = None if enabled_raw is None else bool(enabled_raw)
+    mode_raw = body.get("mode")
+    mode_val = None
+    if mode_raw is not None:
+        mode_val = "rw" if str(mode_raw).strip().lower() == "rw" else "ro"
+
+    resp = hostd_rpc(
+        {
+            "cmd": "nfs_share_toggle",
+            "kind": kind,
+            "id": share_id,
+            "enabled": enabled_val,
+            "mode": mode_val,
+        },
+        timeout=25.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke oppdatere NFS-deling."),
+            "nfs_server": resp.get("nfs_server", {}),
+        }), 400
+
+    log_audit_event(
+        "nfs_share_toggled",
+        _client_ip(),
+        {"kind": kind, "id": share_id, "enabled": enabled_val, "mode": mode_val},
+    )
+    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {})})
+
+
+@admin_api_bp.post("/nfs-server/usb-mount")
+@admin_required
+def admin_mount_nfs_usb_volume():
+    """Monterer en tilkoblet USB-lagringsenhet under /media/midio/<navn>."""
+    body = request.get_json(silent=True) or {}
+    vol_id = str(body.get("id") or "").strip()[:96]
+    if not vol_id:
+        return jsonify({"ok": False, "error": "Mangler USB-volum-ID."}), 400
+
+    resp = hostd_rpc({"cmd": "nfs_usb_mount", "id": vol_id}, timeout=20.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke montere USB-disk."),
+            "nfs_server": resp.get("nfs_server", {}),
+        }), 400
+
+    log_audit_event("nfs_usb_mounted", _client_ip(), {"id": vol_id})
+    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {})})
+
+
+@admin_api_bp.post("/nfs-server/usb-unmount")
+@admin_required
+def admin_unmount_nfs_usb_volume():
+    """Stopper eventuell NFS-eksport og løser ut USB-lagringsenheten trygt."""
+    body = request.get_json(silent=True) or {}
+    vol_id = str(body.get("id") or "").strip()[:96]
+    if not vol_id:
+        return jsonify({"ok": False, "error": "Mangler USB-volum-ID."}), 400
+
+    resp = hostd_rpc({"cmd": "nfs_usb_unmount", "id": vol_id}, timeout=20.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke løse ut USB-disk."),
+            "nfs_server": resp.get("nfs_server", {}),
+        }), 400
+
+    log_audit_event("nfs_usb_unmounted", _client_ip(), {"id": vol_id})
+    return jsonify({"ok": True, "nfs_server": resp.get("nfs_server", {})})
+
+
+@admin_api_bp.post("/nfs-server/discover-fleet")
+@admin_required
+def admin_discover_fleet_nfs_shares():
+    """Søker etter delte NFS-mapper fra andre Midio-enheter på lokalnettet eller WireGuard."""
+    resp = hostd_rpc({"cmd": "nfs_discover_fleet"}, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Flåtesøk etter NFS-delinger feilet.")}), 400
+    return jsonify({"ok": True, "fleet_shares": resp.get("fleet_shares", [])})
+
 
 
 

@@ -808,6 +808,28 @@
           keywords: "usb over ethernet usbip nettverk dele klient tjener cd dvd dab platespiller flåte auto-attach"
         },
         {
+          tag_nb: "NFS NAS-tjener",
+          tag_en: "NFS NAS Server",
+          title_nb: "Del lokal lagring og USB-disker som NAS over NFS",
+          title_en: "Share Local Storage & USB Drives as a NAS Over NFS",
+          summary_nb: "Gjør enhver Midio-enhet om til en sikker nettverkslagring (NAS) som deler både lokale mapper (Fellesfiler, Filmer, Musikk, Lydbøker, Bilder) og tilkoblede USB-harddisker/minnepenner over NFS.",
+          summary_en: "Turn any Midio box into a secure NAS sharing local storage folders and attached USB drives over NFS to other Midio boxes, Mac, Linux, TV apps, or over WireGuard.",
+          steps_nb: [
+            "Åpne Innstillinger → Lagring (SMB & NAS) → «Del denne enheten som NAS over NFS».",
+            "Dele lokal lagring: Trykk «Del på NFS» ved mappene du ønsker å dele (f.eks. Felles NAS-lagring, Filmer & Serier, Musikk, Lydbøker eller Bilder) og velg «Kun lesing (ro)» eller «Les & skriv (rw)».",
+            "Dele USB-harddisk eller minnepenn: Plugg inn en USB-disk (fysisk eller via USB over Ethernet). Midio monterer den automatisk (støtter exFAT, ext4, NTFS, FAT32 m.fl.) og deler den under /nfs/usb/<navn>. Bruk «Løs ut trygt» før du trekker ut disken.",
+            "Koble til fra andre enheter: På en annen Midio-boks klikker du bare «Søk i Midio-flåten» under Lagring og kobler til med ett klikk. Fra Mac/Linux/TV-apper bruker du stien som vises med «Kopier sti» (f.eks. midio.local:/nfs/filmer)."
+          ],
+          steps_en: [
+            "Open Settings → Storage (SMB & NAS) → “Share This Device as a NAS Over NFS”.",
+            "Share local folders: Tap “Share over NFS” next to any local folder (Shared NAS files, Movies, Music, Audiobooks, Photos) and choose Read-Only (ro) or Read & Write (rw).",
+            "Share attached USB drives: Plug in any USB SSD/HDD/flash drive. Midio mounts it automatically (exFAT, ext4, NTFS, FAT32, etc.) and exports it under /nfs/usb/<name>. Tap “Safe Eject” before unplugging.",
+            "Connect from other devices: On another Midio box, tap “Scan Midio Fleet” under Storage for 1-click mounting, or copy the export path (e.g. midio.local:/nfs/filmer) for Mac, Linux, Kodi, or VLC."
+          ],
+          action: { type: "admin", tab: "tab-storage", label_nb: "Åpne Lagring & NFS NAS", label_en: "Open Storage & NFS NAS" },
+          keywords: "nfs nas tjener server dele lokal lagring usb disk harddisk minnepenn exfat ntfs ext4 nettverksmappe"
+        },
+        {
           tag_nb: "Sikkerhet",
           tag_en: "Security",
           title_nb: "Admin-PIN, Gjestelås & Ekte HTTPS-sertifikat",

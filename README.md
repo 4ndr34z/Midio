@@ -223,6 +223,24 @@ Har du for eksempel et USB CD/DVD-drev i bokhylla, en DAB+-antenne ved vinduet p
 
 ---
 
+## Innebygd NFS NAS – del lokal lagring og USB-disker på nettverket
+
+Hver Midio-enhet kan også fungere som din egen **NAS (nettverkslagring) over NFS**, slik at du kan dele både enhetens egen lagringsplass og tilkoblede USB-minnepenner eller USB-harddisker med andre Midio-bokser i huset, Mac, Linux, mediespillere på TV-en eller over **WireGuard VPN**.
+
+1. Åpne **Innstillinger → Lagring (SMB & NAS)** og utvid **Del denne enheten som NAS over NFS**.
+2. **Del lokale mapper:**
+   - Slå på deling enkeltvis for **Felles NAS-lagring** *(egen fellesmappe for valgfrie filer og sikkerhetskopier)*, **Filmer & Serier**, **Musikk**, **Lydbøker** eller **Bilder**.
+   - Velg per mappe om andre enheter skal ha **Kun lesing (`ro`)** eller **Les og skriv (`rw`)**.
+3. **Del tilkoblede USB-harddisker og minnepenner:**
+   - Koble til en USB-disk eller minnepenn *(støtter vanlige formater fra både Windows, Mac og Linux, og fungerer også for USB-disker tilkoblet via USB over Ethernet)*.
+   - Når automatisk USB-deling står på, monteres og deles disken automatisk så snart den kobles til. Før du tar ut disken fysisk, trykker du **`Løs ut trygt`** i oversikten.
+4. **Koble til på sekundær boks eller datamaskin:**
+   - **Fra en annen Midio-boks:** Trykk **`Søk i Midio-flåten`** under *Lagring (SMB & NAS)* og koble mappen rett inn som Musikk-, Lydbok- eller Filmbibliotek med **ett klikk**.
+   - **Fra Mac, Linux eller TV-apper:** Trykk **`Kopier sti`** ved mappen (f.eks. `midio.local:/nfs/filmer` eller `midio.local:/nfs/usb/minnepenn`).
+   - Tilgangen er som standard beskyttet med brannmur til **kun privat lokalnett og WireGuard** *(eller egen IP-hviteliste)*, og systemdisken er alltid beskyttet.
+
+---
+
 ### Sikkerhet, Backup, Enhetsnavn og Oppdatering
 
 - **Bytt nettverksnavn (`.local`):** Under **Innstillinger → System & Backup** kan du gi boksen nytt visningsnavn og adresse (f.eks. fra `midio.local` til `stue.local` eller `hytte.local`) med ett klikk.

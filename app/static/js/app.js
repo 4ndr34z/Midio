@@ -4895,18 +4895,33 @@
     if (!hostInp) return;
     let raw = String(hostInp.value || "").trim();
     if (!raw) return;
-    if (/^(smb|cifs):\/\//i.test(raw)) {
+    if (/^(smb|cifs|nfs):\/\//i.test(raw)) {
       try {
+        const isNfsUrl = /^nfs:\/\//i.test(raw);
         const u = new URL(raw);
         const segs = decodeURIComponent(u.pathname || "").split("/").filter(Boolean);
         if (u.hostname) hostInp.value = u.hostname;
         if (segs.length >= 1 && shareInp && !shareInp.value.trim()) {
-          shareInp.value = segs[0];
-          if (segs.length >= 2 && subInp && !subInp.value.trim()) {
-            subInp.value = segs.slice(1).join("/");
+          if (isNfsUrl) {
+            shareInp.value = segs.join("/");
+          } else {
+            shareInp.value = segs[0];
+            if (segs.length >= 2 && subInp && !subInp.value.trim()) {
+              subInp.value = segs.slice(1).join("/");
+            }
           }
         }
       } catch (_e) {}
+      return;
+    }
+    if (raw.includes(":/") && !raw.startsWith("/") && !raw.startsWith("\\")) {
+      const idx = raw.indexOf(":/");
+      const hPart = raw.slice(0, idx).trim();
+      const pPart = raw.slice(idx + 2).replace(/^\/+|\/+$/g, "").trim();
+      if (hPart) hostInp.value = hPart;
+      if (pPart && shareInp && !shareInp.value.trim()) {
+        shareInp.value = pPart;
+      }
       return;
     }
     const norm = raw.replace(/\\/g, "/");
@@ -8405,6 +8420,598 @@
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Innebygd NFS NAS-tjener (Lokal lagring + Tilkoblet USB-lagring over NFS)
+  // -------------------------------------------------------------------------
+  function formatStorageBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "0 GB";
+    const tb = n / 1099511627776;
+    if (tb >= 1) return `${tb.toFixed(2)} TB`;
+    const gb = n / 1073741824;
+    if (gb >= 1) return `${gb.toFixed(1)} GB`;
+    const mb = n / 1048576;
+    return `${Math.max(1, Math.round(mb))} MB`;
+  }
+
+  function syncNfsServerAllowlistVisibility() {
+    const sel = document.getElementById("nfs-srv-access-mode");
+    const wrap = document.getElementById("nfs-srv-allowlist-wrap");
+    if (!sel || !wrap) return;
+    wrap.classList.toggle("hidden", sel.value !== "allowlist");
+  }
+
+  async function copyTextWithToast(value, labelMsg) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      showToast(labelMsg || tx(`Kopierte ${value}`, `Copied ${value}`));
+    } catch (_e) {
+      showToast(value);
+    }
+  }
+
+  async function quickMountPeerNfsShare(targetKind, host, exportPath, label) {
+    const cleanShare = String(exportPath || "").replace(/^\/+/, "");
+    if (!host || !cleanShare) return;
+    try {
+      showToast(tx(`Kobler til NFS-deling «${label}»...`, `Mounting NFS share "${label}"...`));
+      if (targetKind === "music") {
+        const res = await apiRequest("/api/admin/music-smb", "POST", {
+          enabled: true,
+          protocol: "nfs",
+          auth_mode: "anonymous",
+          host,
+          share: cleanShare,
+          subdir: "",
+        });
+        renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
+        showToast(tx("NFS-musikkmappe tilkoblet!", "NFS music share connected!"));
+        await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+      } else if (targetKind === "audiobooks") {
+        const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          enabled: true,
+          protocol: "nfs",
+          auth_mode: "anonymous",
+          host,
+          share: cleanShare,
+          subdir: "",
+        });
+        renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
+        showToast(tx("NFS-lydbokmappe tilkoblet!", "NFS audiobook share connected!"));
+        await loadAudiobooksOverview(false);
+      } else if (targetKind === "movies") {
+        const res = await apiRequest("/api/admin/movies/nas", "POST", {
+          enabled: true,
+          protocol: "nfs",
+          auth_mode: "anonymous",
+          host,
+          share: cleanShare,
+          subdir: "",
+        });
+        if (typeof renderMovieNasSummary === "function") {
+          renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+        }
+        showToast(tx("NFS-filmmappe tilkoblet!", "NFS movie share connected!"));
+        await loadMoviesOverview(false);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderAdminNfsServer(nfs, syncInputs = true) {
+    if (!nfs || typeof nfs !== "object") return;
+
+    const srvEnabled = Boolean(nfs.server_enabled);
+    const svcRunning = Boolean(nfs.service_running);
+    const activeShares = Array.isArray(nfs.active_shares) ? nfs.active_shares : [];
+    const localShares = Array.isArray(nfs.local_shares) ? nfs.local_shares : [];
+    const usbDevs = Array.isArray(nfs.usb_devices) ? nfs.usb_devices : [];
+
+    const tabDot = document.getElementById("nfs-tab-dot");
+    if (tabDot) {
+      tabDot.classList.toggle("hidden", !(srvEnabled && svcRunning && activeShares.length > 0));
+    }
+
+    const badge = document.getElementById("nfs-srv-status-badge");
+    if (badge) {
+      if (!nfs.installed) {
+        badge.textContent = tx("Installerer ved oppdatering", "Installs on update");
+        badge.className = "whitespace-nowrap rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-bold text-amber-200";
+      } else if (srvEnabled && svcRunning && activeShares.length > 0) {
+        badge.textContent = tx(`Aktiv • ${activeShares.length} delt`, `Active • ${activeShares.length} shared`);
+        badge.className = "whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200";
+      } else if (srvEnabled) {
+        badge.textContent = tx("På (velg mappe/USB)", "On (pick folder/USB)");
+        badge.className = "whitespace-nowrap rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1 font-mono text-[11px] font-bold text-sky-200";
+      } else {
+        badge.textContent = tx("Av", "Off");
+        badge.className = "whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
+      }
+    }
+
+    const errBanner = document.getElementById("nfs-srv-error-banner");
+    if (errBanner) {
+      const warnList = Array.isArray(nfs.warnings) ? nfs.warnings.filter(Boolean) : [];
+      const msg = String(nfs.last_error || warnList[0] || "").trim();
+      errBanner.textContent = msg;
+      errBanner.classList.toggle("hidden", !msg);
+    }
+
+    const hostHint = document.getElementById("nfs-srv-host-hint");
+    if (hostHint) {
+      const lanIps = Array.isArray(nfs.lan_ips) ? nfs.lan_ips : [];
+      const hLoc = nfs.hostname_local || "midio.local";
+      hostHint.textContent = lanIps.length
+        ? `${hLoc} • ${lanIps[0]} (TCP ${nfs.nfs_port || 2049})`
+        : `${hLoc} (TCP ${nfs.nfs_port || 2049})`;
+    }
+
+    const diskBadge = document.getElementById("nfs-srv-local-disk-badge");
+    if (diskBadge) {
+      const d = nfs.local_disk || {};
+      if (Number(d.total_bytes || 0) > 0) {
+        diskBadge.textContent = tx(
+          `${formatStorageBytes(d.free_bytes)} ledig av ${formatStorageBytes(d.total_bytes)}`,
+          `${formatStorageBytes(d.free_bytes)} free of ${formatStorageBytes(d.total_bytes)}`
+        );
+      } else {
+        diskBadge.textContent = "";
+      }
+    }
+
+    // 1. Lokale mapper
+    const locBox = document.getElementById("nfs-srv-local-list");
+    if (locBox) {
+      clearChildren(locBox);
+      localShares.forEach((sh) => {
+        const isExp = Boolean(sh.exported && srvEnabled);
+        const card = el(
+          "div",
+          `flex flex-col gap-2 rounded-xl border p-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            isExp ? "border-sky-400/35 bg-sky-500/10" : "border-white/10 bg-zinc-900/70"
+          }`
+        );
+        const left = el("div", "min-w-0 space-y-1");
+        const titleRow = el("div", "flex flex-wrap items-center gap-2");
+        const titleTxt = isEnglish() ? (sh.label_en || sh.label_nb) : (sh.label_nb || sh.id);
+        titleRow.appendChild(el("span", "font-extrabold text-white", titleTxt));
+        if (isExp) {
+          titleRow.appendChild(
+            el(
+              "span",
+              "rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200",
+              sh.mode === "rw" ? tx("Delt (Les & skriv)", "Shared (Read/Write)") : tx("Delt (Kun lesing)", "Shared (Read-Only)")
+            )
+          );
+        }
+        left.appendChild(titleRow);
+        const uriTxt = sh.mount_uri_mdns || `${nfs.hostname_local || "midio.local"}:${sh.export_path}`;
+        left.appendChild(el("p", "truncate font-mono text-[11px] text-sky-200/90", uriTxt));
+
+        const right = el("div", "flex flex-wrap items-center gap-2 shrink-0");
+        const modeSel = el(
+          "select",
+          "rounded-lg border border-white/12 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 focus:border-sky-400 focus:outline-none"
+        );
+        const optRo = document.createElement("option");
+        optRo.value = "ro";
+        optRo.textContent = tx("Kun lesing (ro)", "Read-only (ro)");
+        const optRw = document.createElement("option");
+        optRw.value = "rw";
+        optRw.textContent = tx("Les & skriv (rw)", "Read & write (rw)");
+        modeSel.append(optRo, optRw);
+        modeSel.value = sh.mode === "rw" ? "rw" : "ro";
+        modeSel.addEventListener("change", async () => {
+          try {
+            const res = await apiRequest("/api/admin/nfs-server/share", "POST", {
+              kind: "local",
+              id: sh.id,
+              mode: modeSel.value,
+            });
+            if (res.nfs_server) renderAdminNfsServer(res.nfs_server, false);
+            showToast(tx("Oppdaterte tilgangsmodus for NFS-mappe.", "Updated NFS folder access mode."));
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        right.appendChild(modeSel);
+
+        const copyBtn = el(
+          "button",
+          "rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10",
+          tx("Kopier sti", "Copy path")
+        );
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", () => {
+          copyTextWithToast(uriTxt, tx(`Kopierte NFS-sti: ${uriTxt}`, `Copied NFS path: ${uriTxt}`));
+        });
+        right.appendChild(copyBtn);
+
+        const toggleBtn = el(
+          "button",
+          isExp
+            ? "rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-[11px] font-extrabold text-rose-200 hover:bg-rose-500/25"
+            : "rounded-xl bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-sky-300",
+          isExp ? tx("Stopp deling", "Stop sharing") : tx("Del på NFS", "Share on NFS")
+        );
+        toggleBtn.type = "button";
+        toggleBtn.addEventListener("click", async () => {
+          toggleBtn.disabled = true;
+          try {
+            const res = await apiRequest("/api/admin/nfs-server/share", "POST", {
+              kind: "local",
+              id: sh.id,
+              enabled: !Boolean(sh.enabled && srvEnabled),
+              mode: modeSel.value,
+            });
+            if (res.nfs_server) renderAdminNfsServer(res.nfs_server, true);
+            showToast(
+              !isExp
+                ? tx(`Deler nå «${titleTxt}» over NFS!`, `Now sharing "${titleTxt}" over NFS!`)
+                : tx(`Stoppet NFS-deling av «${titleTxt}».`, `Stopped NFS sharing for "${titleTxt}".`)
+            );
+          } catch (err) {
+            toggleBtn.disabled = false;
+            showToast(err.message, true);
+          }
+        });
+        right.appendChild(toggleBtn);
+
+        card.append(left, right);
+        locBox.appendChild(card);
+      });
+    }
+
+    // 2. Tilkoblede USB-lagringsvolumer
+    const usbCountBadge = document.getElementById("nfs-srv-usb-count-badge");
+    if (usbCountBadge) {
+      usbCountBadge.textContent = tx(
+        `${usbDevs.length} ${usbDevs.length === 1 ? "USB-disk" : "USB-disker"}`,
+        `${usbDevs.length} ${usbDevs.length === 1 ? "USB drive" : "USB drives"}`
+      );
+    }
+
+    const usbBox = document.getElementById("nfs-srv-usb-list");
+    if (usbBox) {
+      clearChildren(usbBox);
+      if (!usbDevs.length) {
+        usbBox.appendChild(
+          el(
+            "p",
+            "rounded-xl border border-white/8 bg-black/25 px-3.5 py-2.5 text-xs text-zinc-400",
+            tx(
+              "Ingen USB-lagringsenheter tilkoblet akkurat nå. Koble til en USB-harddisk eller minnepenn (fysisk eller via USB over Ethernet) for å montere og dele den som NAS.",
+              "No USB storage drives attached right now. Connect a USB SSD/HDD or flash drive (physically or via USB over Ethernet) to mount and share it as a NAS."
+            )
+          )
+        );
+      } else {
+        usbDevs.forEach((dev) => {
+          const isExp = Boolean(dev.exported && srvEnabled);
+          const card = el(
+            "div",
+            `flex flex-col gap-2 rounded-xl border p-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+              isExp ? "border-emerald-400/35 bg-emerald-500/10" : "border-white/10 bg-zinc-900/70"
+            }`
+          );
+          const left = el("div", "min-w-0 space-y-1");
+          const top = el("div", "flex flex-wrap items-center gap-2");
+          top.appendChild(el("span", "font-extrabold text-white", dev.label || dev.kname));
+          top.appendChild(
+            el(
+              "span",
+              "rounded-md border border-white/12 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-200",
+              dev.fstype || "usb"
+            )
+          );
+          if (Number(dev.total_bytes || 0) > 0) {
+            const capTxt = dev.mounted
+              ? tx(
+                  `${formatStorageBytes(dev.free_bytes)} ledig / ${formatStorageBytes(dev.total_bytes)}`,
+                  `${formatStorageBytes(dev.free_bytes)} free / ${formatStorageBytes(dev.total_bytes)}`
+                )
+              : formatStorageBytes(dev.total_bytes);
+            top.appendChild(el("span", "font-mono text-[11px] text-zinc-300", capTxt));
+          }
+          if (isExp) {
+            top.appendChild(
+              el(
+                "span",
+                "rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200",
+                dev.mode === "rw" ? tx("Delt på NFS (rw)", "Shared on NFS (rw)") : tx("Delt på NFS (ro)", "Shared on NFS (ro)")
+              )
+            );
+          } else if (dev.mounted) {
+            top.appendChild(
+              el(
+                "span",
+                "rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200",
+                tx("Montert lokalt", "Mounted locally")
+              )
+            );
+          } else {
+            top.appendChild(
+              el(
+                "span",
+                "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold text-zinc-400",
+                tx("Ikke montert", "Unmounted")
+              )
+            );
+          }
+          left.appendChild(top);
+          const uriTxt = dev.mount_uri_mdns || `${nfs.hostname_local || "midio.local"}:${dev.export_path}`;
+          left.appendChild(el("p", "truncate font-mono text-[11px] text-emerald-200/90", uriTxt));
+
+          const right = el("div", "flex flex-wrap items-center gap-2 shrink-0");
+          const modeSel = el(
+            "select",
+            "rounded-lg border border-white/12 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 focus:border-emerald-400 focus:outline-none"
+          );
+          const optRo = document.createElement("option");
+          optRo.value = "ro";
+          optRo.textContent = tx("Kun lesing (ro)", "Read-only (ro)");
+          const optRw = document.createElement("option");
+          optRw.value = "rw";
+          optRw.textContent = tx("Les & skriv (rw)", "Read & write (rw)");
+          modeSel.append(optRo, optRw);
+          modeSel.value = dev.mode === "rw" ? "rw" : "ro";
+          modeSel.disabled = Boolean(dev.read_only_hw);
+          modeSel.addEventListener("change", async () => {
+            try {
+              const res = await apiRequest("/api/admin/nfs-server/share", "POST", {
+                kind: "usb",
+                id: dev.id,
+                mode: modeSel.value,
+              });
+              if (res.nfs_server) renderAdminNfsServer(res.nfs_server, false);
+              showToast(tx("Oppdaterte tilgangsmodus for USB-disk.", "Updated USB drive access mode."));
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          right.appendChild(modeSel);
+
+          const copyBtn = el(
+            "button",
+            "rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10",
+            tx("Kopier sti", "Copy path")
+          );
+          copyBtn.type = "button";
+          copyBtn.addEventListener("click", () => {
+            copyTextWithToast(uriTxt, tx(`Kopierte NFS-sti: ${uriTxt}`, `Copied NFS path: ${uriTxt}`));
+          });
+          right.appendChild(copyBtn);
+
+          if (!dev.mounted) {
+            const mntBtn = el(
+              "button",
+              "rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-extrabold text-sky-200 hover:bg-sky-500/25",
+              tx("Monter", "Mount")
+            );
+            mntBtn.type = "button";
+            mntBtn.addEventListener("click", async () => {
+              mntBtn.disabled = true;
+              try {
+                const res = await apiRequest("/api/admin/nfs-server/usb-mount", "POST", { id: dev.id });
+                if (res.nfs_server) renderAdminNfsServer(res.nfs_server, false);
+                showToast(tx(`Monterte «${dev.label}»!`, `Mounted "${dev.label}"!`));
+              } catch (err) {
+                mntBtn.disabled = false;
+                showToast(err.message, true);
+              }
+            });
+            right.appendChild(mntBtn);
+          } else {
+            const ejBtn = el(
+              "button",
+              "rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25",
+              tx("Løs ut trygt", "Safe eject")
+            );
+            ejBtn.type = "button";
+            ejBtn.addEventListener("click", async () => {
+              ejBtn.disabled = true;
+              try {
+                const res = await apiRequest("/api/admin/nfs-server/usb-unmount", "POST", { id: dev.id });
+                if (res.nfs_server) renderAdminNfsServer(res.nfs_server, false);
+                showToast(tx(`«${dev.label}» er trygt løst ut og kan kobles fra.`, `"${dev.label}" safely unmounted.`));
+              } catch (err) {
+                ejBtn.disabled = false;
+                showToast(err.message, true);
+              }
+            });
+            right.appendChild(ejBtn);
+          }
+
+          const shareBtn = el(
+            "button",
+            isExp
+              ? "rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-[11px] font-extrabold text-rose-200 hover:bg-rose-500/25"
+              : "rounded-xl bg-emerald-400 px-3 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow hover:bg-emerald-300",
+            isExp ? tx("Stopp deling", "Stop sharing") : tx("Del på NFS", "Share on NFS")
+          );
+          shareBtn.type = "button";
+          shareBtn.addEventListener("click", async () => {
+            shareBtn.disabled = true;
+            try {
+              const res = await apiRequest("/api/admin/nfs-server/share", "POST", {
+                kind: "usb",
+                id: dev.id,
+                enabled: !isExp,
+                mode: modeSel.value,
+              });
+              if (res.nfs_server) renderAdminNfsServer(res.nfs_server, true);
+              showToast(
+                !isExp
+                  ? tx(`Deler nå USB-disken «${dev.label}» over NFS!`, `Now sharing USB drive "${dev.label}" over NFS!`)
+                  : tx(`Stoppet NFS-deling av «${dev.label}».`, `Stopped NFS sharing for "${dev.label}".`)
+              );
+            } catch (err) {
+              shareBtn.disabled = false;
+              showToast(err.message, true);
+            }
+          });
+          right.appendChild(shareBtn);
+
+          card.append(left, right);
+          usbBox.appendChild(card);
+        });
+      }
+    }
+
+    if (syncInputs) {
+      const enCb = document.getElementById("nfs-srv-enabled-cb");
+      const autoUsbCb = document.getElementById("nfs-srv-auto-usb-cb");
+      const autoUsbMode = document.getElementById("nfs-srv-auto-usb-mode");
+      const modeSel = document.getElementById("nfs-srv-access-mode");
+      const allowInp = document.getElementById("nfs-srv-allowlist-input");
+      if (enCb) enCb.checked = srvEnabled;
+      if (autoUsbCb) autoUsbCb.checked = Boolean(nfs.auto_share_usb);
+      if (autoUsbMode) autoUsbMode.value = nfs.auto_usb_mode === "ro" ? "ro" : "rw";
+      if (modeSel) modeSel.value = nfs.access_mode === "allowlist" ? "allowlist" : "lan_wg";
+      if (allowInp && Array.isArray(nfs.allowed_cidrs)) {
+        allowInp.value = nfs.allowed_cidrs.join(", ");
+      }
+      syncNfsServerAllowlistVisibility();
+    }
+  }
+
+  function bindNfsServerControls() {
+    document.getElementById("nfs-srv-access-mode")?.addEventListener("change", syncNfsServerAllowlistVisibility);
+
+    document.getElementById("nfs-srv-refresh-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/nfs-server?refresh=1");
+        if (res.nfs_server) renderAdminNfsServer(res.nfs_server, true);
+        showToast(tx("Oppdaterte NFS- og USB-lagringsstatus.", "Refreshed NFS & USB storage status."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("nfs-srv-config-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = document.getElementById("nfs-srv-save-btn");
+      const srvEnabled = Boolean(document.getElementById("nfs-srv-enabled-cb")?.checked);
+      const autoShareUsb = Boolean(document.getElementById("nfs-srv-auto-usb-cb")?.checked);
+      const autoUsbMode = document.getElementById("nfs-srv-auto-usb-mode")?.value || "rw";
+      const accessMode = document.getElementById("nfs-srv-access-mode")?.value || "lan_wg";
+      const allowRaw = document.getElementById("nfs-srv-allowlist-input")?.value || "";
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/nfs-server/config", "POST", {
+          server_enabled: srvEnabled,
+          auto_share_usb: autoShareUsb,
+          auto_usb_mode: autoUsbMode,
+          access_mode: accessMode,
+          allowed_cidrs: allowRaw,
+        });
+        if (res.nfs_server) renderAdminNfsServer(res.nfs_server, true);
+        showToast(
+          srvEnabled
+            ? tx("NFS NAS-tjener og Zero Trust brannmur er oppdatert!", "NFS NAS server and Zero Trust firewall updated!")
+            : tx("NFS NAS-tjener er slått av.", "NFS NAS server disabled.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("nfs-srv-fleet-scan-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("nfs-srv-fleet-scan-btn");
+      const box = document.getElementById("nfs-srv-fleet-results");
+      if (!box) return;
+      if (btn) btn.disabled = true;
+      clearChildren(box);
+      box.appendChild(el("p", "text-xs text-zinc-400", tx("Søker etter delte NFS-mapper på lokalnettet...", "Scanning Midio fleet for shared NFS folders...")));
+      try {
+        const res = await apiRequest("/api/admin/nfs-server/discover-fleet", "POST", {});
+        clearChildren(box);
+        const list = Array.isArray(res.fleet_shares) ? res.fleet_shares : [];
+        if (!list.length) {
+          box.appendChild(
+            el(
+              "p",
+              "text-xs text-zinc-400",
+              tx(
+                "Ingen andre Midio-enheter på nettet har aktivert NFS-deling akkurat nå.",
+                "No other Midio devices on your network have active NFS shares right now."
+              )
+            )
+          );
+          return;
+        }
+        list.forEach((item) => {
+          const row = el(
+            "div",
+            "flex flex-col gap-2 rounded-xl border border-white/10 bg-zinc-900/80 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+          );
+          const left = el("div", "min-w-0 space-y-0.5");
+          left.appendChild(
+            el(
+              "p",
+              "font-extrabold text-white",
+              `${item.peer_name} • ${item.label}`
+            )
+          );
+          const fullUri = `${item.host}:${item.export_path}`;
+          left.appendChild(
+            el(
+              "p",
+              "truncate font-mono text-[11px] text-amber-200/90",
+              `${fullUri} (${item.mode === "rw" ? "rw" : "ro"})`
+            )
+          );
+
+          const actions = el("div", "flex flex-wrap items-center gap-1.5 shrink-0");
+          const targets = [
+            { kind: "movies", label: tx("→ Filmer", "→ Movies"), cls: "border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25" },
+            { kind: "music", label: tx("→ Musikk", "→ Music"), cls: "border-amber-400/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25" },
+            { kind: "audiobooks", label: tx("→ Lydbøker", "→ Audiobooks"), cls: "border-sky-400/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25" },
+          ];
+          targets.forEach((tgt) => {
+            const b = el("button", `rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${tgt.cls}`, tgt.label);
+            b.type = "button";
+            b.addEventListener("click", () => {
+              quickMountPeerNfsShare(tgt.kind, item.host, item.export_path, `${item.peer_name} – ${item.label}`);
+            });
+            actions.appendChild(b);
+          });
+
+          const cp = el(
+            "button",
+            "rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/10",
+            tx("Kopier sti", "Copy path")
+          );
+          cp.type = "button";
+          cp.addEventListener("click", () => copyTextWithToast(fullUri));
+          actions.appendChild(cp);
+
+          row.append(left, actions);
+          box.appendChild(row);
+        });
+      } catch (err) {
+        clearChildren(box);
+        box.appendChild(el("p", "text-xs text-rose-300", err.message));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
   // --- Midio-flåte, Enhetsidentitet (.local), 1-klikks Backup/Kloning & TV-hvileskjermkort ---
   let latestFleetPeers = [];
   let tvWidgetsFormDirty = false;
@@ -9410,6 +10017,7 @@
       renderAdminAccessLock(data.access_lock);
       if (data.wireguard) renderAdminWireGuard(data.wireguard, true);
       if (data.usbip) renderAdminUsbIp(data.usbip, true);
+      if (data.nfs_server) renderAdminNfsServer(data.nfs_server, true);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -23140,6 +23748,7 @@
     bindMoviesAndDvdControls();
     bindAppleHigHomeCustomizer();
     bindUsbIpControls();
+    bindNfsServerControls();
     setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadMoviesOverview(false), 1250);
     setTimeout(() => loadFleetOverview(false), 1600);
