@@ -701,7 +701,11 @@ fi
 popd
 # Rydd gamle byggefiler og ubrukte Docker-images så SD-kortet aldri fylles opp
 docker builder prune -af >/dev/null 2>&1 || true
-docker image prune -f >/dev/null 2>&1 || true
+if docker buildx version >/dev/null 2>&1; then
+  docker buildx prune -af >/dev/null 2>&1 || true
+fi
+docker image prune -af >/dev/null 2>&1 || true
+apt-get clean >/dev/null 2>&1 || true
 # Restart midio-hostd én gang etter første DB-seed slik at favorittkanaler lastes inn i HomeKit-broen
 systemctl restart midio-hostd.service || true
 

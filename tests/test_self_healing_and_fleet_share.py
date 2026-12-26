@@ -274,6 +274,35 @@ class SelfHealingPwaAndFleetShareTests(unittest.TestCase):
             self.assertIn("movie_nas_mount", cmds)
             self.assertIn("usbip_sync_fleet_imports", cmds)
 
+    def test_manual_and_nightly_upgrade_prunes_docker_build_cache(self) -> None:
+        from hostd.backends.system_updater import SystemUpdateManager
+
+        for rel in ("deploy/pi/run_self_update.sh", "deploy/pi/deploy_update.sh", "deploy/pi/setup_pi.sh"):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("docker builder prune -af", txt)
+            self.assertIn("docker buildx prune -af", txt)
+            self.assertIn("docker image prune -af", txt)
+            self.assertNotIn("--volumes", txt)
+
+        self_upd = (REPO_ROOT / "deploy/pi/run_self_update.sh").read_text(encoding="utf-8")
+        self.assertIn("cleanup_docker_build_cache()", self_upd)
+        self.assertIn('"cleaning_cache"', self_upd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = SystemUpdateManager(Path(tmp), REPO_ROOT, is_simulator=False)
+            ran_cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **kwargs: Any) -> Any:
+                ran_cmds.append(list(cmd))
+                return types.SimpleNamespace(returncode=0, stdout="Total reclaimed space: 142MB\n")
+
+            with patch("shutil.which", return_value="/usr/bin/docker"), patch("subprocess.run", side_effect=fake_run):
+                res = mgr.prune_docker_build_cache()
+                self.assertTrue(res["ok"])
+                self.assertIn(["docker", "builder", "prune", "-af"], ran_cmds)
+                self.assertIn(["docker", "buildx", "prune", "-af"], ran_cmds)
+                self.assertIn(["docker", "image", "prune", "-af"], ran_cmds)
+
 
 if __name__ == "__main__":
     unittest.main()

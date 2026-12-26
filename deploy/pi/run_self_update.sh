@@ -57,6 +57,19 @@ get_current_sha() {
   fi
 }
 
+cleanup_docker_build_cache() {
+  echo "[$(date -Is)] Sletter gammel Docker build-cache og ubrukte Docker-images..."
+  docker builder prune -af 2>&1 || true
+  if docker buildx version >/dev/null 2>&1; then
+    docker buildx prune -af 2>&1 || true
+    if [[ -n "${HOSTD_USER:-}" ]] && id "${HOSTD_USER}" >/dev/null 2>&1; then
+      sudo -u "${HOSTD_USER}" docker buildx prune -af >/dev/null 2>&1 || true
+    fi
+  fi
+  docker image prune -af 2>&1 || true
+  apt-get clean >/dev/null 2>&1 || true
+}
+
 rollback_on_failure() {
   local reason="$1"
   echo "[$(date -Is)] FEIL: ${reason}"
@@ -78,8 +91,7 @@ rollback_on_failure() {
   else
     docker-compose up -d --build || true
   fi
-  docker builder prune -af >/dev/null 2>&1 || true
-  docker image prune -f >/dev/null 2>&1 || true
+  cleanup_docker_build_cache
   systemctl restart midio-hostd.service || true
   write_state "0" "failed" "100" "Oppgradering avbrutt (${reason}). Rullet trygt tilbake til ${OLD_SHA}." "${OLD_SHA}" "${OLD_SHA}"
   exit 1
@@ -483,6 +495,12 @@ write_state "1" "building_containers" "74" "Bygger nytt brukergrensesnitt og web
 echo "[$(date -Is)] Kjører docker compose up -d --build ..."
 
 cd "${MIDIO_ROOT}" || rollback_on_failure "Fant ikke /opt/midio"
+AVAIL_MB="$(df -Pm "${MIDIO_ROOT}" 2>/dev/null | awk 'NR==2 {print int($4)}' || echo 99999)"
+if [[ "${AVAIL_MB:-99999}" -lt 4096 ]]; then
+  echo "[$(date -Is)] Lite ledig diskplass (${AVAIL_MB} MB) – frigjør gammel Docker build-cache før bygging..."
+  cleanup_docker_build_cache
+fi
+
 if docker compose version >/dev/null 2>&1; then
   DOCKER_OK=0
   docker compose up -d --build && DOCKER_OK=1
@@ -495,14 +513,10 @@ if [[ "${DOCKER_OK}" -ne 1 ]]; then
   rollback_on_failure "Docker-bygging av midio-web feilet"
 fi
 
-# Rydd gamle byggefiler og ubrukte Docker-images så lagringsplassen aldri fylles opp
-docker builder prune -af >/dev/null 2>&1 || true
-docker image prune -f >/dev/null 2>&1 || true
-
 systemctl restart midio-hostd.service || true
 
 # --- 5. Verifiser /healthz (opptil 60 sekunder, ellers automatisk Rollback!) ---
-write_state "1" "verifying_health" "92" "Verifiserer at Midio svarer friskt på helsesjekk (/healthz)..." "${OLD_SHA}" "${NEW_SHA}"
+write_state "1" "verifying_health" "90" "Verifiserer at Midio svarer friskt på helsesjekk (/healthz)..." "${OLD_SHA}" "${NEW_SHA}"
 echo "[$(date -Is)] Venter på /healthz ..."
 
 HEALTHY=0
@@ -517,6 +531,11 @@ done
 if [[ "${HEALTHY}" -ne 1 ]]; then
   rollback_on_failure "Web-tjenesten bestod ikke /healthz innen 60 sekunder"
 fi
+
+# --- 5b. Slett gammel Docker build-cache, ubrukte images og midlertidig snapshot ---
+write_state "1" "cleaning_cache" "96" "Sletter gammel Docker build-cache og ubrukte byggefiler..." "${OLD_SHA}" "${NEW_SHA}"
+cleanup_docker_build_cache
+rm -rf "${BACKUP_DIR}" 2>/dev/null || true
 
 # --- 6. Lagre versjonsbevis og fullfør ---
 python3 - "${VERSION_FILE}" "${FULL_SHA}" <<'PY'

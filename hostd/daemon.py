@@ -5640,6 +5640,12 @@ class MidioStateEngine:
         if st.get("update_available"):
             logger.info("Nattlig auto-oppdatering: ny versjon %s funnet – starter oppgradering!", st.get("latest_sha"))
             self.updater.start_upgrade()
+        else:
+            threading.Thread(
+                target=self.updater.prune_docker_build_cache,
+                name="midio-nightly-docker-prune",
+                daemon=True,
+            ).start()
 
     def _tick_media_progress(self) -> None:
         with self._lock:

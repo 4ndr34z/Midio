@@ -432,8 +432,14 @@ PY
     else
       sudo docker-compose up -d --build
     fi
-    sudo docker builder prune -af >/dev/null 2>&1 || true
-    sudo docker image prune -f >/dev/null 2>&1 || true
+    echo "==> Sletter gammel Docker build-cache og ubrukte Docker-images..."
+    sudo docker builder prune -af || true
+    if sudo docker buildx version >/dev/null 2>&1; then
+      sudo docker buildx prune -af >/dev/null 2>&1 || true
+      docker buildx prune -af >/dev/null 2>&1 || true
+    fi
+    sudo docker image prune -af || true
+    sudo apt-get clean >/dev/null 2>&1 || true
     sudo systemctl restart midio-hostd.service
     echo "==> Ferdig! AirPlay 2 Multi-rom og Oppgraderingstjenesten er nå aktiv på Midio."
 REMOTE_EOF

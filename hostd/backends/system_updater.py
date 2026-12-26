@@ -317,3 +317,45 @@ class SystemUpdateManager:
         with self._lock:
             self._remote_cache_ts = 0.0
         return {"ok": True, "updater": self.get_status(force_check=False)}
+
+    def prune_docker_build_cache(self) -> dict[str, Any]:
+        """Rydder gammel Docker build-cache og ubrukte images trygt uten å berøre containere eller volumer."""
+        if self.is_simulator or not shutil.which("docker"):
+            return {"ok": True, "skipped": True}
+        cmds: list[list[str]] = [
+            ["docker", "builder", "prune", "-af"],
+            ["docker", "image", "prune", "-af"],
+        ]
+        try:
+            bx = subprocess.run(
+                ["docker", "buildx", "version"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            if bx.returncode == 0:
+                cmds.insert(1, ["docker", "buildx", "prune", "-af"])
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        outputs: list[str] = []
+        for cmd in cmds:
+            try:
+                res = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=120,
+                    text=True,
+                    check=False,
+                )
+                out = (res.stdout or "").strip()
+                if out:
+                    outputs.append(out.splitlines()[-1])
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("Docker cache-opprydding (%s) feilet: %s", " ".join(cmd), exc)
+        logger.info("Docker build-cache ryddet: %s", " | ".join(outputs) if outputs else "0B")
+        return {"ok": True, "summary": outputs}
