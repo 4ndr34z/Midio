@@ -1917,6 +1917,7 @@
     if (incomingLibRev > 0) {
       if (lastSeenLibraryRev > 0 && incomingLibRev !== lastSeenLibraryRev && !mediaMutationInFlight) {
         loadMoviesOverview(false);
+        loadAudiobooksOverview(false);
         const curQ = document.getElementById("global-search-input")?.value?.trim() || "";
         loadLocalLibrary(curQ);
       }
@@ -8867,12 +8868,28 @@
           });
           if (res.fleet_share_prefs) renderAdminFleetSharePrefs(res.fleet_share_prefs);
           const synced = res.fleet_sync?.synced_peers || [];
+          const peerCnt = Number(res.fleet_sync?.peer_count || 0);
           if (checked) {
-            showToast(
-              synced.length
-                ? tx(`Delt i flåten (${synced.join(", ")})!`, `Shared across fleet (${synced.join(", ")})!`)
-                : tx("«Del i flåte» aktivert – synkroniserer automatisk med sammenkoblede Midio-bokser.", `"Share in fleet" enabled – auto-syncs with paired Midio devices.`)
-            );
+            if (synced.length) {
+              showToast(tx(`Delt og montert i flåten (${synced.join(", ")})!`, `Shared and mounted across fleet (${synced.join(", ")})!`));
+            } else if (peerCnt === 0) {
+              showToast(
+                tx(
+                  "«Del i flåte» er aktivert, men ingen andre Midio-bokser er koblet sammen ennå – par boksen i flåtemenyen øverst for å koble opp NAS automatisk!",
+                  "\"Share in fleet\" is enabled, but no other Midio boxes are paired yet – pair your box in the top fleet menu to auto-mount NAS!"
+                ),
+                true
+              );
+              loadFleetOverview(true, false);
+            } else {
+              showToast(
+                tx(
+                  "«Del i flåte» aktivert – kunne ikke nå paret Midio-boks akkurat nå.",
+                  "\"Share in fleet\" enabled – could not reach paired Midio box right now."
+                ),
+                true
+              );
+            }
           } else {
             showToast(tx("«Del i flåte» slått av for denne seksjonen.", `"Share in fleet" disabled for this section.`));
           }
@@ -10093,12 +10110,24 @@
           }
           pairBtn.disabled = true;
           try {
-            await apiRequest("/api/player/fleet/pair", "POST", {
+            const pairRes = await apiRequest("/api/player/fleet/pair", "POST", {
               host: peer.hostname_local || peer.ip,
               admin_pin: pinIn.value.trim(),
             });
             await loadFleetOverview(true);
-            showToast(tx(`Koblet sammen med ${peer.display_name}!`, `Paired with ${peer.display_name}!`));
+            if ((pairRes.pulled_sections && pairRes.pulled_sections.length) || (pairRes.auto_synced_sections && pairRes.auto_synced_sections.length)) {
+              loadMoviesOverview(false);
+              loadAudiobooksOverview(false);
+              loadLocalLibrary("");
+              showToast(
+                tx(
+                  `Koblet sammen med ${peer.display_name} – delt NAS og flåteoppsett kobles nå opp automatisk!`,
+                  `Paired with ${peer.display_name} – shared NAS and fleet settings are now auto-mounting!`
+                )
+              );
+            } else {
+              showToast(tx(`Koblet sammen med ${peer.display_name}!`, `Paired with ${peer.display_name}!`));
+            }
           } catch (err) {
             pairBtn.disabled = false;
             showToast(err.message, true);
@@ -10125,6 +10154,48 @@
     });
     document.getElementById("fleet-refresh-btn")?.addEventListener("click", () => {
       loadFleetOverview(true, true);
+    });
+    document.getElementById("fleet-manual-pair-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const hostIn = document.getElementById("fleet-manual-host-input");
+      const pinIn = document.getElementById("fleet-manual-pin-input");
+      const btn = document.getElementById("fleet-manual-pair-btn");
+      const hostVal = (hostIn?.value || "").trim();
+      const pinVal = (pinIn?.value || "").trim();
+      if (!hostVal || !pinVal) return;
+      if (!isAdmin) {
+        closeAllPopovers();
+        openModal("login-modal");
+        showToast(tx("Logg inn som Admin først for å pare en ny Midio-boks.", "Log in as Admin first to pair a new Midio box."));
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const pairRes = await apiRequest("/api/player/fleet/pair", "POST", {
+          host: hostVal,
+          admin_pin: pinVal,
+        });
+        if (hostIn) hostIn.value = "";
+        if (pinIn) pinIn.value = "";
+        await loadFleetOverview(true);
+        if ((pairRes.pulled_sections && pairRes.pulled_sections.length) || (pairRes.auto_synced_sections && pairRes.auto_synced_sections.length)) {
+          loadMoviesOverview(false);
+          loadAudiobooksOverview(false);
+          loadLocalLibrary("");
+          showToast(
+            tx(
+              `Koblet sammen med ${pairRes.display_name || hostVal} – delt NAS og flåteoppsett kobles nå opp automatisk!`,
+              `Paired with ${pairRes.display_name || hostVal} – shared NAS and fleet settings are now auto-mounting!`
+            )
+          );
+        } else {
+          showToast(tx(`Koblet sammen med ${pairRes.display_name || hostVal}!`, `Paired with ${pairRes.display_name || hostVal}!`));
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
     document.getElementById("fleet-open-rename-btn")?.addEventListener("click", () => {
       closeAllPopovers();

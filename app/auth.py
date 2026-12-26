@@ -131,17 +131,20 @@ def verify_csrf_request() -> None:
         if (not sec_fetch_site or sec_fetch_site == "same-origin") and extract_verified_cast_token():
             return
 
-    # Tillat boks-til-boks Midio-flåtekall på privat LAN uten nettleser-cookie (sikret med 256-bit HMAC-SHA256 / Admin-PIN, blokkert for cross-origin nettlesere via Sec-Fetch-Site over)
+    # Tillat boks-til-boks Midio-flåtekall på privat LAN / WireGuard uten nettleser-cookie (sikret med 256-bit HMAC-SHA256 / Admin-PIN, blokkert for cross-origin nettlesere via Sec-Fetch-Site over)
     if not sec_fetch_site and request.path in {
         "/api/player/fleet/pair-accept",
         "/api/player/fleet/remote-exec",
         "/api/player/fleet/clone-receive",
         "/api/player/fleet/sync-meta",
         "/api/player/fleet/audiobook-sync",
+        "/api/player/fleet/config-sync",
+        "/api/player/fleet/usbip-release",
     }:
         try:
             rem_ip = ipaddress.ip_address((request.remote_addr or "").strip())
-            if rem_ip.is_private or rem_ip.is_loopback:
+            is_cgnat = isinstance(rem_ip, ipaddress.IPv4Address) and rem_ip in ipaddress.ip_network("100.64.0.0/10")
+            if rem_ip.is_private or rem_ip.is_loopback or is_cgnat:
                 if request.path == "/api/player/fleet/pair-accept" and request.headers.get("X-Midio-Fleet-Pair") == "1":
                     return
                 if request.path == "/api/player/fleet/sync-meta" and request.headers.get("X-Midio-Fleet-Sync") == "1":
@@ -780,6 +783,8 @@ _LOCK_EXEMPT_EXACT_PATHS = frozenset({
     "/api/player/fleet/clone-receive",
     "/api/player/fleet/sync-meta",
     "/api/player/fleet/audiobook-sync",
+    "/api/player/fleet/config-sync",
+    "/api/player/fleet/usbip-release",
     "/api/player/jukebox/guest-state",
     "/api/player/jukebox/guest-auth",
     "/api/player/jukebox/guest-search",

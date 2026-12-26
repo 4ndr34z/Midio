@@ -342,6 +342,7 @@ class MidioStateEngine:
             run_dir=self.run_dir,
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
+            on_state_change_cb=self.bump_library_rev,
         )
         self.movies = MovieEngine(
             run_dir=self.run_dir,
@@ -1784,22 +1785,42 @@ class MidioStateEngine:
 
         topo = self.get_network_topology()
         own_ips = set(topo.get("wlan0_ips") or []) | set(topo.get("eth_ips") or []) | set(topo.get("hotspot_ips") or [])
+        try:
+            ip_out = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            ).stdout or ""
+            for ln in ip_out.splitlines():
+                m_ip = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", ln)
+                if m_ip:
+                    own_ips.add(m_ip.group(1))
+        except (OSError, subprocess.SubprocessError):
+            pass
         own_host = socket.gethostname().split(".")[0].strip().lower()
 
         candidates: dict[str, dict[str, str]] = {}  # ip -> {"hostname_local": ..., "hint_name": ...}
         if shutil.which("avahi-browse"):
-            for svc in ("_midio._tcp", "_raop._tcp", "_workstation._tcp"):
+            def _run_avahi_svc(svc_name: str) -> tuple[str, str]:
                 try:
-                    res = subprocess.run(
-                        ["avahi-browse", "-tprk", svc],
+                    r = subprocess.run(
+                        ["avahi-browse", "-tprk", svc_name],
                         capture_output=True,
                         text=True,
-                        timeout=2.2,
+                        timeout=2.6,
                         check=False,
                     )
+                    return svc_name, (r.stdout or "")
                 except (OSError, subprocess.SubprocessError):
-                    continue
-                for line in (res.stdout or "").splitlines():
+                    return svc_name, ""
+
+            with ThreadPoolExecutor(max_workers=3) as av_pool:
+                av_results = list(av_pool.map(_run_avahi_svc, ("_midio._tcp", "_raop._tcp", "_workstation._tcp")))
+
+            for svc, out_txt in av_results:
+                for line in out_txt.splitlines():
                     if not line.startswith("="):
                         continue
                     cols = line.split(";")
@@ -1843,7 +1864,7 @@ class MidioStateEngine:
 
         def _probe_candidate(item: tuple[str, dict[str, str]]) -> dict[str, Any] | None:
             ip_addr, meta = item
-            # 1. Prøv nytt /api/player/fleet/hello endepunkt (gir rik live-status)
+            # 1. Prøv /api/player/fleet/hello over HTTPS først (unngår 301-redirect fra port 80), deretter HTTP og /healthz
             for url in (
                 f"https://{ip_addr}/api/player/fleet/hello",
                 f"http://{ip_addr}/api/player/fleet/hello",
@@ -1853,9 +1874,9 @@ class MidioStateEngine:
                 try:
                     req = urllib.request.Request(url, headers={"User-Agent": "MidioFleet/1.0", "Accept": "application/json"})
                     if url.startswith("https://"):
-                        resp_cm = urllib.request.urlopen(req, timeout=0.95, context=ssl_ctx)
+                        resp_cm = urllib.request.urlopen(req, timeout=3.5, context=ssl_ctx)
                     else:
-                        resp_cm = urllib.request.urlopen(req, timeout=0.85)
+                        resp_cm = urllib.request.urlopen(req, timeout=2.5)
                     with resp_cm as resp:
                         body = json.loads(resp.read(16384).decode("utf-8", errors="replace"))
                         if not isinstance(body, dict):
@@ -1878,7 +1899,7 @@ class MidioStateEngine:
                                 "usbip": body.get("usbip") if isinstance(body.get("usbip"), dict) else None,
                                 "nfs": body.get("nfs") if isinstance(body.get("nfs"), dict) else None,
                             }
-                        if body.get("service") == "midio-web" and body.get("status") == "ok":
+                        if body.get("service") == "midio-web" and (body.get("ok") or body.get("status") == "ok"):
                             h_s = meta["hostname"]
                             return {
                                 "ip": ip_addr,
@@ -8450,10 +8471,13 @@ class MidioStateEngine:
             res_m = self.mount_music_smb(cfg_in)
             if res_m.get("ok"):
                 self.save_music_smb_boot_cache({**cfg_in, "enabled": True})
+                self.bump_library_rev()
             return res_m
         if cmd == "music_smb_unmount":
             self.save_music_smb_boot_cache(None)
-            return self.unmount_music_smb()
+            res_u = self.unmount_music_smb()
+            self.bump_library_rev()
+            return res_u
         if cmd == "tv_list_videos":
             return {
                 "ok": True,
@@ -9167,10 +9191,13 @@ class MidioStateEngine:
             res_m = self.audiobooks.mount_nas_share(cfg_in)
             if res_m.get("ok"):
                 self.save_audiobook_nas_boot_cache({**cfg_in, "enabled": True})
+                self.bump_library_rev()
             return res_m
         if cmd == "audiobook_nas_unmount":
             self.save_audiobook_nas_boot_cache(None)
-            return self.audiobooks.unmount_nas_share()
+            res_u = self.audiobooks.unmount_nas_share()
+            self.bump_library_rev()
+            return res_u
         if cmd == "audiobook_cd_rip_status":
             return {"ok": True, "cd_rip": self.audiobooks.get_cd_rip_status()}
         if cmd == "audiobook_cd_rip_start":

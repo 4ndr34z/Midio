@@ -303,6 +303,11 @@ class SelfHealingPwaAndFleetShareTests(unittest.TestCase):
                 self.assertIn(["docker", "buildx", "prune", "-af"], ran_cmds)
                 self.assertIn(["docker", "image", "prune", "-af"], ran_cmds)
 
+    def test_auth_allows_signed_fleet_config_sync_and_usbip_release(self) -> None:
+        auth_src = (REPO_ROOT / "app/auth.py").read_text(encoding="utf-8")
+        self.assertGreaterEqual(auth_src.count('"/api/player/fleet/config-sync"'), 2)
+        self.assertGreaterEqual(auth_src.count('"/api/player/fleet/usbip-release"'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

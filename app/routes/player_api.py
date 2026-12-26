@@ -1902,7 +1902,7 @@ def player_fleet_overview():
         return jsonify({"ok": False, "error": "Kun tilgjengelig på lokalnettet."}), 403
 
     force = request.args.get("refresh") == "1"
-    disc_resp = hostd_rpc({"cmd": "fleet_discover", "force": force}, timeout=6.0)
+    disc_resp = hostd_rpc({"cmd": "fleet_discover", "force": force}, timeout=9.5)
     discovered = disc_resp.get("peers", []) if disc_resp.get("ok") else []
     identity = disc_resp.get("identity") or {}
     if not identity:
@@ -2060,6 +2060,22 @@ def player_fleet_pair_accept():
             }
             save_fleet_config(conn, fleet_cfg)
 
+            shared_fleet_config: dict[str, Any] | None = None
+            try:
+                from app.services.fleet_config_sync import (
+                    build_local_fleet_sync_payload,
+                    load_fleet_share_prefs,
+                )
+
+                prefs_acc = load_fleet_share_prefs(conn)
+                active_acc = [
+                    k for k in ("music_smb", "audiobook_nas", "movie_nas", "nas_music", "usbip") if prefs_acc.get(k)
+                ]
+                if active_acc:
+                    shared_fleet_config = build_local_fleet_sync_payload(conn, active_acc)
+            except Exception:
+                shared_fleet_config = None
+
     return jsonify({
         "ok": True,
         "peer_id": fleet_cfg["self_id"],
@@ -2067,6 +2083,7 @@ def player_fleet_pair_accept():
         "hostname_local": f"{own_host}.local",
         "display_name": own_disp,
         "secret_hex": shared_secret,
+        "shared_fleet_config": shared_fleet_config,
     })
 
 
@@ -2119,9 +2136,10 @@ def player_fleet_pair_initiate():
     rem_disp = str(remote.get("display_name") or clean_host).strip()[:48]
 
     auto_synced_sections: list[str] = []
+    pulled_sections: list[str] = []
     with get_db_conn() as conn:
         fleet_cfg = get_or_create_fleet_identity(conn, own_disp)
-        fleet_cfg["peers"][remote_id] = {
+        peer_entry = {
             "peer_id": remote_id,
             "host": rem_h_local if rem_h_local.endswith(".local") else lan_ip,
             "last_ip": lan_ip,
@@ -2131,15 +2149,22 @@ def player_fleet_pair_initiate():
             "secret_hex": secret_hex,
             "paired_at": int(time.time()),
         }
+        fleet_cfg["peers"][remote_id] = peer_entry
         save_fleet_config(conn, fleet_cfg)
 
-        # Synkroniser automatisk eventuelle NAS- og USB/IP-oppsett som allerede er markert med «Del i flåte»
+        # Toveis automatisk synkronisering av aktive «Del i flåte»-oppsett (både ut til og inn fra paret boks!)
         try:
             from app.services.fleet_config_sync import (
+                apply_incoming_fleet_config_sync,
                 broadcast_fleet_config_to_peers,
                 build_local_fleet_sync_payload,
                 load_fleet_share_prefs,
             )
+
+            incoming_shared = remote.get("shared_fleet_config")
+            if isinstance(incoming_shared, dict) and incoming_shared.get("sections"):
+                pull_res = apply_incoming_fleet_config_sync(conn, incoming_shared, sender_peer=peer_entry)
+                pulled_sections = list((pull_res.get("applied") or {}).keys())
 
             prefs = load_fleet_share_prefs(conn)
             active_secs = [
@@ -2155,7 +2180,7 @@ def player_fleet_pair_initiate():
                 )
                 auto_synced_sections = active_secs
         except Exception:
-            auto_synced_sections = []
+            pass
 
     log_audit_event("fleet_peer_paired", request.remote_addr or "0.0.0.0", {"peer_id": remote_id, "host": rem_h_local})
     return jsonify({
@@ -2164,6 +2189,7 @@ def player_fleet_pair_initiate():
         "display_name": rem_disp,
         "hostname_local": rem_h_local,
         "auto_synced_sections": auto_synced_sections,
+        "pulled_sections": pulled_sections,
     })
 
 

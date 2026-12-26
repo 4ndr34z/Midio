@@ -728,10 +728,12 @@ class AudiobookEngine:
         local_root: Path | None = None,
         nas_root: Path | None = None,
         is_simulator: bool = False,
+        on_state_change_cb: Any = None,
     ) -> None:
         self.run_dir = run_dir
         self.state_dir = state_dir
         self.is_simulator = is_simulator
+        self._on_state_change_cb = on_state_change_cb
         self.local_root = local_root or (
             (self.state_dir / "audiobooks") if is_simulator else Path("/var/lib/midio/audiobooks")
         )
@@ -2334,6 +2336,11 @@ class AudiobookEngine:
     def start_background_scan(self, force: bool = True, reason: str = "manual") -> dict[str, Any]:
         if self.is_simulator:
             self.scan_library(force=force, reason=reason)
+            if callable(self._on_state_change_cb):
+                try:
+                    self._on_state_change_cb()
+                except Exception:
+                    pass
             return self.get_scan_status()
 
         with self._lock:
@@ -2353,6 +2360,11 @@ class AudiobookEngine:
             while True:
                 try:
                     self.scan_library(force=cur_force, reason=cur_reason)
+                    if callable(self._on_state_change_cb):
+                        try:
+                            self._on_state_change_cb()
+                        except Exception:
+                            pass
                 except Exception as exc:
                     logger.warning("Bakgrunnsskanning av lydbøker feilet: %s", exc)
                     with self._lock:
