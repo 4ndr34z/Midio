@@ -58,6 +58,7 @@ from hostd.backends.sync_calibrator import CalibrationAudioServer, get_chirp_spe
 from hostd.backends.system_updater import SystemUpdateManager
 from hostd.backends.usb_cd import UsbCdController
 from hostd.backends.usb_linein import UsbLineInController
+from hostd.backends.usbip_manager import UsbIpManager
 from hostd.backends.video_player import VideoController
 from hostd.backends.vinyl_id import VinylIdRecognizer
 from hostd.backends.vinyl_ripper import VinylStudioRipper
@@ -292,6 +293,12 @@ class MidioStateEngine:
             state_dir=self.state_dir,
             is_simulator=self.backend.is_simulator,
             on_state_change=self._on_cd_state_changed,
+        )
+        self.usbip = UsbIpManager(
+            state_dir=self.state_dir,
+            is_simulator=self.backend.is_simulator,
+            on_state_change=self._on_cd_state_changed,
+            get_fleet_peers=lambda: self.discover_lan_midio_peers(force=False),
         )
         lib_root_path = (self.state_dir / "owntone-media") if self.backend.is_simulator else Path("/var/lib/midio/owntone-media")
         if self.backend.is_simulator and "MIDIO_OWNTONE_MEDIA_DIR" not in os.environ:
@@ -1830,7 +1837,12 @@ class MidioStateEngine:
         def _probe_candidate(item: tuple[str, dict[str, str]]) -> dict[str, Any] | None:
             ip_addr, meta = item
             # 1. Prøv nytt /api/player/fleet/hello endepunkt (gir rik live-status)
-            for url in (f"https://{ip_addr}/api/player/fleet/hello", f"http://{ip_addr}/healthz", f"https://{ip_addr}/healthz"):
+            for url in (
+                f"https://{ip_addr}/api/player/fleet/hello",
+                f"http://{ip_addr}/api/player/fleet/hello",
+                f"http://{ip_addr}/healthz",
+                f"https://{ip_addr}/healthz",
+            ):
                 try:
                     req = urllib.request.Request(url, headers={"User-Agent": "MidioFleet/1.0", "Accept": "application/json"})
                     if url.startswith("https://"):
@@ -1856,6 +1868,7 @@ class MidioStateEngine:
                                 "station_name": str(body.get("station_name") or ""),
                                 "volume": int(body.get("volume", 55)),
                                 "muted": bool(body.get("muted", False)),
+                                "usbip": body.get("usbip") if isinstance(body.get("usbip"), dict) else None,
                             }
                         if body.get("service") == "midio-web" and body.get("status") == "ok":
                             h_s = meta["hostname"]
@@ -5999,6 +6012,7 @@ class MidioStateEngine:
         rtlsdr_st = self.rtlsdr.status()
         squeezelite_st = self.squeezelite.status()
         wireguard_st = self.wireguard.status(refresh=False)
+        usbip_st = self.usbip.status(refresh=False)
         homekit_st = self.homekit.status()
         follow_me_st = self.follow_me.status()
         mqtt_st = self.mqtt.status()
@@ -6068,6 +6082,7 @@ class MidioStateEngine:
                 "rtlsdr": rtlsdr_st,
                 "squeezelite": squeezelite_st,
                 "wireguard": wireguard_st,
+                "usbip": usbip_st,
                 "jukebox": self.jukebox_status(),
                 "atmosphere": atm_st,
                 "follow_me": follow_me_st,
@@ -9579,6 +9594,78 @@ class MidioStateEngine:
             with self._lock:
                 self._bump_rev_locked()
             return {"ok": ok_wg, "error": err_wg, "wireguard": st_wg}
+        if cmd == "usbip_status":
+            st_u = self.usbip.status(refresh=bool(req.get("refresh", True)))
+            fleet_ex = self.usbip.discover_fleet_exports() if bool(req.get("discover_fleet", False)) else []
+            return {"ok": True, "usbip": st_u, "fleet_exports": fleet_ex}
+        if cmd == "usbip_server_config":
+            ok_u, err_u, st_u = self.usbip.configure_server(
+                server_enabled=req.get("server_enabled"),
+                tcp_port=req.get("tcp_port"),
+                access_mode=req.get("access_mode"),
+                allowed_cidrs=req.get("allowed_cidrs"),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_export_device":
+            ok_u, err_u, st_u = self.usbip.set_device_exported(
+                busid=str(req.get("busid") or ""),
+                export=bool(req.get("export", True)),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_scan_remote":
+            if bool(req.get("fleet", False)):
+                self.discover_lan_midio_peers(force=True)
+                return {"ok": True, "fleet_exports": self.usbip.discover_fleet_exports()}
+            port_in = req.get("port")
+            port_val = int(port_in) if port_in not in (None, "", 0) else None
+            ok_u, err_u, res_u = self.usbip.scan_remote_host(
+                raw_target=str(req.get("host") or ""),
+                port_override=port_val,
+            )
+            return {"ok": ok_u, "error": err_u, **res_u}
+        if cmd == "usbip_attach":
+            port_in = req.get("port")
+            port_val = int(port_in) if port_in not in (None, "", 0) else None
+            ok_u, err_u, st_u = self.usbip.attach_remote_device(
+                raw_host=str(req.get("host") or ""),
+                port=port_val,
+                busid=str(req.get("busid") or ""),
+                label=str(req.get("label") or ""),
+                vid_pid=str(req.get("vid_pid") or ""),
+                category=str(req.get("category") or "other"),
+                peer_name=str(req.get("peer_name") or ""),
+                auto_reconnect=bool(req.get("auto_reconnect", True)),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_detach":
+            p_raw = req.get("port")
+            vhci_p = int(p_raw) if p_raw not in (None, "") else None
+            ok_u, err_u, st_u = self.usbip.detach_remote_device(
+                vhci_port=vhci_p,
+                import_id=str(req.get("import_id") or ""),
+                forget_auto_reconnect=bool(req.get("forget_auto_reconnect", True)),
+            )
+            self._invalidate_aux_cache()
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
+        if cmd == "usbip_import_autoconnect":
+            ok_u, err_u, st_u = self.usbip.set_import_auto_reconnect(
+                import_id=str(req.get("import_id") or ""),
+                auto_reconnect=bool(req.get("auto_reconnect", True)),
+            )
+            with self._lock:
+                self._bump_rev_locked()
+            return {"ok": ok_u, "error": err_u, "usbip": st_u}
         return {"ok": False, "error": f"Ukjent kommando: {cmd}"}
 
     def shutdown(self) -> None:
@@ -9598,6 +9685,7 @@ class MidioStateEngine:
         self.rtlsdr.stop()
         self.squeezelite.shutdown()
         self.wireguard.shutdown()
+        self.usbip.shutdown()
         self.line_in.shutdown()
         self.mqtt.shutdown()
         self.cec_remote.stop()

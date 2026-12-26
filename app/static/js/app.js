@@ -7916,6 +7916,495 @@
     }
   }
 
+  function usbipCategoryBadgeText(cat) {
+    const c = String(cat || "other").toLowerCase();
+    if (c === "cd_dvd") return tx("💿 CD / DVD", "💿 CD / DVD");
+    if (c === "sdr") return tx("📻 DAB+ / SDR", "📻 DAB+ / SDR");
+    if (c === "audio") return tx("🎵 USB-lyd", "🎵 USB Audio");
+    if (c === "storage") return tx("💾 Lagring", "💾 Storage");
+    if (c === "network") return tx("🌐 Nettverk", "🌐 Network");
+    if (c === "hid") return tx("🎛 Kontroll", "🎛 HID");
+    if (c === "serial") return tx("📡 Seriell", "📡 Serial");
+    return "🔌 USB";
+  }
+
+  function syncUsbIpAllowlistVisibility() {
+    const sel = document.getElementById("usbip-access-mode-select");
+    const wrap = document.getElementById("usbip-allowlist-wrap");
+    if (sel && wrap) {
+      wrap.classList.toggle("hidden", sel.value !== "allowlist");
+    }
+  }
+
+  function buildRemoteExportOfferCard(ex, sourceLabel) {
+    const row = el(
+      "div",
+      "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.07] px-3 py-2.5 text-xs"
+    );
+    const left = el("div", "min-w-0 flex-1");
+    const top = el("div", "flex flex-wrap items-center gap-1.5");
+    top.appendChild(
+      el(
+        "span",
+        "rounded-md border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-200",
+        usbipCategoryBadgeText(ex.category)
+      )
+    );
+    top.appendChild(el("span", "truncate font-extrabold text-white", ex.label || ex.busid || "USB"));
+    left.appendChild(top);
+
+    const subMeta = [
+      sourceLabel ? `${sourceLabel} (${ex.host}:${ex.port || 3240})` : `${ex.host}:${ex.port || 3240}`,
+      `bus ${ex.busid}`,
+      ex.vid_pid || "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    left.appendChild(el("p", "mt-0.5 truncate font-mono text-[10px] text-zinc-400", subMeta));
+    row.appendChild(left);
+
+    const btn = el(
+      "button",
+      ex.attached
+        ? "rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200"
+        : "rounded-xl bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-zinc-950 shadow transition hover:bg-sky-300",
+      ex.attached ? tx("✓ Tilkoblet", "✓ Attached") : tx("Koble til", "Attach")
+    );
+    btn.type = "button";
+    btn.disabled = Boolean(ex.attached);
+    if (!ex.attached) {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = tx("Kobler til…", "Attaching…");
+        try {
+          const res = await apiRequest("/api/admin/usbip/attach", "POST", {
+            host: ex.host,
+            port: ex.port || 3240,
+            busid: ex.busid,
+            label: ex.label || "",
+            vid_pid: ex.vid_pid || "",
+            category: ex.category || "other",
+            peer_name: ex.peer_name || "",
+            auto_reconnect: true,
+          });
+          if (res.usbip) renderAdminUsbIp(res.usbip, false);
+          ex.attached = true;
+          btn.textContent = tx("✓ Tilkoblet", "✓ Attached");
+          btn.className = "rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200";
+          showToast(tx(`Koblet til «${ex.label || ex.busid}» over nettverket!`, `Attached "${ex.label || ex.busid}" over Ethernet!`));
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = tx("Koble til", "Attach");
+          showToast(err.message, true);
+        }
+      });
+    }
+    row.appendChild(btn);
+    return row;
+  }
+
+  function renderAdminUsbIp(usbip, syncInputs = true) {
+    if (!usbip || typeof usbip !== "object") return;
+
+    const srvEnabled = Boolean(usbip.server_enabled);
+    const daemonOn = Boolean(usbip.daemon_running);
+    const exportedCount = Array.isArray(usbip.exported_devices) ? usbip.exported_devices.length : 0;
+    const attachedList = Array.isArray(usbip.attached_devices) ? usbip.attached_devices : [];
+    const desiredList = Array.isArray(usbip.desired_imports) ? usbip.desired_imports : [];
+    const localList = Array.isArray(usbip.local_devices) ? usbip.local_devices : [];
+
+    const tabDot = document.getElementById("usbip-tab-dot");
+    if (tabDot) {
+      tabDot.classList.toggle("hidden", !(exportedCount > 0 || attachedList.length > 0));
+    }
+
+    const badge = document.getElementById("usbip-status-badge");
+    if (badge) {
+      if (!usbip.installed) {
+        badge.textContent = tx("usbip ikke installert", "usbip not installed");
+        badge.className = "rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200";
+      } else if ((srvEnabled && daemonOn && exportedCount > 0) || attachedList.length > 0) {
+        const parts = [];
+        if (exportedCount > 0) parts.push(tx(`${exportedCount} delt`, `${exportedCount} shared`));
+        if (attachedList.length > 0) parts.push(tx(`${attachedList.length} tilkoblet`, `${attachedList.length} attached`));
+        badge.textContent = parts.join(" • ");
+        badge.className = "rounded-full border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-emerald-200";
+      } else if (srvEnabled && daemonOn) {
+        badge.textContent = tx(`Tjener klar (TCP ${usbip.tcp_port || 3240})`, `Server ready (TCP ${usbip.tcp_port || 3240})`);
+        badge.className = "rounded-full border border-sky-400/40 bg-sky-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-sky-200";
+      } else {
+        badge.textContent = tx("Klar", "Ready");
+        badge.className = "rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-zinc-300";
+      }
+    }
+
+    const errBanner = document.getElementById("usbip-error-banner");
+    if (errBanner) {
+      const warnMsgs = Array.isArray(usbip.warnings) ? usbip.warnings.filter(Boolean) : [];
+      const errTxt = String(usbip.last_error || warnMsgs[0] || "").trim();
+      errBanner.textContent = errTxt;
+      errBanner.classList.toggle("hidden", !errTxt);
+    }
+
+    const attBox = document.getElementById("usbip-attached-list");
+    if (attBox) {
+      clearChildren(attBox);
+      const seenDesiredKeys = new Set();
+      desiredList.forEach((imp) => {
+        seenDesiredKeys.add(`${imp.host}:${imp.port}/${imp.busid}`);
+        const card = el(
+          "div",
+          imp.connected
+            ? "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5 text-xs"
+            : "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-xs"
+        );
+        const left = el("div", "min-w-0 flex-1");
+        const top = el("div", "flex flex-wrap items-center gap-1.5");
+        top.appendChild(
+          el(
+            "span",
+            imp.connected
+              ? "rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950"
+              : "rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-zinc-950",
+            imp.connected ? tx("TILKOBLET", "CONNECTED") : tx("GJENOPPKOBLER…", "RECONNECTING…")
+          )
+        );
+        top.appendChild(el("span", "text-[11px] font-bold text-zinc-200", usbipCategoryBadgeText(imp.category)));
+        top.appendChild(el("span", "truncate font-extrabold text-white", imp.live_label || imp.label || imp.busid));
+        left.appendChild(top);
+
+        const srcTxt = imp.peer_name ? `${imp.peer_name} (${imp.host}:${imp.port})` : `${imp.host}:${imp.port}`;
+        left.appendChild(
+          el(
+            "p",
+            "mt-0.5 truncate font-mono text-[10px] text-zinc-300",
+            `${srcTxt} • bus ${imp.busid}${imp.local_busid ? ` → lokal ${imp.local_busid}` : ""}`
+          )
+        );
+        card.appendChild(left);
+
+        const right = el("div", "flex flex-wrap items-center gap-2");
+        const autoLbl = el("label", "inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-zinc-200");
+        const autoCb = document.createElement("input");
+        autoCb.type = "checkbox";
+        autoCb.checked = imp.auto_reconnect !== false;
+        autoCb.className = "accent-sky-400";
+        autoCb.addEventListener("change", async () => {
+          try {
+            const res = await apiRequest("/api/admin/usbip/autoconnect", "POST", {
+              import_id: imp.id,
+              auto_reconnect: autoCb.checked,
+            });
+            if (res.usbip) renderAdminUsbIp(res.usbip, false);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        autoLbl.append(autoCb, el("span", "", tx("Auto", "Auto")));
+        right.appendChild(autoLbl);
+
+        const detBtn = el(
+          "button",
+          "rounded-xl border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500/25",
+          tx("Koble fra", "Detach")
+        );
+        detBtn.type = "button";
+        detBtn.addEventListener("click", async () => {
+          detBtn.disabled = true;
+          try {
+            const res = await apiRequest("/api/admin/usbip/detach", "POST", {
+              port: imp.vhci_port,
+              import_id: imp.id,
+              forget_auto_reconnect: true,
+            });
+            if (res.usbip) renderAdminUsbIp(res.usbip, false);
+            showToast(tx("USB-enhet koblet fra.", "Remote USB device detached."));
+          } catch (err) {
+            detBtn.disabled = false;
+            showToast(err.message, true);
+          }
+        });
+        right.appendChild(detBtn);
+        card.appendChild(right);
+        attBox.appendChild(card);
+      });
+
+      attachedList.forEach((att) => {
+        const k = `${att.remote_host}:${att.remote_port || 3240}/${att.remote_busid}`;
+        if (seenDesiredKeys.has(k)) return;
+        const card = el(
+          "div",
+          "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5 text-xs"
+        );
+        const left = el("div", "min-w-0 flex-1");
+        left.appendChild(el("p", "truncate font-extrabold text-white", `${usbipCategoryBadgeText(att.category)} • ${att.label}`));
+        left.appendChild(
+          el("p", "mt-0.5 truncate font-mono text-[10px] text-zinc-300", `${att.remote_host || "ekstern"}:${att.remote_port || 3240} • port #${att.port}`)
+        );
+        const detBtn = el(
+          "button",
+          "rounded-xl border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-extrabold text-rose-200 hover:bg-rose-500/25",
+          tx("Koble fra", "Detach")
+        );
+        detBtn.type = "button";
+        detBtn.addEventListener("click", async () => {
+          detBtn.disabled = true;
+          try {
+            const res = await apiRequest("/api/admin/usbip/detach", "POST", { port: att.port, forget_auto_reconnect: true });
+            if (res.usbip) renderAdminUsbIp(res.usbip, false);
+          } catch (err) {
+            detBtn.disabled = false;
+            showToast(err.message, true);
+          }
+        });
+        card.append(left, detBtn);
+        attBox.appendChild(card);
+      });
+
+      if (!attBox.firstChild) {
+        attBox.appendChild(
+          el(
+            "p",
+            "rounded-xl border border-white/[0.06] bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-400",
+            tx(
+              "Ingen eksterne USB-enheter er koblet til akkurat nå. Søk i Midio-flåten eller oppgi IP-adresse under.",
+              "No remote USB devices attached right now. Scan your Midio fleet or enter a host IP below."
+            )
+          )
+        );
+      }
+    }
+
+    const locBox = document.getElementById("usbip-local-list");
+    if (locBox) {
+      clearChildren(locBox);
+      if (localList.length === 0) {
+        locBox.appendChild(
+          el(
+            "p",
+            "rounded-xl border border-white/[0.06] bg-zinc-950/60 px-3 py-2.5 text-xs text-zinc-400",
+            tx(
+              "Ingen eksterne USB-enheter er plugget i denne boksen akkurat nå.",
+              "No physical USB peripherals plugged into this box right now."
+            )
+          )
+        );
+      } else {
+        localList.forEach((dev) => {
+          const isExp = Boolean(dev.exported);
+          const isProt = Boolean(dev.protected);
+          const row = el(
+            "div",
+            isExp
+              ? "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/45 bg-amber-500/10 px-3 py-2.5 text-xs"
+              : "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-950/65 px-3 py-2.5 text-xs"
+          );
+          const left = el("div", "min-w-0 flex-1");
+          const top = el("div", "flex flex-wrap items-center gap-1.5");
+          top.appendChild(
+            el(
+              "span",
+              "rounded-md border border-white/15 bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-zinc-200",
+              usbipCategoryBadgeText(dev.category)
+            )
+          );
+          top.appendChild(el("span", "truncate font-extrabold text-white", dev.label || dev.busid));
+          left.appendChild(top);
+
+          const metaBits = [
+            `bus ${dev.busid}`,
+            dev.vid_pid || "",
+            dev.speed_mbps ? `${dev.speed_mbps} Mbps` : "",
+            isExp ? tx("DELES NÅ", "SHARED NOW") : "",
+          ]
+            .filter(Boolean)
+            .join(" • ");
+          left.appendChild(el("p", "mt-0.5 truncate font-mono text-[10px] text-zinc-400", metaBits));
+          row.appendChild(left);
+
+          if (isProt) {
+            const shield = el(
+              "span",
+              "rounded-xl border border-zinc-600/60 bg-zinc-900 px-2.5 py-1 text-[10px] font-bold text-zinc-400",
+              `🔒 ${dev.protect_reason || tx("Beskyttet systemenhet", "Protected system device")}`
+            );
+            row.appendChild(shield);
+          } else {
+            const actBtn = el(
+              "button",
+              isExp
+                ? "rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-1.5 text-[11px] font-extrabold text-rose-200 transition hover:bg-rose-500/25"
+                : "rounded-xl border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/30",
+              isExp ? tx("Slutt å dele", "Stop sharing") : tx("Del på nettet", "Share on network")
+            );
+            actBtn.type = "button";
+            actBtn.addEventListener("click", async () => {
+              actBtn.disabled = true;
+              try {
+                const res = await apiRequest("/api/admin/usbip/export", "POST", {
+                  busid: dev.busid,
+                  export: !isExp,
+                });
+                if (res.usbip) renderAdminUsbIp(res.usbip, true);
+                showToast(
+                  !isExp
+                    ? tx(`Deler nå «${dev.label}» over nettverket!`, `Now sharing "${dev.label}" over Ethernet!`)
+                    : tx(`Sluttet å dele «${dev.label}» – tilbake i lokal modus.`, `Stopped sharing "${dev.label}" – returned to local driver.`)
+                );
+              } catch (err) {
+                actBtn.disabled = false;
+                showToast(err.message, true);
+              }
+            });
+            row.appendChild(actBtn);
+          }
+          locBox.appendChild(row);
+        });
+      }
+    }
+
+    if (syncInputs) {
+      const srvCb = document.getElementById("usbip-server-enabled-cb");
+      const portInp = document.getElementById("usbip-tcp-port-input");
+      const modeSel = document.getElementById("usbip-access-mode-select");
+      const allowInp = document.getElementById("usbip-allowlist-input");
+      if (srvCb) srvCb.checked = srvEnabled;
+      if (portInp) portInp.value = String(usbip.tcp_port || 3240);
+      if (modeSel) modeSel.value = usbip.access_mode === "allowlist" ? "allowlist" : "lan_wg";
+      if (allowInp && Array.isArray(usbip.allowed_cidrs)) {
+        allowInp.value = usbip.allowed_cidrs.join(", ");
+      }
+      syncUsbIpAllowlistVisibility();
+    }
+  }
+
+  function bindUsbIpControls() {
+    document.getElementById("usbip-access-mode-select")?.addEventListener("change", syncUsbIpAllowlistVisibility);
+
+    document.getElementById("usbip-refresh-btn")?.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest("/api/admin/usbip?refresh=1");
+        if (res.usbip) renderAdminUsbIp(res.usbip, true);
+        showToast(tx("Oppdaterte USB/IP-oversikt.", "Refreshed USB/IP status."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.getElementById("usbip-scan-fleet-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("usbip-scan-fleet-btn");
+      const box = document.getElementById("usbip-fleet-results");
+      if (!box) return;
+      if (btn) btn.disabled = true;
+      box.classList.remove("hidden");
+      clearChildren(box);
+      box.appendChild(el("p", "text-xs text-sky-200", tx("Søker etter delte USB-enheter på andre Midio-bokser…", "Scanning Midio fleet for shared USB devices…")));
+      try {
+        const res = await apiRequest("/api/admin/usbip/scan", "POST", { fleet: true });
+        clearChildren(box);
+        const list = Array.isArray(res.fleet_exports) ? res.fleet_exports : [];
+        if (list.length === 0) {
+          box.appendChild(
+            el(
+              "p",
+              "rounded-xl border border-white/10 bg-zinc-950/65 px-3 py-2 text-xs text-zinc-400",
+              tx(
+                "Fant ingen delte USB-enheter på andre Midio-bokser akkurat nå. Aktiver «Del på nettet» på boksen som har USB-utstyret tilkoblet.",
+                "No shared USB devices found on other Midio boxes right now. Enable “Share on network” on the box holding the USB device."
+              )
+            )
+          );
+        } else {
+          list.forEach((ex) => {
+            box.appendChild(buildRemoteExportOfferCard(ex, ex.peer_name || ex.hostname_local || ""));
+          });
+        }
+      } catch (err) {
+        clearChildren(box);
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("usbip-scan-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById("usbip-remote-host-input");
+      const btn = document.getElementById("usbip-scan-host-btn");
+      const box = document.getElementById("usbip-remote-results");
+      const rawHost = String(inp?.value || "").trim();
+      if (!rawHost) {
+        showToast(tx("Skriv inn IP-adresse eller vertsnavn til USB/IP-tjeneren.", "Enter the IP or hostname of the USB/IP server."), true);
+        return;
+      }
+      if (btn) btn.disabled = true;
+      if (box) {
+        box.classList.remove("hidden");
+        clearChildren(box);
+        box.appendChild(el("p", "text-xs text-zinc-300", tx(`Søker på ${rawHost}…`, `Scanning ${rawHost}…`)));
+      }
+      try {
+        const res = await apiRequest("/api/admin/usbip/scan", "POST", { host: rawHost });
+        if (box) {
+          clearChildren(box);
+          const list = Array.isArray(res.exports) ? res.exports : [];
+          if (list.length === 0) {
+            box.appendChild(
+              el(
+                "p",
+                "rounded-xl border border-white/10 bg-zinc-950/65 px-3 py-2 text-xs text-zinc-400",
+                tx(
+                  `Tjeneren ${res.host}:${res.port} svarte, men deler ingen USB-enheter akkurat nå.`,
+                  `Server ${res.host}:${res.port} responded, but has no exported USB devices right now.`
+                )
+              )
+            );
+          } else {
+            list.forEach((ex) => {
+              box.appendChild(buildRemoteExportOfferCard(ex, ""));
+            });
+          }
+        }
+      } catch (err) {
+        if (box) {
+          clearChildren(box);
+          box.classList.add("hidden");
+        }
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById("usbip-server-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const srvEnabled = Boolean(document.getElementById("usbip-server-enabled-cb")?.checked);
+      const tcpPort = parseInt(document.getElementById("usbip-tcp-port-input")?.value || "3240", 10) || 3240;
+      const accessMode = document.getElementById("usbip-access-mode-select")?.value || "lan_wg";
+      const allowRaw = document.getElementById("usbip-allowlist-input")?.value || "";
+      const btn = document.getElementById("usbip-save-server-btn");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiRequest("/api/admin/usbip/server", "POST", {
+          server_enabled: srvEnabled,
+          tcp_port: tcpPort,
+          access_mode: accessMode,
+          allowed_cidrs: allowRaw,
+        });
+        if (res.usbip) renderAdminUsbIp(res.usbip, true);
+        showToast(
+          srvEnabled
+            ? tx("USB/IP-tjener og Zero Trust brannmur er oppdatert!", "USB/IP server and Zero Trust firewall updated!")
+            : tx("USB/IP-tjener er slått av.", "USB/IP server disabled.")
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
   // --- Midio-flåte, Enhetsidentitet (.local), 1-klikks Backup/Kloning & TV-hvileskjermkort ---
   let latestFleetPeers = [];
   let tvWidgetsFormDirty = false;
@@ -8920,6 +9409,7 @@
       renderAdminTls(data.tls);
       renderAdminAccessLock(data.access_lock);
       if (data.wireguard) renderAdminWireGuard(data.wireguard, true);
+      if (data.usbip) renderAdminUsbIp(data.usbip, true);
       renderAdminAudioOutputs(data.audio_outputs);
       renderAdminBluetooth(data.bluetooth);
       renderAdminCecAndKnob(data.cec, data.hardware_knob);
@@ -22649,6 +23139,7 @@
     bindAudiobookControls();
     bindMoviesAndDvdControls();
     bindAppleHigHomeCustomizer();
+    bindUsbIpControls();
     setTimeout(() => loadAudiobooksOverview(false), 950);
     setTimeout(() => loadMoviesOverview(false), 1250);
     setTimeout(() => loadFleetOverview(false), 1600);

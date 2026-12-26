@@ -787,7 +787,20 @@
     "tv_ui_classic_desc": "Rolig oversikt med klokke, vær, kalender, bilder, stort albumcover/VU-meter og rask kanalstripe nederst (lavest strøm- og minnebruk).",
     "tv_ui_webapp_title": "Full Interaktiv Web-app på TV",
     "tv_ui_webapp_desc": "Gir deg tilgang til absolutt alle funksjoner i Midio på TV-skjermen med piltaster, OK, skjermtastatur og fargetaster på fjernkontrollen. Bytter automatisk til fullskjerms kino når du starter film eller DVD.",
-    "tv_test_remote_btn": "Fjernkontroll-modus her"
+    "tv_test_remote_btn": "Fjernkontroll-modus her",
+    "usbip_title": "USB over Ethernet (USB/IP – Klient & Tjener)",
+    "usbip_sub": "Del fysiske USB-enheter (CD/DVD, DAB+-antenne, platespiller/USB-lydkort m.m.) ut på lokalnettet og WireGuard, eller koble denne boksen til eksternt USB-utstyr.",
+    "usbip_client_heading": "Koble til eksternt USB-utstyr (Klient)",
+    "usbip_server_heading": "Del USB-utstyr fra denne boksen (Tjener)",
+    "usbip_scan_fleet_btn": "Søk i Midio-flåten",
+    "usbip_scan_host_ph": "IP eller vert:port (f.eks. 192.168.16.50 eller 10.8.0.2:3240)",
+    "usbip_scan_host_btn": "Søk enheter",
+    "usbip_server_enable_label": "Aktiver USB/IP-tjener for deling over nettverk",
+    "usbip_access_label": "Tilgangskontroll (Zero Trust brannmur)",
+    "usbip_access_lan_wg": "Kun privat lokalnett & WireGuard (anbefalt)",
+    "usbip_access_allowlist": "Kun bestemte IP-adresser / CIDR-hviteliste",
+    "usbip_allowlist_ph": "f.eks. 192.168.16.74, 192.168.16.80, 10.8.0.0/24",
+    "usbip_save_server_btn": "Lagre tjener & tilgang"
   },
   "en": {
     "page_title": "Midio – Hi-Fi Multi-Room, Radio & Podcasts",
@@ -1573,7 +1586,20 @@
     "tv_ui_classic_desc": "Calm ambient display with clock, weather, calendar, photos, large cover/VU meter, and quick channel strip (lowest memory and power usage).",
     "tv_ui_webapp_title": "Full Interactive Web App on TV",
     "tv_ui_webapp_desc": "Access every feature in Midio on your TV using arrow keys, OK, on-screen keyboard, and color buttons on your remote. Automatically yields to fullscreen cinema when playing movies or DVDs.",
-    "tv_test_remote_btn": "Remote mode here"
+    "tv_test_remote_btn": "Remote mode here",
+    "usbip_title": "USB over Ethernet (USB/IP – Client & Server)",
+    "usbip_sub": "Share physical USB devices (CD/DVD drive, DAB+ tuner, turntable/USB DAC, etc.) across your LAN and WireGuard, or attach remote USB hardware to this box.",
+    "usbip_client_heading": "Attach Remote USB Devices (Client)",
+    "usbip_server_heading": "Share Local USB Devices from This Box (Server)",
+    "usbip_scan_fleet_btn": "Scan Midio Fleet",
+    "usbip_scan_host_ph": "IP or host:port (e.g. 192.168.16.50 or 10.8.0.2:3240)",
+    "usbip_scan_host_btn": "Scan Host",
+    "usbip_server_enable_label": "Enable USB/IP server for network sharing",
+    "usbip_access_label": "Access Control (Zero Trust Firewall)",
+    "usbip_access_lan_wg": "Private LAN & WireGuard only (recommended)",
+    "usbip_access_allowlist": "Specific IP / CIDR allowlist only",
+    "usbip_allowlist_ph": "e.g. 192.168.16.74, 192.168.16.80, 10.8.0.0/24",
+    "usbip_save_server_btn": "Save Server & Access"
   }
 };
 

@@ -307,6 +307,8 @@ def admin_overview():
     media_scan = ms_resp if ms_resp.get("ok") else {"interval_mode": "daily"}
     wg_resp = hostd_rpc({"cmd": "wireguard_status", "refresh": True}, timeout=6.0)
     wg_state = wg_resp.get("wireguard", {}) if wg_resp.get("ok") else (host_status.get("wireguard") or {})
+    usbip_resp = hostd_rpc({"cmd": "usbip_status", "refresh": True, "discover_fleet": False}, timeout=6.0)
+    usbip_state = usbip_resp.get("usbip", {}) if usbip_resp.get("ok") else (host_status.get("usbip") or {})
 
     return jsonify({
         "ok": True,
@@ -341,6 +343,7 @@ def admin_overview():
         "audiobook_nas": ab_nas_pub,
         "media_scan": media_scan,
         "wireguard": wg_state,
+        "usbip": usbip_state,
         "mqtt": host_status.get("mqtt", {}),
         "is_simulator": bool(host_status.get("is_simulator", False)),
     })
@@ -1995,6 +1998,217 @@ def admin_wireguard_action():
         }), 400
     log_audit_event(f"wireguard_{action}", _client_ip(), {})
     return jsonify({"ok": True, "wireguard": resp.get("wireguard", {})})
+
+
+# ==============================================================================
+# USB over Ethernet (USB/IP – Klient & Tjener med Zero Trust brannmur og auto-attach)
+# ==============================================================================
+
+
+@admin_api_bp.get("/usbip")
+@admin_required
+def admin_get_usbip():
+    """Henter lokal og fjerntilkoblet USB/IP-status samt evt. delte USB-enheter fra flåten."""
+    refresh = request.args.get("refresh", "1") != "0"
+    discover_fleet = request.args.get("discover_fleet", "0") == "1"
+    resp = hostd_rpc({"cmd": "usbip_status", "refresh": refresh, "discover_fleet": discover_fleet}, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente USB/IP-status.")}), 502
+    return jsonify({
+        "ok": True,
+        "usbip": resp.get("usbip", {}),
+        "fleet_exports": resp.get("fleet_exports", []),
+    })
+
+
+@admin_api_bp.post("/usbip/server")
+@admin_required
+def admin_save_usbip_server():
+    """Konfigurerer USB/IP-tjener (på/av, TCP-port og Zero Trust IP-tilgangskontroll)."""
+    body = request.get_json(silent=True) or {}
+    rpc_req: dict[str, Any] = {"cmd": "usbip_server_config"}
+    if "server_enabled" in body and body["server_enabled"] is not None:
+        rpc_req["server_enabled"] = bool(body["server_enabled"])
+    if "tcp_port" in body and body["tcp_port"] not in (None, ""):
+        try:
+            rpc_req["tcp_port"] = int(body["tcp_port"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "TCP-port må være et gyldig tall (1024–65535)."}), 400
+    if "access_mode" in body and body["access_mode"] is not None:
+        rpc_req["access_mode"] = str(body["access_mode"]).strip().lower()
+    if "allowed_cidrs" in body and body["allowed_cidrs"] is not None:
+        rpc_req["allowed_cidrs"] = body["allowed_cidrs"]
+
+    resp = hostd_rpc(rpc_req, timeout=20.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke lagre USB/IP-tjenerinnstillinger."),
+            "usbip": resp.get("usbip", {}),
+        }), 400
+
+    usbip_out = resp.get("usbip", {})
+    log_audit_event(
+        "usbip_server_configured",
+        _client_ip(),
+        {
+            "server_enabled": usbip_out.get("server_enabled"),
+            "tcp_port": usbip_out.get("tcp_port"),
+            "access_mode": usbip_out.get("access_mode"),
+            "allowed_cidrs": usbip_out.get("allowed_cidrs"),
+        },
+    )
+    return jsonify({"ok": True, "usbip": usbip_out})
+
+
+@admin_api_bp.post("/usbip/export")
+@admin_required
+def admin_toggle_usbip_export():
+    """Deler eller slutter å dele en fysisk USB-enhet på denne Midio-boksen."""
+    body = request.get_json(silent=True) or {}
+    busid = str(body.get("busid") or "").strip()[:32]
+    export = bool(body.get("export", True))
+    if not busid:
+        return jsonify({"ok": False, "error": "Mangler USB busid."}), 400
+
+    resp = hostd_rpc({"cmd": "usbip_export_device", "busid": busid, "export": export}, timeout=20.0)
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke endre USB-deling."),
+            "usbip": resp.get("usbip", {}),
+        }), 400
+
+    log_audit_event("usbip_device_export_toggled", _client_ip(), {"busid": busid, "export": export})
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+
+
+@admin_api_bp.post("/usbip/scan")
+@admin_required
+def admin_scan_usbip_remote():
+    """Søker etter delte USB-enheter på andre Midio-bokser i flåten eller på en oppgitt IP/vert:port."""
+    body = request.get_json(silent=True) or {}
+    if bool(body.get("fleet", False)):
+        resp = hostd_rpc({"cmd": "usbip_scan_remote", "fleet": True}, timeout=14.0)
+        if not resp.get("ok"):
+            return jsonify({"ok": False, "error": resp.get("error", "Flåtesøk etter USB-enheter feilet.")}), 400
+        return jsonify({"ok": True, "fleet_exports": resp.get("fleet_exports", [])})
+
+    host = str(body.get("host") or "").strip()[:255]
+    if not host:
+        return jsonify({"ok": False, "error": "Oppgi IP-adresse eller vertsnavn."}), 400
+    port_raw = body.get("port")
+    port_val: int | None = None
+    if port_raw not in (None, "", 0):
+        try:
+            port_val = int(port_raw)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig TCP-port."}), 400
+
+    resp = hostd_rpc({"cmd": "usbip_scan_remote", "host": host, "port": port_val}, timeout=14.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Fikk ikke kontakt med USB/IP-tjener.")}), 400
+    return jsonify({
+        "ok": True,
+        "host": resp.get("host", host),
+        "port": resp.get("port", port_val or 3240),
+        "exports": resp.get("exports", []),
+    })
+
+
+@admin_api_bp.post("/usbip/attach")
+@admin_required
+def admin_attach_usbip_device():
+    """Kobler til en ekstern USB-enhet over nettverket (med valgfri automatisk gjenoppkobling)."""
+    body = request.get_json(silent=True) or {}
+    host = str(body.get("host") or "").strip()[:255]
+    busid = str(body.get("busid") or "").strip()[:32]
+    if not host or not busid:
+        return jsonify({"ok": False, "error": "Mangler vert eller USB busid."}), 400
+
+    port_val: int | None = None
+    if body.get("port") not in (None, "", 0):
+        try:
+            port_val = int(body["port"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig TCP-port."}), 400
+
+    resp = hostd_rpc(
+        {
+            "cmd": "usbip_attach",
+            "host": host,
+            "port": port_val,
+            "busid": busid,
+            "label": str(body.get("label") or "")[:110],
+            "vid_pid": str(body.get("vid_pid") or "")[:12],
+            "category": str(body.get("category") or "other")[:24],
+            "peer_name": str(body.get("peer_name") or "")[:64],
+            "auto_reconnect": bool(body.get("auto_reconnect", True)),
+        },
+        timeout=18.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke koble til ekstern USB-enhet."),
+            "usbip": resp.get("usbip", {}),
+        }), 400
+
+    log_audit_event("usbip_device_attached", _client_ip(), {"host": host, "port": port_val or 3240, "busid": busid})
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+
+
+@admin_api_bp.post("/usbip/detach")
+@admin_required
+def admin_detach_usbip_device():
+    """Kobler fra en fjerntilkoblet USB-enhet (og fjerner eventuelt auto-gjenoppkobling)."""
+    body = request.get_json(silent=True) or {}
+    port_val: int | None = None
+    if body.get("port") not in (None, ""):
+        try:
+            port_val = int(body["port"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Ugyldig vhci-port."}), 400
+    import_id = str(body.get("import_id") or "").strip()[:120]
+    forget_auto = bool(body.get("forget_auto_reconnect", True))
+
+    resp = hostd_rpc(
+        {
+            "cmd": "usbip_detach",
+            "port": port_val,
+            "import_id": import_id,
+            "forget_auto_reconnect": forget_auto,
+        },
+        timeout=14.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({
+            "ok": False,
+            "error": resp.get("error", "Kunne ikke koble fra USB-enhet."),
+            "usbip": resp.get("usbip", {}),
+        }), 400
+
+    log_audit_event("usbip_device_detached", _client_ip(), {"port": port_val, "import_id": import_id})
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
+
+
+@admin_api_bp.post("/usbip/autoconnect")
+@admin_required
+def admin_set_usbip_autoconnect():
+    """Slår automatisk gjenoppkobling av/på for en lagret USB/IP-import."""
+    body = request.get_json(silent=True) or {}
+    import_id = str(body.get("import_id") or "").strip()[:120]
+    if not import_id:
+        return jsonify({"ok": False, "error": "Mangler tilkoblings-ID."}), 400
+    auto_rec = bool(body.get("auto_reconnect", True))
+
+    resp = hostd_rpc(
+        {"cmd": "usbip_import_autoconnect", "import_id": import_id, "auto_reconnect": auto_rec},
+        timeout=8.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke oppdatere auto-gjenoppkobling.")}), 400
+    return jsonify({"ok": True, "usbip": resp.get("usbip", {})})
 
 
 

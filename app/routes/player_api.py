@@ -1860,6 +1860,12 @@ def player_fleet_hello():
 
     track = st.get("track") or {}
     station = st.get("station") or {}
+    usbip_st = st.get("usbip") or {}
+    usbip_pub = {
+        "server_enabled": bool(usbip_st.get("server_enabled") and usbip_st.get("daemon_running")),
+        "tcp_port": int(usbip_st.get("tcp_port") or 3240),
+        "exports": list(usbip_st.get("exported_devices") or []) if (usbip_st.get("server_enabled") and usbip_st.get("daemon_running")) else [],
+    }
     return jsonify({
         "ok": True,
         "service": "midio",
@@ -1874,6 +1880,7 @@ def player_fleet_hello():
         "station_name": str(station.get("name") or ""),
         "volume": int(st.get("volume", 55)),
         "muted": bool(st.get("muted", False)),
+        "usbip": usbip_pub,
     })
 
 

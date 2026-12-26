@@ -42,6 +42,7 @@ Alt kjører lokalt hos deg, helt uten apper fra App Store, brukerkontoer, abonne
 | **TV, Veggpanel & Møterom** | Styr kanaler med TV-fjernkontrollen, vis Yr-vær, kalender og bildekarusell på TV-en, sett opp fast **veggpanel (`/panel`)** eller **fest-jukebox (`/jukebox`)** med QR-kode for gjester, og del skjerm trådløst fra Mac, iPhone, Windows og nettleser (`/cast`). |
 | **Smarthjem & Musikklys** | Kobles direkte til **Home Assistant**, **Philips Hue**, **Twinkly**, **WLED** og **Apple HomeKit**. Velg ferdige romstemninger, synkroniser lyset i takt med musikken, eller bruk innebygd **Hus-Intercom** med norsk stemme. |
 | **WireGuard VPN & Gateway** | Last inn en ferdig WireGuard `.conf`-fil på sekunder – og la gjerne andre enheter på lokalnettet (som Apple TV, Smart-TV eller PC) bruke Midio som sin **VPN-Gateway** uten ekstra apper. |
+| **USB over Ethernet** | Del og bruk fysisk USB-utstyr (som CD/DVD-spiller, DAB+-antenne eller platespiller) på tvers av rom mellom Midio-bokser og maskiner på lokalnettet eller over WireGuard – med automatisk gjenoppkobling. |
 
 ---
 
@@ -205,6 +206,20 @@ Vil du at f.eks. en **Apple TV**, **Smart-TV**, **PC/Mac** eller **mobil** på s
    - **DNS-server:** Midios lokale IP-adresse *(vises i kortet)*
 
 > **Innebygd sikkerhetsnett (Kill-Switch):** Når Kill-Switch står på (standard), passer Midio på at enheter som bruker Midio som VPN-Gateway aldri lekker ukryptert trafikk ut på vanlig internett dersom VPN-forbindelsen skulle miste kontakten.
+
+---
+
+## USB over Ethernet – del og bruk USB-utstyr på tvers av rom
+
+Har du for eksempel et USB CD/DVD-drev i bokhylla, en DAB+-antenne ved vinduet på loftet eller en platespiller i et annet rom? Med **USB over Ethernet** kan én Midio-boks dele fysiske USB-enheter over nettverket, og en annen Midio-boks (eller PC/server) kan koble dem til som om kabelen stod rett i boksen.
+
+1. Åpne **Innstillinger → Utstyr, CD & TV** og finn **USB over Ethernet**.
+2. **Del USB-utstyr fra en boks (Tjener):**
+   - Trykk **`Del på nettet`** ved USB-enheten du vil gjøre tilgjengelig. Systemdisk og aktiv nettverksforbindelse er automatisk beskyttet så du aldri kan koble ut noe boksen trenger for å kjøre.
+   - Under **Tilgangskontroll** er delingen som standard låst til **kun privat lokalnett og WireGuard**, og du kan i tillegg begrense tilgangen til en egen **IP-hviteliste**.
+3. **Koble til USB-utstyr på en annen boks (Klient):**
+   - Trykk **`Søk i Midio-flåten`** for å finne delte USB-enheter fra andre Midio-bokser i huset automatisk, eller søk direkte på IP-adresse/vertsnavn (fungerer også over WireGuard mellom hjem og hytte).
+   - Trykk **`Koble til`** – enheten dukker opp direkte i Midio med **automatisk gjenoppkobling** etter omstart eller nettverksbrudd.
 
 ---
 

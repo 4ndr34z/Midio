@@ -786,6 +786,28 @@
           keywords: "wireguard vpn conf gateway ruter apple tv utland kill-switch dns tunnel"
         },
         {
+          tag_nb: "USB over Ethernet",
+          tag_en: "USB over Ethernet",
+          title_nb: "Del og koble til USB-utstyr over nettverket (USB/IP)",
+          title_en: "Share & Attach USB Hardware Over the Network (USB/IP)",
+          summary_nb: "Bruk en fysisk USB CD/DVD-spiller, DAB+-antenne, platespiller/USB-lydkort eller annet USB-utstyr på tvers av rom – enten mellom to Midio-bokser eller mot en annen PC/server på lokalnettet og WireGuard.",
+          summary_en: "Use a physical USB CD/DVD drive, DAB+ tuner, turntable/USB sound card, or other USB hardware across rooms – between Midio boxes or any PC/server on your LAN or WireGuard.",
+          steps_nb: [
+            "Åpne Innstillinger → Utstyr, CD & TV → «USB over Ethernet (USB/IP – Klient & Tjener)».",
+            "Dele en USB-enhet fra en boks (Tjener): Klikk «Del på nettet» ved ønsket USB-enhet. Systemdisk og aktiv nettverksforbindelse er automatisk låst og beskyttet mot feilutkobling.",
+            "Koble til en delt USB-enhet (Klient): Klikk «Søk i Midio-flåten» for å finne USB-utstyr som andre Midio-bokser deler, eller skriv inn IP-adresse/vertsnavn (f.eks. over WireGuard) og trykk «Koble til».",
+            "Automatisk gjenoppkobling: Midio husker tilkoblede USB-enheter og kobler dem automatisk opp igjen etter omstart eller nettverksbrudd, mens brannmuren sperrer all tilgang utenfor lokalnett/WireGuard (eller valgt IP-hviteliste)."
+          ],
+          steps_en: [
+            "Open Settings → Devices, CD & TV → “USB over Ethernet (USB/IP – Client & Server)”.",
+            "Share a USB device (Server): Tap “Share on network” next to any physical USB device. Boot/system drives and active network adapters are automatically protected.",
+            "Attach a shared USB device (Client): Tap “Scan Midio Fleet” to discover USB devices shared by other Midio boxes, or enter an IP/hostname and tap “Attach”.",
+            "Auto-reconnect & Firewall: Midio automatically reconnects devices after reboots or network drops, while blocking access outside your LAN/WireGuard (or an optional IP allowlist)."
+          ],
+          action: { type: "admin", tab: "tab-devices", label_nb: "Åpne USB over Ethernet", label_en: "Open USB over Ethernet" },
+          keywords: "usb over ethernet usbip nettverk dele klient tjener cd dvd dab platespiller flåte auto-attach"
+        },
+        {
           tag_nb: "Sikkerhet",
           tag_en: "Security",
           title_nb: "Admin-PIN, Gjestelås & Ekte HTTPS-sertifikat",
