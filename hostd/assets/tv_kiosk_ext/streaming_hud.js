@@ -998,8 +998,138 @@
     }
   }
 
+  function buildServiceLogoSvg(svcId) {
+    const NS = "http://www.w3.org/2000/svg";
+    const mk = (tag, attrs) => {
+      const el = document.createElementNS(NS, tag);
+      Object.keys(attrs || {}).forEach((k) => el.setAttribute(k, String(attrs[k])));
+      return el;
+    };
+    const svg = mk("svg", { viewBox: "0 0 64 64", width: "30", height: "30" });
+    svg.style.cssText = "display:block;border-radius:8px;flex-shrink:0;";
+
+    if (svcId === "nrk_tv") {
+      svg.appendChild(mk("rect", { width: "64", height: "64", rx: "14", fill: "#001b36" }));
+      svg.appendChild(
+        mk("path", {
+          fill: "#ffffff",
+          d: "M6 43V21h10.2c3.8 0 6.5 2.7 6.5 6.5V43h-5.4V28c0-1.2-.9-2.1-2.1-2.1H11.4V43H6z",
+        })
+      );
+      svg.appendChild(mk("rect", { x: "25.6", y: "21", width: "5.4", height: "22", rx: "0.7", fill: "#ffffff" }));
+      svg.appendChild(mk("circle", { cx: "35.2", cy: "24.2", r: "3.2", fill: "#38bdf8" }));
+      svg.appendChild(mk("rect", { x: "40.6", y: "21", width: "5.4", height: "22", rx: "0.7", fill: "#ffffff" }));
+      svg.appendChild(mk("path", { fill: "#ffffff", d: "M52.3 21h6.1l-6.4 10.6L58.8 43h-6.2l-6.2-11.2L52.3 21z" }));
+      return svg;
+    }
+    if (svcId === "netflix") {
+      svg.appendChild(mk("rect", { width: "64", height: "64", rx: "14", fill: "#0b0b0d" }));
+      svg.appendChild(mk("rect", { x: "16", y: "10", width: "9.2", height: "44", rx: "0.8", fill: "#B1060F" }));
+      svg.appendChild(mk("rect", { x: "38.8", y: "10", width: "9.2", height: "44", rx: "0.8", fill: "#B1060F" }));
+      svg.appendChild(mk("polygon", { points: "16,10 25.4,10 48,54 38.6,54", fill: "#E50914" }));
+      return svg;
+    }
+    if (svcId === "prime_video") {
+      svg.appendChild(mk("rect", { width: "64", height: "64", rx: "14", fill: "#051c2c" }));
+      const t = mk("text", {
+        x: "32",
+        y: "31",
+        "text-anchor": "middle",
+        fill: "#ffffff",
+        "font-family": "system-ui, sans-serif",
+        "font-size": "15.5",
+        "font-weight": "900",
+      });
+      t.textContent = "prime";
+      svg.appendChild(t);
+      svg.appendChild(
+        mk("path", {
+          d: "M12 39.5c9.2 7.2 26.2 7.4 37.2.6",
+          fill: "none",
+          stroke: "#00A8E1",
+          "stroke-width": "3.2",
+          "stroke-linecap": "round",
+        })
+      );
+      svg.appendChild(
+        mk("path", {
+          d: "M44.8 37.2c3.2-.2 6.1.9 6.9 2.2.1 1.6-1.6 4.7-4.1 6.4",
+          fill: "none",
+          stroke: "#00A8E1",
+          "stroke-width": "2.8",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        })
+      );
+      return svg;
+    }
+    if (svcId === "disney_plus") {
+      svg.appendChild(mk("rect", { width: "64", height: "64", rx: "14", fill: "#081d4a" }));
+      svg.appendChild(
+        mk("path", {
+          d: "M9 30c6-14 31-16 42-2",
+          fill: "none",
+          stroke: "#38bdf8",
+          "stroke-width": "2.4",
+          "stroke-linecap": "round",
+        })
+      );
+      const t = mk("text", {
+        x: "27",
+        y: "42",
+        "text-anchor": "middle",
+        fill: "#ffffff",
+        "font-family": "Georgia, serif",
+        "font-size": "14.5",
+        "font-weight": "700",
+        "font-style": "italic",
+      });
+      t.textContent = "Disney";
+      svg.appendChild(t);
+      svg.appendChild(
+        mk("path", {
+          d: "M52 29.5v8.5M47.8 33.8h8.5",
+          fill: "none",
+          stroke: "#7dd3fc",
+          "stroke-width": "2.8",
+          "stroke-linecap": "round",
+        })
+      );
+      return svg;
+    }
+    if (svcId === "apple_tv") {
+      svg.appendChild(mk("rect", { width: "64", height: "64", rx: "14", fill: "#121216" }));
+      const g = mk("g", { transform: "translate(5, 19) scale(0.95)", fill: "#ffffff" });
+      g.appendChild(
+        mk("path", {
+          d: "M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83z",
+        })
+      );
+      g.appendChild(
+        mk("path", {
+          d: "M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.08-.52 2.72-1.3z",
+        })
+      );
+      svg.appendChild(g);
+      const t = mk("text", {
+        x: "43.5",
+        y: "39.5",
+        "text-anchor": "middle",
+        fill: "#ffffff",
+        "font-family": "system-ui, sans-serif",
+        "font-size": "16.5",
+        "font-weight": "800",
+      });
+      t.textContent = "tv+";
+      svg.appendChild(t);
+      return svg;
+    }
+    return null;
+  }
+
   function openSwitcher() {
     overlayState = "switcher";
+    syncAuthHintVisibility();
     clearChildren(panelEl);
     const head = document.createElement("div");
     head.className = "panel-head";
@@ -1013,7 +1143,12 @@
       const b = document.createElement("button");
       b.type = "button";
       b.className = "kbtn" + (sv.id === "home" ? " primary" : "");
-      b.textContent = sv.label;
+      b.style.cssText = "display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 8px;";
+      const logoSvg = buildServiceLogoSvg(sv.id);
+      if (logoSvg) b.appendChild(logoSvg);
+      const lblSpan = document.createElement("span");
+      lblSpan.textContent = sv.label;
+      b.appendChild(lblSpan);
       const pick = () => {
         closeOverlay();
         if (sv.id === "home") {
