@@ -2946,6 +2946,15 @@
                   <div class="mb-1.5 text-[11px] font-bold text-zinc-400">Synkrone høyttalere (trykk for å sende strømmelyden til AirPlay 2 og Bluetooth):</div>
                   <div id="tv-stream-speakers-list" class="flex flex-wrap gap-1.5"></div>
                 </div>
+
+                <!-- Finjustering av Bilde-synk (Leppesynk) og TV↔AirPlay Rom-synk under Multi-rom -->
+                <div id="tv-stream-sync-bar" class="hidden flex-wrap items-center gap-1.5 border-t border-white/10 pt-2.5">
+                  <span class="mr-1 text-[11px] font-bold text-emerald-300">Synk-finjustering:</span>
+                  <button type="button" id="tv-stream-lipsync-minus-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12">🎬 Bilde-synk −0,1 s</button>
+                  <button type="button" id="tv-stream-lipsync-plus-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12">🎬 Bilde-synk +0,1 s (2,2 s)</button>
+                  <button type="button" id="tv-stream-roomsync-minus-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12">📡 TV↔AirPlay −25 ms</button>
+                  <button type="button" id="tv-stream-roomsync-plus-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12">📡 TV↔AirPlay +25 ms</button>
+                </div>
               </div>
             </div>
 

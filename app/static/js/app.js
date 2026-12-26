@@ -20411,14 +20411,36 @@
     }
 
     const aMode = String(tvStream?.tv_audio_mode || "hdmi");
+    const isMr = aMode === "multiroom";
     const aModeBtn = document.getElementById("tv-stream-audiomode-btn");
     if (aModeBtn) {
-      const isMr = aMode === "multiroom";
       aModeBtn.textContent = isMr ? "📡 Synkron Multi-rom (AirPlay 2 + BT + TV)" : "📺 Kun TV / Bluetooth (0 ms)";
       aModeBtn.dataset.mode = aMode;
       aModeBtn.className = isMr
         ? "rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
         : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12";
+    }
+
+    const syncBar = document.getElementById("tv-stream-sync-bar");
+    if (syncBar) {
+      syncBar.classList.toggle("hidden", !isMr);
+      syncBar.classList.toggle("flex", isMr);
+      const lipSec =
+        typeof window._tvStreamLipsyncSec === "number"
+          ? window._tvStreamLipsyncSec
+          : Math.abs(Number(movieState?.config?.airplay_lipsync_delay_sec ?? -2.2));
+      const trimMs =
+        typeof window._tvStreamTrimMs === "number"
+          ? window._tvStreamTrimMs
+          : Number(lastKnownStatus?.audio_sync?.airplay_trim_ms ?? 0);
+      const lipPlusBtn = document.getElementById("tv-stream-lipsync-plus-btn");
+      if (lipPlusBtn) {
+        lipPlusBtn.textContent = `🎬 Bilde-synk +0,1 s (${lipSec.toFixed(1).replace(".", ",")} s)`;
+      }
+      const roomPlusBtn = document.getElementById("tv-stream-roomsync-plus-btn");
+      if (roomPlusBtn) {
+        roomPlusBtn.textContent = `📡 TV↔AirPlay +25 ms (${trimMs >= 0 ? "+" : ""}${trimMs} ms)`;
+      }
     }
 
     const spkWrap = document.getElementById("tv-stream-speakers-list");
@@ -20454,6 +20476,12 @@
         action: "media",
         ...payload,
       });
+      if (typeof res?.lipsync_delay_sec === "number") {
+        window._tvStreamLipsyncSec = res.lipsync_delay_sec;
+      }
+      if (typeof res?.airplay_trim_ms === "number") {
+        window._tvStreamTrimMs = res.airplay_trim_ms;
+      }
       if (res?.status) renderStatus(res.status);
     } catch (err) {
       showToast(err.message, true);
@@ -22280,6 +22308,18 @@
         sub_action: "set_audio_mode",
         mode: curMode === "multiroom" ? "hdmi" : "multiroom",
       });
+    });
+    document.getElementById("tv-stream-lipsync-minus-btn")?.addEventListener("click", () => {
+      sendTvStreamingMediaAction({ sub_action: "adjust_lipsync", delta_sec: -0.1 });
+    });
+    document.getElementById("tv-stream-lipsync-plus-btn")?.addEventListener("click", () => {
+      sendTvStreamingMediaAction({ sub_action: "adjust_lipsync", delta_sec: 0.1 });
+    });
+    document.getElementById("tv-stream-roomsync-minus-btn")?.addEventListener("click", () => {
+      sendTvStreamingMediaAction({ sub_action: "adjust_room_sync", delta_ms: -25 });
+    });
+    document.getElementById("tv-stream-roomsync-plus-btn")?.addEventListener("click", () => {
+      sendTvStreamingMediaAction({ sub_action: "adjust_room_sync", delta_ms: 25 });
     });
 
     document.querySelectorAll("[data-tv-stream-key]").forEach((btn) => {

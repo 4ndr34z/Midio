@@ -446,6 +446,7 @@ class MidioStateEngine:
             daemon=True,
         )
         self._tv_viz_thread.start()
+        self._sync_tv_streaming_lipsync_file()
 
         threading.Thread(
             target=self._init_sync_bus_worker,
@@ -462,7 +463,7 @@ class MidioStateEngine:
                 self.airplay_sender.restore_saved_speaker_volumes(only_selected=False, seed_missing=True)
                 if not self.backend.is_simulator and self.airplay_sender.is_player_healthy() and self.airplay_sender.has_selected_remote_speakers():
                     with self._lock:
-                        if not self.playing and self.source == "idle":
+                        if not self.playing and self.source == "idle" and self._active_tv_streaming is None:
                             self.playing = True
                             self.source = "radio"
                             self.using_airplay_sender = True
@@ -1201,10 +1202,40 @@ class MidioStateEngine:
             paused=False,
         )
 
+    def _sync_tv_streaming_lipsync_file(self) -> int:
+        """Oppdaterer /run/midio/tv_streaming_audio_delay_usec for Chromiums PulseAudio leppesynk-modul mot AirPlay 2."""
+        with self._lock:
+            is_stream_mr = bool(
+                isinstance(self._active_tv_streaming, dict)
+                and self._active_tv_streaming.get("tv_audio_mode") == "multiroom"
+                and self.inbound_airplay_bridge_active
+            )
+        if is_stream_mr:
+            raw_sec = abs(float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20)))
+            delay_usec = int(round(max(0.0, min(5.0, raw_sec)) * 1_000_000))
+        else:
+            delay_usec = 0
+
+        target = self.run_dir / "tv_streaming_audio_delay_usec"
+        prev = getattr(self, "_last_streaming_delay_usec", None)
+        if prev == delay_usec and target.is_file():
+            return delay_usec
+        try:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(f"{delay_usec}\n", encoding="utf-8")
+            os.chmod(tmp, 0o644)
+            tmp.replace(target)
+            self._last_streaming_delay_usec = delay_usec
+        except OSError:
+            pass
+        return delay_usec
+
     def _build_tv_streaming_media_snapshot(self) -> dict[str, Any]:
         dsp_st = self.backend.get_dsp_status()
         dsp_prof = str(dsp_st.get("profile") or "flat").strip().lower()
         speakers = self.list_all_speakers()
+        sync_cfg = self.backend.get_audio_sync_config()
         with self._lock:
             ts = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
             m_cfg = self.movies.get_config()
@@ -1214,6 +1245,7 @@ class MidioStateEngine:
             vol = int(self.volume)
             muted = bool(self.muted)
             bridge_on = bool(self.inbound_airplay_bridge_active)
+            lipsync_sec = round(abs(float(m_cfg.get("airplay_lipsync_delay_sec", -2.20))), 2)
         return {
             "ok": True,
             "tv_streaming": ts,
@@ -1226,6 +1258,8 @@ class MidioStateEngine:
             "cinema_fx": c_fx,
             "tv_audio_mode": a_mode,
             "multiroom_bridge_active": bridge_on,
+            "lipsync_delay_sec": lipsync_sec,
+            "airplay_trim_ms": int(sync_cfg.get("airplay_trim_ms", 0)),
             "speakers": [
                 {
                     "id": str(sp.get("id") or ""),
@@ -1262,6 +1296,7 @@ class MidioStateEngine:
             self.using_airplay_sender = False
 
         def _restore_stream_hw() -> None:
+            self._sync_tv_streaming_lipsync_file()
             if was_multiroom and not self.playing:
                 self.backend.stop_inbound_pipe_feeder()
                 self.airplay_sender.stop()
@@ -1269,6 +1304,7 @@ class MidioStateEngine:
                 self.backend.set_hdmi_speaker_state(volume=prev_hdmi_restore)
             self._active_engine_targets()
             self._apply_live_volume_targets(cur_vol, cur_muted, persist_speakers=False)
+            self._sync_tv_streaming_lipsync_file()
 
         threading.Thread(target=_restore_stream_hw, name="stream-vol-restore", daemon=True).start()
         if send_home_cmd:
@@ -1356,6 +1392,7 @@ class MidioStateEngine:
                 self._clear_active_tv_streaming_locked(send_home_cmd=False)
                 self._last_user_activity_mono = time.monotonic()
                 self._bump_rev_locked()
+            self._sync_tv_streaming_lipsync_file()
             seq = self._push_tv_browser_cmd("home", {})
             return {
                 "ok": True,
@@ -1490,6 +1527,34 @@ class MidioStateEngine:
                     v_arg = int(req["volume"]) if "volume" in req and req["volume"] is not None else None
                     m_arg = bool(req["muted"]) if "muted" in req and req["muted"] is not None else None
                     self.set_volume(volume=v_arg, muted=m_arg)
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub == "adjust_lipsync":
+                cur_sec = abs(float(self.movies.get_config().get("airplay_lipsync_delay_sec", -2.20)))
+                if "delay_sec" in req and req["delay_sec"] is not None:
+                    next_sec = round(max(0.0, min(4.5, abs(float(req["delay_sec"])))), 2)
+                else:
+                    delta_s = float(req.get("delta_sec") or 0.0)
+                    next_sec = round(max(0.0, min(4.5, cur_sec + delta_s)), 2)
+                self.movies.update_config({"airplay_lipsync_delay_sec": -next_sec})
+                self._sync_tv_streaming_lipsync_file()
+                with self._lock:
+                    self._bump_rev_locked()
+                snap = self._build_tv_streaming_media_snapshot()
+                snap["status"] = self.get_status()
+                return snap
+
+            if sub == "adjust_room_sync":
+                cur_trim = int(self.backend.get_audio_sync_config().get("airplay_trim_ms", 0))
+                if "trim_ms" in req and req["trim_ms"] is not None:
+                    next_trim = max(-800, min(800, int(req["trim_ms"])))
+                else:
+                    next_trim = max(-800, min(800, cur_trim + int(req.get("delta_ms") or 0)))
+                self.backend.set_audio_sync_config(airplay_trim_ms=next_trim)
+                with self._lock:
+                    self._bump_rev_locked()
                 snap = self._build_tv_streaming_media_snapshot()
                 snap["status"] = self.get_status()
                 return snap
@@ -2605,6 +2670,12 @@ class MidioStateEngine:
 
     def _reconcile_live_output_engines(self) -> None:
         """Starter/stopper AirPlay 2 (OwnTone), synkron multirom PCM-bro og lokal PipeWire/HDMI/BT sømløst midt i avspilling."""
+        try:
+            self._reconcile_live_output_engines_inner()
+        finally:
+            self._sync_tv_streaming_lipsync_file()
+
+    def _reconcile_live_output_engines_inner(self) -> None:
         want_airplay, want_local = self._active_engine_targets()
         with self._lock:
             if (

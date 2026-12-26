@@ -1021,6 +1021,8 @@
     const aMode = String(st.tv_audio_mode || "hdmi");
     const vol = typeof st.volume === "number" ? st.volume : 85;
     const muted = Boolean(st.muted);
+    const lipsyncSec = typeof st.lipsync_delay_sec === "number" ? st.lipsync_delay_sec : 2.2;
+    const trimMs = typeof st.airplay_trim_ms === "number" ? st.airplay_trim_ms : 0;
     const speakers = Array.isArray(st.speakers) ? st.speakers : [];
 
     const head = document.createElement("div");
@@ -1119,6 +1121,55 @@
     });
     panelEl.appendChild(fxRowEl);
     rowsOut.push(fxRowItems);
+
+    // 2b. Finjustering av Bilde-synk (Leppesynk mot AirPlay 2) & TV↔AirPlay Rom-synk når Multi-rom er på
+    if (aMode === "multiroom") {
+      const lblSync = document.createElement("div");
+      lblSync.className = "sec-lbl";
+      lblSync.textContent =
+        "Synkronisering Multi-rom • Bilde-synk: " +
+        lipsyncSec.toFixed(1) +
+        " s • TV↔AirPlay trim: " +
+        (trimMs >= 0 ? "+" : "") +
+        trimMs +
+        " ms";
+      panelEl.appendChild(lblSync);
+
+      const syncRowEl = document.createElement("div");
+      syncRowEl.className = "fx-row";
+      const syncRIdx = rowsOut.length;
+      const syncSpecs = [
+        {
+          label: "🎬 Bilde-synk −0.1s",
+          payload: { sub_action: "adjust_lipsync", delta_sec: -0.1 },
+        },
+        {
+          label: "🎬 Bilde-synk +0.1s (" + lipsyncSec.toFixed(1) + "s)",
+          payload: { sub_action: "adjust_lipsync", delta_sec: 0.1 },
+        },
+        {
+          label: "📡 TV↔AirPlay −25ms",
+          payload: { sub_action: "adjust_room_sync", delta_ms: -25 },
+        },
+        {
+          label: "📡 TV↔AirPlay +25ms (" + (trimMs >= 0 ? "+" : "") + trimMs + "ms)",
+          payload: { sub_action: "adjust_room_sync", delta_ms: 25 },
+        },
+      ];
+      const syncRowItems = [];
+      syncSpecs.forEach((sp, cIdx) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "kbtn";
+        b.textContent = sp.label;
+        const pick = () => sendAct(sp.payload, syncRIdx, cIdx);
+        b.addEventListener("click", pick);
+        syncRowEl.appendChild(b);
+        syncRowItems.push({ el: b, onPick: pick });
+      });
+      panelEl.appendChild(syncRowEl);
+      rowsOut.push(syncRowItems);
+    }
 
     // 3. Synkrone AirPlay 2-, Bluetooth- og TV-høyttalere
     if (speakers.length > 0) {

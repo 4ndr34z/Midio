@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import struct
+import subprocess
 import sys
 import time
 import urllib.request
@@ -26,6 +27,64 @@ DESKTOP_CHROME_UA = (
 )
 WINDOWS_CHROME_UA = DESKTOP_CHROME_UA
 DEFAULT_EXT_DIR = Path(__file__).resolve().parent.parent / "assets" / "tv_kiosk_ext"
+PULSE_LIPSYNC_C_SRC = Path(__file__).resolve().parent.parent / "assets" / "pulse_lipsync_shim.c"
+
+
+def _ensure_pulse_lipsync_preload_so(
+    build_dir: Path,
+    c_src: Path = PULSE_LIPSYNC_C_SRC,
+) -> Path | None:
+    """Kompilerer lettvekts pa_stream_get_latency@PULSE_0-modul for automatisk 2,2 s leppesynk mot AirPlay 2."""
+    if not c_src.is_file():
+        return None
+    cc_bin = shutil.which("gcc") or shutil.which("cc")
+    if not cc_bin:
+        return None
+    try:
+        build_dir.mkdir(parents=True, exist_ok=True)
+        so_path = build_dir / "libmidio_pulse_lipsync.so"
+        src_mtime = c_src.stat().st_mtime
+        if so_path.is_file() and so_path.stat().st_size > 1024 and so_path.stat().st_mtime >= src_mtime:
+            return so_path
+        ver_map = build_dir / "pulse_lipsync.ver"
+        ver_map.write_text(
+            "PULSE_0 {\n  global:\n    pa_stream_get_latency;\n  local:\n    *;\n};\n",
+            encoding="utf-8",
+        )
+        tmp_so = build_dir / f"libmidio_pulse_lipsync.{os.getpid()}.so"
+        res = subprocess.run(
+            [
+                cc_bin,
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                f"-Wl,--version-script={ver_map}",
+                str(c_src),
+                "-ldl",
+                "-o",
+                str(tmp_so),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+        try:
+            ver_map.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if res.returncode == 0 and tmp_so.is_file() and tmp_so.stat().st_size > 1024:
+            os.chmod(tmp_so, 0o755)
+            tmp_so.replace(so_path)
+            return so_path
+        try:
+            tmp_so.unlink(missing_ok=True)
+        except OSError:
+            pass
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
 
 _CURSOR_ALIASES = (
     "default",
@@ -522,6 +581,7 @@ def main() -> int:
     cache_dir = Path(f"/tmp/midio-tv-kiosk-cache-{uid}")
     cache_dir.mkdir(parents=True, exist_ok=True)
     _prepare_clean_chromium_profile(profile_dir)
+    preload_so = _ensure_pulse_lipsync_preload_so(profile_dir)
 
     _wait_for_local_web(timeout_sec=16.0)
 
@@ -559,8 +619,9 @@ def main() -> int:
         mode_script = _write_wlr_mode_lock_script(labwc_dir, low_mem=low_mem)
         launcher_sh = labwc_dir / "launch_browser.sh"
         quoted_cmd = " ".join(shlex.quote(arg) for arg in chromium_argv)
+        preload_line = f"export LD_PRELOAD={shlex.quote(str(preload_so))}\n" if preload_so else ""
         launcher_sh.write_text(
-            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\n/usr/bin/python3 {shlex.quote(str(mode_script))} --watch >/dev/null 2>&1 &\nexec {quoted_cmd}\n",
+            f"#!/bin/sh\n/usr/bin/python3 {shlex.quote(str(mode_script))} >/dev/null 2>&1\n/usr/bin/python3 {shlex.quote(str(mode_script))} --watch >/dev/null 2>&1 &\n{preload_line}exec {quoted_cmd}\n",
             encoding="utf-8",
         )
         os.chmod(launcher_sh, 0o700)
@@ -568,6 +629,8 @@ def main() -> int:
         return 0
 
     assert cage_bin is not None
+    if preload_so:
+        os.environ["LD_PRELOAD"] = str(preload_so)
     os.execv(cage_bin, [cage_bin, "-d", "-s", "--", *chromium_argv])
     return 0
 

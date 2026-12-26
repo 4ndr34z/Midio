@@ -689,7 +689,7 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 self.assertEqual(mr_res["tv_audio_mode"], "multiroom")
                 self.assertEqual(daemon.get_status()["tv_streaming"]["tv_audio_mode"], "multiroom")
 
-                # 4. Juster volum via strømme-HUD
+                # 4. Juster volum, Bilde-synk (Leppesynk) og TV↔AirPlay Rom-synk via strømme-HUD
                 vol_res = daemon.handle_rpc(
                     {
                         "cmd": "tv_streaming_control",
@@ -701,12 +701,44 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 self.assertTrue(vol_res["ok"])
                 self.assertEqual(vol_res["volume"], 80)
 
-                # 5. Avslutt strømming -> eksplosjonsmodus-overstyring på lys deaktiveres rent
+                # Simuler aktiv AirPlay 2-bro -> tv_streaming_audio_delay_usec skal settes til 2 200 000 usec (2,20 s)
+                delay_file = tpath / "run" / "tv_streaming_audio_delay_usec"
+                self.assertEqual(delay_file.read_text(encoding="utf-8").strip(), "0")
+                with daemon._lock:
+                    daemon.inbound_airplay_bridge_active = True
+                daemon._sync_tv_streaming_lipsync_file()
+                self.assertEqual(delay_file.read_text(encoding="utf-8").strip(), "2200000")
+
+                lip_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "adjust_lipsync",
+                        "delta_sec": 0.1,
+                    }
+                )
+                self.assertTrue(lip_res["ok"])
+                self.assertAlmostEqual(lip_res["lipsync_delay_sec"], 2.30, places=2)
+                self.assertEqual(delay_file.read_text(encoding="utf-8").strip(), "2300000")
+
+                room_res = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "media",
+                        "sub_action": "adjust_room_sync",
+                        "delta_ms": -25,
+                    }
+                )
+                self.assertTrue(room_res["ok"])
+                self.assertEqual(room_res["airplay_trim_ms"], -25)
+
+                # 5. Avslutt strømming -> eksplosjonsmodus og 2,2 s leppesynk-forsinkelse nullstilles rent
                 home_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "home"})
                 self.assertTrue(home_res["ok"])
                 self.assertIsNone(daemon.get_status()["tv_streaming"])
                 self.assertFalse(daemon.atmosphere.is_cinema_fx_active())
                 self.assertFalse(daemon.atmosphere._is_playing_cb())
+                self.assertEqual(delay_file.read_text(encoding="utf-8").strip(), "0")
             finally:
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
@@ -781,6 +813,85 @@ class TvKioskAndRemoteTests(unittest.TestCase):
         ):
             self.assertFalse(is_local_tv_kiosk_extension_request())
             self.assertFalse(has_verified_local_tv_kiosk_token())
+
+    def test_pulse_lipsync_preload_shim_adds_dynamic_playback_delay_only_on_playback(self) -> None:
+        """Kompilerer libmidio_pulse_lipsync.so og verifiserer pa_stream_get_latency@PULSE_0 med dynamisk 2,2 s AirPlay-synk."""
+        import os
+        import shutil
+        import subprocess
+        import sys
+        from hostd.hooks.run_tv_kiosk import _ensure_pulse_lipsync_preload_so
+
+        cc_bin = shutil.which("gcc") or shutil.which("cc")
+        if not cc_bin:
+            self.skipTest("Ingen C-kompilator tilgjengelig i testmiljøet")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            shim_so = _ensure_pulse_lipsync_preload_so(tpath)
+            self.assertIsNotNone(shim_so)
+            assert shim_so is not None
+
+            # Bygg en minimal mock av libpulse.so.0 med PULSE_0 symbolversjon
+            mock_c = tpath / "mock_pulse.c"
+            mock_c.write_text(
+                """
+#include <stdint.h>
+typedef uint64_t pa_usec_t;
+struct pa_stream { int dir; };
+int pa_stream_get_direction(const struct pa_stream *s) { return s ? s->dir : 0; }
+int pa_stream_get_latency(const struct pa_stream *s, pa_usec_t *r_usec, int *neg) {
+    if (!s || !r_usec) return -1;
+    *r_usec = 42000ULL;
+    if (neg) *neg = 0;
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+            mock_ver = tpath / "mock_pulse.ver"
+            mock_ver.write_text(
+                "PULSE_0 { global: pa_stream_get_latency; pa_stream_get_direction; local: *; };\n",
+                encoding="utf-8",
+            )
+            mock_so = tpath / "libmock_pulse.so"
+            subprocess.run(
+                [cc_bin, "-shared", "-fPIC", f"-Wl,--version-script={mock_ver}", str(mock_c), "-o", str(mock_so)],
+                check=True,
+            )
+
+            delay_f = tpath / "delay_usec"
+            delay_f.write_text("0\n", encoding="utf-8")
+
+            runner_py = f"""
+import ctypes, os, time
+lib = ctypes.CDLL({str(mock_so)!r}, mode=ctypes.RTLD_GLOBAL)
+shim = ctypes.CDLL(None)
+class FakeStream(ctypes.Structure):
+    _fields_ = [("dir", ctypes.c_int)]
+play_s = FakeStream(1)
+rec_s = FakeStream(2)
+u = ctypes.c_uint64(0)
+neg = ctypes.c_int(0)
+fn = shim.pa_stream_get_latency
+fn.argtypes = [ctypes.POINTER(FakeStream), ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_int)]
+fn.restype = ctypes.c_int
+
+assert fn(ctypes.byref(play_s), ctypes.byref(u), ctypes.byref(neg)) == 0
+d0 = u.value
+open({str(delay_f)!r}, "w").write("2200000\\n")
+time.sleep(0.16)
+assert fn(ctypes.byref(play_s), ctypes.byref(u), ctypes.byref(neg)) == 0
+d_play = u.value
+assert fn(ctypes.byref(rec_s), ctypes.byref(u), ctypes.byref(neg)) == 0
+d_rec = u.value
+print(f"{{d0}},{{d_play}},{{d_rec}}")
+"""
+            env = dict(os.environ)
+            env["LD_PRELOAD"] = f"{shim_so}:{mock_so}"
+            env["MIDIO_PULSE_DELAY_FILE"] = str(delay_f)
+            out = subprocess.check_output([sys.executable, "-c", runner_py], env=env, text=True).strip()
+            self.assertEqual(out, "42000,2242000,42000")
 
 
 if __name__ == "__main__":

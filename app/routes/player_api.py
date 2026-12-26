@@ -2862,7 +2862,16 @@ def player_tv_streaming_control():
                 rpc_payload[k] = body[k]
     elif action == "media":
         sub = str(body.get("sub_action") or "").strip().lower()
-        if sub not in {"set_dsp", "set_cinema_lights", "set_cinema_fx", "set_audio_mode", "toggle_speaker", "set_volume"}:
+        if sub not in {
+            "set_dsp",
+            "set_cinema_lights",
+            "set_cinema_fx",
+            "set_audio_mode",
+            "toggle_speaker",
+            "set_volume",
+            "adjust_lipsync",
+            "adjust_room_sync",
+        }:
             return jsonify({"ok": False, "error": "Ugyldig lyd-/stemningshandling."}), 400
         rpc_payload["sub_action"] = sub
         if "profile" in body:
@@ -2878,7 +2887,12 @@ def player_tv_streaming_control():
             rpc_payload["speaker_id"] = sid
         if "selected" in body and body["selected"] is not None:
             rpc_payload["selected"] = bool(body["selected"])
-        for num_k, lo, hi in (("volume", 0, 100), ("delta", -30, 30)):
+        for num_k, lo, hi in (
+            ("volume", 0, 100),
+            ("delta", -30, 30),
+            ("delta_ms", -400, 400),
+            ("trim_ms", -800, 800),
+        ):
             if num_k in body and body[num_k] is not None:
                 try:
                     v_i = int(body[num_k])
@@ -2887,6 +2901,15 @@ def player_tv_streaming_control():
                 if not lo <= v_i <= hi:
                     return jsonify({"ok": False, "error": f"Verdi for {num_k} er utenfor gyldig område."}), 400
                 rpc_payload[num_k] = v_i
+        for flt_k, f_lo, f_hi in (("delta_sec", -1.5, 1.5), ("delay_sec", 0.0, 4.5)):
+            if flt_k in body and body[flt_k] is not None:
+                try:
+                    v_f = round(float(body[flt_k]), 3)
+                except (TypeError, ValueError):
+                    return jsonify({"ok": False, "error": f"Ugyldig desimaltall for {flt_k}."}), 400
+                if not f_lo <= v_f <= f_hi:
+                    return jsonify({"ok": False, "error": f"Verdi for {flt_k} er utenfor gyldig område."}), 400
+                rpc_payload[flt_k] = v_f
         if "muted" in body and body["muted"] is not None:
             rpc_payload["muted"] = bool(body["muted"])
 
