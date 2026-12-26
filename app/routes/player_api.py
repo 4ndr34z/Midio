@@ -1902,7 +1902,7 @@ def player_fleet_overview():
         return jsonify({"ok": False, "error": "Kun tilgjengelig på lokalnettet."}), 403
 
     force = request.args.get("refresh") == "1"
-    disc_resp = hostd_rpc({"cmd": "fleet_discover", "force": force}, timeout=9.5)
+    disc_resp = hostd_rpc({"cmd": "fleet_discover", "force": force}, timeout=14.0)
     discovered = disc_resp.get("peers", []) if disc_resp.get("ok") else []
     identity = disc_resp.get("identity") or {}
     if not identity:

@@ -1841,7 +1841,7 @@ class MidioStateEngine:
                     h_short = host_fqdn.split(".")[0].strip()
                     if h_short and h_short == own_host:
                         continue
-                    clean_hint = raw_name.split("@", 1)[-1].replace("\\032", " ").strip()
+                    clean_hint = raw_name.replace("\\064", "@").split("@", 1)[-1].replace("\\032", " ").strip()
                     entry = candidates.setdefault(
                         ip_str,
                         {
@@ -1864,19 +1864,40 @@ class MidioStateEngine:
 
         def _probe_candidate(item: tuple[str, dict[str, str]]) -> dict[str, Any] | None:
             ip_addr, meta = item
-            # 1. Prøv /api/player/fleet/hello over HTTPS først (unngår 301-redirect fra port 80), deretter HTTP og /healthz
-            for url in (
-                f"https://{ip_addr}/api/player/fleet/hello",
-                f"http://{ip_addr}/api/player/fleet/hello",
-                f"http://{ip_addr}/healthz",
-                f"https://{ip_addr}/healthz",
-            ):
+            # Rask TCP-port-sjekk (0.45s) så ikke-Midio AirPlay-høyttalere / mobiler med brannmur aldri blokkerer i 12 sek
+            has_443 = False
+            has_80 = False
+            for p_num in (443, 80):
+                try:
+                    with socket.create_connection((ip_addr, p_num), timeout=0.45):
+                        if p_num == 443:
+                            has_443 = True
+                            break
+                        has_80 = True
+                except OSError:
+                    continue
+            if not has_443 and not has_80:
+                return None
+
+            probe_urls: list[str] = []
+            if has_443:
+                probe_urls.extend([
+                    f"https://{ip_addr}/api/player/fleet/hello",
+                    f"https://{ip_addr}/healthz",
+                ])
+            if has_80:
+                probe_urls.extend([
+                    f"http://{ip_addr}/api/player/fleet/hello",
+                    f"http://{ip_addr}/healthz",
+                ])
+
+            for url in probe_urls:
                 try:
                     req = urllib.request.Request(url, headers={"User-Agent": "MidioFleet/1.0", "Accept": "application/json"})
                     if url.startswith("https://"):
-                        resp_cm = urllib.request.urlopen(req, timeout=3.5, context=ssl_ctx)
+                        resp_cm = urllib.request.urlopen(req, timeout=2.8, context=ssl_ctx)
                     else:
-                        resp_cm = urllib.request.urlopen(req, timeout=2.5)
+                        resp_cm = urllib.request.urlopen(req, timeout=2.0)
                     with resp_cm as resp:
                         body = json.loads(resp.read(16384).decode("utf-8", errors="replace"))
                         if not isinstance(body, dict):
@@ -1920,7 +1941,7 @@ class MidioStateEngine:
             return None
 
         discovered: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+        with ThreadPoolExecutor(max_workers=min(16, len(candidates))) as pool:
             for res_peer in pool.map(_probe_candidate, list(candidates.items())):
                 if res_peer is not None:
                     discovered.append(res_peer)
