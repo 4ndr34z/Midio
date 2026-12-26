@@ -91,7 +91,7 @@ apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null |
 apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils nfs-common nfs-kernel-server exfatprogs ntfs-3g 2>/dev/null || true
 systemctl stop nfs-server.service 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
-  libchromaprint-tools cdparanoia lsdvd eject flac rtl-sdr squeezelite 2>/dev/null || true
+  libchromaprint-tools cdparanoia lsdvd eject 7zip flac rtl-sdr squeezelite 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc wlr-randr chromium 2>/dev/null \
   || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage wlr-randr chromium-browser 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends libwidevinecdm0 2>/dev/null || true

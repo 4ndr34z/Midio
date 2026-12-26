@@ -4457,9 +4457,10 @@ class MidioStateEngine:
             sub_tracks = list(mov.get("subtitle_tracks") or [])
             chapters_cnt = len(mov.get("chapters") or [])
 
-            if mov.get("is_dvd_folder") or src_path.suffix.lower() == ".iso":
+            if mov.get("is_dvd_folder") or mov.get("is_dvd_image") or src_path.suffix.lower() in {".iso", ".img"}:
                 dvd_device = str(src_path)
-                target = "dvd://"
+                main_t = int(mov.get("dvd_main_title") or 0)
+                target = f"dvd://{main_t - 1}" if main_t > 1 else "dvd://"
             else:
                 target = str(src_path)
 

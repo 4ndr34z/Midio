@@ -189,11 +189,11 @@ if ! [[ -x /sbin/mount.cifs || -x /usr/sbin/mount.cifs ]] || ! [[ -x /sbin/mount
 fi
 
 # Sikre Vinyl-ID (fpcalc), USB CD/DVD-spiller/FLAC-ripper, RTL-SDR DAB+/FM og Squeezelite på verten
-if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v lsdvd >/dev/null 2>&1 || ! command -v flac >/dev/null 2>&1 || ! command -v rtl_fm >/dev/null 2>&1 || ! command -v squeezelite >/dev/null 2>&1; then
+if ! command -v fpcalc >/dev/null 2>&1 || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v lsdvd >/dev/null 2>&1 || ! command -v 7z >/dev/null 2>&1 || ! command -v flac >/dev/null 2>&1 || ! command -v rtl_fm >/dev/null 2>&1 || ! command -v squeezelite >/dev/null 2>&1; then
   echo "[$(date -Is)] Installerer Vinyl-ID, USB CD/DVD/FLAC, RTL-SDR DAB+/FM og Squeezelite..."
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends \
-    libchromaprint-tools cdparanoia lsdvd eject flac rtl-sdr squeezelite >/dev/null 2>&1 || true
+    libchromaprint-tools cdparanoia lsdvd eject 7zip flac rtl-sdr squeezelite >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends welle.io >/dev/null 2>&1 || true
 fi
 if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then

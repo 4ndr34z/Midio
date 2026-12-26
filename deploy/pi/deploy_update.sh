@@ -107,9 +107,9 @@ PY
     if ! command -v espeak-ng >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y espeak-ng >/dev/null 2>&1 || true
     fi
-    if ! dpkg -s cifs-utils >/dev/null 2>&1 || ! dpkg -s nfs-common >/dev/null 2>&1 || ! [[ -x /usr/sbin/exportfs || -x /sbin/exportfs ]] || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v lsdvd >/dev/null 2>&1 || ! command -v eject >/dev/null 2>&1; then
+    if ! dpkg -s cifs-utils >/dev/null 2>&1 || ! dpkg -s nfs-common >/dev/null 2>&1 || ! [[ -x /usr/sbin/exportfs || -x /sbin/exportfs ]] || ! command -v cdparanoia >/dev/null 2>&1 || ! command -v lsdvd >/dev/null 2>&1 || ! command -v eject >/dev/null 2>&1 || ! command -v 7z >/dev/null 2>&1; then
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null 2>&1 || true
-      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y cifs-utils nfs-common nfs-kernel-server exfatprogs ntfs-3g cdparanoia lsdvd eject >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y cifs-utils nfs-common nfs-kernel-server exfatprogs ntfs-3g cdparanoia lsdvd eject 7zip >/dev/null 2>&1 || true
       if [[ ! -f /etc/exports.d/midio-nas.exports ]]; then
         sudo systemctl stop nfs-server.service 2>/dev/null || true
       fi

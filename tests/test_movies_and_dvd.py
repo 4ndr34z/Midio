@@ -16,6 +16,7 @@ from hostd.backends.movie_engine import (
     MovieEngine,
     convert_ass_to_webvtt,
     convert_srt_or_vtt_to_webvtt,
+    is_optical_disc_image,
     parse_movie_filename,
 )
 from hostd.hooks.manage_audiobook_nas import MOUNT_TARGETS, _resolve_target_point
@@ -1183,6 +1184,103 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
         self.assertEqual(updated_bb["genre"], "Action, Komedie")
         self.assertIn("Miami", updated_bb["description"])
         self.assertTrue(self.engine.meta_cache_path.is_file())
+
+    def test_smb_scene_folders_dvd_img_vobsub_and_rar_unpack(self) -> None:
+        root = self.nas_dir
+
+        # 1. Scene-mappenavn skal trumfe kryptiske kortfilnavn (vcore-blindfury.iso, KraBBa-kickass.mkv, dogma-innsyn.img)
+        p_blind = parse_movie_filename(
+            root / "Video/Action/Blind.Fury.1989.MULTISUBS.iNTERNAL.PAL.DVDR-Vcore/vcore-blindfury.iso",
+            root,
+        )
+        self.assertEqual(p_blind["title"], "Blind Fury")
+        self.assertEqual(p_blind["year"], 1989)
+        self.assertEqual(p_blind["format_badge"], "DVD-ISO")
+        self.assertEqual(p_blind["quality_badge"], "DVD")
+
+        p_kick = parse_movie_filename(
+            root / "Video/Action/Kick-Ass.2.2013.NORDiC.720p.WebRip.x264-KraBBa/KraBBa-kickass.mkv",
+            root,
+        )
+        self.assertEqual(p_kick["title"], "Kick-Ass 2")
+        self.assertEqual(p_kick["year"], 2013)
+
+        p_dogma = parse_movie_filename(
+            root / "Video/Action/Dogma.1999.NORDIC.PAL.DVDR-iNNSYN/dogma-innsyn.img",
+            root,
+        )
+        self.assertEqual(p_dogma["title"], "Dogma")
+        self.assertEqual(p_dogma["year"], 1999)
+        self.assertEqual(p_dogma["format_badge"], "DVD-IMG")
+
+        # Sammenlimt årstall uten punktum/mellomrom ("Down2013") + MULTiSUB
+        p_dead = parse_movie_filename(
+            root / "Video/Action/Dead.Man.Down2013.MULTiSUB.DVDRip.x264.AAC-little_devil/Dead.Man.Down2013.MULTiSUB.DVDRip.x264.AAC-little_devil.mkv",
+            root,
+        )
+        self.assertEqual(p_dead["title"], "Dead Man Down")
+        self.assertEqual(p_dead["year"], 2013)
+
+        # Undertittel-fil inne i fullt navngitt filmmappe (Indiana Jones) + stor forbokstav fra mappe
+        p_indy = parse_movie_filename(
+            root / "Video/Action/Indiana.Jones.COMPLETE.Quadrilogy/Indiana.Jones.And.The.Kingdom.Of.The.Crystal.Skull.2008.1080p.BluRay.x264/The.Kingdom.Of.The.Crystal.Skull.2008.1080p.BluRay.x264.mp4",
+            root,
+        )
+        self.assertEqual(p_indy["title"], "Indiana Jones And The Kingdom Of The Crystal Skull")
+        self.assertEqual(p_indy["year"], 2008)
+
+        p_esc = parse_movie_filename(
+            root / "Video/Action/Escape.Plan.2013.720p.BluRay.x264-SPARKS/escape.plan.2013.720p.bluray.x264-sparks.mkv",
+            root,
+        )
+        self.assertEqual(p_esc["title"], "Escape Plan")
+
+        # To-delt CD01/CD02 bak årstall skal beholde (CD1)/(CD2) i visningstittel, men ren clean_name for IMDb
+        p_robo1 = parse_movie_filename(
+            root / "Video/Action/Robocop.2.1990.SWESUB.DVDRip.XviD-Pride86/Robocop.2.1990.SWESUB.DVDRip.XviD-Pride86.CD01.avi",
+            root,
+        )
+        self.assertEqual(p_robo1["title"], "Robocop 2 (CD1)")
+        self.assertEqual(p_robo1["clean_name"], "Robocop 2")
+        self.assertEqual(p_robo1["year"], 1990)
+
+        # 2. Ekte ISO9660/UDF .img DVD-avbildning skal indekseres, mens rå OS/SD-kort .img skal ignoreres
+        dvd_img_dir = root / "Video/Action/Dogma.1999.NORDIC.PAL.DVDR-iNNSYN"
+        dvd_img_dir.mkdir(parents=True, exist_ok=True)
+        dvd_img_file = dvd_img_dir / "dogma-innsyn.img"
+        with dvd_img_file.open("wb") as fh:
+            fh.seek(0x8000)
+            fh.write(b"\x01CD001\x01\x00" + b"DOGMA".ljust(64, b" "))
+        self.assertTrue(is_optical_disc_image(dvd_img_file))
+
+        raw_sd_img = root / "Video/Action/raspios-bookworm-arm64.img"
+        raw_sd_img.write_bytes(b"\x00" * 65536)
+        self.assertFalse(is_optical_disc_image(raw_sd_img))
+
+        # 3. Ekstern VobSub (.idx + .sub) skal oppdages som bitmap-undertekst for HDMI/mpv
+        vobsub_mov = root / "Video/Action/Brazil.1985.mkv"
+        shutil.copyfile(self.mkv_path, vobsub_mov)
+        (root / "Video/Action/Brazil.1985.idx").write_text("# VobSub index file, v7\nid: no, index: 0\n", encoding="utf-8")
+        (root / "Video/Action/Brazil.1985.sub").write_bytes(b"\x00\x00\x01\xba" * 64)
+
+        scanned = self.engine.scan_now(reason="smb_edge_cases", blocking=True)
+        titles = {m["title"]: m for m in scanned}
+        self.assertIn("Dogma", titles)
+        self.assertTrue(titles["Dogma"]["is_dvd_image"])
+        self.assertNotIn("raspios-bookworm-arm64", titles)
+        self.assertIn("Brazil", titles)
+        idx_subs = [s for s in titles["Brazil"]["subtitle_tracks"] if s.get("codec") == "vobsub"]
+        self.assertEqual(len(idx_subs), 1)
+        self.assertTrue(idx_subs[0]["is_bitmap"])
+
+        # FFmpeg-kommando for .img DVD-avbildning skal bruke -f dvdvideo (aldri rå GEM-raster)
+        ff_cmd, ff_mode = self.engine.build_ffmpeg_stream_command(
+            kind="movie",
+            movie=self.engine.get_movie(titles["Dogma"]["uid"]),
+            use_dvd_pipe=False,
+        )
+        self.assertEqual(ff_mode, "transcode")
+        self.assertIn("dvdvideo", ff_cmd)
 
 
 if __name__ == "__main__":
