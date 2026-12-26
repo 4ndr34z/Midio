@@ -28,6 +28,7 @@ from app.auth import (
     extract_verified_cast_token,
     format_wait_duration_nb,
     get_admin_access_lockout,
+    get_csrf_token,
     get_ip_pin_stripe_lock,
     get_room_pin_lockout,
     is_admin_authenticated,
