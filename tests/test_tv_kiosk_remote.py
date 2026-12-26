@@ -174,6 +174,8 @@ class TvKioskAndRemoteTests(unittest.TestCase):
 
         app_js = (REPO_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn("resolveContextualSearchScope", app_js)
+        self.assertIn("matchesSmartSearch", app_js)
+        self.assertIn("scoreSmartSearch", app_js)
         self.assertIn("wantMovies", app_js)
         self.assertIn('data-search-scope', app_js)
 

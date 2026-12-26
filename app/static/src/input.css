@@ -2601,6 +2601,14 @@ html.tv-kiosk-mode {
   }
 }
 
+/* Hold søkevinduet og trefflisten fullt synlig OVER skjermtastaturet på TV */
+html.tv-kiosk-mode #global-search-modal {
+  padding-top: 0.75rem !important;
+}
+html.tv-kiosk-mode #global-search-results {
+  max-height: 37vh !important;
+}
+
 html.tv-kiosk-mode,
 html.tv-kiosk-mode * {
   cursor: none !important;

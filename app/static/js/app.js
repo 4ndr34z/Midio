@@ -69,6 +69,48 @@
   let fsKioskActive = false;
   let fsWakeLock = null;
 
+  // 100 % case-insensitive, Unicode- og tegnsettings-tolerant søkemotor (finner f.eks. "kill bill", "Kill Bill: Vol. 1", "Kill.Bill.Vol.2", "kill bill 2" og "killbill")
+  function normalizeSearchText(val) {
+    const raw = String(val || "");
+    const folded = typeof raw.normalize === "function" ? raw.normalize("NFKC").toLowerCase() : raw.toLowerCase();
+    return folded
+      .replace(/[._:,\-–—/\\()[\]'"!?+]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function matchesSmartSearch(haystack, rawQuery) {
+    const normQ = normalizeSearchText(rawQuery);
+    if (!normQ) return true;
+    const normHay = normalizeSearchText(haystack);
+    if (!normHay) return false;
+    const tokens = normQ.split(" ").filter(Boolean);
+    if (tokens.length > 0 && tokens.every((tok) => normHay.includes(tok))) {
+      return true;
+    }
+    const compQ = normQ.replace(/\s+/g, "");
+    if (compQ.length >= 2 && normHay.replace(/\s+/g, "").includes(compQ)) {
+      return true;
+    }
+    return false;
+  }
+
+  function scoreSmartSearch(titleStr, secondaryStr, extraStr, rawQuery) {
+    const normQ = normalizeSearchText(rawQuery);
+    if (!normQ) return 50;
+    const fullHay = `${titleStr || ""} ${secondaryStr || ""} ${extraStr || ""}`;
+    if (!matchesSmartSearch(fullHay, normQ)) return -1;
+    const normT = normalizeSearchText(titleStr);
+    const compT = normT.replace(/\s+/g, "");
+    const compQ = normQ.replace(/\s+/g, "");
+    if (normT === normQ || (compQ.length >= 2 && compT === compQ)) return 0;
+    if (normT.startsWith(normQ) || (compQ.length >= 2 && compT.startsWith(compQ))) return 5;
+    if (normT.includes(normQ) || (compQ.length >= 2 && compT.includes(compQ))) return 12;
+    if (matchesSmartSearch(titleStr, normQ)) return 20;
+    if (matchesSmartSearch(secondaryStr, normQ)) return 35;
+    return 50;
+  }
+
   const COUNTRY_LABELS = {
     NO: { nb: "Norge", en: "Norway", curated: true },
     GB: { nb: "Storbritannia (UK)", en: "United Kingdom", curated: true },
@@ -5936,13 +5978,13 @@
 
   // --- Filtrering av kanalliste ---
   function applyStationFilter() {
-    const q = (document.getElementById("station-search")?.value || "").trim().toLowerCase();
+    const rawQ = (document.getElementById("station-search")?.value || "").trim();
     let visibleCount = 0;
     document.querySelectorAll(".station-row").forEach((row) => {
       const cat = row.getAttribute("data-category") || "";
-      const hay = row.getAttribute("data-search") || "";
+      const hay = row.getAttribute("data-search") || row.textContent || "";
       const catOk = activeCategory === "all" || cat === activeCategory;
-      const qOk = !q || hay.includes(q);
+      const qOk = !rawQ || matchesSmartSearch(hay, rawQ);
       if (catOk && qOk) {
         row.classList.remove("hidden");
         visibleCount += 1;
@@ -14205,8 +14247,10 @@
       if (wantMovies) {
         if (movieState.dvd?.disc_present && movieState.dvd?.disc) {
           const dTitle = movieState.dvd.disc.title || "DVD-film";
-          if (!q || `${dTitle} dvd`.toLowerCase().includes(q)) {
+          const dvdRank = scoreSmartSearch(dTitle, "dvd plate", "", q);
+          if (!q || dvdRank >= 0) {
             hits.push({
+              rank: dvdRank,
               badge: "DVD",
               badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
               title: dTitle,
@@ -14223,9 +14267,10 @@
         const seriesList = Array.isArray(movieState.series) ? movieState.series : [];
         seriesList.forEach((sr) => {
           const eps = Array.isArray(sr.episodes) ? sr.episodes : [];
-          const hay = `${sr.title || ""} serie tv-serie`.toLowerCase();
-          if (!q || hay.includes(q)) {
+          const srRank = scoreSmartSearch(sr.title || "", "serie tv-serie", "", q);
+          if (!q || srRank >= 0) {
             hits.push({
+              rank: srRank,
               badge: tx("SERIE", "SERIES"),
               badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
               title: sr.title || "TV-serie",
@@ -14244,8 +14289,11 @@
         const moviesList = Array.isArray(movieState.movies) ? movieState.movies : [];
         moviesList.forEach((mov) => {
           if (!q && mov.is_series) return;
-          const hay = `${mov.title || ""} ${mov.official_title || ""} ${mov.clean_name || ""} ${mov.series_title || ""} ${mov.year || ""} ${mov.genre || ""} ${mov.starring || ""} ${mov.director || ""} ${mov.description || ""} ${mov.imdb_id || ""}`.toLowerCase();
-          if (!q || hay.includes(q)) {
+          const titleHay = `${mov.title || ""} ${mov.official_title || ""} ${mov.clean_name || ""} ${mov.series_title || ""}`;
+          const castHay = `${mov.starring || ""} ${mov.director || ""} ${mov.year || ""}`;
+          const extraHay = `${mov.rel_path || ""} ${mov.genre || ""} ${mov.description || ""} ${mov.imdb_id || ""}`;
+          const movRank = scoreSmartSearch(titleHay, castHay, extraHay, q);
+          if (!q || movRank >= 0) {
             const pos = Number(mov.progress?.position_sec || 0);
             const dur = Math.max(Number(mov.duration_sec || 0), Number(mov.progress?.duration_sec || 0));
             const subParts = [];
@@ -14263,6 +14311,7 @@
               ? `S${String(mov.season_num || 1).padStart(2, "0")}E${String(mov.episode_num || 1).padStart(2, "0")}`
               : "";
             hits.push({
+              rank: movRank,
               badge: epCode || tx("FILM", "MOVIE"),
               badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
               title: mov.is_series && mov.series_title ? `${mov.series_title} · ${mov.episode_title || mov.title}` : (mov.title || "Film"),
@@ -14285,9 +14334,15 @@
 
       if (wantAudiobooks) {
         cachedAudiobooksForSearch.forEach((ab) => {
-          const hay = `${ab.title || ""} ${ab.author || ""} ${ab.narrator || ""} ${ab.description || ""}`.toLowerCase();
-          if (!q || hay.includes(q)) {
+          const abRank = scoreSmartSearch(
+            `${ab.title || ""} ${ab.series || ""}`,
+            `${ab.author || ""} ${ab.narrator || ""}`,
+            ab.description || "",
+            q
+          );
+          if (!q || abRank >= 0) {
             hits.push({
+              rank: abRank,
               badge: tx("LYDBOK", "AUDIOBOOK"),
               badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
               title: ab.title || "Lydbok",
@@ -14310,10 +14365,11 @@
           if (!slug || seenSlugs.has(slug)) return;
           const name = (card.getAttribute("data-station-name") || card.textContent || "").trim();
           const cat = card.getAttribute("data-category") || "";
-          const hay = `${name} ${slug} ${cat}`.toLowerCase();
-          if (!q || hay.includes(q)) {
+          const radRank = scoreSmartSearch(name, slug, cat, q);
+          if (!q || radRank >= 0) {
             seenSlugs.add(slug);
             hits.push({
+              rank: radRank,
               badge: "RADIO",
               badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/30",
               title: card.getAttribute("data-station-name") || slug,
@@ -14332,10 +14388,11 @@
         cachedPodcastsForSearch.forEach((fd) => {
           const fid = Number(fd.id || 0);
           const title = String(fd.title || "").trim();
-          const hay = `${title} ${fd.author || ""} ${fd.description || ""}`.toLowerCase();
-          if (fid > 0 && title && (!q || hay.includes(q))) {
+          const podRank = scoreSmartSearch(title, fd.author || "", fd.description || "", q);
+          if (fid > 0 && title && (!q || podRank >= 0)) {
             seenFeedIds.add(fid);
             hits.push({
+              rank: podRank,
               badge: tx("PODKAST", "PODCAST"),
               badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
               title,
@@ -14353,9 +14410,11 @@
           const fid = Number(tile.getAttribute("data-spatial-podcast-id") || 0);
           if (!fid || seenFeedIds.has(fid)) return;
           const title = (tile.querySelector("p")?.textContent || "").trim();
-          if (title && (!q || title.toLowerCase().includes(q))) {
+          const podRank = scoreSmartSearch(title, "", "", q);
+          if (title && (!q || podRank >= 0)) {
             seenFeedIds.add(fid);
             hits.push({
+              rank: podRank,
               badge: tx("PODKAST", "PODCAST"),
               badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
               title,
@@ -14374,6 +14433,7 @@
             if (entry.kind === "ep") {
               const ep = entry.item;
               hits.push({
+                rank: 25,
                 badge: "NRK EPISODE",
                 badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
                 title: ep.title || "Episode",
@@ -14398,6 +14458,7 @@
             } else if (entry.kind === "series") {
               const sr = entry.item;
               hits.push({
+                rank: 22,
                 badge: tx("PODKAST-KATALOG", "PODCAST CATALOG"),
                 badgeCls: "bg-purple-500/20 text-purple-200 border-purple-400/30",
                 title: sr.title || "Podkast",
@@ -14419,9 +14480,10 @@
 
       if (wantMusic) {
         localLibraryAllTracks.forEach((tr, idx) => {
-          const hay = `${tr.title || ""} ${tr.artist || ""} ${tr.album || ""} ${tr.folder || ""}`.toLowerCase();
-          if (!q || hay.includes(q)) {
+          const musRank = scoreSmartSearch(tr.title || "", `${tr.artist || ""} ${tr.album || ""}`, tr.folder || "", q);
+          if (!q || musRank >= 0) {
             hits.push({
+              rank: musRank,
               badge: tr.is_smb ? "MUSIKK • NAS" : (tr.codec || "MUSIKK"),
               badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
               title: tr.title || "Låt",
@@ -14438,9 +14500,10 @@
           const d = lastUsbCdStateCache.disc;
           d.tracks.forEach((tr) => {
             const tTitle = tr.title || `Spor ${tr.number}`;
-            const hay = `${tTitle} ${d.artist || ""} ${d.album || ""}`.toLowerCase();
-            if (!q || hay.includes(q)) {
+            const cdRank = scoreSmartSearch(tTitle, `${d.artist || ""} ${d.album || ""}`, "", q);
+            if (!q || cdRank >= 0) {
               hits.push({
+                rank: cdRank,
                 badge: "CD",
                 badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/30",
                 title: `${tr.number}. ${tTitle}`,
@@ -14460,9 +14523,10 @@
       if (wantHistory) {
         cachedHistoryForSearch.forEach((it) => {
           const subMeta = [it.station_name || it.station_or_album, it.album, it.time_str].filter(Boolean).join(" · ");
-          const hay = `${it.title || ""} ${it.artist || ""} ${it.album || ""} ${it.station_name || ""} ${it.station_or_album || ""}`.toLowerCase();
-          if (q && hay.includes(q)) {
+          const hRank = scoreSmartSearch(it.title || "", `${it.artist || ""} ${it.album || ""}`, `${it.station_name || ""} ${it.station_or_album || ""}`, q);
+          if (q && hRank >= 0) {
             hits.push({
+              rank: hRank + 8,
               badge: tx("HISTORIKK", "HISTORY"),
               badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
               title: `${it.artist ? it.artist + " – " : ""}${it.title || ""}`,
@@ -14474,6 +14538,10 @@
             });
           }
         });
+      }
+
+      if (q) {
+        hits.sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50));
       }
 
       const capped = hits.slice(0, q ? 30 : 12);
@@ -14514,7 +14582,7 @@
           renderGlobalSearchHits(searchInput?.value || "");
         }
       };
-      if ((scope === "tv" || scope === "all") && (!Array.isArray(movieState.movies) || movieState.movies.length === 0)) {
+      if (scope === "tv" || ((scope === "all") && (!Array.isArray(movieState.movies) || movieState.movies.length === 0))) {
         loadMoviesOverview(false).then(refreshIfOpen).catch(() => {});
       }
       if ((scope === "audiobooks" || scope === "all") && cachedAudiobooksForSearch.length === 0) {
@@ -17869,7 +17937,7 @@
     const shelfGrid = document.getElementById("ab-shelf-grid");
     if (!shelfGrid) return;
 
-    const q = abState.query.trim().toLowerCase();
+    const q = abState.query.trim();
     const mergedBooks = abState.books.map((b) => mergeOfflineOverlayIntoBook(b));
     const filtered = mergedBooks.filter((b) => {
       const pr = b.progress || null;
@@ -17879,8 +17947,8 @@
       if (abState.filter === "nas" && b.source_kind !== "nas") return false;
       if (abState.filter === "completed" && (!pr || !pr.completed)) return false;
       if (q) {
-        const hay = `${b.title || ""} ${b.author || ""} ${b.narrator || ""} ${b.description || ""} ${b.series || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${b.title || ""} ${b.author || ""} ${b.narrator || ""} ${b.description || ""} ${b.series || ""}`;
+        if (!matchesSmartSearch(hay, q)) return false;
       }
       return true;
     });
@@ -20854,12 +20922,15 @@
     const contGrid = document.getElementById("movies-continue-grid");
     if (!grid) return;
 
-    const q = (movieState.searchQuery || "").trim().toLowerCase();
-    const matchesSearch = (m) => {
-      if (!q) return true;
-      const hay = `${m.title || ""} ${m.official_title || ""} ${m.clean_name || ""} ${m.series_title || ""} ${m.year || ""} ${m.genre || ""} ${m.starring || ""} ${m.director || ""} ${m.description || ""} ${m.imdb_id || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`.toLowerCase();
-      return hay.includes(q);
-    };
+    const q = (movieState.searchQuery || "").trim();
+    const movieRank = (m) =>
+      scoreSmartSearch(
+        `${m.title || ""} ${m.official_title || ""} ${m.clean_name || ""} ${m.series_title || ""}`,
+        `${m.starring || ""} ${m.director || ""} ${m.year || ""}`,
+        `${m.rel_path || ""} ${m.genre || ""} ${m.description || ""} ${m.imdb_id || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`,
+        q
+      );
+    const matchesSearch = (m) => !q || movieRank(m) >= 0;
 
     // Fortsett der du slapp-rad øverst
     if (contSec && contGrid) {
@@ -20883,29 +20954,31 @@
       });
     } else if (movieState.filter === "series") {
       movieState.series
-        .filter((s) => !q || String(s.title || "").toLowerCase().includes(q))
+        .filter((s) => !q || matchesSmartSearch(s.title || "", q))
         .forEach((s) => {
           grid.appendChild(createSeriesCardElement(s));
           count += 1;
         });
     } else if (movieState.filter === "movies") {
-      movieState.movies
-        .filter((m) => !m.is_series && matchesSearch(m))
-        .forEach((m) => {
-          grid.appendChild(createMovieCardElement(m));
-          count += 1;
-        });
+      const matched = movieState.movies.filter((m) => !m.is_series && matchesSearch(m));
+      if (q) matched.sort((a, b) => movieRank(a) - movieRank(b));
+      matched.forEach((m) => {
+        grid.appendChild(createMovieCardElement(m));
+        count += 1;
+      });
     } else if (movieState.filter === "local" || movieState.filter === "nas") {
-      movieState.movies
-        .filter((m) => m.source_kind === movieState.filter && matchesSearch(m))
-        .forEach((m) => {
-          grid.appendChild(createMovieCardElement(m));
-          count += 1;
-        });
+      const matched = movieState.movies.filter((m) => m.source_kind === movieState.filter && matchesSearch(m));
+      if (q) matched.sort((a, b) => movieRank(a) - movieRank(b));
+      matched.forEach((m) => {
+        grid.appendChild(createMovieCardElement(m));
+        count += 1;
+      });
     } else {
-      // "all": vis frittstående spillefilmer + grupperte TV-serier (eller individuelle treff ved søk)
+      // "all": vis frittstående spillefilmer + grupperte TV-serier (eller relevanssorterte treff ved søk)
       if (q) {
-        movieState.movies.filter(matchesSearch).forEach((m) => {
+        const matched = movieState.movies.filter(matchesSearch);
+        matched.sort((a, b) => movieRank(a) - movieRank(b));
+        matched.forEach((m) => {
           grid.appendChild(createMovieCardElement(m));
           count += 1;
         });

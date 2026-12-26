@@ -1349,6 +1349,14 @@ class MovieEngine:
                 return list(self._catalog_list)
         self._scanning = True
         try:
+            with self._lock:
+                prev_by_path: dict[str, dict[str, Any]] = {
+                    str(m.get("path") or ""): dict(m)
+                    for m in self._catalog_list
+                    if isinstance(m, dict) and m.get("path")
+                }
+                prev_uids_sig = tuple((str(m.get("uid") or ""), int(m.get("mtime") or 0)) for m in self._catalog_list)
+
             discovered: list[tuple[str, Path, Path]] = []
             seen_resolved: set[str] = set()
 
@@ -1368,8 +1376,22 @@ class MovieEngine:
             force_meta_retry = reason == "manual"
 
             for idx_d, (source_kind, root_dir, media_path) in enumerate(discovered, start=1):
+                entry: dict[str, Any] | None = None
                 try:
-                    entry = self._build_movie_entry(source_kind, root_dir, media_path)
+                    prev_cand = None if force_meta_retry else prev_by_path.get(str(media_path))
+                    if prev_cand is not None and not prev_cand.get("is_dvd_folder"):
+                        st_fast = media_path.stat()
+                        if (
+                            int(prev_cand.get("size_bytes") or -1) == int(st_fast.st_size)
+                            and int(prev_cand.get("mtime") or -1) == int(st_fast.st_mtime)
+                        ):
+                            entry = dict(prev_cand)
+                            uid_fast = str(entry.get("uid") or "")
+                            if uid_fast:
+                                entry["has_poster"] = (self.posters_dir / f"{uid_fast}.jpg").is_file()
+                            self._apply_cached_metadata_to_entry(entry)
+                    if entry is None:
+                        entry = self._build_movie_entry(source_kind, root_dir, media_path)
                 except OSError:
                     continue
                 if entry is not None:
@@ -1378,13 +1400,14 @@ class MovieEngine:
                         online_ok and self._should_try_online_meta(entry, force_retry=force_meta_retry)
                     ):
                         needs_enrichment.append(entry)
-                if not self.is_simulator and idx_d % 8 == 0 and movies:
-                    live_batch = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
-                    self._apply_scanned_movies(live_batch, last_scan_ts=time.time())
+                # Del-oppdater kun ved aller første kalde skanning når cachen var tom – slett ALDRI eksisterende filmer midt i en bakgrunnsskann!
+                if not self.is_simulator and not prev_by_path and idx_d % 16 == 0 and movies:
+                    self._apply_scanned_movies(list(movies), last_scan_ts=time.time())
                     self._notify_state_changed()
 
-            # Filtrer bort filer som evt. ble slettet eller flyttet mens bakgrunnsskanningen pågikk!
-            movies = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
+            # Filtrer bort filer som evt. ble slettet eller flyttet mens bakgrunnsskanningen pågikk
+            if not prev_by_path or reason in {"movie_delete", "movie_move", "nas_unmount"}:
+                movies = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
 
             movies.sort(
                 key=lambda m: (
@@ -1394,10 +1417,12 @@ class MovieEngine:
                     int(m.get("year") or 0),
                 )
             )
+            new_uids_sig = tuple((str(m.get("uid") or ""), int(m.get("mtime") or 0)) for m in movies)
             now_ts = time.time()
             self._apply_scanned_movies(movies, last_scan_ts=now_ts)
             self._save_index_cache()
-            self._notify_state_changed()
+            if new_uids_sig != prev_uids_sig or reason == "manual":
+                self._notify_state_changed()
 
             if needs_enrichment:
                 threading.Thread(

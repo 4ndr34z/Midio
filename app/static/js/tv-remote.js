@@ -1219,6 +1219,17 @@
     }
 
     el.click();
+    if (el.id === "open-global-search-btn" || el.id === "quick-open-search-btn") {
+      setTimeout(() => {
+        const gsInp = document.querySelector("#global-search-modal input[type='search'], #global-search-modal input[type='text']");
+        if (gsInp && isElementVisible(gsInp)) {
+          openVirtualKeyboard(gsInp);
+        } else {
+          ensureValidFocus();
+        }
+      }, 65);
+      return;
+    }
     setTimeout(ensureValidFocus, 60);
   }
 

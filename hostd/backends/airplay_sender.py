@@ -1144,16 +1144,17 @@ class OwnToneMultiroomController:
                 or low in str(t.get("folder") or "").lower()
             ]
 
-        if cleaned_q:
-            enc = urllib.parse.quote(cleaned_q, safe="")
-            code, data = self._api(f"/api/search?type=tracks&query={enc}&limit=1500", timeout=3.5)
-            items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
-        else:
-            code, data = self._api(
-                "/api/search?type=tracks&expression=media_kind+is+music&limit=1500",
-                timeout=3.5,
-            )
-            items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
+        code, data = self._api(
+            "/api/search?type=tracks&expression=media_kind+is+music&limit=1500",
+            timeout=3.5,
+        )
+        items = data.get("tracks", {}).get("items", []) if code == 200 and isinstance(data, dict) else []
+        q_tokens = [
+            tok
+            for tok in re.sub(r"[._:,\-–—/\\()\[\]'\"!?+]+", " ", cleaned_q.casefold()).split()
+            if tok
+        ]
+        q_compact = "".join(q_tokens)
 
         try:
             media_root_str = str(self.media_dir.resolve()) if self.media_dir.exists() else "/var/lib/midio/owntone-media"
@@ -1206,12 +1207,21 @@ class OwnToneMultiroomController:
                     raw_album = ""
                 if not raw_album and meta_parts:
                     raw_album = meta_parts[-1]
+                raw_title = str(tr.get("title") or "Ukjent spor")
+                if q_tokens:
+                    hay_norm = re.sub(
+                        r"[._:,\-–—/\\()\[\]'\"!?+]+",
+                        " ",
+                        f"{raw_title} {raw_artist} {raw_album} {rel_folder}".casefold(),
+                    )
+                    if not (all(t in hay_norm for t in q_tokens) or (len(q_compact) >= 2 and q_compact in hay_norm.replace(" ", ""))):
+                        continue
                 results.append({
                     "uri": uri,
                     "path": host_path,
                     "folder": rel_folder,
                     "is_smb": is_smb_track,
-                    "title": str(tr.get("title") or "Ukjent spor")[:200],
+                    "title": raw_title[:200],
                     "artist": raw_artist[:160],
                     "album": raw_album[:160],
                     "duration_sec": max(0, int(tr.get("length_ms") or 0) // 1000),
@@ -1253,8 +1263,14 @@ class OwnToneMultiroomController:
                     meta_parts = folder_parts[1:] if is_smb_track else folder_parts
                     inferred_artist = meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_track else "Lokalt Bibliotek")
                     inferred_album = meta_parts[-1] if meta_parts else ("SMB" if is_smb_track else "")
-                    if q_low and q_low not in f"{clean_title} {inferred_artist} {inferred_album} {rel_folder} {fname}".lower():
-                        continue
+                    if q_tokens:
+                        hay_fs = re.sub(
+                            r"[._:,\-–—/\\()\[\]'\"!?+]+",
+                            " ",
+                            f"{clean_title} {inferred_artist} {inferred_album} {rel_folder} {fname}".casefold(),
+                        )
+                        if not (all(t in hay_fs for t in q_tokens) or (len(q_compact) >= 2 and q_compact in hay_fs.replace(" ", ""))):
+                            continue
                     results.append({
                         "uri": f"file://{full_p}",
                         "path": full_p,
