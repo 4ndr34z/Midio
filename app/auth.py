@@ -105,6 +105,67 @@ def extract_verified_cast_token() -> str:
     return ""
 
 
+_DOCKER_LOCAL_BRIDGE_NET = ipaddress.ip_network("172.16.0.0/12")
+
+
+def is_local_tv_kiosk_extension_request() -> bool:
+    """Verifiserer at kallet kommer fra lokal TV-kiosk Chromium MV3-utvidelse (127.0.0.1 + Sec-Fetch-Site: none)."""
+    host_only = (request.host or "").split(":", 1)[0].strip().lower()
+    if host_only not in {"127.0.0.1", "localhost"}:
+        return False
+    sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site != "none":
+        return False
+    raw_ip = (request.remote_addr or "").strip()
+    try:
+        rem_ip = ipaddress.ip_address(raw_ip)
+        if isinstance(rem_ip, ipaddress.IPv6Address) and rem_ip.ipv4_mapped is not None:
+            rem_ip = rem_ip.ipv4_mapped
+        if rem_ip.is_loopback:
+            return True
+        if isinstance(rem_ip, ipaddress.IPv4Address) and rem_ip in _DOCKER_LOCAL_BRIDGE_NET:
+            return True
+    except ValueError:
+        return False
+    return False
+
+
+def issue_tv_kiosk_token(ttl_sec: int = 14400) -> str:
+    """Utsteder tilstandsløs HMAC-SHA256-signert nøkkel (4t TTL) for lokal TV-strømme-HUD (uavhengig av SameSite=Strict-cookies)."""
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not secret:
+        return ""
+    exp_ts = int(time.time()) + max(300, int(ttl_sec))
+    nonce = secrets.token_urlsafe(12).replace("|", "_")
+    msg = f"tvk1|{exp_ts}|{nonce}"
+    sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{msg}|{sig}"
+
+
+def verify_tv_kiosk_token(signed_token: str) -> bool:
+    """Verifiserer HMAC-SHA256 nøkkel fra lokal TV-strømme-HUD."""
+    raw = (signed_token or "").strip()
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if not raw or not secret or len(raw) > 220:
+        return False
+    parts = raw.split("|")
+    if len(parts) != 4 or parts[0] != "tvk1" or not parts[1].isdigit() or not parts[2] or not parts[3]:
+        return False
+    if int(parts[1]) < int(time.time()):
+        return False
+    msg = f"tvk1|{parts[1]}|{parts[2]}"
+    expected_sig = hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return secrets.compare_digest(expected_sig, parts[3])
+
+
+def has_verified_local_tv_kiosk_token() -> bool:
+    """Krever både lokal TV-kiosk MV3-opprinnelse (127.0.0.1 + Sec-Fetch-Site: none) OG gyldig HMAC-signert header."""
+    if not is_local_tv_kiosk_extension_request():
+        return False
+    hdr_tok = (request.headers.get("X-Midio-TV-Kiosk-Token") or "").strip()
+    return bool(hdr_tok and verify_tv_kiosk_token(hdr_tok))
+
+
 def get_csrf_token() -> str:
     token = session.get("csrf_token")
     if not token or not isinstance(token, str):
@@ -124,6 +185,10 @@ def verify_csrf_request() -> None:
     expected = session.get("csrf_token")
     provided = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
     if expected and provided and secrets.compare_digest(str(expected), str(provided)):
+        return
+
+    # Tillat lokal TV-kiosk Chromium MV3-utvidelse (127.0.0.1 + Sec-Fetch-Site: none + HMAC-signert X-Midio-TV-Kiosk-Token)
+    if request.path == "/api/player/tv/streaming" and has_verified_local_tv_kiosk_token():
         return
 
     # Tillat pagehide/keepalive stop/freeze på /cast dersom signert HMAC cast_session_token er gyldig og same-origin
@@ -231,7 +296,11 @@ def lan_session_required(view_func: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(view_func)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        if not session.get("csrf_token") and not is_admin_authenticated() and not extract_verified_cast_token():
+        is_tv_ext_ok = (
+            (request.path == "/api/player/tv/streaming-state" and request.method == "GET" and is_local_tv_kiosk_extension_request())
+            or (request.path == "/api/player/tv/streaming" and has_verified_local_tv_kiosk_token())
+        )
+        if not is_tv_ext_ok and not session.get("csrf_token") and not is_admin_authenticated() and not extract_verified_cast_token():
             return jsonify({"ok": False, "error": "Krever gyldig nettlesersesjon."}), 401
         raw_ip = (request.remote_addr or "").strip()
         try:
@@ -806,6 +875,11 @@ def enforce_network_access_lock():
         return None
     # Tillat «Frys bilde på TV» fra /cast kun dersom nettleseren eier en aktiv cast-økt
     if path == "/api/player/tv/control" and extract_verified_cast_token():
+        return None
+    # Tillat lokal TV-strømme-HUD (🟡 Gul tast på fysisk TV) selv om nettverkslåsen er påslått på LAN
+    if path == "/api/player/tv/streaming-state" and request.method == "GET" and is_local_tv_kiosk_extension_request():
+        return None
+    if path == "/api/player/tv/streaming" and has_verified_local_tv_kiosk_token():
         return None
 
     state = get_request_lock_state()

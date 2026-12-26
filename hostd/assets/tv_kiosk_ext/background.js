@@ -10,6 +10,7 @@ const STREAMING_STATE_URL = "http://127.0.0.1/api/player/tv/streaming-state";
 const STREAMING_CONTROL_URL = "http://127.0.0.1/api/player/tv/streaming";
 
 let cachedCsrfToken = "";
+let cachedTvKioskToken = "";
 
 async function fetchStreamingMediaState() {
   try {
@@ -23,6 +24,9 @@ async function fetchStreamingMediaState() {
     if (data && typeof data.csrf_token === "string" && data.csrf_token) {
       cachedCsrfToken = data.csrf_token;
     }
+    if (data && typeof data.tv_kiosk_token === "string" && data.tv_kiosk_token) {
+      cachedTvKioskToken = data.tv_kiosk_token;
+    }
     return data || { ok: false };
   } catch (_err) {
     return { ok: false };
@@ -30,23 +34,26 @@ async function fetchStreamingMediaState() {
 }
 
 async function sendStreamingMediaAction(payload) {
-  if (!cachedCsrfToken) {
+  if (!cachedTvKioskToken && !cachedCsrfToken) {
     await fetchStreamingMediaState();
   }
-  const doPost = async () =>
-    fetch(STREAMING_CONTROL_URL, {
+  const doPost = async () => {
+    const headers = {
+      "Content-Type": "application/json",
+    };
+    if (cachedCsrfToken) headers["X-CSRF-Token"] = cachedCsrfToken;
+    if (cachedTvKioskToken) headers["X-Midio-TV-Kiosk-Token"] = cachedTvKioskToken;
+    return fetch(STREAMING_CONTROL_URL, {
       method: "POST",
       credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": cachedCsrfToken,
-      },
+      headers,
       body: JSON.stringify({ action: "media", ...(payload || {}) }),
     });
+  };
 
   try {
     let resp = await doPost();
-    if (resp.status === 403) {
+    if (resp.status === 401 || resp.status === 403) {
       await fetchStreamingMediaState();
       resp = await doPost();
     }

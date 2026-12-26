@@ -682,6 +682,77 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
 
+    def test_local_tv_kiosk_extension_hmac_token_bypasses_samesite_strict_safely(self) -> None:
+        """Sikrer at lokal MV3 TV-utvidelse (127.0.0.1 + Sec-Fetch-Site: none) kan styre lyd/lys uten SameSite=Strict-cookie, mens cross-site og eksterne LAN-IP-er avvises."""
+        import importlib.util
+        import sys
+        import types
+        from unittest import mock
+        from flask import Flask
+
+        fake_app_pkg = types.ModuleType("app")
+        fake_db_mod = types.ModuleType("app.db")
+        fake_db_mod.get_db_conn = lambda: None  # type: ignore[attr-defined]
+        fake_hostd_mod = types.ModuleType("app.hostd_client")
+        fake_hostd_mod.hostd_rpc = lambda *a, **kw: {}  # type: ignore[attr-defined]
+
+        with mock.patch.dict(
+            sys.modules,
+            {"app": fake_app_pkg, "app.db": fake_db_mod, "app.hostd_client": fake_hostd_mod},
+        ):
+            spec = importlib.util.spec_from_file_location("midio_auth_test", REPO_ROOT / "app" / "auth.py")
+            assert spec and spec.loader
+            auth_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(auth_mod)
+
+        is_local_tv_kiosk_extension_request = auth_mod.is_local_tv_kiosk_extension_request
+        issue_tv_kiosk_token = auth_mod.issue_tv_kiosk_token
+        has_verified_local_tv_kiosk_token = auth_mod.has_verified_local_tv_kiosk_token
+
+        app = Flask(__name__)
+        app.config["SECRET_KEY"] = "test-secret-key-for-tv-kiosk-hmac-256"
+
+        with app.test_request_context(
+            "/api/player/tv/streaming-state",
+            base_url="http://127.0.0.1",
+            headers={"Sec-Fetch-Site": "none"},
+            environ_base={"REMOTE_ADDR": "172.24.1.1"},
+        ):
+            self.assertTrue(is_local_tv_kiosk_extension_request())
+            tok = issue_tv_kiosk_token()
+            self.assertTrue(tok.startswith("tvk1|"))
+
+        with app.test_request_context(
+            "/api/player/tv/streaming",
+            method="POST",
+            base_url="http://127.0.0.1",
+            headers={"Sec-Fetch-Site": "none", "X-Midio-TV-Kiosk-Token": tok},
+            environ_base={"REMOTE_ADDR": "172.24.1.1"},
+        ):
+            self.assertTrue(has_verified_local_tv_kiosk_token())
+
+        # Cross-site nettside (f.eks. fra åpen fane) må avvises selv fra 127.0.0.1
+        with app.test_request_context(
+            "/api/player/tv/streaming",
+            method="POST",
+            base_url="http://127.0.0.1",
+            headers={"Sec-Fetch-Site": "cross-site", "X-Midio-TV-Kiosk-Token": tok},
+            environ_base={"REMOTE_ADDR": "172.24.1.1"},
+        ):
+            self.assertFalse(is_local_tv_kiosk_extension_request())
+            self.assertFalse(has_verified_local_tv_kiosk_token())
+
+        # Annen maskin på LAN (192.168.16.x) må avvises selv om den forfalsker Host og Sec-Fetch-Site
+        with app.test_request_context(
+            "/api/player/tv/streaming",
+            method="POST",
+            base_url="http://127.0.0.1",
+            headers={"Sec-Fetch-Site": "none", "X-Midio-TV-Kiosk-Token": tok},
+            environ_base={"REMOTE_ADDR": "192.168.16.176"},
+        ):
+            self.assertFalse(is_local_tv_kiosk_extension_request())
+            self.assertFalse(has_verified_local_tv_kiosk_token())
+
 
 if __name__ == "__main__":
     unittest.main()

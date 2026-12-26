@@ -2819,11 +2819,15 @@ def player_tv_poll_remote_events():
 @player_api_bp.get("/tv/streaming-state")
 @lan_session_required
 def player_tv_streaming_state():
-    """Returnerer sanntids lydprofil (DSP), kinolys/eksplosjonsmodus, multirom-høyttalere og gyldig CSRF-nøkkel for TV-strømme-HUD."""
+    """Returnerer sanntids lydprofil (DSP), kinolys/eksplosjonsmodus, multirom-høyttalere og gyldig nøkkel for TV-strømme-HUD."""
+    from app.auth import is_local_tv_kiosk_extension_request, issue_tv_kiosk_token
+
     resp = hostd_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"}, timeout=5.0)
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error") or "Kunne ikke hente TV-strømmetilstand."}), 502
     resp["csrf_token"] = get_csrf_token()
+    if is_local_tv_kiosk_extension_request():
+        resp["tv_kiosk_token"] = issue_tv_kiosk_token()
     return jsonify(resp)
 
 
