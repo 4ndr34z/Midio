@@ -94,6 +94,12 @@ apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia lsdvd eject flac rtl-sdr squeezelite 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends labwc wlr-randr chromium 2>/dev/null \
   || apt-get install "${APT_OPTS[@]}" --no-install-recommends cage wlr-randr chromium-browser 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends libwidevinecdm0 2>/dev/null || true
+if [[ -d /opt/WidevineCdm ]]; then
+  for _chr_lib in /usr/lib/chromium /usr/lib/chromium-browser; do
+    [[ -d "${_chr_lib}" ]] && ln -sfn /opt/WidevineCdm "${_chr_lib}/WidevineCdm" 2>/dev/null || true
+  done
+fi
 if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
   echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections 2>/dev/null || true
   echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean true" | debconf-set-selections 2>/dev/null || true
@@ -337,7 +343,8 @@ for pol_dir in /etc/chromium/policies/managed /etc/chromium-browser/policies/man
   "PasswordLeakDetectionEnabled": false,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
-  "TranslateEnabled": false
+  "TranslateEnabled": false,
+  "DefaultProtectedMediaIdentifierSetting": 1
 }
 POLEOF
   chmod 0644 "${pol_dir}/midio-tv-kiosk.json"

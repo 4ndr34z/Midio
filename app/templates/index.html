@@ -2721,9 +2721,193 @@
           </div>
 
           <!-- ==================================================================
-               UNDERFANE 1: FILMBIBLIOTEK & FYSISK DVD-ROM
+               UNDERFANE 1: STRØMMETJENESTER, FILMBIBLIOTEK & FYSISK DVD-ROM
                ================================================================== -->
           <div id="tv-subpanel-movies" class="mt-4 space-y-4">
+            <!-- Strømmetjenester på HDMI-TV (Widevine DRM + Windows Chrome Desktop-modus) -->
+            <div id="tv-streaming-hub-card" class="glass-inset rounded-2xl border border-white/10 bg-white/[0.025] p-4 sm:p-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Strømmetjenester på TV</span>
+                    <span id="tv-streaming-active-pill" class="hidden items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
+                      <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"></span>
+                      <span id="tv-streaming-active-name">Aktiv</span>
+                    </span>
+                  </div>
+                  <p class="mt-0.5 text-xs text-zinc-400">Åpner direkte på HDMI-TV med Widevine DRM. Styr med TV-fjernkontrollen (Rød tast = Tilbake til Midio) eller styreflaten under.</p>
+                </div>
+                <div class="tv-kiosk-hide flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="tv-streaming-toggle-pad-btn"
+                    class="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/25"
+                  >🖱️ Styreflate &amp; Innlogging</button>
+                  <button
+                    type="button"
+                    id="tv-streaming-home-top-btn"
+                    class="hidden rounded-xl border border-rose-400/35 bg-rose-500/20 px-3 py-1.5 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/30"
+                  >↩ Tilbake til Midio</button>
+                </div>
+              </div>
+
+              <div class="mt-3.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <!-- NRK TV -->
+                <button
+                  type="button"
+                  data-tv-streaming-service="nrk_tv"
+                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-sky-400/30 bg-gradient-to-br from-sky-950/90 via-slate-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-sky-300/70 hover:bg-sky-900/40"
+                >
+                  <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 ring-1 ring-sky-400/40">
+                    <span class="font-black tracking-tighter text-sky-200 text-sm">NRK</span>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="truncate text-sm font-black text-white">NRK TV</div>
+                    <div class="truncate text-[11px] font-semibold text-sky-200/80">tv.nrk.no • Direkte &amp; arkiv</div>
+                  </div>
+                </button>
+
+                <!-- Netflix -->
+                <button
+                  type="button"
+                  data-tv-streaming-service="netflix"
+                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-rose-500/35 bg-gradient-to-br from-rose-950/90 via-zinc-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-rose-400/75 hover:bg-rose-900/40"
+                >
+                  <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-600/25 ring-1 ring-rose-500/45">
+                    <span class="font-black text-lg text-rose-400">N</span>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="truncate text-sm font-black text-white">Netflix</div>
+                    <div class="truncate text-[11px] font-semibold text-rose-200/80">Filmer &amp; serier</div>
+                  </div>
+                </button>
+
+                <!-- Prime Video -->
+                <button
+                  type="button"
+                  data-tv-streaming-service="prime_video"
+                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-cyan-400/30 bg-gradient-to-br from-cyan-950/90 via-slate-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-cyan-300/70 hover:bg-cyan-900/40"
+                >
+                  <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-500/20 ring-1 ring-cyan-400/40">
+                    <span class="font-black tracking-tight text-cyan-200 text-xs">prime</span>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="truncate text-sm font-black text-white">Prime Video</div>
+                    <div class="truncate text-[11px] font-semibold text-cyan-200/80">primevideo.com</div>
+                  </div>
+                </button>
+
+                <!-- Disney+ -->
+                <button
+                  type="button"
+                  data-tv-streaming-service="disney_plus"
+                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-indigo-400/35 bg-gradient-to-br from-indigo-950/95 via-blue-950/90 to-zinc-950 p-3.5 text-left shadow transition hover:border-indigo-300/75 hover:bg-indigo-900/40"
+                >
+                  <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-500/25 ring-1 ring-indigo-400/45">
+                    <span class="font-black tracking-tight text-indigo-200 text-sm">D+</span>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="truncate text-sm font-black text-white">Disney+</div>
+                    <div class="truncate text-[11px] font-semibold text-indigo-200/80">disneyplus.com</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Mobil / iPad Styreflate & Hurtigtastatur for TV-strømmetjenester (skjules på selve TV-skjermen) -->
+            <div id="tv-streaming-remote-card" class="tv-kiosk-hide glass-inset hidden rounded-2xl border border-sky-400/35 bg-sky-500/[0.06] p-4 sm:p-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400"></span>
+                    <span id="tv-stream-remote-heading" class="text-xs font-extrabold uppercase tracking-wider text-sky-200">TV-Strømmefjernkontroll</span>
+                  </div>
+                  <p class="mt-0.5 text-xs text-zinc-300">Dra fingeren på flaten for å flytte pekeren på TV-en, og trykk for å klikke. Bruk tekstfeltet for lynrask innlogging og søk.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="tv-stream-home-btn"
+                    class="rounded-xl border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/30"
+                  >🏠 Avslutt til Midio</button>
+                  <button
+                    type="button"
+                    id="tv-stream-close-pad-btn"
+                    class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12"
+                  >Skjul</button>
+                </div>
+              </div>
+
+              <div class="mt-3.5 grid gap-3 lg:grid-cols-[1fr_290px]">
+                <!-- Styreflate (Touchpad) -->
+                <div
+                  id="tv-stream-touchpad"
+                  style="touch-action: none;"
+                  class="flex h-44 select-none flex-col items-center justify-center rounded-2xl border-2 border-dashed border-sky-300/35 bg-zinc-950/75 p-4 text-center shadow-inner transition active:border-sky-300/80"
+                >
+                  <div class="text-sm font-extrabold text-sky-200">🖱️ Styreflate for TV-skjermen</div>
+                  <div class="mt-1 text-xs text-zinc-400">Dra for å bevege pekeren • Kort trykk = Venstreklikk</div>
+                </div>
+
+                <!-- Hurtigtaster & Rulling -->
+                <div class="flex flex-col justify-between gap-2.5">
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-tv-stream-scroll="-320" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold text-zinc-100 hover:bg-white/12">⬆️ Rull opp</button>
+                    <button type="button" data-tv-stream-scroll="320" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold text-zinc-100 hover:bg-white/12">⬇️ Rull ned</button>
+                    <button type="button" data-tv-stream-key="BrowserBack" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold text-zinc-100 hover:bg-white/12">↩ Tilbake</button>
+                    <button type="button" data-tv-stream-key="Space" class="rounded-xl border border-amber-400/35 bg-amber-500/20 px-3 py-2.5 text-xs font-extrabold text-amber-200 hover:bg-amber-500/30">⏯ Spill / Pause</button>
+                    <button type="button" data-tv-stream-key="KeyF" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold text-zinc-100 hover:bg-white/12">⛶ Fullskjerm</button>
+                    <button type="button" data-tv-stream-key="Escape" class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-extrabold text-zinc-100 hover:bg-white/12">✕ Lukk / Esc</button>
+                  </div>
+                  <div class="grid grid-cols-4 gap-1.5">
+                    <button type="button" data-tv-stream-key="ArrowLeft" class="rounded-xl border border-white/10 bg-white/[0.05] py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">◀ -10s</button>
+                    <button type="button" data-tv-stream-key="ArrowUp" class="rounded-xl border border-white/10 bg-white/[0.05] py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">▲</button>
+                    <button type="button" data-tv-stream-key="ArrowDown" class="rounded-xl border border-white/10 bg-white/[0.05] py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">▼</button>
+                    <button type="button" data-tv-stream-key="ArrowRight" class="rounded-xl border border-white/10 bg-white/[0.05] py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">+10s ▶</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Hurtig-tekstfelt for e-post, passord og søk (lagres aldri i Midio) -->
+              <div class="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  id="tv-stream-text-input"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="Skriv søkeord, e-post eller passord til valgt felt på TV-en..."
+                  class="min-w-[200px] flex-1 rounded-xl border border-white/15 bg-zinc-950/80 px-3.5 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-sky-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  id="tv-stream-mask-btn"
+                  title="Skjul/vis passord mens du skriver"
+                  class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-300 hover:bg-white/12"
+                >👁️ Passord</button>
+                <button
+                  type="button"
+                  id="tv-stream-send-text-btn"
+                  class="rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-sky-400"
+                >Send tekst</button>
+                <button
+                  type="button"
+                  id="tv-stream-send-enter-btn"
+                  class="rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 hover:bg-amber-500/30"
+                >⏎ Enter</button>
+                <button
+                  type="button"
+                  data-tv-stream-key="Tab"
+                  class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-2 text-xs font-bold text-zinc-300 hover:bg-white/12"
+                >⇥ Neste felt</button>
+                <button
+                  type="button"
+                  data-tv-stream-key="Backspace"
+                  class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-2 text-xs font-bold text-zinc-300 hover:bg-white/12"
+                >⌫</button>
+              </div>
+            </div>
+
             <!-- Aktiv HDMI-TV Kinofjernkontroll (vises automatisk når en film eller DVD spilles på TV) -->
             <div id="movies-tv-remote-card" class="glass-inset hidden rounded-2xl border border-amber-400/35 bg-amber-500/[0.06] p-4 sm:p-5">
               <div class="flex flex-wrap items-start justify-between gap-3">
@@ -4221,7 +4405,7 @@
         <rect x="2" y="4" width="20" height="13" rx="2.5" />
         <path stroke-linecap="round" d="M8 21h8M12 17v4" />
       </svg>
-      <span data-i18n="tab_tv">{{ t.tab_tv }}</span>
+      <span class="whitespace-nowrap" data-i18n="tab_tv">{{ t.tab_tv }}</span>
     </button>
 
     <!-- Hjelp og Tannhjul nederst i Nordic Editorial venstreskinne -->

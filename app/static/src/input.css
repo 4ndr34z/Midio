@@ -2591,6 +2591,10 @@ html.tv-kiosk-mode {
   scroll-behavior: auto !important;
 }
 
+html.tv-kiosk-mode .tv-kiosk-hide {
+  display: none !important;
+}
+
 /* Romslig, oversiktlig høy-oppløst rutenett på widescreen 1080p60 TV */
 @media (min-width: 1500px) {
   html.tv-kiosk-mode #movies-catalog-grid {

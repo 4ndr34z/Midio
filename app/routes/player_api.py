@@ -2812,7 +2812,64 @@ def player_tv_poll_remote_events():
         "seq": int(resp.get("seq") or 0),
         "events": list(resp.get("events") or []),
         "tv_ui_mode": str(resp.get("tv_ui_mode") or "classic"),
+        "tv_streaming": resp.get("tv_streaming"),
     })
+
+
+@player_api_bp.post("/tv/streaming")
+@lan_session_required
+def player_tv_streaming_control():
+    """Åpner eller styrer DRM-strømmetjenester (NRK TV, Netflix, Prime Video, Disney+) på HDMI-TV."""
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "Ugyldig JSON-payload."}), 400
+
+    action = str(body.get("action") or "").strip().lower()
+    if action not in {"open", "home", "input"}:
+        return jsonify({"ok": False, "error": "Ugyldig strømmehandling."}), 400
+
+    if action in {"open", "home"}:
+        conf_st = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False}, timeout=4.0)
+        cur_conf_mode = str(((conf_st.get("tv") or {}).get("conference") or {}).get("mode") or "home")
+        if cur_conf_mode == "conference" and not is_admin_authenticated():
+            return jsonify({"ok": False, "error": "Admin-PIN kreves for å styre TV-strømmetjenester i møteromsmodus."}), 403
+
+    rpc_payload: dict[str, Any] = {
+        "cmd": "tv_streaming_control",
+        "action": action,
+    }
+    if action == "open":
+        rpc_payload["service"] = str(body.get("service") or "").strip().lower()
+    elif action == "input":
+        rpc_payload["kind"] = str(body.get("kind") or "").strip().lower()
+        for k in ("dx", "dy", "key", "text", "submit"):
+            if k in body:
+                rpc_payload[k] = body[k]
+
+    resp = hostd_rpc(rpc_payload, timeout=10.0)
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error") or "Kunne ikke utføre TV-strømmekommando."}), 400
+    if isinstance(resp.get("status"), dict):
+        resp["status"] = _enrich_status(resp["status"])
+    return jsonify(resp)
+
+
+def _format_tv_remote_sse_event(ev: dict[str, Any], fallback_seq: int) -> str:
+    ev_seq = int(ev.get("seq") or fallback_seq)
+    if ev.get("type") == "browser_cmd":
+        frame = {
+            "type": "browser_cmd",
+            "seq": ev_seq,
+            "action": str(ev.get("action") or ""),
+            "payload": ev.get("payload") if isinstance(ev.get("payload"), dict) else {},
+        }
+    else:
+        frame = {
+            "type": "key",
+            "seq": ev_seq,
+            "key": ev.get("key"),
+        }
+    return f"id: {ev_seq}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
 
 
 @player_api_bp.get("/tv/remote-stream")
@@ -2839,11 +2896,15 @@ def player_tv_stream_remote_events():
         init_resp = hostd_rpc({"cmd": "tv_remote_poll", "since_seq": resume_seq, "wait_sec": 0.0}, timeout=3.0)
         if init_resp.get("ok"):
             cur_seq = max(1, int(init_resp.get("seq") or 1))
-            yield f"id: {cur_seq}\ndata: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+            ready_frame = {
+                "type": "ready",
+                "seq": cur_seq,
+                "tv_streaming": init_resp.get("tv_streaming"),
+            }
+            yield f"id: {cur_seq}\ndata: {json.dumps(ready_frame, ensure_ascii=False)}\n\n"
             if resume_seq > 0 and not init_resp.get("reset"):
                 for ev in init_resp.get("events") or []:
-                    ev_seq = int(ev.get("seq") or cur_seq)
-                    yield f"id: {ev_seq}\ndata: {json.dumps({'type': 'key', 'seq': ev_seq, 'key': ev.get('key')})}\n\n"
+                    yield _format_tv_remote_sse_event(ev, cur_seq)
         else:
             cur_seq = max(0, resume_seq)
             yield f"data: {json.dumps({'type': 'waiting'})}\n\n"
@@ -2862,14 +2923,18 @@ def player_tv_stream_remote_events():
             host_seq = max(1, int(resp.get("seq") or 1))
             if cur_seq <= 0:
                 cur_seq = host_seq
-                yield f"id: {cur_seq}\ndata: {json.dumps({'type': 'ready', 'seq': cur_seq})}\n\n"
+                ready_frame = {
+                    "type": "ready",
+                    "seq": cur_seq,
+                    "tv_streaming": resp.get("tv_streaming"),
+                }
+                yield f"id: {cur_seq}\ndata: {json.dumps(ready_frame, ensure_ascii=False)}\n\n"
                 continue
             cur_seq = host_seq
             events = resp.get("events") or []
             if events:
                 for ev in events:
-                    ev_seq = int(ev.get("seq") or cur_seq)
-                    yield f"id: {ev_seq}\ndata: {json.dumps({'type': 'key', 'seq': ev_seq, 'key': ev.get('key')})}\n\n"
+                    yield _format_tv_remote_sse_event(ev, cur_seq)
             else:
                 yield ": ping\n\n"
 

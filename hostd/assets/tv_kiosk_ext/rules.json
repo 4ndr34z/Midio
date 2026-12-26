@@ -1,0 +1,76 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {
+          "header": "User-Agent",
+          "operation": "set",
+          "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        },
+        {
+          "header": "Sec-CH-UA",
+          "operation": "set",
+          "value": "\"Chromium\";v=\"134\", \"Google Chrome\";v=\"134\", \"Not:A-Brand\";v=\"24\""
+        },
+        {
+          "header": "Sec-CH-UA-Mobile",
+          "operation": "set",
+          "value": "?0"
+        },
+        {
+          "header": "Sec-CH-UA-Platform",
+          "operation": "set",
+          "value": "\"Windows\""
+        },
+        {
+          "header": "Sec-CH-UA-Platform-Version",
+          "operation": "set",
+          "value": "\"15.0.0\""
+        },
+        {
+          "header": "Sec-CH-UA-Arch",
+          "operation": "set",
+          "value": "\"x86\""
+        },
+        {
+          "header": "Sec-CH-UA-Bitness",
+          "operation": "set",
+          "value": "\"64\""
+        },
+        {
+          "header": "Sec-CH-UA-Full-Version-List",
+          "operation": "set",
+          "value": "\"Chromium\";v=\"134.0.6998.89\", \"Google Chrome\";v=\"134.0.6998.89\", \"Not:A-Brand\";v=\"24.0.0.0\""
+        }
+      ]
+    },
+    "condition": {
+      "requestDomains": [
+        "nrk.no",
+        "akamaized.net",
+        "netflix.com",
+        "nflxvideo.net",
+        "nflxso.net",
+        "primevideo.com",
+        "amazon.com",
+        "aiv-cdn.net",
+        "media-amazon.com",
+        "disneyplus.com",
+        "bamgrid.com",
+        "dssott.com",
+        "starott.com"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame",
+        "xmlhttprequest",
+        "script",
+        "media",
+        "other"
+      ]
+    }
+  }
+]

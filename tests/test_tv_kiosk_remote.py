@@ -430,6 +430,129 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 daemon._stop_event.set()
                 daemon.video._stop_event.set()
 
+    def test_tv_filmer_i18n_and_widevine_drm_windows_chrome_spoofing(self) -> None:
+        """Sikrer at TV-fanen heter TV/Filmer, og at Chromium får Widevine DRM, lyd, Windows Chrome UA og TV-utvidelse."""
+        import importlib.util
+        from hostd.hooks.run_tv_kiosk import DEFAULT_EXT_DIR, WINDOWS_CHROME_UA, _build_chromium_argv
+
+        spec = importlib.util.spec_from_file_location("midio_i18n", REPO_ROOT / "app" / "i18n.py")
+        assert spec and spec.loader
+        i18n_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(i18n_mod)
+        TRANSLATIONS = i18n_mod.UI_STRINGS
+
+        self.assertEqual(TRANSLATIONS["nb"]["tab_tv"], "TV/Filmer")
+        self.assertEqual(TRANSLATIONS["nb"]["nav_tv"], "TV/Filmer")
+        self.assertEqual(TRANSLATIONS["en"]["tab_tv"], "TV/Movies")
+        self.assertEqual(TRANSLATIONS["en"]["nav_tv"], "TV/Movies")
+
+        i18n_js = (REPO_ROOT / "app" / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn('"tab_tv": "TV/Filmer"', i18n_js)
+        self.assertIn('"tab_tv": "TV/Movies"', i18n_js)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            prof = tpath / "prof"
+            cache = tpath / "cache"
+            fake_wv = tpath / "WidevineCdm"
+            fake_wv.mkdir(parents=True)
+            (fake_wv / "manifest.json").write_text('{"version":"4.10.2662.3"}', encoding="utf-8")
+
+            _prepare_clean_chromium_profile(prof, widevine_dir=fake_wv)
+            wv_hint = json.loads(
+                (prof / "WidevineCdm" / "latest-component-updated-widevine-cdm").read_text(encoding="utf-8")
+            )
+            self.assertEqual(wv_hint["Path"], str(fake_wv))
+
+            prefs = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertTrue(prefs["webkit"]["webprefs"]["encrypted_media_enabled"])
+            self.assertEqual(
+                prefs["profile"]["default_content_setting_values"]["protected_media_identifier"],
+                1,
+            )
+
+            argv = _build_chromium_argv(
+                chromium_bin="/usr/bin/chromium",
+                profile_dir=prof,
+                cache_dir=cache,
+                scale_factor="1.0",
+                ext_dir=DEFAULT_EXT_DIR,
+            )
+            self.assertNotIn("--mute-audio", argv)
+            self.assertIn(f"--user-agent={WINDOWS_CHROME_UA}", argv)
+            self.assertIn("Windows NT 10.0; Win64; x64", WINDOWS_CHROME_UA)
+            self.assertIn("--silent-debugger-extension-api", argv)
+            self.assertIn(f"--load-extension={DEFAULT_EXT_DIR}", argv)
+
+        # Sikkerhetsrevisjon av Manifest V3 TV-utvidelsen (null innerHTML og null ekstern CDN)
+        for ext_file in ("manifest.json", "rules.json", "ua_spoof.js", "background.js", "streaming_hud.js"):
+            p = DEFAULT_EXT_DIR / ext_file
+            self.assertTrue(p.is_file(), f"Mangler {ext_file}")
+            txt = p.read_text(encoding="utf-8")
+            self.assertNotIn("innerHTML", txt)
+            for forbidden_cdn in ("https://cdn.", "unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com"):
+                self.assertNotIn(forbidden_cdn, txt)
+
+    def test_tv_streaming_services_allowlist_browser_cmds_and_red_button_exit(self) -> None:
+        """Sikrer Zero Trust allowlist for NRK TV / Netflix / Prime Video / Disney+, input-kontroll og Rød-tast retur."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(
+                run_dir=tpath / "run",
+                state_dir=tpath / "state",
+                env_mode="dev",
+            )
+            try:
+                daemon.set_volume(volume=28, muted=False)
+                base_seq = int(daemon.poll_tv_remote_events(since_seq=0, wait_sec=0.0)["seq"])
+
+                # Avvis ukjent / vilkårlig tjeneste (Zero Trust SSRF/open-redirect-vern)
+                bad_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": "evil_site"})
+                self.assertFalse(bad_res["ok"])
+                self.assertIsNone(daemon.get_status()["tv_streaming"])
+
+                # Åpne alle 4 støttede tjenester
+                expected_urls = {
+                    "nrk_tv": "https://tv.nrk.no/",
+                    "netflix": "https://www.netflix.com/",
+                    "prime_video": "https://www.primevideo.com/",
+                    "disney_plus": "https://www.disneyplus.com/",
+                }
+                for svc_id, exp_url in expected_urls.items():
+                    ok_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": svc_id})
+                    self.assertTrue(ok_res["ok"], svc_id)
+                    self.assertEqual(ok_res["tv_streaming"]["url"], exp_url)
+
+                # Volumet skal løftes fra lavt bakgrunnsvolum (28 %) til behagelig TV-volum (58 %) og webapp-modus aktiveres
+                self.assertEqual(daemon.volume, 58)
+                self.assertEqual(daemon.video.get_tv_ui_mode(), "webapp")
+                self.assertEqual(daemon.get_status()["tv_streaming"]["service"], "disney_plus")
+
+                # Test styreflate-bevegelse og tekstinnsending (med avvisning av kontrolltegn)
+                bad_txt = daemon.handle_rpc(
+                    {"cmd": "tv_streaming_control", "action": "input", "kind": "text", "text": "abc\nxyz"}
+                )
+                self.assertFalse(bad_txt["ok"])
+                ok_move = daemon.handle_rpc(
+                    {"cmd": "tv_streaming_control", "action": "input", "kind": "move", "dx": 120, "dy": -45}
+                )
+                self.assertTrue(ok_move["ok"])
+
+                polled = daemon.poll_tv_remote_events(since_seq=base_seq, wait_sec=0.0)
+                b_cmds = [ev for ev in polled["events"] if ev.get("type") == "browser_cmd"]
+                self.assertGreaterEqual(len(b_cmds), 5)
+                self.assertEqual(b_cmds[-1]["action"], "input")
+                self.assertEqual(b_cmds[-1]["payload"]["dx"], 120)
+
+                # Trykk på Rød fargetast (f_red) på TV-fjernkontrollen skal umiddelbart lukke strømmetjenesten til Midio
+                # og gjenopprette opprinnelig volum (28 %)
+                daemon._handle_cec_remote_key("f_red")
+                self.assertIsNone(daemon.get_status()["tv_streaming"])
+                self.assertEqual(daemon.volume, 28)
+            finally:
+                daemon._stop_event.set()
+                daemon.video._stop_event.set()
+
 
 if __name__ == "__main__":
     unittest.main()

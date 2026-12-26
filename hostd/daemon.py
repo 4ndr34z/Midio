@@ -241,6 +241,8 @@ class MidioStateEngine:
         self._cinema_hud_notice = ""
         self._cinema_hud_worker_running = False
         self._pre_movie_vol_snap: tuple[int, int] | None = None
+        self._active_tv_streaming: dict[str, Any] | None = None
+        self._pre_streaming_volume: int | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1060,6 +1062,44 @@ class MidioStateEngine:
             if radio_chans:
                 self.play_station(radio_chans[0])
 
+    TV_STREAMING_SERVICES: dict[str, dict[str, str]] = {
+        "nrk_tv": {
+            "id": "nrk_tv",
+            "name": "NRK TV",
+            "url": "https://tv.nrk.no/",
+        },
+        "netflix": {
+            "id": "netflix",
+            "name": "Netflix",
+            "url": "https://www.netflix.com/",
+        },
+        "prime_video": {
+            "id": "prime_video",
+            "name": "Prime Video",
+            "url": "https://www.primevideo.com/",
+        },
+        "disney_plus": {
+            "id": "disney_plus",
+            "name": "Disney+",
+            "url": "https://www.disneyplus.com/",
+        },
+    }
+
+    _ALLOWED_STREAMING_INPUT_KEYS: set[str] = {
+        "Enter",
+        "Escape",
+        "Space",
+        "Backspace",
+        "Tab",
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "KeyF",
+        "KeyM",
+        "BrowserBack",
+    }
+
     def _push_tv_remote_event(self, key: str, source: str = "cec") -> int:
         clean_k = str(key or "").strip().lower()[:32]
         if not clean_k:
@@ -1070,6 +1110,7 @@ class MidioStateEngine:
             self._tv_remote_events.append(
                 {
                     "seq": seq,
+                    "type": "key",
                     "key": clean_k,
                     "source": source,
                     "ts": round(time.time(), 3),
@@ -1078,8 +1119,158 @@ class MidioStateEngine:
             self._tv_remote_cond.notify_all()
         return seq
 
+    def _push_tv_browser_cmd(self, action: str, payload: dict[str, Any] | None = None) -> int:
+        clean_act = str(action or "").strip().lower()[:32]
+        if not clean_act:
+            return 0
+        with self._tv_remote_cond:
+            self._tv_remote_seq += 1
+            seq = self._tv_remote_seq
+            self._tv_remote_events.append(
+                {
+                    "seq": seq,
+                    "type": "browser_cmd",
+                    "action": clean_act,
+                    "payload": dict(payload or {}),
+                    "ts": round(time.time(), 3),
+                }
+            )
+            self._tv_remote_cond.notify_all()
+        return seq
+
+    def _clear_active_tv_streaming_locked(self, send_home_cmd: bool = True) -> None:
+        if self._active_tv_streaming is None:
+            return
+        self._active_tv_streaming = None
+        if self._pre_streaming_volume is not None:
+            self.volume = max(0, min(100, int(self._pre_streaming_volume)))
+            if not self.sleep_fade_active:
+                self.pre_fade_volume = self.volume
+            self._pre_streaming_volume = None
+        if send_home_cmd:
+            self._push_tv_browser_cmd("home", {})
+
+    def control_tv_streaming(self, req: dict[str, Any]) -> dict[str, Any]:
+        action = str(req.get("action") or "").strip().lower()
+        if action == "open":
+            service_id = str(req.get("service") or "").strip().lower()
+            svc = self.TV_STREAMING_SERVICES.get(service_id)
+            if not svc:
+                return {"ok": False, "error": "Ugyldig strømmetjeneste."}
+
+            with self._lock:
+                need_stop = bool(self.playing) or (self._active_tv_movie is not None)
+            if need_stop or bool(self.atmosphere.soundscape.status().get("active")):
+                self.stop_all()
+
+            if self.video.get_tv_ui_mode() != "webapp":
+                self.video.set_tv_ui_mode("webapp")
+
+            with self._lock:
+                if self._pre_streaming_volume is None and self.volume < 55:
+                    self._pre_streaming_volume = int(self.volume)
+                    self.volume = 58
+                    if not self.sleep_fade_active:
+                        self.pre_fade_volume = 58
+                self.muted = False
+                vol = int(self.volume)
+                self._active_tv_streaming = {
+                    "service": svc["id"],
+                    "name": svc["name"],
+                    "url": svc["url"],
+                    "started_at": int(time.time()),
+                }
+                stream_snap = dict(self._active_tv_streaming)
+                self._last_user_activity_mono = time.monotonic()
+                self._cec_auto_standby_sent = False
+                self._bump_rev_locked()
+
+            self._active_engine_targets()
+            self.backend.set_master_volume(vol, False)
+            threading.Thread(
+                target=self.cec_remote.claim_active_source,
+                kwargs={"wake_tv": True},
+                name="cec-stream-wake",
+                daemon=True,
+            ).start()
+            seq = self._push_tv_browser_cmd(
+                "navigate",
+                {"service": svc["id"], "name": svc["name"], "url": svc["url"]},
+            )
+            return {
+                "ok": True,
+                "seq": seq,
+                "tv_streaming": stream_snap,
+                "status": self.get_status(),
+            }
+
+        if action == "home":
+            restored_vol: int | None = None
+            muted_now = False
+            with self._lock:
+                had_prev = self._pre_streaming_volume is not None
+                self._clear_active_tv_streaming_locked(send_home_cmd=False)
+                if had_prev:
+                    restored_vol = int(self.volume)
+                    muted_now = bool(self.muted)
+                self._last_user_activity_mono = time.monotonic()
+                self._bump_rev_locked()
+            if restored_vol is not None:
+                self.backend.set_master_volume(restored_vol, muted_now)
+            seq = self._push_tv_browser_cmd("home", {})
+            return {
+                "ok": True,
+                "seq": seq,
+                "tv_streaming": None,
+                "status": self.get_status(),
+            }
+
+        if action == "input":
+            kind = str(req.get("kind") or "").strip().lower()
+            payload_out: dict[str, Any] = {"kind": kind}
+            if kind == "move":
+                try:
+                    dx = max(-640, min(640, int(round(float(req.get("dx") or 0)))))
+                    dy = max(-640, min(640, int(round(float(req.get("dy") or 0)))))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "Ugyldige pekerkoordinater."}
+                payload_out["dx"] = dx
+                payload_out["dy"] = dy
+            elif kind == "click":
+                pass
+            elif kind == "scroll":
+                try:
+                    dy = max(-1400, min(1400, int(round(float(req.get("dy") or 0)))))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "Ugyldig rulleverdi."}
+                payload_out["dy"] = dy
+            elif kind == "key":
+                k_name = str(req.get("key") or "").strip()
+                if k_name not in self._ALLOWED_STREAMING_INPUT_KEYS:
+                    return {"ok": False, "error": "Ugyldig tastekommando."}
+                payload_out["key"] = k_name
+            elif kind == "text":
+                raw_txt = str(req.get("text") or "")
+                if not raw_txt or len(raw_txt) > 256:
+                    return {"ok": False, "error": "Tekst må være mellom 1 og 256 tegn."}
+                if any(ord(ch) < 32 and ch not in ("\t",) for ch in raw_txt):
+                    return {"ok": False, "error": "Teksten inneholder ugyldige kontrolltegn."}
+                payload_out["text"] = raw_txt
+                payload_out["submit"] = bool(req.get("submit", False))
+            else:
+                return {"ok": False, "error": "Ugyldig inndatatype."}
+
+            self._last_user_activity_mono = time.monotonic()
+            self._cec_auto_standby_sent = False
+            seq = self._push_tv_browser_cmd("input", payload_out)
+            return {"ok": True, "seq": seq}
+
+        return {"ok": False, "error": "Ugyldig strømmehandling."}
+
     def poll_tv_remote_events(self, since_seq: int = 0, wait_sec: float = 0.0) -> dict[str, Any]:
         wait_clamped = max(0.0, min(14.0, float(wait_sec or 0.0)))
+        with self._lock:
+            stream_snap = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
         with self._tv_remote_cond:
             if since_seq <= 0:
                 return {
@@ -1087,6 +1278,7 @@ class MidioStateEngine:
                     "seq": self._tv_remote_seq,
                     "events": [],
                     "tv_ui_mode": self.video.get_tv_ui_mode(),
+                    "tv_streaming": stream_snap,
                 }
             if since_seq > self._tv_remote_seq:
                 # midio-hostd har startet på nytt siden klientens forrige sekvens -> resynkroniser uten å blokkere
@@ -1096,6 +1288,7 @@ class MidioStateEngine:
                     "events": list(self._tv_remote_events),
                     "reset": True,
                     "tv_ui_mode": self.video.get_tv_ui_mode(),
+                    "tv_streaming": stream_snap,
                 }
             events = [ev for ev in self._tv_remote_events if int(ev["seq"]) > since_seq]
             if not events and wait_clamped > 0.0:
@@ -1106,6 +1299,7 @@ class MidioStateEngine:
                 "seq": self._tv_remote_seq,
                 "events": events,
                 "tv_ui_mode": self.video.get_tv_ui_mode(),
+                "tv_streaming": stream_snap,
             }
 
     def _handle_cec_remote_key(self, key: str) -> None:
@@ -1128,6 +1322,9 @@ class MidioStateEngine:
             and v_kind not in {"video", "webrtc", "screencast", "miracast"}
             and not ux_mirroring
         ):
+            if key == "f_red" and self._active_tv_streaming is not None:
+                self.control_tv_streaming({"action": "home"})
+                return
             if key == "volume_up":
                 self._hw_volume_step(4)
                 self._push_tv_remote_event(key)
@@ -1955,6 +2152,8 @@ class MidioStateEngine:
     def _interrupt_previous_locked(self, next_source: str) -> None:
         self._fade_generation += 1
         self._radio_dead_ticks = 0
+        if self._active_tv_streaming is not None:
+            self._clear_active_tv_streaming_locked(send_home_cmd=True)
         prev = self.source
         inbound_sources = {"airplay", "spotify", "bluetooth", "line_in", "screencast", "webrtc", "miracast", "video", "cd", "audiobook"}
         internal_sources = {"radio", "podcast", "library", "nas", "dab_fm", "alarm"}
@@ -4981,6 +5180,8 @@ class MidioStateEngine:
                 self.last_stopped_audiobook = snap
             if self._active_tv_movie is not None:
                 self._finalize_active_tv_movie_locked()
+            if self._active_tv_streaming is not None:
+                self._clear_active_tv_streaming_locked(send_home_cmd=True)
             prev = self.source
             self._fade_generation += 1
             self.source = "idle"
@@ -5336,8 +5537,15 @@ class MidioStateEngine:
                 self._tick_media_progress()
                 with self._lock:
                     playing_now = bool(self.playing)
+                    streaming_now = self._active_tv_streaming is not None
                 ss_now = bool(self.atmosphere.soundscape.status().get("active"))
-                if playing_now or ss_now or self.video._active_media_kind not in {"idle", "hud"} or self.video._uxplay_client_connected:
+                if (
+                    playing_now
+                    or streaming_now
+                    or ss_now
+                    or self.video._active_media_kind not in {"idle", "hud"}
+                    or self.video._uxplay_client_connected
+                ):
                     self._last_user_activity_mono = time.monotonic()
                     self._cec_auto_standby_sent = False
                 else:
@@ -6123,6 +6331,7 @@ class MidioStateEngine:
                 },
                 "tv": aux["tv"],
                 "tv_movie": dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None,
+                "tv_streaming": dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None,
                 "dvd": dvd_st,
                 "dvd_rip": dvd_rip_st,
                 "movie_nas_mount": movie_nas_st,
@@ -8578,6 +8787,8 @@ class MidioStateEngine:
                 return {"ok": True, "seq": seq}
             self._handle_cec_remote_key(rk)
             return {"ok": True, "seq": self._tv_remote_seq}
+        if cmd == "tv_streaming_control":
+            return self.control_tv_streaming(req)
         if cmd == "tv_rotate_pin":
             new_pin = self.video.rotate_pin(restart_uxplay=bool(req.get("restart_uxplay", True)))
             self._invalidate_aux_cache()
@@ -9257,6 +9468,7 @@ class MidioStateEngine:
                 self._heal_stale_nas_mount_async("movies")
             with self._lock:
                 snap["tv_movie"] = dict(self._active_tv_movie) if isinstance(self._active_tv_movie, dict) else None
+                snap["tv_streaming"] = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
                 snap["library_rev"] = self.library_rev
             return snap
         if cmd == "movies_rescan":

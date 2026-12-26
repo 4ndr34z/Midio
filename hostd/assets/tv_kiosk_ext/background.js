@@ -1,0 +1,459 @@
+/* Midio TV Kiosk Background Service Worker (Manifest V3)
+ * - Lytter på http://127.0.0.1/api/player/tv/remote-stream for både HDMI-CEC-taster og nettbrett-kommandoer
+ * - Styrer NRK TV, Netflix, Prime Video og Disney+ med ekte hardware-trusted Chrome Debugger Input (isTrusted = true)
+ */
+"use strict";
+
+const MIDIO_HOME_URL = "http://127.0.0.1/?tv_kiosk=1#tv_home=1";
+const REMOTE_STREAM_URL = "http://127.0.0.1/api/player/tv/remote-stream";
+
+let eventSource = null;
+let reconnectTimer = null;
+let remoteSeq = 0;
+let attachedTabId = null;
+
+// Virtuell peker-posisjon på 1920x1080 TV-flate
+let pointerX = 960;
+let pointerY = 520;
+let navMode = "pointer"; // "pointer" | "arrows"
+let lastMoveTs = 0;
+let stepAccel = 0;
+
+function isLocalMidioUrl(url) {
+  if (!url) return true;
+  return (
+    url.startsWith("http://127.0.0.1") ||
+    url.startsWith("https://127.0.0.1") ||
+    url.startsWith("http://localhost") ||
+    url.startsWith("chrome://") ||
+    url.startsWith("about:")
+  );
+}
+
+async function getPrimaryTab() {
+  const tabs = await chrome.tabs.query({ active: true });
+  if (tabs && tabs.length > 0) return tabs[0];
+  const all = await chrome.tabs.query({});
+  return all && all.length > 0 ? all[0] : null;
+}
+
+async function ensureDebugger(tabId) {
+  if (!tabId) return false;
+  if (attachedTabId === tabId) return true;
+  if (attachedTabId && attachedTabId !== tabId) {
+    try {
+      await chrome.debugger.detach({ tabId: attachedTabId });
+    } catch (_e) {}
+    attachedTabId = null;
+  }
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+    attachedTabId = tabId;
+    return true;
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes("Already attached")) {
+      attachedTabId = tabId;
+      return true;
+    }
+    return false;
+  }
+}
+
+chrome.debugger.onDetach.addListener((source) => {
+  if (source && source.tabId === attachedTabId) {
+    attachedTabId = null;
+  }
+});
+
+async function sendCdp(tabId, method, params) {
+  const ok = await ensureDebugger(tabId);
+  if (!ok) return null;
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params || {});
+  } catch (_e) {
+    attachedTabId = null;
+    const retry = await ensureDebugger(tabId);
+    if (!retry) return null;
+    try {
+      return await chrome.debugger.sendCommand({ tabId }, method, params || {});
+    } catch (_e2) {
+      return null;
+    }
+  }
+}
+
+function sendHudMessage(tabId, payload) {
+  if (!tabId) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.sendMessage(tabId, payload, (resp) => {
+        void chrome.runtime.lastError;
+        resolve(resp || null);
+      });
+    } catch (_e) {
+      resolve(null);
+    }
+  });
+}
+
+async function navigateToUrl(targetUrl) {
+  const tab = await getPrimaryTab();
+  if (!tab || !tab.id) return;
+  if (isLocalMidioUrl(targetUrl) && attachedTabId === tab.id) {
+    try {
+      await chrome.debugger.detach({ tabId: tab.id });
+    } catch (_e) {}
+    attachedTabId = null;
+  }
+  pointerX = 960;
+  pointerY = 520;
+  navMode = "pointer";
+  await chrome.tabs.update(tab.id, { url: targetUrl });
+}
+
+const KEY_DEFS = {
+  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+  Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+  Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+  KeyF: { key: "f", code: "KeyF", windowsVirtualKeyCode: 70, text: "f" },
+  KeyM: { key: "m", code: "KeyM", windowsVirtualKeyCode: 77, text: "m" },
+};
+
+async function dispatchTrustedKey(tabId, keyName) {
+  const def = KEY_DEFS[keyName];
+  if (!def) return;
+  await sendCdp(tabId, "Input.dispatchKeyEvent", {
+    type: def.text ? "rawKeyDown" : "keyDown",
+    key: def.key,
+    code: def.code,
+    windowsVirtualKeyCode: def.windowsVirtualKeyCode,
+    nativeVirtualKeyCode: def.windowsVirtualKeyCode,
+  });
+  if (def.text) {
+    await sendCdp(tabId, "Input.dispatchKeyEvent", {
+      type: "char",
+      key: def.key,
+      code: def.code,
+      text: def.text,
+      unmodifiedText: def.text,
+      windowsVirtualKeyCode: def.windowsVirtualKeyCode,
+    });
+  }
+  await sendCdp(tabId, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: def.key,
+    code: def.code,
+    windowsVirtualKeyCode: def.windowsVirtualKeyCode,
+    nativeVirtualKeyCode: def.windowsVirtualKeyCode,
+  });
+}
+
+async function movePointerBy(tabId, dx, dy) {
+  const hudInfo = await sendHudMessage(tabId, { type: "get_viewport" });
+  const vw = (hudInfo && hudInfo.vw) || 1920;
+  const vh = (hudInfo && hudInfo.vh) || 1080;
+
+  let nextX = pointerX + dx;
+  let nextY = pointerY + dy;
+  let scrollDy = 0;
+  if (nextY < 56 && dy < 0) {
+    scrollDy = -260;
+    nextY = 56;
+  } else if (nextY > vh - 56 && dy > 0) {
+    scrollDy = 260;
+    nextY = vh - 56;
+  }
+  pointerX = Math.max(16, Math.min(vw - 16, Math.round(nextX)));
+  pointerY = Math.max(16, Math.min(vh - 16, Math.round(nextY)));
+
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: pointerX,
+    y: pointerY,
+    button: "none",
+  });
+  if (scrollDy !== 0) {
+    await sendCdp(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: pointerX,
+      y: pointerY,
+      deltaX: 0,
+      deltaY: scrollDy,
+    });
+  }
+  await sendHudMessage(tabId, {
+    type: "pointer_update",
+    x: pointerX,
+    y: pointerY,
+    mode: navMode,
+  });
+}
+
+async function clickAtPointer(tabId) {
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: pointerX,
+    y: pointerY,
+    button: "none",
+  });
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: pointerX,
+    y: pointerY,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+  });
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: pointerX,
+    y: pointerY,
+    button: "left",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await sendHudMessage(tabId, {
+    type: "pointer_clicked",
+    x: pointerX,
+    y: pointerY,
+  });
+}
+
+async function handleStreamingCecKey(tab, key) {
+  const tabId = tab.id;
+  if (key === "f_red") {
+    await navigateToUrl(MIDIO_HOME_URL);
+    return;
+  }
+
+  // Gi HUD-skjermtastatur eller tjenestevelger førsterett hvis en av dem er åpen
+  const hudRes = await sendHudMessage(tabId, { type: "cec_key", key, mode: navMode });
+  if (hudRes && hudRes.handled) {
+    if (hudRes.action === "insert_text" && typeof hudRes.text === "string") {
+      await sendCdp(tabId, "Input.insertText", { text: hudRes.text });
+    } else if (hudRes.action === "backspace") {
+      await dispatchTrustedKey(tabId, "Backspace");
+    } else if (hudRes.action === "enter") {
+      await dispatchTrustedKey(tabId, "Enter");
+    } else if (hudRes.action === "navigate" && hudRes.url) {
+      await navigateToUrl(hudRes.url);
+    } else if (hudRes.action === "go_home") {
+      await navigateToUrl(MIDIO_HOME_URL);
+    } else if (hudRes.action === "set_mode" && hudRes.mode) {
+      navMode = hudRes.mode;
+    }
+    return;
+  }
+
+  if (key === "f_yellow") {
+    navMode = navMode === "pointer" ? "arrows" : "pointer";
+    await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
+    return;
+  }
+
+  if (key === "play_pause" || key === "play" || key === "pause") {
+    await dispatchTrustedKey(tabId, "Space");
+    return;
+  }
+  if (key === "forward" || key === "next") {
+    await dispatchTrustedKey(tabId, "ArrowRight");
+    return;
+  }
+  if (key === "rewind" || key === "prev") {
+    await dispatchTrustedKey(tabId, "ArrowLeft");
+    return;
+  }
+
+  if (key === "up" || key === "down" || key === "left" || key === "right") {
+    if (navMode === "arrows") {
+      const map = { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" };
+      await dispatchTrustedKey(tabId, map[key]);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastMoveTs < 280) {
+      stepAccel = Math.min(5, stepAccel + 1);
+    } else {
+      stepAccel = 0;
+    }
+    lastMoveTs = now;
+    const step = 44 + stepAccel * 20;
+    const dx = key === "left" ? -step : key === "right" ? step : 0;
+    const dy = key === "up" ? -step : key === "down" ? step : 0;
+    await movePointerBy(tabId, dx, dy);
+    return;
+  }
+
+  if (key === "select") {
+    if (navMode === "arrows") {
+      await dispatchTrustedKey(tabId, "Enter");
+    } else {
+      await clickAtPointer(tabId);
+    }
+    return;
+  }
+
+  if (key === "back") {
+    if (hudRes && hudRes.isFullscreen) {
+      await dispatchTrustedKey(tabId, "Escape");
+      return;
+    }
+    try {
+      await chrome.tabs.goBack(tabId);
+    } catch (_e) {
+      await navigateToUrl(MIDIO_HOME_URL);
+    }
+  }
+}
+
+async function handleBrowserCommand(action, payload) {
+  const data = payload || {};
+  if (action === "navigate" && data.url) {
+    await navigateToUrl(String(data.url));
+    return;
+  }
+  if (action === "home") {
+    await navigateToUrl(MIDIO_HOME_URL);
+    return;
+  }
+  const tab = await getPrimaryTab();
+  if (!tab || !tab.id || isLocalMidioUrl(tab.url || "")) return;
+  const tabId = tab.id;
+
+  if (action === "input") {
+    const kind = String(data.kind || "");
+    if (kind === "move") {
+      await movePointerBy(tabId, Number(data.dx || 0), Number(data.dy || 0));
+    } else if (kind === "click") {
+      await clickAtPointer(tabId);
+    } else if (kind === "scroll") {
+      await sendCdp(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: pointerX,
+        y: pointerY,
+        deltaX: 0,
+        deltaY: Number(data.dy || 0),
+      });
+    } else if (kind === "key" && data.key) {
+      if (data.key === "BrowserBack") {
+        try {
+          await chrome.tabs.goBack(tabId);
+        } catch (_e) {
+          await navigateToUrl(MIDIO_HOME_URL);
+        }
+      } else {
+        await dispatchTrustedKey(tabId, String(data.key));
+      }
+    } else if (kind === "text" && typeof data.text === "string" && data.text.length > 0) {
+      await sendCdp(tabId, "Input.insertText", { text: data.text });
+      if (data.submit) {
+        await dispatchTrustedKey(tabId, "Enter");
+      }
+    }
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return false;
+  const tabId = sender && sender.tab ? sender.tab.id : null;
+  if (msg.type === "hud_go_home") {
+    navigateToUrl(MIDIO_HOME_URL).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "hud_navigate" && msg.url) {
+    navigateToUrl(String(msg.url)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "hud_insert_text" && tabId && typeof msg.text === "string") {
+    sendCdp(tabId, "Input.insertText", { text: msg.text }).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "hud_key" && tabId && msg.key) {
+    dispatchTrustedKey(tabId, String(msg.key)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  return false;
+});
+
+function connectRemoteStream() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (eventSource) return;
+  try {
+    const url = REMOTE_STREAM_URL + "?since=" + encodeURIComponent(String(remoteSeq));
+    const es = new EventSource(url);
+    eventSource = es;
+
+    es.onmessage = async (ev) => {
+      if (!ev || !ev.data) return;
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (_e) {
+        return;
+      }
+      if (typeof msg.seq === "number" && msg.seq >= 0) {
+        remoteSeq = msg.seq;
+      }
+      if (msg.type === "ready" && msg.tv_streaming && msg.tv_streaming.url) {
+        const tab = await getPrimaryTab();
+        if (tab && isLocalMidioUrl(tab.url || "")) {
+          await navigateToUrl(String(msg.tv_streaming.url));
+        }
+        return;
+      }
+      if (msg.type === "browser_cmd") {
+        await handleBrowserCommand(String(msg.action || ""), msg.payload || {});
+        return;
+      }
+      if (msg.type === "key" && msg.key) {
+        const tab = await getPrimaryTab();
+        if (tab && !isLocalMidioUrl(tab.url || "")) {
+          await handleStreamingCecKey(tab, String(msg.key));
+        }
+      }
+    };
+
+    es.onerror = () => {
+      if (es.readyState === 2) {
+        try {
+          es.close();
+        } catch (_e) {}
+        if (eventSource === es) eventSource = null;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connectRemoteStream();
+        }, 900);
+      }
+    };
+  } catch (_err) {
+    eventSource = null;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectRemoteStream();
+    }, 1500);
+  }
+}
+
+connectRemoteStream();
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== "midio-tv-keepalive") return;
+  if (!eventSource) connectRemoteStream();
+  port.onMessage.addListener(() => {
+    if (!eventSource) connectRemoteStream();
+  });
+});
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+  if (changeInfo && changeInfo.status === "complete" && !eventSource) {
+    connectRemoteStream();
+  }
+});

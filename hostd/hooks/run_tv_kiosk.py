@@ -15,6 +15,12 @@ from pathlib import Path
 
 _PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
 TARGET_URL = "http://127.0.0.1/?tv_kiosk=1"
+WINDOWS_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/134.0.0.0 Safari/537.36"
+)
+DEFAULT_EXT_DIR = Path(__file__).resolve().parent.parent / "assets" / "tv_kiosk_ext"
 
 _CURSOR_ALIASES = (
     "default",
@@ -126,14 +132,50 @@ def _prepare_invisible_xcursor_theme(base_dir: Path) -> str:
     return theme_name
 
 
-def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
-    """Sikrer at Chromium aldri viser krasj-/gjenopprettingsbobler etter strømbrudd eller DRM-bytte."""
+def _resolve_persistent_profile_dir(uid: int) -> Path:
+    """Velger persistent Chromium-profilmappe slik at strømmeinnlogginger (NRK TV, Netflix, Prime Video, Disney+) bevares over omstart."""
+    state_root = Path("/var/lib/midio")
+    if state_root.is_dir() and os.access(state_root, os.W_OK):
+        p = state_root / f"tv-kiosk-profile-{uid}"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    try:
+        cfg_root = Path.home() / ".config"
+        cfg_root.mkdir(parents=True, exist_ok=True)
+        if os.access(cfg_root, os.W_OK):
+            p = cfg_root / f"midio-tv-kiosk-profile-{uid}"
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+    except OSError:
+        pass
+    p = Path(f"/tmp/midio-tv-kiosk-profile-{uid}")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _prepare_clean_chromium_profile(
+    profile_dir: Path,
+    widevine_dir: Path = Path("/opt/WidevineCdm"),
+) -> None:
+    """Sikrer Widevine DRM, lydfri gjenoppretting og 100 % deaktivert passordboble uten å slette strømmecookies."""
     default_dir = profile_dir / "Default"
     default_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(profile_dir, 0o700)
     except OSError:
         pass
+
+    # Registrer Raspberry Pi Widevine L3 CDM (/opt/WidevineCdm) i profilen slik at EME/DRM aktiveres umiddelbart ved oppstart
+    if (widevine_dir / "manifest.json").is_file():
+        wv_hint_dir = profile_dir / "WidevineCdm"
+        try:
+            wv_hint_dir.mkdir(parents=True, exist_ok=True)
+            (wv_hint_dir / "latest-component-updated-widevine-cdm").write_text(
+                json.dumps({"Path": str(widevine_dir)}),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
 
     prefs_path = default_dir / "Preferences"
     prefs: dict[str, object] = {}
@@ -150,7 +192,24 @@ def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
         profile_sec = {}
     profile_sec["exit_type"] = "Normal"
     profile_sec["exited_cleanly"] = True
+    content_settings = profile_sec.get("default_content_setting_values")
+    if not isinstance(content_settings, dict):
+        content_settings = {}
+    content_settings["protected_media_identifier"] = 1
+    content_settings["sound"] = 1
+    profile_sec["default_content_setting_values"] = content_settings
     prefs["profile"] = profile_sec
+
+    webkit_sec = prefs.get("webkit")
+    if not isinstance(webkit_sec, dict):
+        webkit_sec = {}
+    webprefs_sec = webkit_sec.get("webprefs")
+    if not isinstance(webprefs_sec, dict):
+        webprefs_sec = {}
+    webprefs_sec["encrypted_media_enabled"] = True
+    webkit_sec["webprefs"] = webprefs_sec
+    prefs["webkit"] = webkit_sec
+
     prefs["translate"] = {"enabled": False}
     prefs["browser"] = {"has_seen_welcome_page": True, "check_default_browser": False}
 
@@ -191,6 +250,52 @@ def _prepare_clean_chromium_profile(profile_dir: Path) -> None:
                 lp.unlink()
             except OSError:
                 pass
+
+
+def _build_chromium_argv(
+    chromium_bin: str,
+    profile_dir: Path,
+    cache_dir: Path,
+    scale_factor: str = "1.0",
+    ext_dir: Path | None = DEFAULT_EXT_DIR,
+) -> list[str]:
+    """Bygger Chromium-oppstartsargumenter med PipeWire-lyd, Widevine DRM, Windows Chrome UA og TV-fjernkontrollutvidelse."""
+    argv = [
+        chromium_bin,
+        "--ozone-platform=wayland",
+        "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL,CanvasOopRasterization",
+        "--ignore-gpu-blocklist",
+        "--enable-gpu-rasterization",
+        "--enable-zero-copy",
+        "--disable-smooth-scrolling",
+        f"--force-device-scale-factor={scale_factor}",
+        f"--user-agent={WINDOWS_CHROME_UA}",
+        "--lang=nb",
+        "--kiosk",
+        f"--app={TARGET_URL}",
+        "--autoplay-policy=no-user-gesture-required",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--noerrdialogs",
+        "--disable-infobars",
+        "--disable-session-crashed-bubble",
+        "--disable-save-password-bubble",
+        "--disable-restore-session-state",
+        "--disable-translate",
+        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,PasswordManagerOnboarding,PasswordLeakDetection,AutofillServerCommunication",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--disable-component-update",
+        "--check-for-update-interval=31536000",
+        "--password-store=basic",
+        f"--user-data-dir={profile_dir}",
+        f"--disk-cache-dir={cache_dir}",
+        "--disk-cache-size=67108864",
+    ]
+    if ext_dir is not None and (ext_dir / "manifest.json").is_file():
+        argv.append("--silent-debugger-extension-api")
+        argv.append(f"--load-extension={ext_dir}")
+    return argv
 
 
 def _write_wlr_mode_lock_script(labwc_dir: Path, low_mem: bool) -> Path:
@@ -339,7 +444,7 @@ def main() -> int:
     os.environ.setdefault("LANGUAGE", "nb_NO:nb:no")
     os.environ.setdefault("NO_AT_BRIDGE", "1")
 
-    profile_dir = Path(f"/tmp/midio-tv-kiosk-profile-{uid}")
+    profile_dir = _resolve_persistent_profile_dir(uid)
     cache_dir = Path(f"/tmp/midio-tv-kiosk-cache-{uid}")
     cache_dir.mkdir(parents=True, exist_ok=True)
     _prepare_clean_chromium_profile(profile_dir)
@@ -348,39 +453,13 @@ def main() -> int:
 
     # 1.0x native 1080p60-skalering gir oversiktlig høy-oppløst TV-GUI med plass til mange kort ved silkemyk 60 FPS
     scale_factor = "1.0"
-
-    chromium_argv = [
-        chromium_bin,
-        "--ozone-platform=wayland",
-        "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL,CanvasOopRasterization",
-        "--ignore-gpu-blocklist",
-        "--enable-gpu-rasterization",
-        "--enable-zero-copy",
-        "--disable-smooth-scrolling",
-        f"--force-device-scale-factor={scale_factor}",
-        "--lang=nb",
-        "--kiosk",
-        f"--app={TARGET_URL}",
-        "--mute-audio",
-        "--autoplay-policy=no-user-gesture-required",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--noerrdialogs",
-        "--disable-infobars",
-        "--disable-session-crashed-bubble",
-        "--disable-save-password-bubble",
-        "--disable-restore-session-state",
-        "--disable-translate",
-        "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,PasswordManagerOnboarding,PasswordLeakDetection,AutofillServerCommunication",
-        "--disable-background-networking",
-        "--disable-sync",
-        "--disable-component-update",
-        "--check-for-update-interval=31536000",
-        "--password-store=basic",
-        f"--user-data-dir={profile_dir}",
-        f"--disk-cache-dir={cache_dir}",
-        "--disk-cache-size=33554432",
-    ]
+    chromium_argv = _build_chromium_argv(
+        chromium_bin=chromium_bin,
+        profile_dir=profile_dir,
+        cache_dir=cache_dir,
+        scale_factor=scale_factor,
+        ext_dir=DEFAULT_EXT_DIR,
+    )
 
     if labwc_bin:
         labwc_dir = Path(f"/tmp/midio-tv-labwc-{uid}")

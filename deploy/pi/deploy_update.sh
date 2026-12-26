@@ -119,6 +119,15 @@ PY
       sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends labwc wlr-randr chromium >/dev/null 2>&1 \
         || sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends cage wlr-randr chromium-browser >/dev/null 2>&1 || true
     fi
+    if [[ ! -f /opt/WidevineCdm/manifest.json ]]; then
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+      sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends libwidevinecdm0 >/dev/null 2>&1 || true
+    fi
+    if [[ -d /opt/WidevineCdm ]]; then
+      for _chr_lib in /usr/lib/chromium /usr/lib/chromium-browser; do
+        [[ -d "${_chr_lib}" ]] && sudo ln -sfn /opt/WidevineCdm "${_chr_lib}/WidevineCdm" 2>/dev/null || true
+      done
+    fi
     if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
       echo "libdvd-pkg libdvd-pkg/first-install note" | sudo debconf-set-selections 2>/dev/null || true
       echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean true" | sudo debconf-set-selections 2>/dev/null || true
@@ -192,7 +201,8 @@ EOF
   "PasswordLeakDetectionEnabled": false,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
-  "TranslateEnabled": false
+  "TranslateEnabled": false,
+  "DefaultProtectedMediaIdentifierSetting": 1
 }
 POLEOF
       sudo chmod 0644 "${pol_dir}/midio-tv-kiosk.json"

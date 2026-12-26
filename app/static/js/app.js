@@ -1948,6 +1948,7 @@
       }
     }
     renderTvMovieRemote(status.tv_movie || null);
+    renderTvStreamingState(status.tv_streaming || null);
     if (status.movie_nas_mount) {
       movieState.nasMount = { ...(movieState.nasMount || {}), ...status.movie_nas_mount };
     }
@@ -14160,7 +14161,7 @@
       if (!searchScopeBar) return;
       clearChildren(searchScopeBar);
       const scopes = [
-        { id: "tv", label: tx("🎬 Filmer", "🎬 Movies") },
+        { id: "tv", label: tx("🎬 TV/Filmer", "🎬 TV/Movies") },
         { id: "audiobooks", label: tx("📖 Lydbøker", "📖 Audiobooks") },
         { id: "radio", label: tx("📻 Radio", "📻 Radio") },
         { id: "podcasts", label: tx("🎙️ Podkaster", "🎙️ Podcasts") },
@@ -14245,6 +14246,29 @@
       const hits = [];
 
       if (wantMovies) {
+        const streamingApps = [
+          { id: "nrk_tv", title: "NRK TV", kw: "tv.nrk.no nrk direkte nyheter arkiv strømming", sub: "tv.nrk.no • Åpne på HDMI-TV" },
+          { id: "netflix", title: "Netflix", kw: "netflix.com filmer serier strømming", sub: "netflix.com • Åpne på HDMI-TV" },
+          { id: "prime_video", title: "Prime Video", kw: "primevideo.com amazon prime video strømming", sub: "primevideo.com • Åpne på HDMI-TV" },
+          { id: "disney_plus", title: "Disney+", kw: "disneyplus.com disney plus marvel pixar star wars strømming", sub: "disneyplus.com • Åpne på HDMI-TV" },
+        ];
+        streamingApps.forEach((app) => {
+          const stRank = scoreSmartSearch(app.title, app.kw, "", q);
+          if (q && stRank >= 0) {
+            hits.push({
+              rank: stRank,
+              badge: tx("STRØMMING", "STREAMING"),
+              badgeCls: "bg-emerald-500/20 text-emerald-200 border-emerald-400/35",
+              title: app.title,
+              sub: app.sub,
+              onPick: () => {
+                closeGlobalSearch();
+                openTvStreamingService(app.id);
+              },
+            });
+          }
+        });
+
         if (movieState.dvd?.disc_present && movieState.dvd?.disc) {
           const dTitle = movieState.dvd.disc.title || "DVD-film";
           const dvdRank = scoreSmartSearch(dTitle, "dvd plate", "", q);
@@ -19855,6 +19879,9 @@
       if (data.tv_movie !== undefined) {
         renderTvMovieRemote(data.tv_movie);
       }
+      if (data.tv_streaming !== undefined) {
+        renderTvStreamingState(data.tv_streaming);
+      }
       if (data.nas_config && !movieState.nasFormTouched) {
         renderMovieNasSummary({ ...data.nas_config, mount: data.nas_mount });
       }
@@ -20310,6 +20337,105 @@
         }
       } catch (_e) {}
     }, 1800);
+  }
+
+  let tvStreamingPadForceOpen = false;
+  let tvStreamingPadUserClosedForService = "";
+
+  function renderTvStreamingState(tvStream) {
+    const activePill = document.getElementById("tv-streaming-active-pill");
+    const activeName = document.getElementById("tv-streaming-active-name");
+    const homeTopBtn = document.getElementById("tv-streaming-home-top-btn");
+    const remoteCard = document.getElementById("tv-streaming-remote-card");
+    const remoteHeading = document.getElementById("tv-stream-remote-heading");
+    const svcId = tvStream && tvStream.service ? String(tvStream.service) : "";
+    const svcName = tvStream && tvStream.name ? String(tvStream.name) : "";
+
+    if (!svcId) {
+      tvStreamingPadUserClosedForService = "";
+    }
+
+    document.querySelectorAll("[data-tv-streaming-service]").forEach((btn) => {
+      const isCur = Boolean(svcId && btn.getAttribute("data-tv-streaming-service") === svcId);
+      btn.classList.toggle("ring-2", isCur);
+      btn.classList.toggle("ring-emerald-400", isCur);
+    });
+
+    if (activePill && activeName) {
+      activeName.textContent = svcName ? `${svcName} på TV` : "";
+      activePill.classList.toggle("hidden", !svcId);
+      activePill.classList.toggle("inline-flex", Boolean(svcId));
+    }
+    if (homeTopBtn) {
+      homeTopBtn.classList.toggle("hidden", !svcId);
+    }
+    if (remoteHeading) {
+      remoteHeading.textContent = svcName
+        ? tx(`TV-Strømmefjernkontroll • ${svcName}`, `TV Streaming Remote • ${svcName}`)
+        : tx("TV-Strømmefjernkontroll", "TV Streaming Remote");
+    }
+    if (remoteCard) {
+      const autoShow = Boolean(svcId) && tvStreamingPadUserClosedForService !== svcId;
+      const showCard = !document.documentElement.classList.contains("tv-kiosk-mode") && (tvStreamingPadForceOpen || autoShow);
+      remoteCard.classList.toggle("hidden", !showCard);
+    }
+  }
+
+  async function openTvStreamingService(serviceId) {
+    const cleanId = String(serviceId || "").trim().toLowerCase();
+    if (!cleanId) return;
+    const urlMap = {
+      nrk_tv: "https://tv.nrk.no/",
+      netflix: "https://www.netflix.com/",
+      prime_video: "https://www.primevideo.com/",
+      disney_plus: "https://www.disneyplus.com/",
+    };
+    const isKiosk = document.documentElement.classList.contains("tv-kiosk-mode");
+    try {
+      showToast(tx("Åpner strømmetjeneste på HDMI-TV...", "Opening streaming service on HDMI TV..."));
+      const res = await apiRequest("/api/player/tv/streaming", "POST", {
+        action: "open",
+        service: cleanId,
+      });
+      if (isKiosk && urlMap[cleanId]) {
+        window.location.href = urlMap[cleanId];
+        return;
+      }
+      tvStreamingPadUserClosedForService = "";
+      tvStreamingPadForceOpen = true;
+      if (res?.status) renderStatus(res.status);
+      else if (res?.tv_streaming) renderTvStreamingState(res.tv_streaming);
+      if (activeMainView !== "tv") {
+        switchMainView("tv");
+      }
+      switchTvSubtab("movies");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function closeTvStreamingToHome() {
+    try {
+      const res = await apiRequest("/api/player/tv/streaming", "POST", { action: "home" });
+      tvStreamingPadForceOpen = false;
+      tvStreamingPadUserClosedForService = "";
+      if (res?.status) renderStatus(res.status);
+      else renderTvStreamingState(null);
+      showToast(tx("TV-en er tilbake på Midio.", "TV returned to Midio."));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function sendTvStreamingInput(payload) {
+    try {
+      await apiRequest("/api/player/tv/streaming", "POST", {
+        action: "input",
+        ...payload,
+      });
+    } catch (_err) {
+      // Stille ved sanntids pekerbevegelse
+    }
   }
 
   function renderTvMovieRemote(tvMovie) {
@@ -22030,6 +22156,148 @@
     document.getElementById("movies-tv-fwd30-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "seek_rel", delta_sec: 30 }));
     document.getElementById("movies-tv-prev-chap-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "chapter_prev" }));
     document.getElementById("movies-tv-next-chap-btn")?.addEventListener("click", () => sendTvMovieControl({ action: "chapter_next" }));
+
+    // TV-strømmetjenester (NRK TV, Netflix, Prime Video, Disney+) + Styreflate & Hurtigtastatur
+    document.querySelectorAll("[data-tv-streaming-service]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const svc = btn.getAttribute("data-tv-streaming-service");
+        if (svc) openTvStreamingService(svc);
+      });
+    });
+    document.getElementById("tv-streaming-toggle-pad-btn")?.addEventListener("click", () => {
+      const card = document.getElementById("tv-streaming-remote-card");
+      const nowHidden = card ? card.classList.contains("hidden") : true;
+      tvStreamingPadForceOpen = nowHidden;
+      if (!nowHidden) {
+        tvStreamingPadUserClosedForService = String(lastKnownStatus?.tv_streaming?.service || "manual");
+      }
+      renderTvStreamingState(lastKnownStatus?.tv_streaming || null);
+    });
+    document.getElementById("tv-stream-close-pad-btn")?.addEventListener("click", () => {
+      tvStreamingPadForceOpen = false;
+      tvStreamingPadUserClosedForService = String(lastKnownStatus?.tv_streaming?.service || "manual");
+      renderTvStreamingState(lastKnownStatus?.tv_streaming || null);
+    });
+    document.getElementById("tv-streaming-home-top-btn")?.addEventListener("click", () => closeTvStreamingToHome());
+    document.getElementById("tv-stream-home-btn")?.addEventListener("click", () => closeTvStreamingToHome());
+
+    document.querySelectorAll("[data-tv-stream-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.getAttribute("data-tv-stream-key");
+        if (k) sendTvStreamingInput({ kind: "key", key: k });
+      });
+    });
+    document.querySelectorAll("[data-tv-stream-scroll]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dy = Number(btn.getAttribute("data-tv-stream-scroll") || 0);
+        if (dy) sendTvStreamingInput({ kind: "scroll", dy });
+      });
+    });
+
+    const streamTextInp = document.getElementById("tv-stream-text-input");
+    const streamMaskBtn = document.getElementById("tv-stream-mask-btn");
+    streamMaskBtn?.addEventListener("click", () => {
+      if (!streamTextInp) return;
+      const toPw = streamTextInp.type !== "password";
+      streamTextInp.type = toPw ? "password" : "text";
+      streamMaskBtn.textContent = toPw ? "🙈 Skjult" : "👁️ Passord";
+    });
+    const submitStreamText = async (withEnter) => {
+      if (!streamTextInp) return;
+      const val = streamTextInp.value || "";
+      if (!val) {
+        if (withEnter) await sendTvStreamingInput({ kind: "key", key: "Enter" });
+        return;
+      }
+      await sendTvStreamingInput({ kind: "text", text: val, submit: Boolean(withEnter) });
+      streamTextInp.value = "";
+      showToast(tx("Sendt til TV.", "Sent to TV."));
+    };
+    document.getElementById("tv-stream-send-text-btn")?.addEventListener("click", () => submitStreamText(false));
+    document.getElementById("tv-stream-send-enter-btn")?.addEventListener("click", () => submitStreamText(true));
+    streamTextInp?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitStreamText(true);
+      }
+    });
+
+    const touchpad = document.getElementById("tv-stream-touchpad");
+    if (touchpad) {
+      let padActive = false;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastY = 0;
+      let accumDx = 0;
+      let accumDy = 0;
+      let movedDist = 0;
+      let flushTimer = null;
+
+      const flushMove = () => {
+        flushTimer = null;
+        if (Math.abs(accumDx) < 1 && Math.abs(accumDy) < 1) return;
+        const sendDx = Math.round(accumDx);
+        const sendDy = Math.round(accumDy);
+        accumDx = 0;
+        accumDy = 0;
+        sendTvStreamingInput({ kind: "move", dx: sendDx, dy: sendDy });
+      };
+
+      touchpad.addEventListener("pointerdown", (ev) => {
+        padActive = true;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        movedDist = 0;
+        try {
+          touchpad.setPointerCapture(ev.pointerId);
+        } catch (_e) {}
+      });
+      touchpad.addEventListener("pointermove", (ev) => {
+        if (!padActive) return;
+        const dx = ev.clientX - lastX;
+        const dy = ev.clientY - lastY;
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        movedDist += Math.hypot(dx, dy);
+        // 2.2x følsomhet så en tommelbevegelse dekker hele 1080p TV-flaten uanstrengt
+        accumDx += dx * 2.2;
+        accumDy += dy * 2.2;
+        if (!flushTimer) {
+          flushTimer = setTimeout(flushMove, 38);
+        }
+      });
+      const finishPad = (ev) => {
+        if (!padActive) return;
+        padActive = false;
+        try {
+          touchpad.releasePointerCapture(ev.pointerId);
+        } catch (_e) {}
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushMove();
+        }
+        if (movedDist < 9 && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 9) {
+          sendTvStreamingInput({ kind: "click" });
+        }
+      };
+      touchpad.addEventListener("pointerup", finishPad);
+      touchpad.addEventListener("pointercancel", () => {
+        padActive = false;
+      });
+    }
+
+    // Dersom TV-kiosken nettopp kom tilbake fra en strømmetjeneste (#tv_home=1), synkroniser til TV/Filmer-fanen og rydd hostd-state
+    if (window.location.hash === "#tv_home=1") {
+      try {
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+      } catch (_e) {}
+      switchMainView("tv");
+      switchTvSubtab("movies");
+      apiRequest("/api/player/tv/streaming", "POST", { action: "home" }).catch(() => {});
+    }
 
     const tvSeek = document.getElementById("movies-tv-seek-slider");
     if (tvSeek) {

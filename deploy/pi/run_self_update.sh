@@ -203,6 +203,15 @@ if ! ls /usr/lib/*/libdvdcss.so.2 >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y libdvd-pkg >/dev/null 2>&1 || true
   DEBIAN_FRONTEND=noninteractive dpkg-reconfigure -f noninteractive libdvd-pkg >/dev/null 2>&1 || true
 fi
+if [[ ! -f /opt/WidevineCdm/manifest.json ]]; then
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -y >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends libwidevinecdm0 >/dev/null 2>&1 || true
+fi
+if [[ -d /opt/WidevineCdm ]]; then
+  for _chr_lib in /usr/lib/chromium /usr/lib/chromium-browser; do
+    [[ -d "${_chr_lib}" ]] && ln -sfn /opt/WidevineCdm "${_chr_lib}/WidevineCdm" 2>/dev/null || true
+  done
+fi
 if systemctl is-active --quiet squeezelite.service 2>/dev/null || ! systemctl is-masked --quiet squeezelite.service 2>/dev/null; then
   systemctl stop squeezelite.service 2>/dev/null || true
   systemctl disable squeezelite.service 2>/dev/null || true
@@ -447,7 +456,8 @@ for pol_dir in /etc/chromium/policies/managed /etc/chromium-browser/policies/man
   "PasswordLeakDetectionEnabled": false,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
-  "TranslateEnabled": false
+  "TranslateEnabled": false,
+  "DefaultProtectedMediaIdentifierSetting": 1
 }
 POLEOF
   chmod 0644 "${pol_dir}/midio-tv-kiosk.json"

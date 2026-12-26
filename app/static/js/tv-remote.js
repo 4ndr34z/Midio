@@ -1518,6 +1518,19 @@
             }
             if (payload.type === "key" && payload.key) {
               dispatchRemoteCommand(String(payload.key), "cec");
+            } else if (
+              payload.type === "browser_cmd" &&
+              payload.action === "navigate" &&
+              payload.payload &&
+              typeof payload.payload.url === "string" &&
+              payload.payload.url.startsWith("https://")
+            ) {
+              const targetStreamUrl = payload.payload.url;
+              setTimeout(() => {
+                if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+                  window.location.href = targetStreamUrl;
+                }
+              }, 320);
             }
           } catch (_e) {
             // Ignorer korrupt frame

@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "Midio TV Streaming & DRM Bridge",
+  "version": "1.0.0",
+  "description": "Local HDMI-CEC remote navigation, Widevine desktop User-Agent profile, and return-to-Midio HUD for TV streaming apps.",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.nrk.no/*",
+    "https://*.akamaized.net/*",
+    "https://*.netflix.com/*",
+    "https://*.nflxvideo.net/*",
+    "https://*.nflxso.net/*",
+    "https://*.primevideo.com/*",
+    "https://*.amazon.com/*",
+    "https://*.aiv-cdn.net/*",
+    "https://*.media-amazon.com/*",
+    "https://*.disneyplus.com/*",
+    "https://*.bamgrid.com/*",
+    "https://*.dssott.com/*",
+    "https://*.starott.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "windows_chrome_ua",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.nrk.no/*",
+        "https://*.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/*",
+        "https://*.disneyplus.com/*",
+        "https://*.bamgrid.com/*"
+      ],
+      "js": ["ua_spoof.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.nrk.no/*",
+        "https://*.netflix.com/*",
+        "https://*.primevideo.com/*",
+        "https://*.amazon.com/*",
+        "https://*.disneyplus.com/*"
+      ],
+      "js": ["streaming_hud.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}
