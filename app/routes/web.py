@@ -767,6 +767,7 @@ self.addEventListener('message', (event) => {{
   const d = event && event.data;
   if (!d) return;
   if (d.type === 'MIDIO_CLIENT_ACK' && event.source && event.source.id) {{
+    if (ackedClients.size > 64) ackedClients.clear();
     ackedClients.add(event.source.id);
   }} else if (d.type === 'WARM_APP_SHELL' && Array.isArray(d.urls)) {{
     event.waitUntil(warmVerifiedAppShell(d.urls));

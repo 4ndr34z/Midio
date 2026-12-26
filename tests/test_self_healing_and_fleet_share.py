@@ -308,6 +308,69 @@ class SelfHealingPwaAndFleetShareTests(unittest.TestCase):
         self.assertGreaterEqual(auth_src.count('"/api/player/fleet/config-sync"'), 2)
         self.assertGreaterEqual(auth_src.count('"/api/player/fleet/usbip-release"'), 2)
 
+    def test_zero_idle_sudo_churn_and_sse_unchanged_fastpath(self) -> None:
+        from hostd.backends.nfs_server import NfsServerManager
+        from hostd.backends.usbip_manager import UsbIpManager
+        from hostd.daemon import MidioStateEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            u_mgr = UsbIpManager(state_dir=tdir / "u", is_simulator=False)
+            u_mgr.shutdown()
+            u_calls = 0
+
+            def fake_u_hook(action: str, payload: Any = None, timeout: float = 8.0) -> dict[str, Any]:
+                nonlocal u_calls
+                u_calls += 1
+                return {"ok": True, "installed": True, "daemon_running": False, "local_devices": [], "attached_devices": []}
+
+            with patch.object(u_mgr, "_call_hook", side_effect=fake_u_hook), patch.object(
+                u_mgr, "_usb_sysfs_fingerprint", return_value=("1-1", "1-1.1")
+            ):
+                u_mgr._cached_sys_status = None
+                u_mgr.status(refresh=False)
+                for _ in range(15):
+                    u_mgr.status(refresh=False)
+                self.assertEqual(u_calls, 1)
+
+            n_mgr = NfsServerManager(state_dir=tdir / "n", is_simulator=False)
+            n_mgr.shutdown()
+            n_calls = 0
+
+            def fake_n_hook(action: str, payload: Any = None, timeout: float = 8.0) -> dict[str, Any]:
+                nonlocal n_calls
+                n_calls += 1
+                return {"ok": True, "installed": True, "service_running": False, "usb_devices": []}
+
+            with patch.object(n_mgr, "_call_hook", side_effect=fake_n_hook), patch.object(
+                n_mgr, "_usb_storage_fingerprint", return_value="p:sda1:1000"
+            ):
+                n_mgr._last_hook_status = {"ok": True, "installed": True, "service_running": False, "usb_devices": []}
+                n_mgr._last_block_fp = "p:sda1:1000"
+                for _ in range(10):
+                    n_mgr._reconcile_hotplug_once()
+                    n_mgr.status(refresh=False)
+                self.assertEqual(n_calls, 0)
+
+            daemon = MidioStateEngine(run_dir=tdir / "run", state_dir=tdir / "state", env_mode="dev")
+            try:
+                # La eventuelle oppstarts-tråder sette seg først, og verifiser så både endret og uendret fast-path
+                cur_rev = daemon.state_rev
+                w_res = daemon.handle_rpc(
+                    {"cmd": "wait_status", "since_rev": cur_rev, "timeout_sec": 0.5, "only_if_changed": True}
+                )
+                if not w_res.get("unchanged"):
+                    cur_rev = daemon.state_rev
+                    w_res = daemon.handle_rpc(
+                        {"cmd": "wait_status", "since_rev": cur_rev, "timeout_sec": 0.5, "only_if_changed": True}
+                    )
+                self.assertTrue(w_res.get("ok"))
+                self.assertTrue(w_res.get("unchanged"))
+                self.assertEqual(w_res.get("state_rev"), cur_rev)
+            finally:
+                daemon.shutdown()
+                daemon.video._stop_event.set()
+
 
 if __name__ == "__main__":
     unittest.main()

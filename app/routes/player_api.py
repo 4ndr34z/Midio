@@ -318,15 +318,18 @@ def player_events_sse():
     def event_stream() -> Generator[str, None, None]:
         started = time.time()
         last_rev = 0
-        # Hold hver SSE-forbindelse åpen i maks 24 sek før klientens EventSource automatisk ruller videre
-        while (time.time() - started) < 24.0:
+        # Hold hver SSE-forbindelse åpen i opptil 55 sek før klientens EventSource ruller videre uten polling-støy
+        while (time.time() - started) < 55.0:
             if last_rev == 0:
                 resp = hostd_rpc({"cmd": "status"}, timeout=6.5)
             else:
                 resp = hostd_rpc(
-                    {"cmd": "wait_status", "since_rev": last_rev, "timeout_sec": 10.0},
-                    timeout=13.0,
+                    {"cmd": "wait_status", "since_rev": last_rev, "timeout_sec": 12.0, "only_if_changed": True},
+                    timeout=15.0,
                 )
+            if resp.get("ok") and resp.get("unchanged"):
+                yield "event: ping\ndata: {}\n\n"
+                continue
             if not resp.get("ok") or not isinstance(resp.get("status"), dict):
                 yield "event: ping\ndata: {}\n\n"
                 time.sleep(3.0)

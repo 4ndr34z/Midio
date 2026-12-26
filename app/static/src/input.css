@@ -1900,9 +1900,16 @@ progress.midio-progress::-moz-progress-bar {
 }
 
 .midio-boot-splash.is-hidden {
+  display: none !important;
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
+  animation: none !important;
+}
+
+.midio-boot-splash.is-hidden *,
+.midio-boot-splash.is-hidden *::before,
+.midio-boot-splash.is-hidden *::after {
   animation: none !important;
 }
 

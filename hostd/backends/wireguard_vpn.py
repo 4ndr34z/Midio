@@ -501,11 +501,11 @@ class WireGuardVpnManager:
 
         # Null sudo-støy i hvile dersom WireGuard verken er konfigurert eller aktivt i sysfs
         if not force and not has_conf and not was_active and not wg_sysfs and self._last_probe_mono > 0:
-            if (now_mono - self._last_probe_mono) < 60.0:
-                with self._lock:
-                    return dict(self._live_state)
+            with self._lock:
+                return dict(self._live_state)
 
-        if not force and (now_mono - self._last_probe_mono) < 4.0:
+        min_interval = 1.5 if force else 25.0
+        if (now_mono - self._last_probe_mono) < min_interval:
             with self._lock:
                 return dict(self._live_state)
 

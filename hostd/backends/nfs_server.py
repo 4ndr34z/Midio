@@ -17,6 +17,7 @@ from pathlib import Path
 import socket
 import subprocess
 import threading
+import time
 from typing import Any, Callable
 import urllib.request
 
@@ -70,6 +71,8 @@ class NfsServerManager:
             "usb_shares": {},  # vol_id -> {"enabled": bool, "mode": "rw"|"ro", "label": str, "slug": str}
         }
         self._last_hook_status: dict[str, Any] = {}
+        self._last_status_mono = 0.0
+        self._last_block_fp = ""
         self._last_error = ""
         self._warnings: list[str] = []
         self._last_seen_usb_ids: set[str] = set()
@@ -416,10 +419,40 @@ class NfsServerManager:
     # ------------------------------------------------------------------
     # Offentlig API for daemon & admin_api
     # ------------------------------------------------------------------
+    def _usb_storage_fingerprint(self) -> str:
+        """Lettvekts kjernefingeravtrykk uten sudo/subprosess for å oppdage USB-disk inn/ut."""
+        if self.is_simulator:
+            return f"sim:{int(self._sim_usb_mounted)}:{int(self._sim_service_running)}"
+        parts: list[str] = []
+        try:
+            for ln in Path("/proc/partitions").read_text(encoding="utf-8", errors="ignore").splitlines()[2:]:
+                cols = ln.split()
+                if len(cols) >= 4 and not cols[3].startswith(("mmcblk", "loop", "ram", "zram")):
+                    parts.append(f"p:{cols[3]}:{cols[2]}")
+        except OSError:
+            pass
+        try:
+            for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "/media/midio" in ln or " /nfs/" in ln:
+                    cols = ln.split()
+                    if len(cols) >= 2:
+                        parts.append(f"m:{cols[0]}:{cols[1]}")
+        except OSError:
+            pass
+        return "|".join(parts)
+
     def status(self, refresh: bool = True) -> dict[str, Any]:
         with self._lock:
-            if refresh or not self._last_hook_status:
+            now = time.monotonic()
+            cur_fp = self._usb_storage_fingerprint()
+            need_call = not self._last_hook_status
+            if not need_call and refresh:
+                if (now - self._last_status_mono) >= 1.5 or cur_fp != self._last_block_fp:
+                    need_call = True
+            if need_call:
                 res = self._call_hook("status", timeout=10.0)
+                self._last_status_mono = time.monotonic()
+                self._last_block_fp = cur_fp
                 if res.get("ok"):
                     self._last_hook_status = res
                 elif not self._last_hook_status:
@@ -661,8 +694,12 @@ class NfsServerManager:
             if self._cfg["server_enabled"]:
                 logger.info("Gjenoppretter Midio NFS NAS-delinger ved oppstart...")
                 self._apply_Locked()
+                self._last_block_fp = self._usb_storage_fingerprint()
+                self._last_status_mono = time.monotonic()
             else:
                 res = self._call_hook("status", timeout=8.0)
+                self._last_block_fp = self._usb_storage_fingerprint()
+                self._last_status_mono = time.monotonic()
                 if res.get("ok"):
                     self._last_hook_status = res
                     self._last_seen_usb_ids = {
@@ -678,12 +715,20 @@ class NfsServerManager:
     def _reconcile_hotplug_once(self) -> None:
         if self.is_simulator:
             return
+        cur_fp = self._usb_storage_fingerprint()
+        with self._lock:
+            srv_on = bool(self._cfg["server_enabled"])
+            svc_ok = bool(self._last_hook_status.get("service_running"))
+            if self._last_hook_status and cur_fp == self._last_block_fp and (not srv_on or svc_ok):
+                return
         res = self._call_hook("status", timeout=8.0)
         if not res.get("ok"):
             return
         changed = False
         with self._lock:
             self._last_hook_status = res
+            self._last_block_fp = cur_fp
+            self._last_status_mono = time.monotonic()
             current_ids = {str(d.get("id")) for d in (res.get("usb_devices") or []) if d.get("id")}
             if current_ids != self._last_seen_usb_ids:
                 self._last_seen_usb_ids = current_ids

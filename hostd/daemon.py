@@ -8393,11 +8393,22 @@ class MidioStateEngine:
                     "state_rev": self.state_rev,
                 }
         if cmd == "wait_status":
+            s_rev = int(req.get("since_rev", 0))
+            t_sec = float(req.get("timeout_sec", 15.0))
+            if bool(req.get("only_if_changed", False)) and s_rev > 0:
+                wait_max = max(0.5, min(25.0, t_sec))
+                with self._state_cond:
+                    if self.state_rev == s_rev:
+                        self._state_cond.wait(timeout=wait_max)
+                    cur_rev = self.state_rev
+                if cur_rev == s_rev:
+                    return {"ok": True, "unchanged": True, "state_rev": cur_rev}
+                return {"ok": True, "status": self.get_status()}
             return {
                 "ok": True,
                 "status": self.wait_status(
-                    since_rev=int(req.get("since_rev", 0)),
-                    timeout_sec=float(req.get("timeout_sec", 15.0)),
+                    since_rev=s_rev,
+                    timeout_sec=t_sec,
                 ),
             }
         if cmd == "airplay_speaker_set":

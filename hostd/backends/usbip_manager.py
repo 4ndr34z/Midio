@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import socket
@@ -124,11 +125,13 @@ class UsbIpManager:
         self._get_fleet_peers = get_fleet_peers
 
         self._lock = threading.RLock()
+        self._hook_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._last_error = ""
         self._warnings: list[str] = []
         self._cached_sys_status: dict[str, Any] | None = None
         self._cached_sys_ts = 0.0
+        self._last_usb_sysfs_fp: tuple[str, ...] = ()
 
         self._cfg: dict[str, Any] = {
             "server_enabled": False,
@@ -456,35 +459,79 @@ class UsbIpManager:
 
         return matched_busids
 
+    def _usb_sysfs_fingerprint(self) -> tuple[str, ...]:
+        if self.is_simulator:
+            return ("sim",)
+        items: list[str] = []
+        try:
+            items.extend(sorted(os.listdir("/sys/bus/usb/devices")))
+        except OSError:
+            pass
+        for vhci_st in ("/sys/devices/platform/vhci_hcd.0/status", "/sys/devices/platform/vhci_hcd/status"):
+            p = Path(vhci_st)
+            if p.is_file():
+                try:
+                    for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+                        cols = ln.split()
+                        if len(cols) >= 3 and cols[2] not in {"004", "4"}:
+                            items.append(f"vhci:{cols[0]}:{cols[2]}:{cols[3] if len(cols) > 3 else ''}")
+                except OSError:
+                    pass
+                break
+        return tuple(items)
+
     def _refresh_sys_status(self, force: bool = False) -> dict[str, Any]:
+        cur_fp = self._usb_sysfs_fingerprint()
         now = time.monotonic()
         with self._lock:
-            if not force and self._cached_sys_status is not None and (now - self._cached_sys_ts) < 4.0:
-                return dict(self._cached_sys_status)
+            srv_on = bool(self._cfg["server_enabled"])
+            if self._cached_sys_status is not None:
+                age = now - self._cached_sys_ts
+                if not force:
+                    # Null sudo-støy i hvile når fysisk/virtuell USB-topologi i sysfs er uendret!
+                    if cur_fp == self._last_usb_sysfs_fp and (not srv_on or age < 60.0):
+                        return dict(self._cached_sys_status)
+                elif age < 1.5 and cur_fp == self._last_usb_sysfs_fp:
+                    return dict(self._cached_sys_status)
 
-        resp = self._call_hook("status", timeout=8.0)
-        if not resp.get("ok"):
-            fallback = {
-                "ok": False,
-                "installed": False,
-                "daemon_running": False,
-                "daemon_port": USBIP_DEFAULT_PORT,
-                "vhci_loaded": False,
-                "usbip_host_loaded": False,
-                "firewall_active": False,
-                "local_devices": [],
-                "attached_devices": [],
-                "error": str(resp.get("error") or ""),
-            }
+        with self._hook_lock:
+            now2 = time.monotonic()
+            cur_fp2 = self._usb_sysfs_fingerprint()
             with self._lock:
-                self._cached_sys_status = fallback
-                self._cached_sys_ts = now
-            return fallback
+                srv_on2 = bool(self._cfg["server_enabled"])
+                if self._cached_sys_status is not None:
+                    age2 = now2 - self._cached_sys_ts
+                    if not force and cur_fp2 == self._last_usb_sysfs_fp and (not srv_on2 or age2 < 60.0):
+                        return dict(self._cached_sys_status)
+                    if age2 < 1.5 and cur_fp2 == self._last_usb_sysfs_fp:
+                        return dict(self._cached_sys_status)
 
-        with self._lock:
-            self._cached_sys_status = resp
-            self._cached_sys_ts = now
-        return dict(resp)
+            resp = self._call_hook("status", timeout=8.0)
+            done_ts = time.monotonic()
+            if not resp.get("ok"):
+                fallback = {
+                    "ok": False,
+                    "installed": False,
+                    "daemon_running": False,
+                    "daemon_port": USBIP_DEFAULT_PORT,
+                    "vhci_loaded": False,
+                    "usbip_host_loaded": False,
+                    "firewall_active": False,
+                    "local_devices": [],
+                    "attached_devices": [],
+                    "error": str(resp.get("error") or ""),
+                }
+                with self._lock:
+                    self._cached_sys_status = fallback
+                    self._cached_sys_ts = done_ts
+                    self._last_usb_sysfs_fp = cur_fp2
+                return fallback
+
+            with self._lock:
+                self._cached_sys_status = resp
+                self._cached_sys_ts = done_ts
+                self._last_usb_sysfs_fp = cur_fp2
+            return dict(resp)
 
     def status(self, refresh: bool = False) -> dict[str, Any]:
         sys_st = self._refresh_sys_status(force=refresh)

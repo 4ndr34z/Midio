@@ -469,7 +469,7 @@
     clearStuckErrorAndHealUi();
 
     if (freshStatus) {
-      handleIncomingServerStatus(freshStatus);
+      handleIncomingServerStatus(freshStatus, true);
     }
     if (!sseHealthy) {
       connectRealtimeSSE();
@@ -3094,13 +3094,15 @@
     }
   }
 
+  let sseErrorGraceTimer = null;
+
   // --- Sanntids Server-Sent Events (SSE) med automatisk polling-reserve og «På farten» offline-deteksjon ---
-  function handleIncomingServerStatus(srvStatus) {
+  function handleIncomingServerStatus(srvStatus, fromHeal = false) {
     if (!srvStatus) return;
     consecutiveStatusFailures = 0;
-    if (midioHealState.degraded) {
-      midioHealState.degraded = false;
-      clearStuckErrorAndHealUi();
+    if (!fromHeal && (midioHealState.degraded || midioHealState.pendingTasks.size > 0 || midioHealState.healTimer)) {
+      onMidioConnectionHealed(srvStatus);
+      return;
     }
     if (abState.offlineOnTheGo) {
       setOfflineOnTheGo(false);
@@ -3149,15 +3151,27 @@
     try {
       sseSource = new EventSource("/api/player/events");
       sseSource.onopen = () => {
+        if (sseErrorGraceTimer) {
+          clearTimeout(sseErrorGraceTimer);
+          sseErrorGraceTimer = null;
+        }
         sseHealthy = true;
         midioHealState.lastSseActivityTs = Date.now();
         if (abState.offlineOnTheGo) setOfflineOnTheGo(false);
       };
       sseSource.addEventListener("ping", () => {
+        if (sseErrorGraceTimer) {
+          clearTimeout(sseErrorGraceTimer);
+          sseErrorGraceTimer = null;
+        }
         sseHealthy = true;
         midioHealState.lastSseActivityTs = Date.now();
       });
       sseSource.onmessage = (ev) => {
+        if (sseErrorGraceTimer) {
+          clearTimeout(sseErrorGraceTimer);
+          sseErrorGraceTimer = null;
+        }
         sseHealthy = true;
         midioHealState.lastSseActivityTs = Date.now();
         try {
@@ -3174,7 +3188,12 @@
         }
       };
       sseSource.onerror = () => {
-        sseHealthy = false;
+        if (!sseErrorGraceTimer) {
+          sseErrorGraceTimer = setTimeout(() => {
+            sseErrorGraceTimer = null;
+            sseHealthy = false;
+          }, 2600);
+        }
       };
     } catch (_err) {
       sseHealthy = false;

@@ -318,21 +318,24 @@
     ctx.restore();
   }
 
+  let vuRafId = 0;
   function animateVuLoop() {
-    if (showAnalogVu) {
-      vuAnimL += (vuTargetL - vuAnimL) * 0.28;
-      vuAnimR += (vuTargetR - vuAnimR) * 0.28;
-      const cv = document.getElementById("panel-vu-canvas");
-      if (cv) {
-        const ctx = cv.getContext("2d");
-        ctx.clearRect(0, 0, cv.width, cv.height);
-        ctx.fillStyle = "#090b11";
-        ctx.fillRect(0, 0, cv.width, cv.height);
-        drawSingleVuDial(ctx, 18, 18, 294, 364, "LEFT CH", vuAnimL, peakL);
-        drawSingleVuDial(ctx, 328, 18, 294, 364, "RIGHT CH", vuAnimR, peakR);
-      }
+    if (!showAnalogVu) {
+      vuRafId = 0;
+      return;
     }
-    requestAnimationFrame(animateVuLoop);
+    vuAnimL += (vuTargetL - vuAnimL) * 0.28;
+    vuAnimR += (vuTargetR - vuAnimR) * 0.28;
+    const cv = document.getElementById("panel-vu-canvas");
+    if (cv) {
+      const ctx = cv.getContext("2d");
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = "#090b11";
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      drawSingleVuDial(ctx, 18, 18, 294, 364, "LEFT CH", vuAnimL, peakL);
+      drawSingleVuDial(ctx, 328, 18, 294, 364, "RIGHT CH", vuAnimR, peakR);
+    }
+    vuRafId = requestAnimationFrame(animateVuLoop);
   }
 
   function renderStatus(st) {
@@ -717,6 +720,9 @@
     document.getElementById("panel-vu-canvas")?.classList.toggle("hidden", !showAnalogVu);
     const badgeTxt = document.getElementById("panel-viz-badge-text");
     if (badgeTxt) badgeTxt.textContent = showAnalogVu ? "Omslag" : "VU";
+    if (showAnalogVu && !vuRafId) {
+      vuRafId = requestAnimationFrame(animateVuLoop);
+    }
   });
 
   document.getElementById("panel-play-stop-btn")?.addEventListener("click", async () => {
@@ -972,7 +978,6 @@
   refreshNrkGuide();
   refreshPanelAudiobookShortcut();
   pollStatusAndViz();
-  requestAnimationFrame(animateVuLoop);
   setInterval(updateClockAndNightDim, 10000);
   setInterval(pollStatusAndViz, 1500);
   setInterval(pollVizFast, 320);
