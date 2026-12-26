@@ -15,11 +15,15 @@ from pathlib import Path
 
 _PHYSICAL_DRM_PREFIXES = ("HDMI", "DP", "eDP", "DVI", "VGA")
 TARGET_URL = "http://127.0.0.1/?tv_kiosk=1"
-WINDOWS_CHROME_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+# Offisiell 64-bit Desktop Google Chrome (X11; Linux x86_64) profil:
+# - Skjuler ARM64/Raspberry Pi og åpen Chromium-merking for NRK TV, Netflix, Prime Video og Disney+
+# - Matcher Linux Widevine L3 CDM (SW_SECURE_CRYPTO + midlertidige EME-sesjoner uten krav om Windows VMP .sig / persistent-license)
+DESKTOP_CHROME_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/134.0.0.0 Safari/537.36"
+    "Chrome/156.0.0.0 Safari/537.36"
 )
+WINDOWS_CHROME_UA = DESKTOP_CHROME_UA
 DEFAULT_EXT_DIR = Path(__file__).resolve().parent.parent / "assets" / "tv_kiosk_ext"
 
 _CURSOR_ALIASES = (
@@ -260,6 +264,18 @@ def _prepare_clean_chromium_profile(
             except OSError:
                 pass
 
+    # Engangsopprydding av lokalt mellomlagret DRM/ESN-tilstand (beholder Cookies/innlogging!) ved overgang til Linux Desktop Chrome DRM-profil
+    ua_mig_marker = profile_dir / ".midio_drm_ua_v2"
+    if not ua_mig_marker.is_file():
+        for stale_sub in ("Local Storage", "Session Storage", "IndexedDB", "Service Worker"):
+            sp = default_dir / stale_sub
+            if sp.is_dir():
+                shutil.rmtree(sp, ignore_errors=True)
+        try:
+            ua_mig_marker.write_text("linux_x86_64_chrome_156\n", encoding="utf-8")
+        except OSError:
+            pass
+
 
 def _build_chromium_argv(
     chromium_bin: str,
@@ -268,11 +284,11 @@ def _build_chromium_argv(
     scale_factor: str = "1.0",
     ext_dir: Path | None = DEFAULT_EXT_DIR,
 ) -> list[str]:
-    """Bygger Chromium-oppstartsargumenter med PipeWire-lyd, Widevine DRM, Windows Chrome UA og TV-fjernkontrollutvidelse."""
+    """Bygger Chromium-oppstartsargumenter med PipeWire-lyd, Widevine DRM, Desktop Google Chrome UA og TV-fjernkontrollutvidelse."""
     argv = [
         chromium_bin,
         "--ozone-platform=wayland",
-        "--enable-features=UseOzonePlatform,VaapiVideoDecodeLinuxGL,CanvasOopRasterization",
+        "--enable-features=UseOzonePlatform,CanvasOopRasterization",
         "--ignore-gpu-blocklist",
         "--enable-gpu-rasterization",
         "--enable-zero-copy",

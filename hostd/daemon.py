@@ -241,8 +241,9 @@ class MidioStateEngine:
         self._cinema_hud_notice = ""
         self._cinema_hud_worker_running = False
         self._pre_movie_vol_snap: tuple[int, int] | None = None
-        self._active_tv_streaming: dict[str, Any] | None = None
-        self._pre_streaming_volume: int | None = None
+        self._tv_streaming_state_file = self.state_dir / "tv_streaming_state.json"
+        self._active_tv_streaming: dict[str, Any] | None = self._load_tv_streaming_state()
+        self._pre_streaming_vol_snap: tuple[int, int] | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1138,15 +1139,60 @@ class MidioStateEngine:
             self._tv_remote_cond.notify_all()
         return seq
 
+    def _load_tv_streaming_state(self) -> dict[str, Any] | None:
+        if not self._tv_streaming_state_file.is_file():
+            return None
+        try:
+            raw = json.loads(self._tv_streaming_state_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                svc_id = str(raw.get("service") or "").strip().lower()
+                svc = self.TV_STREAMING_SERVICES.get(svc_id)
+                if svc:
+                    return {
+                        "service": svc["id"],
+                        "name": svc["name"],
+                        "url": svc["url"],
+                        "started_at": int(raw.get("started_at") or int(time.time())),
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+
+    def _save_tv_streaming_state(self, state: dict[str, Any] | None) -> None:
+        try:
+            if state is None:
+                if self._tv_streaming_state_file.exists():
+                    self._tv_streaming_state_file.unlink()
+            else:
+                self._tv_streaming_state_file.parent.mkdir(parents=True, exist_ok=True)
+                self._tv_streaming_state_file.write_text(
+                    json.dumps(state, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+        except OSError:
+            pass
+
     def _clear_active_tv_streaming_locked(self, send_home_cmd: bool = True) -> None:
         if self._active_tv_streaming is None:
             return
         self._active_tv_streaming = None
-        if self._pre_streaming_volume is not None:
-            self.volume = max(0, min(100, int(self._pre_streaming_volume)))
+        self._save_tv_streaming_state(None)
+        snap = self._pre_streaming_vol_snap
+        self._pre_streaming_vol_snap = None
+        if snap is not None:
+            prev_master, prev_hdmi = snap
+            self.volume = max(0, min(100, int(prev_master)))
             if not self.sleep_fade_active:
                 self.pre_fade_volume = self.volume
-            self._pre_streaming_volume = None
+            cur_vol, cur_muted = int(self.volume), bool(self.muted)
+
+            def _restore_stream_hw_vol() -> None:
+                if not self.backend.has_selected_bluetooth_speakers():
+                    self.backend.set_hdmi_speaker_state(volume=max(0, min(100, int(prev_hdmi))))
+                self._active_engine_targets()
+                self._apply_live_volume_targets(cur_vol, cur_muted, persist_speakers=False)
+
+            threading.Thread(target=_restore_stream_hw_vol, name="stream-vol-restore", daemon=True).start()
         if send_home_cmd:
             self._push_tv_browser_cmd("home", {})
 
@@ -1166,12 +1212,21 @@ class MidioStateEngine:
             if self.video.get_tv_ui_mode() != "webapp":
                 self.video.set_tv_ui_mode("webapp")
 
+            has_bt_sp = self.backend.has_selected_bluetooth_speakers()
+            hdmi_vol_fn = getattr(self.backend, "get_hdmi_volume", None)
+            cur_hdmi_vol = int(hdmi_vol_fn()) if callable(hdmi_vol_fn) else int(self.volume)
+            m_cfg = self.movies.get_config()
+            cine_vol = max(15, min(100, int(m_cfg.get("cinema_volume_pct", 85))))
+            if not has_bt_sp:
+                self.backend.set_hdmi_speaker_state(selected=True, volume=cine_vol)
+
             with self._lock:
-                if self._pre_streaming_volume is None and self.volume < 55:
-                    self._pre_streaming_volume = int(self.volume)
-                    self.volume = 58
+                if not has_bt_sp:
+                    if self._pre_streaming_vol_snap is None:
+                        self._pre_streaming_vol_snap = (int(self.volume), cur_hdmi_vol)
+                    self.volume = cine_vol
                     if not self.sleep_fade_active:
-                        self.pre_fade_volume = 58
+                        self.pre_fade_volume = cine_vol
                 self.muted = False
                 vol = int(self.volume)
                 self._active_tv_streaming = {
@@ -1181,10 +1236,12 @@ class MidioStateEngine:
                     "started_at": int(time.time()),
                 }
                 stream_snap = dict(self._active_tv_streaming)
+                self._save_tv_streaming_state(stream_snap)
                 self._last_user_activity_mono = time.monotonic()
                 self._cec_auto_standby_sent = False
                 self._bump_rev_locked()
 
+            # Rut PipeWire midio_input_bus direkte til midio_eq_hdmi -> HDMI TV (0 ms latens, OwnTone sync-buss av)
             self._active_engine_targets()
             self.backend.set_master_volume(vol, False)
             threading.Thread(
@@ -1205,18 +1262,10 @@ class MidioStateEngine:
             }
 
         if action == "home":
-            restored_vol: int | None = None
-            muted_now = False
             with self._lock:
-                had_prev = self._pre_streaming_volume is not None
                 self._clear_active_tv_streaming_locked(send_home_cmd=False)
-                if had_prev:
-                    restored_vol = int(self.volume)
-                    muted_now = bool(self.muted)
                 self._last_user_activity_mono = time.monotonic()
                 self._bump_rev_locked()
-            if restored_vol is not None:
-                self.backend.set_master_volume(restored_vol, muted_now)
             seq = self._push_tv_browser_cmd("home", {})
             return {
                 "ok": True,
@@ -2273,7 +2322,10 @@ class MidioStateEngine:
                 if isinstance(self._active_tv_movie, dict)
                 else self.movies.get_config().get("tv_audio_mode", "hdmi")
             )
-            hdmi_only_video = bool(vid_active_now and tv_mode_now == "hdmi")
+            hdmi_only_video = bool(
+                (vid_active_now and tv_mode_now == "hdmi")
+                or self._active_tv_streaming is not None
+            )
             is_muted = bool(self.muted)
         if downstream_receiver or hdmi_only_video:
             self.backend.set_owntone_sync_bus_active(False)
@@ -5251,9 +5303,12 @@ class MidioStateEngine:
                 self.muted = bool(muted)
             vol, is_muted = self.volume, self.muted
             hdmi_only_video = bool(
-                self.playing
-                and self.source == "video"
-                and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+                (
+                    self.playing
+                    and self.source == "video"
+                    and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+                )
+                or self._active_tv_streaming is not None
             )
             should_persist = not self.sleep_fade_active and self.source != "alarm"
             self._bump_rev_locked()
@@ -5303,9 +5358,12 @@ class MidioStateEngine:
         with self._lock:
             use_multi = bool(self.using_airplay_sender)
             hdmi_only_video = bool(
-                self.playing
-                and self.source == "video"
-                and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+                (
+                    self.playing
+                    and self.source == "video"
+                    and (not isinstance(self._active_tv_movie, dict) or self._active_tv_movie.get("tv_audio_mode") == "hdmi")
+                )
+                or self._active_tv_streaming is not None
             )
         if not hdmi_only_video and (
             use_multi or (self.airplay_sender.is_available() and self.airplay_sender.has_selected_remote_speakers())

@@ -1,44 +1,44 @@
 (function () {
   "use strict";
 
-  const WIN_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
-  const WIN_APP_VER =
-    "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+  const DESKTOP_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+  const DESKTOP_APP_VER =
+    "5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 
   const brands = [
-    { brand: "Chromium", version: "134" },
-    { brand: "Google Chrome", version: "134" },
+    { brand: "Google Chrome", version: "156" },
+    { brand: "Chromium", version: "156" },
     { brand: "Not:A-Brand", version: "24" },
   ];
   const fullVersionList = [
-    { brand: "Chromium", version: "134.0.6998.89" },
-    { brand: "Google Chrome", version: "134.0.6998.89" },
+    { brand: "Google Chrome", version: "156.0.8078.159" },
+    { brand: "Chromium", version: "156.0.8078.159" },
     { brand: "Not:A-Brand", version: "24.0.0.0" },
   ];
 
   const fakeUaData = {
     brands,
     mobile: false,
-    platform: "Windows",
+    platform: "Linux",
     getHighEntropyValues: async function (hints) {
       const out = {
         brands,
         mobile: false,
-        platform: "Windows",
+        platform: "Linux",
       };
       const list = Array.isArray(hints) ? hints : [];
       if (list.includes("architecture")) out.architecture = "x86";
       if (list.includes("bitness")) out.bitness = "64";
       if (list.includes("model")) out.model = "";
-      if (list.includes("platformVersion")) out.platformVersion = "15.0.0";
-      if (list.includes("uaFullVersion")) out.uaFullVersion = "134.0.6998.89";
+      if (list.includes("platformVersion")) out.platformVersion = "6.12.0";
+      if (list.includes("uaFullVersion")) out.uaFullVersion = "156.0.8078.159";
       if (list.includes("fullVersionList")) out.fullVersionList = fullVersionList;
       if (list.includes("wow64")) out.wow64 = false;
       return out;
     },
     toJSON: function () {
-      return { brands, mobile: false, platform: "Windows" };
+      return { brands, mobile: false, platform: "Linux" };
     },
   };
 
@@ -54,11 +54,10 @@
         // Ignorer skrivebeskyttet prototype i eldre rammer
       }
     };
-    defineNav("userAgent", WIN_UA);
-    defineNav("appVersion", WIN_APP_VER);
-    defineNav("platform", "Win32");
+    defineNav("userAgent", DESKTOP_UA);
+    defineNav("appVersion", DESKTOP_APP_VER);
+    defineNav("platform", "Linux x86_64");
     defineNav("vendor", "Google Inc.");
-    defineNav("oscpu", "Windows NT 10.0; Win64; x64");
     defineNav("maxTouchPoints", 0);
     defineNav("userAgentData", fakeUaData);
   } catch (_err) {

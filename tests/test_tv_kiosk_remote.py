@@ -489,9 +489,11 @@ class TvKioskAndRemoteTests(unittest.TestCase):
             self.assertNotIn("--mute-audio", argv)
             self.assertIn("--deny-permission-prompts", argv)
             self.assertIn(f"--user-agent={WINDOWS_CHROME_UA}", argv)
-            self.assertIn("Windows NT 10.0; Win64; x64", WINDOWS_CHROME_UA)
+            self.assertIn("X11; Linux x86_64", WINDOWS_CHROME_UA)
+            self.assertIn("Chrome/156.0.0.0", WINDOWS_CHROME_UA)
             self.assertIn("--silent-debugger-extension-api", argv)
             self.assertIn(f"--load-extension={DEFAULT_EXT_DIR}", argv)
+            self.assertTrue((prof / ".midio_drm_ua_v2").is_file())
 
         ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("contentSettings", ext_manifest["permissions"])
@@ -541,8 +543,10 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                     self.assertTrue(ok_res["ok"], svc_id)
                     self.assertEqual(ok_res["tv_streaming"]["url"], exp_url)
 
-                # Volumet skal løftes fra lavt bakgrunnsvolum (28 %) til behagelig TV-volum (58 %) og webapp-modus aktiveres
-                self.assertEqual(daemon.volume, 58)
+                # Volumet skal løftes fra lavt bakgrunnsvolum (28 %) til fyldig kinovolum (85 %), PipeWire skal rutes direkte
+                # via midio_input_bus (owntone_sync_bus=False), og webapp-modus skal aktiveres
+                self.assertEqual(daemon.volume, 85)
+                self.assertFalse(daemon.backend._use_owntone_sync_bus)
                 self.assertEqual(daemon.video.get_tv_ui_mode(), "webapp")
                 self.assertEqual(daemon.get_status()["tv_streaming"]["service"], "disney_plus")
 
