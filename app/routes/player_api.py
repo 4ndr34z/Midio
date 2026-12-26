@@ -2840,10 +2840,25 @@ def player_tv_streaming_control():
         return jsonify({"ok": False, "error": "Ugyldig JSON-payload."}), 400
 
     action = str(body.get("action") or "").strip().lower()
-    if action not in {"open", "home", "input", "media"}:
+    if action not in {"open", "home", "input", "media", "device_login", "claim_device_login"}:
         return jsonify({"ok": False, "error": "Ugyldig strømmehandling."}), 400
 
-    if action in {"open", "home"}:
+    if action == "claim_device_login":
+        from app.auth import has_verified_local_tv_kiosk_token
+
+        if not has_verified_local_tv_kiosk_token():
+            return jsonify({"ok": False, "error": "Kun lokal TV-kiosk kan hente innloggingsbillett."}), 403
+        claim_resp = hostd_rpc(
+            {
+                "cmd": "tv_streaming_control",
+                "action": "claim_device_login",
+                "ticket": str(body.get("ticket") or "").strip()[:80],
+            },
+            timeout=4.0,
+        )
+        return jsonify(claim_resp), (200 if claim_resp.get("ok") else 400)
+
+    if action in {"open", "home", "device_login"}:
         conf_st = hostd_rpc({"cmd": "tv_conference_get", "include_pin": False}, timeout=4.0)
         cur_conf_mode = str(((conf_st.get("tv") or {}).get("conference") or {}).get("mode") or "home")
         if cur_conf_mode == "conference" and not is_admin_authenticated():
@@ -2855,6 +2870,12 @@ def player_tv_streaming_control():
     }
     if action == "open":
         rpc_payload["service"] = str(body.get("service") or "").strip().lower()
+    elif action == "device_login":
+        rpc_payload["code"] = str(body.get("code") or "").strip()[:24]
+        rpc_payload["login_mode"] = str(body.get("login_mode") or "credentials").strip().lower()[:24]
+        rpc_payload["username"] = str(body.get("username") or "")[:160]
+        rpc_payload["password"] = str(body.get("password") or "")[:160]
+        rpc_payload["otp"] = str(body.get("otp") or "")[:24]
     elif action == "input":
         rpc_payload["kind"] = str(body.get("kind") or "").strip().lower()
         for k in ("dx", "dy", "key", "text", "submit"):

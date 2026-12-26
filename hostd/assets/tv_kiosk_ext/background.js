@@ -69,9 +69,22 @@ const STREAMING_PERMISSION_PATTERNS = [
   "https://*.netflix.com/*",
   "https://*.primevideo.com/*",
   "https://*.amazon.com/*",
+  "https://*.amazon.co.uk/*",
+  "https://*.amazon.de/*",
+  "https://*.amazon.se/*",
+  "https://*.amazon.fr/*",
+  "https://*.amazon.es/*",
+  "https://*.amazon.it/*",
+  "https://*.amazon.nl/*",
   "https://*.disneyplus.com/*",
+  "https://*.disney.com/*",
   "https://*.bamgrid.com/*",
   "https://*.dssott.com/*",
+  "https://*.apple.com/*",
+  "https://*.cdn-apple.com/*",
+  "https://*.mzstatic.com/*",
+  "https://*.applemusic.com/*",
+  "https://*.icloud.com/*",
   "http://127.0.0.1/*",
   "http://localhost/*",
 ];
@@ -114,6 +127,40 @@ let eventSource = null;
 let reconnectTimer = null;
 let remoteSeq = 0;
 let attachedTabId = null;
+
+// Kortlivet (maks 25 s) steg-2 passord kun i RAM for 2-trinns innlogging (Amazon / Apple ID / Disney+ / NRK)
+let pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
+let activeSubframeAuthTabId = null;
+
+async function claimDeviceLoginTicket(ticket) {
+  if (!ticket) return null;
+  if (!cachedTvKioskToken && !cachedCsrfToken) {
+    await fetchStreamingMediaState();
+  }
+  const doClaim = async () => {
+    const headers = { "Content-Type": "application/json" };
+    if (cachedCsrfToken) headers["X-CSRF-Token"] = cachedCsrfToken;
+    if (cachedTvKioskToken) headers["X-Midio-TV-Kiosk-Token"] = cachedTvKioskToken;
+    return fetch(STREAMING_CONTROL_URL, {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: JSON.stringify({ action: "claim_device_login", ticket }),
+    });
+  };
+  try {
+    let resp = await doClaim();
+    if (resp.status === 401 || resp.status === 403) {
+      await fetchStreamingMediaState();
+      resp = await doClaim();
+    }
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data && data.ok ? data : null;
+  } catch (_e) {
+    return null;
+  }
+}
 
 // Virtuell peker-posisjon på 1920x1080 TV-flate
 let pointerX = 960;
@@ -377,6 +424,24 @@ async function handleStreamingCecKey(tab, key) {
     await parkPointerAway(tabId);
   }
 
+  // Gi HUD (TV-Fokus, skjermtastatur og tjenestevelger) førsterett hvis en modal/meny er åpen,
+  // men la ev. aktiv innloggings-iframe (f.eks. Apple ID idmsa.apple.com på tv.apple.com) få piltaster når HUD er lukket!
+  if (
+    activeSubframeAuthTabId === tabId &&
+    (key === "up" || key === "down" || key === "left" || key === "right" || key === "select")
+  ) {
+    const hudOverlayCheck = await sendHudMessage(tabId, { type: "get_overlay_state" });
+    if (!hudOverlayCheck || hudOverlayCheck.overlayState === "none") {
+      const subRes = await sendHudMessage(tabId, { type: "subframe_cec_key", key });
+      if (subRes && subRes.handled) {
+        if (subRes.openTopKeyboard) {
+          await sendHudMessage(tabId, { type: "open_device_login_overlay" });
+        }
+        return;
+      }
+    }
+  }
+
   // Gi HUD (TV-Fokus, skjermtastatur og tjenestevelger) førsterett
   const hudRes = await sendHudMessage(tabId, { type: "cec_key", key, mode: navMode });
   if (hudRes && hudRes.handled) {
@@ -489,6 +554,28 @@ async function handleBrowserCommand(action, payload) {
   if (!tab || !tab.id || isLocalMidioUrl(tab.url || "")) return;
   const tabId = tab.id;
 
+  if (action === "device_login_ready" && data.ticket) {
+    const claimed = await claimDeviceLoginTicket(String(data.ticket));
+    if (!claimed) return;
+    await sendHudMessage(tabId, { type: "device_login_applied" });
+    const frameRes = await sendHudMessage(tabId, {
+      type: "perform_frame_login",
+      mode: claimed.mode || "credentials",
+      username: claimed.username || "",
+      password: claimed.password || "",
+      otp: claimed.otp || "",
+    });
+    // Fallback dersom brukeren allerede har satt markøren manuelt i et felt som ikke ble gjenkjent
+    if (!frameRes || !frameRes.handled) {
+      const fallbackTxt = claimed.otp || claimed.username || claimed.password || "";
+      if (fallbackTxt) {
+        await sendCdp(tabId, "Input.insertText", { text: fallbackTxt });
+        await dispatchTrustedKey(tabId, "Enter");
+      }
+    }
+    return;
+  }
+
   if (action === "input") {
     const kind = String(data.kind || "");
     if (kind === "move") {
@@ -543,6 +630,62 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "hud_key" && tabId && msg.key) {
     dispatchTrustedKey(tabId, String(msg.key)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "auth_cdp_type" && tabId && typeof msg.text === "string") {
+    (async () => {
+      if (msg.text.length > 0) {
+        await sendCdp(tabId, "Input.insertText", { text: msg.text });
+      }
+      if (msg.pressEnter) {
+        await dispatchTrustedKey(tabId, "Enter");
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+  if (msg.type === "auth_store_step2_password" && tabId && typeof msg.password === "string") {
+    pendingStep2Auth = {
+      tabId,
+      password: msg.password,
+      expiresAt: Date.now() + 25000,
+    };
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "auth_consume_step2_password" && tabId) {
+    if (
+      pendingStep2Auth.tabId === tabId &&
+      pendingStep2Auth.password &&
+      Date.now() < pendingStep2Auth.expiresAt
+    ) {
+      const pw = pendingStep2Auth.password;
+      pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
+      sendResponse({ ok: true, password: pw });
+    } else {
+      pendingStep2Auth = { tabId: null, password: "", expiresAt: 0 };
+      sendResponse({ ok: false });
+    }
+    return false;
+  }
+  if (msg.type === "auth_state_report" && tabId) {
+    const stage = String(msg.stage || "");
+    if (msg.isSubframe) {
+      activeSubframeAuthTabId = stage ? tabId : (activeSubframeAuthTabId === tabId ? null : activeSubframeAuthTabId);
+    }
+    sendHudMessage(tabId, {
+      type: "auth_state_update",
+      stage,
+      isSubframe: Boolean(msg.isSubframe),
+      host: String(msg.host || ""),
+    });
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "hud_trigger_passkey" && tabId) {
+    sendHudMessage(tabId, { type: "perform_frame_login", mode: "passkey" }).then((r) =>
+      sendResponse({ ok: Boolean(r && r.handled) })
+    );
     return true;
   }
   if (msg.type === "hud_get_media_state") {

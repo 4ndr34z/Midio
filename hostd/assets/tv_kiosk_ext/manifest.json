@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Midio TV Streaming & DRM Bridge",
-  "version": "1.2.1",
-  "description": "Local HDMI-CEC remote navigation, Widevine desktop User-Agent profile, auto-allowed streaming permissions, and return-to-Midio HUD.",
+  "version": "1.3.0",
+  "description": "Local HDMI-CEC remote navigation, QR Device Login bridge, Widevine desktop User-Agent profile, auto-allowed streaming permissions, and return-to-Midio HUD.",
   "permissions": [
     "debugger",
     "tabs",
@@ -12,19 +12,7 @@
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
-    "https://*.nrk.no/*",
-    "https://*.akamaized.net/*",
-    "https://*.netflix.com/*",
-    "https://*.nflxvideo.net/*",
-    "https://*.nflxso.net/*",
-    "https://*.primevideo.com/*",
-    "https://*.amazon.com/*",
-    "https://*.aiv-cdn.net/*",
-    "https://*.media-amazon.com/*",
-    "https://*.disneyplus.com/*",
-    "https://*.bamgrid.com/*",
-    "https://*.dssott.com/*",
-    "https://*.starott.com/*"
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -45,8 +33,21 @@
         "https://*.netflix.com/*",
         "https://*.primevideo.com/*",
         "https://*.amazon.com/*",
+        "https://*.amazon.co.uk/*",
+        "https://*.amazon.de/*",
+        "https://*.amazon.se/*",
+        "https://*.amazon.fr/*",
+        "https://*.amazon.es/*",
+        "https://*.amazon.it/*",
+        "https://*.amazon.nl/*",
         "https://*.disneyplus.com/*",
-        "https://*.bamgrid.com/*"
+        "https://*.disney.com/*",
+        "https://*.bamgrid.com/*",
+        "https://*.apple.com/*",
+        "https://*.cdn-apple.com/*",
+        "https://*.mzstatic.com/*",
+        "https://*.applemusic.com/*",
+        "https://*.icloud.com/*"
       ],
       "js": ["ua_spoof.js"],
       "run_at": "document_start",
@@ -55,13 +56,25 @@
     },
     {
       "matches": [
-        "https://*.nrk.no/*",
-        "https://*.netflix.com/*",
-        "https://*.primevideo.com/*",
-        "https://*.amazon.com/*",
-        "https://*.disneyplus.com/*"
+        "https://*/*"
       ],
-      "js": ["streaming_hud.js"],
+      "exclude_matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["auth_frame_helper.js"],
+      "run_at": "document_end",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*/*"
+      ],
+      "exclude_matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["qr_svg.js", "streaming_hud.js"],
       "run_at": "document_end",
       "all_frames": false
     }

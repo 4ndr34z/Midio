@@ -14,6 +14,7 @@
     { id: "netflix", label: "Netflix", url: "https://www.netflix.com/" },
     { id: "prime_video", label: "Prime Video", url: "https://www.primevideo.com/" },
     { id: "disney_plus", label: "Disney+", url: "https://www.disneyplus.com/" },
+    { id: "apple_tv", label: "Apple TV+", url: "https://tv.apple.com/no" },
     { id: "home", label: "↩ Tilbake til Midio", url: "http://127.0.0.1/?tv_kiosk=1#tv_home=1" },
   ];
 
@@ -159,7 +160,7 @@
     .modal-wrap.hidden { display: none; }
     .panel {
       width: 100%;
-      max-width: 820px;
+      max-width: 980px;
       background: rgba(9, 9, 11, 0.97);
       border: 2px solid rgba(56, 189, 248, 0.55);
       border-radius: 24px;
@@ -167,6 +168,60 @@
       color: #ffffff;
       box-shadow: 0 20px 50px rgba(0,0,0,0.9);
     }
+    .kbd-split {
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+    .qr-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      border-radius: 18px;
+      border: 1.5px solid rgba(52, 211, 153, 0.45);
+      background: rgba(16, 185, 129, 0.1);
+      padding: 10px;
+      gap: 6px;
+    }
+    .qr-code-badge {
+      font-size: 16px;
+      font-weight: 900;
+      letter-spacing: 0.12em;
+      color: #6ee7b7;
+      background: rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(110, 231, 183, 0.4);
+      border-radius: 10px;
+      padding: 3px 10px;
+    }
+    .qr-sub {
+      font-size: 11px;
+      line-height: 1.3;
+      color: #d1fae5;
+      font-weight: 600;
+    }
+    .auth-hint-pill {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 15px;
+      border-radius: 9999px;
+      background: rgba(6, 78, 59, 0.94);
+      border: 1.5px solid rgba(52, 211, 153, 0.7);
+      color: #ecfdf5;
+      font-size: 12px;
+      font-weight: 800;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.82);
+      pointer-events: auto;
+      cursor: pointer;
+      z-index: 11;
+    }
+    .auth-hint-pill.hidden { display: none; }
     .panel-head {
       display: flex;
       justify-content: space-between;
@@ -184,13 +239,13 @@
     }
     .kbd-bottom {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(7, minmax(0, 1fr));
       gap: 6px;
       margin-top: 8px;
     }
     .svc-row {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 8px;
       margin-top: 8px;
     }
@@ -297,7 +352,7 @@
   const kbdBtn = document.createElement("button");
   kbdBtn.type = "button";
   kbdBtn.className = "pill-btn";
-  kbdBtn.appendChild(makeHudItem("dot-green", "Tastatur"));
+  kbdBtn.appendChild(makeHudItem("dot-green", "Mobil-innlogging / Tastatur"));
   kbdBtn.addEventListener("click", () => {
     if (overlayState === "kbd") closeOverlay();
     else openKeyboard();
@@ -335,14 +390,23 @@
   modalWrap.appendChild(panelEl);
   shadow.appendChild(modalWrap);
 
+  const authHintPill = document.createElement("button");
+  authHintPill.type = "button";
+  authHintPill.className = "auth-hint-pill hidden";
+  authHintPill.appendChild(makeHudItem("dot-green", "📱 Enhetsinnlogging: Trykk GRØNN tast for å logge inn med mobil (QR)"));
+  authHintPill.addEventListener("click", () => openKeyboard());
+  shadow.appendChild(authHintPill);
+
   (document.documentElement || document.body).appendChild(host);
 
   let hudTimer = null;
   let cursorTimer = null;
   let focusFadeTimer = null;
-  let overlayState = "none"; // "none" | "kbd" | "switcher"
+  let overlayState = "none"; // "none" | "kbd" | "switcher" | "audio"
   let currentMode = "spatial"; // "spatial" | "pointer"
   let kbdUpper = false;
+  let kbdSymbols = false;
+  let activeAuthStage = "";
   let kbdRows = [];
   let focusR = 0;
   let focusC = 0;
@@ -351,6 +415,11 @@
   let focusedEl = null;
   let focusVisible = false;
   let lastUrlHref = window.location.href;
+
+  function syncAuthHintVisibility() {
+    const showHint = Boolean(activeAuthStage) && overlayState === "none" && !isActiveFullscreenOrLargeVideo();
+    authHintPill.classList.toggle("hidden", !showHint);
+  }
 
   function isActiveFullscreenOrLargeVideo() {
     if (document.fullscreenElement) return true;
@@ -369,7 +438,8 @@
       const v = vids[i];
       if (v.paused || v.ended || v.muted || v.readyState < 2) continue;
       const r = v.getBoundingClientRect();
-      if (r.width >= vw * 0.82 && r.height >= vh * 0.78) {
+      // Støtt også 2.39:1 letterbox-kinofilmer på Prime Video og Apple TV+ (r.height ~ 0.54 * vh ved full bredde)
+      if (r.width >= vw * 0.82 && r.height >= vh * 0.50) {
         return true;
       }
     }
@@ -922,6 +992,7 @@
     modalWrap.classList.add("hidden");
     kbdRows = [];
     wakeHud(currentMode === "pointer");
+    syncAuthHintVisibility();
     if (currentMode === "spatial" && focusedEl) {
       updateFocusFramePosition();
     }
@@ -1251,20 +1322,81 @@
     });
   }
 
+  function formatDeviceCodePretty(raw) {
+    const c = String(raw || "").trim().toUpperCase();
+    if (c.length === 6) return c.slice(0, 3) + "-" + c.slice(3);
+    return c || "---";
+  }
+
   function openKeyboard() {
     overlayState = "kbd";
+    syncAuthHintVisibility();
     clearChildren(panelEl);
     const head = document.createElement("div");
     head.className = "panel-head";
-    head.textContent = "TV-SKJERMTASTATUR FOR INNLOGGING & SØK (Piler + OK • Tilbake lukker)";
+    head.textContent = "📱 ENHETSINNLOGGING MED MOBIL (QR) & TV-SKJERMTASTATUR (Grønn tast / Tilbake lukker)";
     panelEl.appendChild(head);
 
-    const charRows = [
-      ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "@"],
-      ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
-      ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ø", "æ"],
-      ["z", "x", "c", "v", "b", "n", "m", ".", "-", "_", "!"],
-    ];
+    const splitWrap = document.createElement("div");
+    splitWrap.className = "kbd-split";
+
+    // Venstre kolonne: QR-kode + 6-tegns enhetskode for lynrask innlogging fra iPhone/mobil (Face ID / Nøkkelring / 2FA)
+    const qrCard = document.createElement("div");
+    qrCard.className = "qr-card";
+    const qrTitle = document.createElement("div");
+    qrTitle.style.cssText = "font-size:12px;font-weight:900;color:#a7f3d0;letter-spacing:0.04em;";
+    qrTitle.textContent = "📱 LOGG INN FRA MOBIL";
+    const qrSlot = document.createElement("div");
+    qrSlot.style.cssText = "min-height:136px;display:flex;align-items:center;justify-content:center;";
+    const qrWait = document.createElement("div");
+    qrWait.className = "qr-sub";
+    qrWait.textContent = "Henter QR-kode...";
+    qrSlot.appendChild(qrWait);
+    const qrCodeBadge = document.createElement("div");
+    qrCodeBadge.className = "qr-code-badge";
+    qrCodeBadge.textContent = "------";
+    const qrHelp = document.createElement("div");
+    qrHelp.className = "qr-sub";
+    qrHelp.textContent = "Skann med kamera på iPhone/mobil for Face ID, passord & 2FA-kode";
+    qrCard.appendChild(qrTitle);
+    qrCard.appendChild(qrSlot);
+    qrCard.appendChild(qrCodeBadge);
+    qrCard.appendChild(qrHelp);
+    splitWrap.appendChild(qrCard);
+
+    chrome.runtime.sendMessage({ type: "hud_get_media_state" }, (st) => {
+      void chrome.runtime.lastError;
+      if (overlayState !== "kbd") return;
+      clearChildren(qrSlot);
+      const loginUrl = st && st.device_login_url ? String(st.device_login_url) : "";
+      const codeRaw = st && st.device_login_code ? String(st.device_login_code) : "";
+      qrCodeBadge.textContent = formatDeviceCodePretty(codeRaw);
+      if (loginUrl && typeof window.__midioBuildQrSvgElement === "function") {
+        const svgEl = window.__midioBuildQrSvgElement(loginUrl, 134);
+        if (svgEl) {
+          qrSlot.appendChild(svgEl);
+        }
+      }
+      if (st && st.device_login_host) {
+        qrHelp.textContent = "Skann med mobilkamera • eller åpne " + st.device_login_host;
+      }
+    });
+
+    // Høyre kolonne: TV-skjermtastatur + Passkey-hurtigvalg
+    const kbdPane = document.createElement("div");
+    const charRows = kbdSymbols
+      ? [
+          ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "@"],
+          ["!", "?", "#", "$", "%", "&", "*", "+", "-", "_", "="],
+          ["/", ":", ";", "(", ")", "[", "]", "{", "}", "<", ">"],
+          [".", ",", "'", "\"", "~", "^", "|", "\\", "`", "§", "€"],
+        ]
+      : [
+          ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "@"],
+          ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "å"],
+          ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ø", "æ"],
+          ["z", "x", "c", "v", "b", "n", "m", ".", "-", "_", "!"],
+        ];
 
     kbdRows = [];
     charRows.forEach((chars) => {
@@ -1272,7 +1404,7 @@
       rDiv.className = "kbd-row";
       const rList = [];
       chars.forEach((ch) => {
-        const disp = kbdUpper ? ch.toUpperCase() : ch;
+        const disp = !kbdSymbols && kbdUpper ? ch.toUpperCase() : ch;
         const b = document.createElement("button");
         b.type = "button";
         b.className = "kbtn";
@@ -1284,7 +1416,7 @@
         rDiv.appendChild(b);
         rList.push({ el: b, onPick: pick });
       });
-      panelEl.appendChild(rDiv);
+      kbdPane.appendChild(rDiv);
       kbdRows.push(rList);
     });
 
@@ -1293,12 +1425,25 @@
     const botSpecs = [
       {
         label: kbdUpper ? "⇧ A→a" : "⇧ a→A",
-        cls: "",
+        cls: kbdUpper ? "is-active" : "",
         onPick: () => {
+          kbdSymbols = false;
           kbdUpper = !kbdUpper;
           openKeyboard();
           focusR = 4;
           focusC = 0;
+          syncGridFocus();
+          return { action: "noop" };
+        },
+      },
+      {
+        label: kbdSymbols ? "ABC" : "?!#",
+        cls: kbdSymbols ? "is-active" : "",
+        onPick: () => {
+          kbdSymbols = !kbdSymbols;
+          openKeyboard();
+          focusR = 4;
+          focusC = 1;
           syncGridFocus();
           return { action: "noop" };
         },
@@ -1309,12 +1454,21 @@
         onPick: () => ({ action: "insert_text", text: " " }),
       },
       {
+        label: "🔑 Passkey",
+        cls: "",
+        onPick: () => {
+          closeOverlay();
+          chrome.runtime.sendMessage({ type: "hud_trigger_passkey" });
+          return { action: "noop" };
+        },
+      },
+      {
         label: "⌫ Slett",
         cls: "",
         onPick: () => ({ action: "backspace" }),
       },
       {
-        label: "⏎ Enter / Søk",
+        label: "⏎ Enter",
         cls: "primary",
         onPick: () => {
           closeOverlay();
@@ -1349,8 +1503,11 @@
       botDiv.appendChild(b);
       botList.push({ el: b, onPick: sp.onPick });
     });
-    panelEl.appendChild(botDiv);
+    kbdPane.appendChild(botDiv);
     kbdRows.push(botList);
+
+    splitWrap.appendChild(kbdPane);
+    panelEl.appendChild(splitWrap);
 
     focusR = 1;
     focusC = 0;
@@ -1388,6 +1545,32 @@
 
     if (msg.type === "get_viewport") {
       sendResponse({ vw: window.innerWidth || 1920, vh: window.innerHeight || 1080 });
+      return false;
+    }
+
+    if (msg.type === "get_overlay_state") {
+      sendResponse({ overlayState });
+      return false;
+    }
+
+    if (msg.type === "open_device_login_overlay") {
+      openKeyboard();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === "auth_state_update") {
+      activeAuthStage = String(msg.stage || "");
+      syncAuthHintVisibility();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === "device_login_applied") {
+      if (overlayState === "kbd") {
+        closeOverlay();
+      }
+      sendResponse({ ok: true });
       return false;
     }
 

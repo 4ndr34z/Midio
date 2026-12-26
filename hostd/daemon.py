@@ -244,6 +244,9 @@ class MidioStateEngine:
         self._tv_streaming_state_file = self.state_dir / "tv_streaming_state.json"
         self._active_tv_streaming: dict[str, Any] | None = self._load_tv_streaming_state()
         self._pre_streaming_vol_snap: tuple[int, int] | None = None
+        self._tv_device_login_code = ""
+        self._tv_device_login_exp_mono = 0.0
+        self._pending_tv_device_login: dict[str, Any] | None = None
         self.cec_remote = CecRemoteListener(
             on_remote_key=self._handle_cec_remote_key,
             is_simulator=self.backend.is_simulator,
@@ -1087,6 +1090,11 @@ class MidioStateEngine:
             "name": "Disney+",
             "url": "https://www.disneyplus.com/",
         },
+        "apple_tv": {
+            "id": "apple_tv",
+            "name": "Apple TV+",
+            "url": "https://tv.apple.com/no",
+        },
     }
 
     _ALLOWED_STREAMING_INPUT_KEYS: set[str] = {
@@ -1234,11 +1242,34 @@ class MidioStateEngine:
             pass
         return delay_usec
 
+    def _ensure_tv_device_login_code_locked(self, *, rotate: bool = False) -> str:
+        now_m = time.monotonic()
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        if rotate or not self._tv_device_login_code or now_m >= self._tv_device_login_exp_mono:
+            self._tv_device_login_code = "".join(secrets.choice(alphabet) for _ in range(6))
+            self._tv_device_login_exp_mono = now_m + 1800.0
+        return self._tv_device_login_code
+
+    @staticmethod
+    def _detect_primary_lan_ip() -> str:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.168.1.1", 80))
+                ip = str(s.getsockname()[0] or "").strip()
+                if ip and not ip.startswith("127."):
+                    return ip
+        except OSError:
+            pass
+        return ""
+
     def _build_tv_streaming_media_snapshot(self) -> dict[str, Any]:
         dsp_st = self.backend.get_dsp_status()
         dsp_prof = str(dsp_st.get("profile") or "flat").strip().lower()
         speakers = self.list_all_speakers()
         sync_cfg = self.backend.get_audio_sync_config()
+        lan_ip = self._detect_primary_lan_ip()
+        raw_host = socket.gethostname().split(".")[0].strip() or "midio"
+        mdns_host = f"{raw_host}.local"
         with self._lock:
             ts = dict(self._active_tv_streaming) if isinstance(self._active_tv_streaming, dict) else None
             m_cfg = self.movies.get_config()
@@ -1249,9 +1280,15 @@ class MidioStateEngine:
             muted = bool(self.muted)
             bridge_on = bool(self.inbound_airplay_bridge_active)
             lipsync_sec = round(abs(float(m_cfg.get("airplay_lipsync_delay_sec", -2.20))), 2)
+            dev_code = self._ensure_tv_device_login_code_locked()
+        qr_host = lan_ip or mdns_host
         return {
             "ok": True,
             "tv_streaming": ts,
+            "device_login_code": dev_code,
+            "device_login_url": f"http://{qr_host}/?tv_login={dev_code}",
+            "device_login_host": mdns_host,
+            "device_login_ip": lan_ip,
             "volume": vol,
             "muted": muted,
             "dsp_profile": dsp_prof,
@@ -1443,6 +1480,69 @@ class MidioStateEngine:
             self._cec_auto_standby_sent = False
             seq = self._push_tv_browser_cmd("input", payload_out)
             return {"ok": True, "seq": seq}
+
+        if action == "device_login":
+            raw_code = re.sub(r"[^A-Za-z0-9]", "", str(req.get("code") or "")).upper()
+            with self._lock:
+                expected_code = self._ensure_tv_device_login_code_locked()
+            if not raw_code or not secrets.compare_digest(raw_code, expected_code):
+                return {
+                    "ok": False,
+                    "error": "Ugyldig eller utløpt enhetskode. Åpne QR-koden på TV-en på nytt (Grønn tast).",
+                }
+            username = str(req.get("username") or "").strip()[:160]
+            password = str(req.get("password") or "")[:160]
+            otp = re.sub(r"\s+", "", str(req.get("otp") or ""))[:24]
+            login_mode = str(req.get("login_mode") or "credentials").strip().lower()[:24]
+            if login_mode not in {"credentials", "otp", "passkey"}:
+                login_mode = "credentials"
+            if login_mode == "credentials" and not username and not password and not otp:
+                return {"ok": False, "error": "Skriv inn e-post/brukernavn, passord eller engangskode."}
+            if login_mode == "otp" and not otp:
+                return {"ok": False, "error": "Skriv inn engangskoden (2FA)."}
+            for val_chk in (username, password, otp):
+                if any(ord(ch) < 32 for ch in val_chk):
+                    return {"ok": False, "error": "Inndata inneholder ugyldige kontrolltegn."}
+
+            ticket = secrets.token_urlsafe(24)
+            with self._lock:
+                self._pending_tv_device_login = {
+                    "ticket": ticket,
+                    "mode": login_mode,
+                    "username": username,
+                    "password": password,
+                    "otp": otp,
+                    "expires_mono": time.monotonic() + 25.0,
+                }
+                self._last_user_activity_mono = time.monotonic()
+                self._cec_auto_standby_sent = False
+            # Send kun engangsbillett-ID over SSE – legitimasjon kan kun hentes én gang lokalt på 127.0.0.1 av TV-kiosken!
+            seq = self._push_tv_browser_cmd("device_login_ready", {"ticket": ticket, "mode": login_mode})
+            return {"ok": True, "seq": seq}
+
+        if action == "claim_device_login":
+            want_ticket = str(req.get("ticket") or "").strip()
+            if not want_ticket or len(want_ticket) > 80:
+                return {"ok": False, "error": "Ugyldig billett."}
+            now_m = time.monotonic()
+            with self._lock:
+                pend = self._pending_tv_device_login
+                if (
+                    not isinstance(pend, dict)
+                    or now_m > float(pend.get("expires_mono") or 0.0)
+                    or not secrets.compare_digest(str(pend.get("ticket") or ""), want_ticket)
+                ):
+                    if isinstance(pend, dict) and now_m > float(pend.get("expires_mono") or 0.0):
+                        self._pending_tv_device_login = None
+                    return {"ok": False, "error": "Innloggingsbillett utløpt eller allerede brukt."}
+                self._pending_tv_device_login = None
+            return {
+                "ok": True,
+                "mode": str(pend.get("mode") or "credentials"),
+                "username": str(pend.get("username") or ""),
+                "password": str(pend.get("password") or ""),
+                "otp": str(pend.get("otp") or ""),
+            }
 
         if action == "get_media_state":
             return self._build_tv_streaming_media_snapshot()

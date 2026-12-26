@@ -14251,6 +14251,7 @@
           { id: "netflix", title: "Netflix", kw: "netflix.com filmer serier strømming", sub: "netflix.com • Åpne på HDMI-TV" },
           { id: "prime_video", title: "Prime Video", kw: "primevideo.com amazon prime video strømming", sub: "primevideo.com • Åpne på HDMI-TV" },
           { id: "disney_plus", title: "Disney+", kw: "disneyplus.com disney plus marvel pixar star wars strømming", sub: "disneyplus.com • Åpne på HDMI-TV" },
+          { id: "apple_tv", title: "Apple TV+", kw: "tv.apple.com apple tv plus originals filmer serier strømming", sub: "tv.apple.com • Åpne på HDMI-TV" },
         ];
         streamingApps.forEach((app) => {
           const stRank = scoreSmartSearch(app.title, app.kw, "", q);
@@ -20496,6 +20497,7 @@
       netflix: "https://www.netflix.com/",
       prime_video: "https://www.primevideo.com/",
       disney_plus: "https://www.disneyplus.com/",
+      apple_tv: "https://tv.apple.com/no",
     };
     const isKiosk = document.documentElement.classList.contains("tv-kiosk-mode");
     try {
@@ -22287,6 +22289,149 @@
     });
     document.getElementById("tv-streaming-home-top-btn")?.addEventListener("click", () => closeTvStreamingToHome());
     document.getElementById("tv-stream-home-btn")?.addEventListener("click", () => closeTvStreamingToHome());
+
+    // Enhetsinnlogging (QR fra TV eller 1-klikk fra TV-Strømmefjernkontroll)
+    let activeTvDeviceLoginCode = "";
+    const devLoginModal = document.getElementById("tv-device-login-modal");
+    const devLoginCodeBadge = document.getElementById("tv-device-login-code-badge");
+    const devLoginTitle = document.getElementById("tv-device-login-title");
+    const devLoginUser = document.getElementById("tv-device-login-user");
+    const devLoginPass = document.getElementById("tv-device-login-pass");
+    const devLoginOtp = document.getElementById("tv-device-login-otp");
+
+    const formatDevCode = (raw) => {
+      const c = String(raw || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      return c.length === 6 ? `${c.slice(0, 3)}-${c.slice(3)}` : (c || "------");
+    };
+
+    const closeTvDeviceLoginModal = () => {
+      if (!devLoginModal) return;
+      devLoginModal.classList.add("hidden");
+      devLoginModal.classList.remove("flex");
+      if (devLoginPass) devLoginPass.value = "";
+      if (devLoginOtp) devLoginOtp.value = "";
+    };
+
+    const openTvDeviceLoginModal = async (prefilledCode = "") => {
+      if (!devLoginModal || document.documentElement.classList.contains("tv-kiosk-mode")) return;
+      let cleanCode = String(prefilledCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      let svcName = String(lastKnownStatus?.tv_streaming?.name || "");
+      try {
+        const st = await apiRequest("/api/player/tv/streaming-state", "GET");
+        if (!cleanCode && st?.device_login_code) {
+          cleanCode = String(st.device_login_code).toUpperCase();
+        }
+        if (st?.tv_streaming?.name) {
+          svcName = String(st.tv_streaming.name);
+        }
+      } catch (_e) {}
+      activeTvDeviceLoginCode = cleanCode;
+      if (devLoginCodeBadge) devLoginCodeBadge.textContent = formatDevCode(cleanCode);
+      if (devLoginTitle) {
+        devLoginTitle.textContent = svcName
+          ? tx(`Logg inn på ${svcName} (TV)`, `Sign in to ${svcName} (TV)`)
+          : tx("Logg inn på TV-skjermen", "Sign in on TV screen");
+      }
+      devLoginModal.classList.remove("hidden");
+      devLoginModal.classList.add("flex");
+      setTimeout(() => devLoginUser?.focus(), 60);
+    };
+
+    document.getElementById("tv-stream-open-device-login-btn")?.addEventListener("click", () => {
+      openTvDeviceLoginModal("");
+    });
+    document.getElementById("tv-device-login-close-btn")?.addEventListener("click", closeTvDeviceLoginModal);
+    devLoginModal?.addEventListener("click", (ev) => {
+      if (ev.target === devLoginModal) closeTvDeviceLoginModal();
+    });
+    document.getElementById("tv-device-login-open-pad-btn")?.addEventListener("click", () => {
+      closeTvDeviceLoginModal();
+      tvStreamingPadUserClosedForService = "";
+      tvStreamingPadForceOpen = true;
+      if (activeMainView !== "tv") switchMainView("tv");
+      switchTvSubtab("movies");
+      renderTvStreamingState(lastKnownStatus?.tv_streaming || null);
+    });
+    document.getElementById("tv-device-login-form")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const username = (devLoginUser?.value || "").trim();
+      const password = devLoginPass?.value || "";
+      if (!username && !password) {
+        showToast(tx("Fyll inn e-post/brukernavn eller passord.", "Enter email/username or password."), true);
+        return;
+      }
+      try {
+        await apiRequest("/api/player/tv/streaming", "POST", {
+          action: "device_login",
+          code: activeTvDeviceLoginCode,
+          login_mode: "credentials",
+          username,
+          password,
+        });
+        if (devLoginPass) devLoginPass.value = "";
+        showToast(
+          tx(
+            "Sendt til TV! Hvis tjenesten ber om 6-sifret kode (2FA), kan du sende den under.",
+            "Sent to TV! If a 6-digit 2FA code is requested, enter it below."
+          )
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    const submitDeviceOtp = async () => {
+      const otp = (devLoginOtp?.value || "").trim();
+      if (!otp) {
+        showToast(tx("Skriv inn engangskoden (2FA).", "Enter the verification code (2FA)."), true);
+        return;
+      }
+      try {
+        await apiRequest("/api/player/tv/streaming", "POST", {
+          action: "device_login",
+          code: activeTvDeviceLoginCode,
+          login_mode: "otp",
+          otp,
+        });
+        if (devLoginOtp) devLoginOtp.value = "";
+        showToast(tx("Engangskode sendt til TV!", "Verification code sent to TV!"));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+    document.getElementById("tv-device-login-otp-btn")?.addEventListener("click", submitDeviceOtp);
+    devLoginOtp?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitDeviceOtp();
+      }
+    });
+    document.getElementById("tv-device-login-passkey-btn")?.addEventListener("click", async () => {
+      try {
+        await apiRequest("/api/player/tv/streaming", "POST", {
+          action: "device_login",
+          code: activeTvDeviceLoginCode,
+          login_mode: "passkey",
+        });
+        showToast(tx("Åpner Passkey / QR-valg på TV-skjermen...", "Triggering Passkey / code sign-in on TV..."));
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Åpne Enhetsinnlogging automatisk når brukeren skanner QR-koden (?tv_login=KODE) fra TV-skjermen
+    try {
+      const initParams = new URLSearchParams(window.location.search || "");
+      const qrCodeParam = (initParams.get("tv_login") || "").trim();
+      if (qrCodeParam && !document.documentElement.classList.contains("tv-kiosk-mode")) {
+        initParams.delete("tv_login");
+        const cleanQs = initParams.toString();
+        const nextHref = window.location.pathname + (cleanQs ? `?${cleanQs}` : "") + (window.location.hash || "");
+        window.history.replaceState({}, "", nextHref);
+        if (activeMainView !== "tv") switchMainView("tv");
+        switchTvSubtab("movies");
+        setTimeout(() => openTvDeviceLoginModal(qrCodeParam), 180);
+      }
+    } catch (_e) {}
 
     document.querySelectorAll("[data-tv-stream-dsp]").forEach((btn) => {
       btn.addEventListener("click", () => {

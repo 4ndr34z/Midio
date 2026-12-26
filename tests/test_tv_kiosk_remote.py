@@ -534,7 +534,15 @@ class TvKioskAndRemoteTests(unittest.TestCase):
         self.assertIn('"https://[*.]disneyplus.com"', deploy_sh)
 
         # Sikkerhetsrevisjon av Manifest V3 TV-utvidelsen (null innerHTML og null ekstern CDN)
-        for ext_file in ("manifest.json", "rules.json", "ua_spoof.js", "background.js", "streaming_hud.js"):
+        for ext_file in (
+            "manifest.json",
+            "rules.json",
+            "ua_spoof.js",
+            "qr_svg.js",
+            "auth_frame_helper.js",
+            "background.js",
+            "streaming_hud.js",
+        ):
             p = DEFAULT_EXT_DIR / ext_file
             self.assertTrue(p.is_file(), f"Mangler {ext_file}")
             txt = p.read_text(encoding="utf-8")
@@ -560,12 +568,13 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 self.assertFalse(bad_res["ok"])
                 self.assertIsNone(daemon.get_status()["tv_streaming"])
 
-                # Åpne alle 4 støttede tjenester
+                # Åpne alle 5 støttede tjenester (inkl. Apple TV+ tv.apple.com)
                 expected_urls = {
                     "nrk_tv": "https://tv.nrk.no/",
                     "netflix": "https://www.netflix.com/",
                     "prime_video": "https://www.primevideo.com/",
                     "disney_plus": "https://www.disneyplus.com/",
+                    "apple_tv": "https://tv.apple.com/no",
                 }
                 for svc_id, exp_url in expected_urls.items():
                     ok_res = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": svc_id})
@@ -577,7 +586,7 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 self.assertEqual(daemon.volume, 85)
                 self.assertFalse(daemon.backend._use_owntone_sync_bus)
                 self.assertEqual(daemon.video.get_tv_ui_mode(), "webapp")
-                self.assertEqual(daemon.get_status()["tv_streaming"]["service"], "disney_plus")
+                self.assertEqual(daemon.get_status()["tv_streaming"]["service"], "apple_tv")
 
                 # Test styreflate-bevegelse og tekstinnsending (med avvisning av kontrolltegn)
                 bad_txt = daemon.handle_rpc(
@@ -940,6 +949,80 @@ print(f"{{d0}},{{d_play}},{{d_rec}}")
                 with unittest.mock.patch("hostd.daemon.subprocess.run") as mock_run:
                     daemon._tick_inbound_bridge_watchdog()
                     mock_run.assert_not_called()
+            finally:
+                daemon.shutdown()
+
+    def test_apple_tv_plus_prime_eu_sso_and_zero_trust_qr_device_login(self) -> None:
+        """Sikrer støtte for tv.apple.com, regionale Amazon EU-innloggingsdomener (amazon.co.uk) og Zero Trust QR-enhetsinnlogging."""
+        from hostd.hooks.run_tv_kiosk import DEFAULT_EXT_DIR
+
+        ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("https://*/*", ext_manifest["host_permissions"])
+        rules_data = json.loads((DEFAULT_EXT_DIR / "rules.json").read_text(encoding="utf-8"))
+        req_domains = set(rules_data[0]["condition"]["requestDomains"])
+        for must_domain in ("amazon.co.uk", "amazon.de", "amazon.se", "apple.com", "cdn-apple.com", "mzstatic.com", "disney.com"):
+            self.assertIn(must_domain, req_domains)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            daemon = MidioStateEngine(run_dir=tpath / "run", state_dir=tpath / "state", env_mode="dev")
+            try:
+                daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "open", "service": "prime_video"})
+                st = daemon.handle_rpc({"cmd": "tv_streaming_control", "action": "get_media_state"})
+                self.assertTrue(st["ok"])
+                code = st["device_login_code"]
+                self.assertEqual(len(code), 6)
+                self.assertIn(f"?tv_login={code}", st["device_login_url"])
+
+                # Feil enhetskode skal avvises
+                bad_code = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "device_login",
+                        "code": "WRONG1",
+                        "username": "bruker@eksempel.no",
+                        "password": "HemmeligPassord!",
+                    }
+                )
+                self.assertFalse(bad_code["ok"])
+
+                base_seq = int(daemon.poll_tv_remote_events(since_seq=0, wait_sec=0.0)["seq"])
+                ok_login = daemon.handle_rpc(
+                    {
+                        "cmd": "tv_streaming_control",
+                        "action": "device_login",
+                        "code": code,
+                        "username": "bruker@eksempel.no",
+                        "password": "HemmeligPassord!",
+                    }
+                )
+                self.assertTrue(ok_login["ok"])
+
+                # SSE/remote-poll skal ALDRI inneholde e-post eller passord – kun engangsbillett-ID!
+                polled = daemon.poll_tv_remote_events(since_seq=base_seq, wait_sec=0.0)
+                polled_raw = json.dumps(polled)
+                self.assertNotIn("HemmeligPassord!", polled_raw)
+                self.assertNotIn("bruker@eksempel.no", polled_raw)
+                ready_ev = next(
+                    ev for ev in polled["events"]
+                    if ev.get("type") == "browser_cmd" and ev.get("action") == "device_login_ready"
+                )
+                ticket = ready_ev["payload"]["ticket"]
+                self.assertGreater(len(ticket), 16)
+
+                # Første claim returnerer legitimasjon og sletter den umiddelbart fra RAM (engangsbillett)
+                claim1 = daemon.handle_rpc(
+                    {"cmd": "tv_streaming_control", "action": "claim_device_login", "ticket": ticket}
+                )
+                self.assertTrue(claim1["ok"])
+                self.assertEqual(claim1["username"], "bruker@eksempel.no")
+                self.assertEqual(claim1["password"], "HemmeligPassord!")
+
+                # Gjenbruk av samme billett skal alltid avvises
+                claim2 = daemon.handle_rpc(
+                    {"cmd": "tv_streaming_control", "action": "claim_device_login", "ticket": ticket}
+                )
+                self.assertFalse(claim2["ok"])
             finally:
                 daemon.shutdown()
 
