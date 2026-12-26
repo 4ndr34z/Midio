@@ -19,6 +19,7 @@ from __future__ import annotations
 import array
 import base64
 import colorsys
+import http.client
 import ipaddress
 import json
 import logging
@@ -33,6 +34,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from collections.abc import Callable
@@ -235,6 +237,21 @@ def _vivid_smart_light_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
     )
 
 
+def _cinema_smart_light_rgb(r: int, g: int, b: int, white_mix: float = 0.0) -> tuple[int, int, int]:
+    """Gir glødende varm-hvit/gyllen antennelseskjerne i eksplosjonsøyeblikket, og 100 % mettet ild/glød i etterdønningen."""
+    vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+    wm = max(0.0, min(0.85, float(white_mix or 0.0)))
+    if wm <= 0.01:
+        return (vr, vg, vb)
+    # Kjølig elektrisk lyn når blått dominerer, ellers glovarm glødetråds-gullhvit antennelsesblaff
+    core_r, core_g, core_b = (232, 245, 255) if int(b) > int(r) + 12 else (255, 208, 120)
+    return (
+        max(0, min(255, int(round(vr * (1.0 - wm) + core_r * wm)))),
+        max(0, min(255, int(round(vg * (1.0 - wm) + core_g * wm)))),
+        max(0, min(255, int(round(vb * (1.0 - wm) + core_b * wm)))),
+    )
+
+
 def _accent_to_musical_palette(hx: str) -> tuple[str, str, str]:
     """Bygger 3 mettede, harmoniske musikkfarger ut fra en enkelt stasjonsfarge når låtcover ikke finnes."""
     r, g, b = _hex_to_rgb(hx)
@@ -372,30 +389,87 @@ class AdaptiveMusicAnalyzer:
 
 CINEMA_CALM_PALETTE: tuple[str, str, str] = ("#d97706", "#f59e0b", "#b45309")
 CINEMA_EXPLOSION_PEAK_PALETTE: tuple[str, str, str] = ("#fff3c4", "#ff6b00", "#ea580c")
+CINEMA_EXPLOSION_FIREBALL_PALETTE: tuple[str, str, str] = ("#ff5500", "#ea580c", "#dc2626")
 CINEMA_EXPLOSION_TAIL_PALETTE: tuple[str, str, str] = ("#ff5500", "#ea580c", "#b91c1c")
+CINEMA_MUZZLE_PALETTE: tuple[str, str, str] = ("#fffbeb", "#fb923c", "#ea580c")
 CINEMA_FLASH_PALETTE: tuple[str, str, str] = ("#e0f2fe", "#fde047", "#38bdf8")
 
 
 class CinemaExplosionDetector:
-    """20 Hz filmlyd-analysator som skiller eksplosjoner, skudd, lyn og dype LFE-drønn fra vanlig dialog og filmmusikk."""
+    """25 Hz fler-bånds filmlyd-analysator som skiller eksplosjoner, skudd, sverdslag, lyn og LFE-drønn fra dialog og filmmusikk."""
 
     def __init__(self) -> None:
-        self._scene_rms_db = -28.0
-        self._scene_sub = 0.03
-        self._scene_mid = 0.04
-        self._scene_high = 0.02
-        self._prev_pk_db = -42.0
-        self._prev_sub = 0.0
+        self._scene_rms_db = -30.0
+        self._scene_bass_db = -46.0
+        self._scene_lfe_db = -48.0
+        self._scene_punch_db = -45.0
+        self._scene_vocal_db = -40.0
+        self._scene_crack_db = -48.0
+        self._score_bass_ceil_db = -42.0
+        self._prev_pk_db = -46.0
+        self._prev_rms_db = -48.0
+        self._prev_bass_db = -48.0
+        self._prev_crack_db = -50.0
+        self._rising_bass_frames = 0
         self._last_hit_ts = 0.0
+        self._last_hit_pk_db = -46.0
         self._last_seq = -1
+        self._primed = False
 
         self.hit = False
         self.hit_count = 0
-        self.fx_kind = "calm"  # "calm" | "explosion" | "flash" | "rumble"
+        self.fx_kind = "calm"  # "calm" | "explosion" | "muzzle" | "flash" | "rumble"
         self.flash = 0.0
         self.rumble = 0.0
+        self.white_mix = 0.0
         self.wave_pos = 2.0
         self.palette: tuple[str, str, str] = CINEMA_CALM_PALETTE
+
+    @staticmethod
+    def _amp_to_db(amp: float) -> float:
+        return 20.0 * math.log10(max(float(amp), 1e-5))
+
+    @classmethod
+    def _extract_physical_metrics(cls, snap: dict[str, Any]) -> tuple[float, float, float, float, float, float, float]:
+        """Henter uklippede dBFS- og bånd-RMS-verdier (med analytisk invers-fallback for syntetiske spektrum-snapshots)."""
+        if snap.get("inst_peak_dbfs") is not None and snap.get("lfe_rms") is not None:
+            pk_db = max(-80.0, min(0.0, float(snap["inst_peak_dbfs"])))
+            rms_db = max(-80.0, min(0.0, float(snap.get("inst_rms_dbfs", pk_db - 6.0))))
+            sub_atk = max(0.0, float(snap.get("subframe_attack_db") or 0.0))
+            lfe_e = max(0.0, float(snap.get("lfe_rms") or 0.0))
+            punch_e = max(0.0, float(snap.get("punch_rms") or 0.0))
+            vocal_e = max(0.0, float(snap.get("vocal_rms") or 0.0))
+            crack_e = max(0.0, float(snap.get("crack_rms") or 0.0))
+            return pk_db, rms_db, sub_atk, lfe_e, punch_e, vocal_e, crack_e
+
+        spec = snap.get("spectrum") or []
+        n = len(spec)
+
+        def _inv_band(lo_idx: int, hi_idx: int) -> float:
+            hi_c = min(n, hi_idx)
+            if hi_c <= lo_idx:
+                return 0.0
+            sq = 0.0
+            for b in range(lo_idx, hi_c):
+                norm = max(0.0, min(1.0, float(spec[b])))
+                if norm <= 0.001:
+                    continue
+                amp = 10.0 ** (((norm * 48.0) - 54.0 - b * 0.72) / 20.0)
+                sq += amp * amp
+            return math.sqrt(sq / float(hi_c - lo_idx))
+
+        lfe_e = _inv_band(0, 3)
+        punch_e = _inv_band(3, 6)
+        vocal_e = _inv_band(6, 16)
+        crack_e = _inv_band(16, 24)
+
+        pk_l = float(snap.get("peak_l_db") if snap.get("peak_l_db") is not None else -38.0)
+        pk_r = float(snap.get("peak_r_db") if snap.get("peak_r_db") is not None else pk_l)
+        vu_l = float(snap.get("vu_l_db") if snap.get("vu_l_db") is not None else pk_l - 6.0)
+        vu_r = float(snap.get("vu_r_db") if snap.get("vu_r_db") is not None else vu_l)
+        pk_db = max(-75.0, min(0.0, max(pk_l, pk_r) - 6.0))
+        rms_db = max(-78.0, min(0.0, 0.5 * (vu_l + vu_r) - 9.0))
+        return pk_db, rms_db, 0.0, lfe_e, punch_e, vocal_e, crack_e
 
     def trigger_impulse(
         self,
@@ -405,19 +479,23 @@ class CinemaExplosionDetector:
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = time.monotonic() if now is None else now
-        clean_kind = fx_kind if fx_kind in {"explosion", "flash", "rumble"} else "explosion"
+        clean_kind = fx_kind if fx_kind in {"explosion", "muzzle", "flash", "rumble"} else "explosion"
         s = max(0.25, min(1.0, float(strength or 0.85)))
         self._last_hit_ts = ts
+        self._last_hit_pk_db = -3.0
         self.hit = True
         self.hit_count += 1
         self.fx_kind = clean_kind
         self.flash = s
-        self.rumble = s * (0.85 if clean_kind in {"explosion", "rumble"} else 0.25)
+        self.rumble = s * (0.88 if clean_kind in {"explosion", "rumble"} else 0.22)
+        self.white_mix = 0.55 * s if clean_kind != "rumble" else 0.0
         self.wave_pos = 0.0
         if color_hex and re.match(r"^#[0-9a-fA-F]{6}$", color_hex):
             self.palette = _accent_to_musical_palette(color_hex)
         elif clean_kind == "flash":
             self.palette = CINEMA_FLASH_PALETTE
+        elif clean_kind == "muzzle":
+            self.palette = CINEMA_MUZZLE_PALETTE
         elif clean_kind == "rumble":
             self.palette = CINEMA_EXPLOSION_TAIL_PALETTE
         else:
@@ -425,111 +503,212 @@ class CinemaExplosionDetector:
         return self.state_dict()
 
     def update(self, snap: dict[str, Any], now: float) -> dict[str, Any]:
+        has_direct = snap.get("inst_peak_dbfs") is not None and snap.get("lfe_rms") is not None
         spec = snap.get("spectrum")
-        if not isinstance(spec, list) or len(spec) < 8:
+        if not has_direct and (not isinstance(spec, list) or len(spec) < 8):
             self.hit = False
-            self.flash *= 0.62
+            self.flash *= 0.60
             self.rumble *= 0.78
-            self.wave_pos = min(2.0, self.wave_pos + 0.15)
+            self.white_mix *= 0.42
+            self.wave_pos = min(2.0, self.wave_pos + 0.14)
             if self.flash < 0.04 and self.rumble < 0.06:
                 self.fx_kind = "calm"
+                self.white_mix = 0.0
                 self.palette = CINEMA_CALM_PALETTE
             return self.state_dict()
 
-        n = len(spec)
-        sub_end = min(4, n)      # ~34..140 Hz (LFE eksplosjonsbølge)
-        mid_end = min(14, n)     # ~150..2000 Hz (dialog / brannkule)
-        sub_lin = (sum(max(0.0, float(x)) for x in spec[:sub_end]) / max(1, sub_end)) ** 3.2
-        mid_lin = (sum(max(0.0, float(x)) for x in spec[sub_end:mid_end]) / max(1, mid_end - sub_end)) ** 3.0
-        high_lin = (sum(max(0.0, float(x)) for x in spec[mid_end:]) / max(1, n - mid_end)) ** 2.8 if n > mid_end else 0.0
-
-        pk_l = float(snap.get("peak_l_db") if snap.get("peak_l_db") is not None else -38.0)
-        pk_r = float(snap.get("peak_r_db") if snap.get("peak_r_db") is not None else pk_l)
-        vu_l = float(snap.get("vu_l_db") if snap.get("vu_l_db") is not None else pk_l - 6.0)
-        vu_r = float(snap.get("vu_r_db") if snap.get("vu_r_db") is not None else vu_l)
-        pk_db = max(pk_l, pk_r)
-        vu_db = 0.5 * (vu_l + vu_r)
+        pk_db, rms_db, sub_atk_db, lfe_e, punch_e, vocal_e, crack_e = self._extract_physical_metrics(snap)
+        bass_e = math.sqrt(0.62 * lfe_e * lfe_e + 0.38 * punch_e * punch_e)
+        bass_db = self._amp_to_db(bass_e)
+        lfe_db = self._amp_to_db(lfe_e)
+        punch_db = self._amp_to_db(punch_e)
+        vocal_db = self._amp_to_db(vocal_e)
+        crack_db = self._amp_to_db(crack_e)
 
         seq = int(snap.get("seq") or 0)
         is_new_frame = (seq != self._last_seq) or (seq == 0)
         self._last_seq = seq
 
-        pk_jump = max(0.0, pk_db - self._prev_pk_db) if is_new_frame else 0.0
-        sub_jump = max(0.0, sub_lin - self._prev_sub) if is_new_frame else 0.0
-        crest_over_scene = pk_db - self._scene_rms_db
-        sub_over_scene = sub_lin - self._scene_sub
-        high_over_scene = high_lin - self._scene_high
-        mid_over_scene = mid_lin - self._scene_mid
+        if not self._primed and is_new_frame:
+            self._primed = True
+            # Dersom første ramme starter stille/moderat, speil startnivået så oppstart av film ikke gir falskt smell
+            if pk_db < -12.0 and bass_db < -18.0:
+                self._scene_rms_db = rms_db
+                self._scene_bass_db = bass_db
+                self._scene_lfe_db = lfe_db
+                self._scene_punch_db = punch_db
+                self._scene_vocal_db = vocal_db
+                self._scene_crack_db = crack_db
+                self._score_bass_ceil_db = bass_db + 2.5
+                self._prev_pk_db = pk_db
+                self._prev_rms_db = rms_db
+                self._prev_bass_db = bass_db
+                self._prev_crack_db = crack_db
 
-        if is_new_frame:
-            self._prev_pk_db = pk_db
-            self._prev_sub = sub_lin
-            # Langsom tilpasning oppover (så jevn bakgrunnsmusikk absorberes, mens brå drønn stikker tydelig ut!)
-            rms_alpha = 0.035 if vu_db > self._scene_rms_db else 0.09
-            self._scene_rms_db += rms_alpha * (vu_db - self._scene_rms_db)
-            self._scene_sub += (0.03 if sub_lin > self._scene_sub else 0.08) * (sub_lin - self._scene_sub)
-            self._scene_mid += (0.04 if mid_lin > self._scene_mid else 0.08) * (mid_lin - self._scene_mid)
-            self._scene_high += (0.04 if high_lin > self._scene_high else 0.09) * (high_lin - self._scene_high)
+        pk_attack_db = max(0.0, pk_db - self._prev_pk_db, sub_atk_db) if is_new_frame else 0.0
+        rms_attack_db = max(0.0, rms_db - self._prev_rms_db) if is_new_frame else 0.0
+        impulsive_jump_db = max(0.0, pk_db - self._prev_rms_db, sub_atk_db) if is_new_frame else 0.0
+        bass_attack_db = max(0.0, bass_db - self._prev_bass_db) if is_new_frame else 0.0
+        crack_attack_db = max(0.0, crack_db - self._prev_crack_db) if is_new_frame else 0.0
+
+        crest_over_scene_db = pk_db - self._scene_rms_db
+        bass_surge_db = bass_db - self._scene_bass_db
+        lfe_surge_db = lfe_db - self._scene_lfe_db
+        punch_surge_db = punch_db - self._scene_punch_db
+        crack_surge_db = crack_db - self._scene_crack_db
+        bass_over_score_ceil_db = bass_db - self._score_bass_ceil_db
+
+        # Vokal-avvisning: roping, latter og høy dialog har sterk energi i 312..2656 Hz uten tilsvarende LFE eller bredbåndssjokk
+        is_vocal_dominant = bool(
+            vocal_db > (bass_db + 4.2)
+            and vocal_db > (crack_db + 5.2)
+            and lfe_surge_db < 8.0
+        )
+        # Skudd / sverdslag / glassknus har skarp høyfrekvent smell (> 2.7 kHz) som dominerer over dyp < 94 Hz LFE
+        is_crack_dominant = bool(crack_db > (lfe_db + 3.0) and lfe_db < -17.5)
+        # Myk musikalsk bass-innfading (flere rammer på rad med moderat stigning uten brått sjokkanslag) skal avvises
+        is_gradual_bass_swell = bool(
+            self._rising_bass_frames >= 1
+            and pk_attack_db < 5.2
+            and bass_attack_db < 7.2
+            and crack_attack_db < 4.5
+        )
 
         since_hit = now - self._last_hit_ts
+        allow_secondary_detonation = bool(
+            since_hit >= 0.13 and pk_db >= (self._last_hit_pk_db + 2.8) and bass_surge_db >= 8.5
+        )
+
         is_explosion_hit = bool(
             is_new_frame
-            and since_hit >= 0.26
-            and pk_db >= -14.5
+            and not is_vocal_dominant
+            and not is_crack_dominant
+            and not is_gradual_bass_swell
+            and pk_db >= -24.5
+            and lfe_db >= -26.5
+            and (since_hit >= 0.22 or allow_secondary_detonation)
+            and impulsive_jump_db >= 6.0
+            and (pk_attack_db >= 3.8 or bass_attack_db >= 6.2)
             and (
-                (sub_over_scene >= 0.13 and (pk_jump >= 2.4 or crest_over_scene >= 5.0))
-                or (sub_jump >= 0.15 and sub_lin >= 0.26 and pk_db >= -12.0)
-                or (sub_lin >= 0.46 and crest_over_scene >= 5.8)
+                (
+                    bass_surge_db >= 6.5
+                    and bass_over_score_ceil_db >= 2.8
+                    and crest_over_scene_db >= 5.0
+                )
+                or (lfe_surge_db >= 8.5 and pk_attack_db >= 4.2 and crest_over_scene_db >= 5.2)
+                or (
+                    # Komprimert høylytt action-scene der miksen allerede ligger høyt, men et massivt LFE-drønn treffer taket
+                    bass_db >= -13.0
+                    and pk_db >= -6.0
+                    and bass_attack_db >= 5.0
+                    and bass_over_score_ceil_db >= 2.4
+                )
             )
         )
-        is_sharp_flash = bool(
+
+        is_sharp_transient = bool(
             is_new_frame
             and not is_explosion_hit
-            and since_hit >= 0.22
-            and pk_db >= -11.5
-            and pk_jump >= 3.4
-            and crest_over_scene >= 6.0
-            and (high_over_scene >= 0.15 or mid_over_scene >= 0.20)
+            and not is_vocal_dominant
+            and since_hit >= 0.16
+            and pk_db >= -22.5
+            and (pk_attack_db >= 5.0 or impulsive_jump_db >= 7.5)
+            and crest_over_scene_db >= 6.8
+            and (
+                (crack_surge_db >= 5.5 and (punch_surge_db >= 3.2 or crack_attack_db >= 4.8))
+                or (punch_surge_db >= 6.5 and crack_surge_db >= 3.8)
+            )
         )
+
+        if is_new_frame:
+            if 0.6 <= bass_attack_db < 6.8 and pk_attack_db < 5.0:
+                self._rising_bass_frames = min(12, self._rising_bass_frames + 1)
+            elif bass_attack_db <= 0.2:
+                self._rising_bass_frames = 0
+            self._prev_pk_db = pk_db
+            self._prev_rms_db = rms_db
+            self._prev_bass_db = bass_db
+            self._prev_crack_db = crack_db
+            # Ikke la selve eksplosjonssmellen heve scenegulvet raskt – kun jevn musikk/dialog adapteres inn i bakgrunnen
+            up_scale = 0.25 if (is_explosion_hit or is_sharp_transient) else 1.0
+            self._scene_rms_db += ((0.032 * up_scale) if rms_db > self._scene_rms_db else 0.095) * (rms_db - self._scene_rms_db)
+            self._scene_bass_db += ((0.028 * up_scale) if bass_db > self._scene_bass_db else 0.088) * (bass_db - self._scene_bass_db)
+            self._scene_lfe_db += ((0.026 * up_scale) if lfe_db > self._scene_lfe_db else 0.088) * (lfe_db - self._scene_lfe_db)
+            self._scene_punch_db += ((0.032 * up_scale) if punch_db > self._scene_punch_db else 0.090) * (punch_db - self._scene_punch_db)
+            self._scene_vocal_db += (0.045 if vocal_db > self._scene_vocal_db else 0.090) * (vocal_db - self._scene_vocal_db)
+            self._scene_crack_db += ((0.035 * up_scale) if crack_db > self._scene_crack_db else 0.095) * (crack_db - self._scene_crack_db)
+            if not is_explosion_hit:
+                ceil_alpha = 0.58 if bass_db > self._score_bass_ceil_db else 0.045
+                self._score_bass_ceil_db += ceil_alpha * (bass_db - self._score_bass_ceil_db)
+                self._score_bass_ceil_db = max(self._scene_bass_db + 1.8, self._score_bass_ceil_db)
 
         self.hit = False
         if is_explosion_hit:
-            strength = min(1.0, max(0.55, 0.48 + sub_over_scene * 1.45 + max(0.0, crest_over_scene - 3.5) * 0.05))
+            strength = min(
+                1.0,
+                max(
+                    0.58,
+                    0.46
+                    + max(0.0, bass_surge_db - 4.5) * 0.042
+                    + max(0.0, crest_over_scene_db - 4.0) * 0.025,
+                ),
+            )
             self._last_hit_ts = now
+            self._last_hit_pk_db = pk_db
             self.hit = True
             self.hit_count += 1
             self.fx_kind = "explosion"
             self.flash = strength
-            self.rumble = max(self.rumble, min(1.0, 0.45 + sub_lin * 0.95))
+            rumble_norm = max(0.0, min(1.0, (bass_db + 26.0) / 18.0))
+            self.rumble = max(self.rumble, min(1.0, 0.46 + rumble_norm * 0.54))
+            self.white_mix = round(min(0.62, 0.34 + 0.28 * strength), 3)
             self.wave_pos = 0.0
             self.palette = CINEMA_EXPLOSION_PEAK_PALETTE
-        elif is_sharp_flash:
-            strength = min(1.0, max(0.50, 0.45 + high_over_scene * 1.4 + pk_jump * 0.06))
+        elif is_sharp_transient:
+            is_electric_lightning = bool(crack_db >= (punch_db + 4.2) and crack_surge_db >= 10.5)
+            strength = min(
+                1.0,
+                max(
+                    0.50,
+                    0.44 + max(0.0, crack_surge_db - 4.0) * 0.038 + pk_attack_db * 0.025,
+                ),
+            )
             self._last_hit_ts = now
+            self._last_hit_pk_db = pk_db
             self.hit = True
             self.hit_count += 1
-            self.fx_kind = "flash"
+            self.fx_kind = "flash" if is_electric_lightning else "muzzle"
             self.flash = strength
-            self.rumble = max(self.rumble * 0.5, 0.18)
+            self.rumble = max(self.rumble * 0.45, 0.16 if is_electric_lightning else 0.22)
+            self.white_mix = round(0.65 if is_electric_lightning else (0.42 * strength), 3)
             self.wave_pos = 0.0
-            self.palette = CINEMA_FLASH_PALETTE
+            self.palette = CINEMA_FLASH_PALETTE if is_electric_lightning else CINEMA_MUZZLE_PALETTE
         else:
-            decay = 0.50 if self.fx_kind == "flash" else 0.72
+            decay = 0.46 if self.fx_kind in {"flash", "muzzle"} else 0.72
             self.flash *= decay
-            self.wave_pos = min(2.0, self.wave_pos + 0.14)
-            # Hold glødende etterdønning oppe så lenge dyp LFE-romling varer (f.eks. stor eksplosjon / jordskjelv / rakett)
-            if sub_lin >= 0.30 and vu_db >= -16.0:
-                target_rumble = min(0.88, (sub_lin - 0.18) * 1.35)
-                self.rumble = max(self.rumble * 0.84, target_rumble)
-                if self.flash < 0.28:
+            self.white_mix *= 0.40
+            self.wave_pos = min(2.0, self.wave_pos + 0.13)
+            # Hold levende brannglød-etterdønning oppe så lenge dyp LFE-romling rister i lydsporet
+            has_live_lfe_rumble = bool(
+                not is_vocal_dominant
+                and bass_surge_db >= 4.2
+                and bass_db >= -23.5
+                and rms_db >= -27.5
+                and (self.rumble >= 0.18 or since_hit <= 3.0)
+            )
+            if has_live_lfe_rumble:
+                rumble_drive = max(0.26, min(0.94, 0.28 + (bass_surge_db - 3.5) * 0.065))
+                self.rumble = max(self.rumble * 0.84, rumble_drive)
+                if self.flash < 0.34:
                     self.fx_kind = "rumble"
                     self.palette = CINEMA_EXPLOSION_TAIL_PALETTE
             else:
-                self.rumble *= 0.76
-                if self.flash >= 0.22 and self.fx_kind == "explosion":
-                    self.palette = CINEMA_EXPLOSION_TAIL_PALETTE
-                elif self.flash < 0.05 and self.rumble < 0.07:
+                self.rumble *= 0.74
+                if self.flash >= 0.24 and self.fx_kind == "explosion":
+                    self.palette = CINEMA_EXPLOSION_FIREBALL_PALETTE
+                elif self.flash < 0.04 and self.rumble < 0.06:
                     self.fx_kind = "calm"
+                    self.white_mix = 0.0
                     self.palette = CINEMA_CALM_PALETTE
 
         return self.state_dict()
@@ -541,6 +720,7 @@ class CinemaExplosionDetector:
             "fx_kind": self.fx_kind,
             "flash": round(self.flash, 3),
             "rumble": round(self.rumble, 3),
+            "white_mix": round(self.white_mix, 3),
             "wave_pos": round(self.wave_pos, 3),
             "palette": self.palette,
         }
@@ -905,6 +1085,102 @@ def _rgb_to_kelvin(r: int, g: int, b: int) -> int:
     return max(2000, min(4600, kelvin))
 
 
+_INSECURE_LAN_TLS_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_INSECURE_LAN_TLS_CTX.check_hostname = False
+_INSECURE_LAN_TLS_CTX.verify_mode = ssl.CERT_NONE
+
+
+class _LanKeepAlivePool:
+    """Trådsikker HTTP/1.1 Keep-Alive-pool for lavlatens (< 8 ms) lyskommandoer til lokale Hue/HA-broer uten redirects."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle: dict[tuple[str, str, int], list[http.client.HTTPConnection]] = {}
+
+    def request_json(
+        self,
+        url: str,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        body_bytes: bytes | None,
+        timeout: float,
+        max_read: int = 524288,
+    ) -> tuple[int, str]:
+        parsed = urllib.parse.urlparse(url)
+        scheme = parsed.scheme.lower()
+        host = str(parsed.hostname or "")
+        port = parsed.port or (443 if scheme == "https" else 80)
+        key = (scheme, host, port)
+        req_headers = dict(headers)
+        req_headers.setdefault("Connection", "keep-alive")
+        if body_bytes is not None:
+            req_headers["Content-Length"] = str(len(body_bytes))
+
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            conn: http.client.HTTPConnection | None = None
+            with self._lock:
+                bucket = self._idle.get(key)
+                if bucket:
+                    conn = bucket.pop()
+            if conn is None:
+                if scheme == "https":
+                    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=_INSECURE_LAN_TLS_CTX)
+                else:
+                    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            else:
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    try:
+                        conn.sock.settimeout(timeout)
+                    except OSError:
+                        pass
+            try:
+                conn.request(method.upper(), path, body=body_bytes, headers=req_headers)
+                resp = conn.getresponse()
+                status = int(resp.status)
+                raw = resp.read(max_read)
+                # Tøm eventuelle restdata eller lukk tilkobling hvis svaret var avkortet
+                leftover = resp.read(1)
+                if 300 <= status < 400:
+                    conn.close()
+                    raise urllib.error.HTTPError(
+                        f"{url}{path}",
+                        403,
+                        "Redirects er blokkert av sikkerhetshensyn.",
+                        resp.headers,
+                        None,
+                    )
+                conn_hdr = str(resp.getheader("Connection") or "").lower()
+                if not leftover and "close" not in conn_hdr and not resp.will_close:
+                    with self._lock:
+                        bucket = self._idle.setdefault(key, [])
+                        if len(bucket) < 6:
+                            bucket.append(conn)
+                        else:
+                            conn.close()
+                else:
+                    conn.close()
+                return status, raw.decode("utf-8", errors="replace")
+            except urllib.error.HTTPError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if attempt == 0:
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+
+_LAN_HTTP_POOL = _LanKeepAlivePool()
+
+
 def _ha_api_request(
     ha_url: str,
     token: str,
@@ -913,7 +1189,7 @@ def _ha_api_request(
     payload: dict[str, Any] | None = None,
     timeout: float = 3.0,
 ) -> Any:
-    """Utfører et herdet, lokalt REST-kall mot Home Assistant (kun privat LAN, null redirects)."""
+    """Utfører et herdet, lokalt REST-kall mot Home Assistant over Keep-Alive (kun privat LAN, null redirects)."""
     base_url = _normalize_private_ha_url(ha_url)
     clean_tok = (token or "").strip()
     if not base_url or not clean_tok:
@@ -931,20 +1207,29 @@ def _ha_api_request(
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
 
-    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls_ctx.check_hostname = False
-    tls_ctx.verify_mode = ssl.CERT_NONE
-    opener = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.HTTPSHandler(context=tls_ctx))
-
-    req = urllib.request.Request(f"{base_url}{path}", data=body_bytes, headers=headers, method=method.upper())
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read(524288).decode("utf-8", errors="replace")
-            return json.loads(raw) if raw.strip() else {}
+        status, raw = _LAN_HTTP_POOL.request_json(
+            base_url,
+            method,
+            path,
+            headers=headers,
+            body_bytes=body_bytes,
+            timeout=timeout,
+            max_read=524288,
+        )
+        if status in (401, 403):
+            raise PermissionError("Home Assistant avviste tilgangsnøkkelen (401/403). Opprett en ny Long-Lived Access Token.")
+        if status >= 400:
+            raise ConnectionError(f"Home Assistant svarte med HTTP {status}.")
+        return json.loads(raw) if raw.strip() else {}
+    except PermissionError:
+        raise
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise PermissionError("Home Assistant avviste tilgangsnøkkelen (401/403). Opprett en ny Long-Lived Access Token.") from exc
         raise ConnectionError(f"Home Assistant svarte med HTTP {exc.code}.") from exc
+    except ConnectionError:
+        raise
     except Exception as exc:
         raise ConnectionError(f"Fikk ikke kontakt med Home Assistant på {base_url}.") from exc
 
@@ -956,7 +1241,7 @@ def _hue_bridge_request(
     payload: dict[str, Any] | None = None,
     timeout: float = 2.5,
 ) -> Any:
-    """Utfører et herdet, lokalt API-kall mot Philips Hue Bridge på LAN (HTTPS med HTTP-fallback for eldre broer)."""
+    """Utfører et herdet, lokalt Keep-Alive API-kall mot Philips Hue Bridge på LAN (HTTPS med HTTP-fallback)."""
     clean_ip = _validate_private_lan_ip(bridge_ip, label="Hue Bridge-adresse")
     if not clean_ip:
         raise ValueError("Mangler IP-adresse til Philips Hue Bridge.")
@@ -968,32 +1253,30 @@ def _hue_bridge_request(
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
 
-    # Philips Hue Bridge bruker lokalt selvsignert Signify-sertifikat på LAN IP; redirect er strengt blokkert.
-    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls_ctx.check_hostname = False
-    tls_ctx.verify_mode = ssl.CERT_NONE
-    https_opener = urllib.request.build_opener(_NoRedirectHandler(), urllib.request.HTTPSHandler(context=tls_ctx))
-    http_opener = urllib.request.build_opener(_NoRedirectHandler())
-
     last_err: Exception | None = None
-    for scheme, opener in (("https", https_opener), ("http", http_opener)):
-        url = f"{scheme}://{clean_ip}{path}"
-        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
+    for scheme in ("https", "http"):
+        base_url = f"{scheme}://{clean_ip}"
         try:
-            with opener.open(req, timeout=timeout) as resp:
-                raw = resp.read(262144).decode("utf-8", errors="replace")
-                return json.loads(raw) if raw.strip() else {}
-        except urllib.error.HTTPError as exc:
-            # Hvis HTTPS svarer med HTTP-feilkode fra broen, ikke fall tilbake til ukryptert HTTP
-            try:
-                err_body = exc.read(65536).decode("utf-8", errors="replace")
-                if err_body.strip():
-                    return json.loads(err_body)
-            except Exception:
-                pass
-            last_err = exc
-            if scheme == "https" and exc.code in (400, 401, 403, 404):
-                break
+            status, raw = _LAN_HTTP_POOL.request_json(
+                base_url,
+                method,
+                path,
+                headers=headers,
+                body_bytes=body_bytes,
+                timeout=timeout,
+                max_read=262144,
+            )
+            if status >= 400:
+                if raw.strip():
+                    try:
+                        return json.loads(raw)
+                    except Exception:
+                        pass
+                last_err = ConnectionError(f"Hue HTTP {status}")
+                if scheme == "https" and status in (400, 401, 403, 404):
+                    break
+                continue
+            return json.loads(raw) if raw.strip() else {}
         except Exception as exc:
             last_err = exc
             continue
@@ -1150,39 +1433,41 @@ def build_wled_cinema_fx_packet(
     intensity_pct: int = 85,
     timeout_sec: int = 3,
 ) -> bytes:
-    """Bygger 20 FPS WLED DRGB-pakke for film: rolig kinoglød i dialog + utover-ekspanderende sjokkbølge ved eksplosjoner."""
+    """Bygger 25 FPS WLED DRGB-pakke for film: rolig kinoglød i dialog + glovarm antennelseskjerne & sjokkbølge ved eksplosjoner."""
     n_leds = max(1, min(490, int(led_count)))
     pkt = bytearray([2, max(1, min(255, int(timeout_sec)))])
     flash = float(fx.get("flash") or 0.0)
     rumble = float(fx.get("rumble") or 0.0)
+    white_mix = float(fx.get("white_mix") or 0.0)
     wave = float(fx.get("wave_pos") or 2.0)
     pal = fx.get("palette") or CINEMA_CALM_PALETTE
     fx_scale = max(0.25, min(1.0, int(intensity_pct or 85) / 100.0))
     base_scale = max(0.06, min(0.65, (int(base_bri_pct or 18) / 100.0) * 0.95))
 
-    c_peak = _hex_to_rgb(pal[0])
-    c_mid = _hex_to_rgb(pal[1])
-    c_tail = _hex_to_rgb(pal[2])
+    c_peak = _cinema_smart_light_rgb(*_hex_to_rgb(pal[0]), white_mix=max(0.35, white_mix) if flash >= 0.45 else white_mix)
+    c_mid = _vivid_smart_light_rgb(*_hex_to_rgb(pal[1]))
+    c_tail = _vivid_smart_light_rgb(*_hex_to_rgb(pal[2]))
     denom = max(1, n_leds - 1)
 
     for idx in range(n_leds):
         pos = idx / float(denom)
         dist_center = abs(pos - 0.5) * 2.0  # 0.0 i midten .. 1.0 ytterst
-        shock = max(0.0, 1.0 - abs(dist_center - wave) / 0.34) if wave <= 1.45 else 0.0
-        core_blast = flash * max(0.25, 1.0 - dist_center * 0.55) * fx_scale
-        ember_swell = rumble * (0.55 + 0.45 * (1.0 - dist_center)) * fx_scale
-        energy = min(1.0, max(core_blast, shock * flash * fx_scale * 1.1, ember_swell * 0.82))
+        shock = max(0.0, 1.0 - abs(dist_center - wave) / 0.32) if wave <= 1.48 else 0.0
+        core_blast = flash * max(0.22, 1.0 - dist_center * 0.58) * fx_scale
+        ember_flicker = 0.88 + 0.12 * math.sin(idx * 1.7 + wave * 9.0)
+        ember_swell = rumble * ember_flicker * (0.52 + 0.48 * (1.0 - dist_center)) * fx_scale
+        energy = min(1.0, max(core_blast, shock * flash * fx_scale * 1.12, ember_swell * 0.84))
 
         if energy <= 0.03:
             r = int(round(calm_rgb[0] * base_scale))
             g = int(round(calm_rgb[1] * base_scale))
             b = int(round(calm_rgb[2] * base_scale))
         else:
-            if core_blast >= 0.55 or shock >= 0.55:
-                er, eg, eb = c_peak if dist_center < 0.38 else c_mid
+            if core_blast >= 0.52 or (shock >= 0.62 and flash >= 0.45):
+                er, eg, eb = c_peak if dist_center < 0.42 else c_mid
             else:
-                er, eg, eb = c_mid if energy >= 0.32 else c_tail
-            lit = min(1.0, base_scale + energy * (1.0 - base_scale * 0.5))
+                er, eg, eb = c_mid if energy >= 0.30 else c_tail
+            lit = min(1.0, base_scale + energy * (1.0 - base_scale * 0.45))
             r = int(max(0, min(255, round((calm_rgb[0] * (1.0 - energy) + er * energy) * lit))))
             g = int(max(0, min(255, round((calm_rgb[1] * (1.0 - energy) + eg * energy) * lit))))
             b = int(max(0, min(255, round((calm_rgb[2] * (1.0 - energy) + eb * energy) * lit))))
@@ -1467,6 +1752,7 @@ class AtmosphereEngine:
         get_audio_frame_cb: Callable[[], dict[str, Any]] | None = None,
         get_audio_lead_sec_cb: Callable[[], float] | None = None,
         is_playing_cb: Callable[[], bool] | None = None,
+        publish_mqtt_light_cb: Callable[[str, tuple[int, int, int], int, float], None] | None = None,
     ) -> None:
         self.state_dir = state_dir
         self.config_path = self.state_dir / "atmosphere_config.json"
@@ -1476,6 +1762,7 @@ class AtmosphereEngine:
         self._get_audio_frame_cb = get_audio_frame_cb
         self._get_audio_lead_sec_cb = get_audio_lead_sec_cb
         self._is_playing_cb = is_playing_cb
+        self._publish_mqtt_light_cb = publish_mqtt_light_cb
 
         self._lock = threading.RLock()
         self._music_lock = threading.Lock()
@@ -1518,10 +1805,10 @@ class AtmosphereEngine:
         self._last_art_key = ""
         self._bass_energy = 0.0
         self._music_analyzer = AdaptiveMusicAnalyzer()
-        self._music_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=100)
+        self._music_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=260)
         self._last_music_sample_ts = 0.0
         self._cinema_fx_detector = CinemaExplosionDetector()
-        self._cinema_fx_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=100)
+        self._cinema_fx_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=260)
         self._last_cinema_fx_sample_ts = 0.0
         self._twinkly_active_eids: set[str] = set()
         self._twinkly_discovered: list[dict[str, Any]] = []
@@ -1750,6 +2037,16 @@ class AtmosphereEngine:
                 (self._cinema_override_active and self._cinema_fx_enabled and not self._cinema_fx_paused)
                 or (now < self._browser_fx_until)
             )
+
+    def notify_audio_frame(self) -> None:
+        """Vekker Hue/Home Assistant/MQTT-lysløkken umiddelbart (< 1 ms) når en ny 40 ms PCM-ramme er analysert."""
+        with self._lock:
+            wake = bool(
+                (self._cinema_override_active and self._cinema_fx_enabled and not self._cinema_fx_paused)
+                or (self._cfg.get("active_mood") in {"album_glow", "party_pulse"})
+            )
+        if wake:
+            self._hue_wake_event.set()
 
     def trigger_cinema_fx_impulse(
         self,
@@ -2041,8 +2338,10 @@ class AtmosphereEngine:
         *,
         only_kind: str = "all",  # "all" | "color" | "white"
         brightness_only: bool = False,
+        unified_color: bool = False,
+        white_mix: float = 0.0,
     ) -> None:
-        """Fordeler de 3 harmoniske palettfargene på lysene i valgt Hue-rom (eller gruppe-kall for store rom)."""
+        """Fordeler palettfarger eller sender samtidig Zigbee gruppe-multicast ved eksplosjonsblaff (null popcorn-etterslep)."""
         if not _HUE_APP_KEY_RE.match(app_key) or not _HUE_ID_RE.match(group_id):
             return
         bri_clamped = max(1, min(254, int(bri_254)))
@@ -2059,10 +2358,26 @@ class AtmosphereEngine:
             ]
             if not filtered:
                 return
+            # Når hele Hue-rommet består av denne lystypen og alle skal blinke synkront (unified_color / brightness_only),
+            # bruk 1 enkelt Zigbee Group Multicast (/groups/{id}/action) slik at alle pærer tenner på eksakt samme millisekund!
+            if (unified_color or brightness_only) and len(filtered) == len(light_ids) and len(filtered) > 1:
+                action_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+                if not brightness_only:
+                    r, g, b = _hex_to_rgb(palette[0])
+                    if only_kind == "color":
+                        vr, vg, vb = _cinema_smart_light_rgb(r, g, b, white_mix=white_mix)
+                        cx, cy = _rgb_to_hue_xy(vr, vg, vb)
+                        action_body["xy"] = [cx, cy]
+                    elif any(caps.get(lid) == "ct" for lid in filtered):
+                        action_body["ct"] = _rgb_to_hue_ct(r, g, b)
+                _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/groups/{group_id}/action", payload=action_body, timeout=1.8)
+                return
+
+            reqs: list[tuple[str, dict[str, Any]]] = []
             for idx, lid in enumerate(filtered[:10]):
-                hx = palette[idx % len(palette)]
+                hx = palette[0] if unified_color else palette[idx % len(palette)]
                 r, g, b = _hex_to_rgb(hx)
-                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+                vr, vg, vb = _cinema_smart_light_rgb(r, g, b, white_mix=white_mix)
                 cap = caps.get(lid, "xy")
                 state_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
                 if not brightness_only:
@@ -2071,15 +2386,27 @@ class AtmosphereEngine:
                         state_body["xy"] = [cx, cy]
                     elif cap == "ct":
                         state_body["ct"] = _rgb_to_hue_ct(r, g, b)
-                _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
+                reqs.append((lid, state_body))
+
+            if len(reqs) <= 1:
+                for lid, body in reqs:
+                    _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=body, timeout=1.8)
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(reqs))) as pool:
+                    futs = [
+                        pool.submit(_hue_bridge_request, bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", body, 1.8)
+                        for lid, body in reqs
+                    ]
+                    for fut in futs:
+                        fut.result()
             return
 
-        # Hvis rommet har 1-6 lys, gi hver lampe sin nyanse fra 3-fargepaletten (ekte Ambilight/rom-harmoni!)
-        if 1 <= len(light_ids) <= 6 and group_id != "0":
+        # Hvis rommet har 1-6 lys og ikke krever synkront gruppeblaff, gi hver lampe sin nyanse fra 3-fargepaletten
+        if 1 <= len(light_ids) <= 6 and group_id != "0" and not unified_color:
             for idx, lid in enumerate(light_ids):
                 hx = palette[idx % len(palette)]
                 r, g, b = _hex_to_rgb(hx)
-                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+                vr, vg, vb = _cinema_smart_light_rgb(r, g, b, white_mix=white_mix)
                 cap = caps.get(lid, "xy")
                 state_body = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
                 if not brightness_only:
@@ -2090,10 +2417,10 @@ class AtmosphereEngine:
                         state_body["ct"] = _rgb_to_hue_ct(r, g, b)
                 _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/lights/{lid}/state", payload=state_body, timeout=1.8)
         else:
-            action_body: dict[str, Any] = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
+            action_body = {"on": True, "bri": bri_clamped, "transitiontime": transition_ds}
             if not brightness_only:
                 r, g, b = _hex_to_rgb(palette[0])
-                vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+                vr, vg, vb = _cinema_smart_light_rgb(r, g, b, white_mix=white_mix)
                 cx, cy = _rgb_to_hue_xy(vr, vg, vb)
                 action_body["xy"] = [cx, cy]
             _hue_bridge_request(bridge_ip, "PUT", f"/api/{app_key}/groups/{group_id}/action", payload=action_body, timeout=2.0)
@@ -2259,6 +2586,8 @@ class AtmosphereEngine:
         include_brightness: bool = True,
         brightness_only: bool = False,
         skip_unavailable: bool = True,
+        unified_color: bool = False,
+        white_mix: float = 0.0,
     ) -> None:
         if not ha_url or not ha_token or not entity_ids:
             return
@@ -2272,7 +2601,7 @@ class AtmosphereEngine:
                 if isinstance(item, dict)
             }
 
-        # Grupper identiske Zigbee/HA-nyttelaster i ett samlet API-kall så 9 hvite lamper ikke sendes én og én i kø!
+        # Grupper identiske Zigbee/HA-nyttelaster i ett samlet API-kall så alle lamper i rommet tenner 100 % synkront!
         batched: list[tuple[dict[str, Any], list[str]]] = []
         sig_to_idx: dict[str, int] = {}
 
@@ -2281,9 +2610,9 @@ class AtmosphereEngine:
                 continue
             if skip_unavailable and state_map.get(eid) == "unavailable":
                 continue
-            hx = palette[idx % len(palette)]
+            hx = palette[0] if unified_color else palette[idx % len(palette)]
             r, g, b = _hex_to_rgb(hx)
-            vr, vg, vb = _vivid_smart_light_rgb(r, g, b)
+            vr, vg, vb = _cinema_smart_light_rgb(r, g, b, white_mix=white_mix)
             cap = caps.get(eid, "rgb")
             allow_trans = trans_map.get(eid, False)
             params: dict[str, Any] = {}
@@ -2295,7 +2624,7 @@ class AtmosphereEngine:
                 if include_brightness:
                     params["brightness_pct"] = clamped_pct
             elif cap == "rgbw":
-                # Sett hvit-kanalen til 0 og bruk 100 % mettet RGB så RGBW-lys (f.eks. Twinkly) aldri vaskes ut til hvitt!
+                # Sett hvit-kanalen til 0 og bruk RGB så RGBW-lys (f.eks. Twinkly) aldri vaskes ut av kald W-diode!
                 params["rgbw_color"] = [vr, vg, vb, 0]
                 if include_brightness:
                     params["brightness_pct"] = clamped_pct
@@ -2314,7 +2643,7 @@ class AtmosphereEngine:
                     # Eksplisitt transition=0 tvinger IKEA TRÅDFRI / Zigbee til øyeblikkelig skift uten 400 ms treg dimming
                     params["transition"] = 0
                 else:
-                    params["transition"] = round(transition_s, 1)
+                    params["transition"] = round(transition_s, 2) if transition_s < 0.25 else round(transition_s, 1)
 
             sig = json.dumps(params, sort_keys=True)
             if sig in sig_to_idx:
@@ -2323,10 +2652,22 @@ class AtmosphereEngine:
                 sig_to_idx[sig] = len(batched)
                 batched.append((params, [eid]))
 
-        for params, bucket_eids in batched:
-            svc_body = dict(params)
-            svc_body["entity_id"] = bucket_eids[0] if len(bucket_eids) == 1 else bucket_eids
-            _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.5)
+        if len(batched) <= 1:
+            for params, bucket_eids in batched:
+                svc_body = dict(params)
+                svc_body["entity_id"] = bucket_eids[0] if len(bucket_eids) == 1 else bucket_eids
+                _ha_api_request(ha_url, ha_token, "POST", "/api/services/light/turn_on", payload=svc_body, timeout=2.5)
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(batched))) as pool:
+                futs = []
+                for params, bucket_eids in batched:
+                    svc_body = dict(params)
+                    svc_body["entity_id"] = bucket_eids[0] if len(bucket_eids) == 1 else bucket_eids
+                    futs.append(
+                        pool.submit(_ha_api_request, ha_url, ha_token, "POST", "/api/services/light/turn_on", svc_body, 2.5)
+                    )
+                for fut in futs:
+                    fut.result()
 
     def test_ha_lights(self) -> dict[str, Any]:
         with self._lock:
@@ -2516,14 +2857,15 @@ class AtmosphereEngine:
 
         if src_mode == "cinema":
             # Kinomodus med Eksplosjonslys på 2D/3D Twinkly:
-            # Stille scener hviler i rolig, dyp ravglød; eksplosjoner og lyn sender ut en 3D-sjokkbølge fra sentrum!
+            # Stille scener hviler i rolig, dyp ravglød; eksplosjoner sender ut glovarm antennelseskjerne + 3D-sjokkbølge!
             flash = float(ana.get("flash", 0.0))
             rumble = float(ana.get("rumble", 0.0))
+            w_mix = float(ana.get("white_mix", 0.0))
             fx_wave = float(ana.get("wave_pos", 2.0))
             fx_pal = ana.get("palette") or CINEMA_CALM_PALETTE
             fx_kind = str(ana.get("fx_kind") or "calm")
             calm_c = _vivid_smart_light_rgb(*_hex_to_rgb(CINEMA_CALM_PALETTE[0]))
-            p_c0 = _vivid_smart_light_rgb(*_hex_to_rgb(fx_pal[0]))
+            p_c0 = _cinema_smart_light_rgb(*_hex_to_rgb(fx_pal[0]), white_mix=max(0.35, w_mix) if flash >= 0.45 else w_mix)
             p_c1 = _vivid_smart_light_rgb(*_hex_to_rgb(fx_pal[1]))
             p_c2 = _vivid_smart_light_rgb(*_hex_to_rgb(fx_pal[2]))
             for i in range(n):
@@ -3005,11 +3347,12 @@ class AtmosphereEngine:
         intensity_pct: int,
         state: dict[str, Any],
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """Beregner 0 ms eksplosjons-/lynblaff + glødende tilbakevending til dempet Kinomodus for Hue og Home Assistant."""
+        """4-trinns fysisk eksplosjonsforløp (Antennelsesblaff -> Ildkule -> LFE-glød -> Dempet Kinolys med sikkerhetsbekreftelse)."""
         hit_cnt = int(fx.get("hit_count", 0))
         prev_hc = int(state.get("last_hit_count", -1))
         flash = float(fx.get("flash", 0.0))
         rumble = float(fx.get("rumble", 0.0))
+        white_mix = float(fx.get("white_mix", 0.48))
         fx_kind = str(fx.get("fx_kind") or "calm")
         fx_pal = tuple(fx.get("palette") or CINEMA_EXPLOSION_PEAK_PALETTE)
         fx_scale = max(0.25, min(1.0, int(intensity_pct or 85) / 100.0))
@@ -3018,64 +3361,130 @@ class AtmosphereEngine:
             state["last_hit_count"] = hit_cnt
             has_new_hit = bool(fx.get("hit"))
         else:
-            has_new_hit = bool((hit_cnt > prev_hc and flash >= 0.30) or fx.get("hit"))
+            has_new_hit = bool((hit_cnt > prev_hc and flash >= 0.28) or fx.get("hit"))
             state["last_hit_count"] = hit_cnt
 
-        in_blast = bool(state.get("in_blast", False))
+        phase = str(state.get("blast_phase") or ("ignition" if state.get("in_blast") else "idle"))
         last_blast_ts = float(state.get("last_blast_ts", 0.0))
+        phase_until_ts = float(state.get("phase_until_ts", 0.0))
+        prev_strength = float(state.get("blast_strength", 0.0))
         calm_sig = f"calm_cinema:{base_bri_pct}"
 
-        # 1. Brå eksplosjon / skudd / lyn -> umiddelbart 0 ms lysglimt!
-        if has_new_hit and (now - last_blast_ts) >= 0.28:
-            boost = int(round((82 - base_bri_pct) * fx_scale * max(0.65, flash)))
+        since_blast = now - last_blast_ts
+        min_retrigger = 0.16 if fx_kind in {"muzzle", "flash"} else 0.21
+        can_preempt = bool(phase != "idle" and since_blast >= 0.11 and flash >= (prev_strength + 0.12))
+
+        # Trinn 1: Detonasjon / Munningsglimt / Lyn -> Øyeblikkelig 0 ms synkront antennelsesblaff!
+        if has_new_hit and (since_blast >= min_retrigger or can_preempt):
+            boost = int(round((84 - base_bri_pct) * fx_scale * max(0.62, flash)))
             peak_bri = max(base_bri_pct + 24, min(100, base_bri_pct + boost))
             white_peak = max(base_bri_pct + 18, min(96, int(round(peak_bri * 0.88))))
+            ign_hold = 0.12 if fx_kind in {"muzzle", "flash"} else 0.14
+            eff_w_mix = max(0.38, min(0.68, white_mix if white_mix > 0.0 else (0.52 * flash)))
+
             state["in_blast"] = True
+            state["blast_phase"] = "ignition"
             state["blast_kind"] = fx_kind
+            state["blast_strength"] = flash
+            state["peak_bri"] = peak_bri
             state["last_blast_ts"] = now
+            state["phase_until_ts"] = now + ign_hold
+            state["last_tail_bri"] = peak_bri
             state["settled_sig"] = ""
+            state["post_confirm_due_ts"] = 0.0
+
             c_act = {
                 "palette": fx_pal,
                 "bri_pct": peak_bri,
                 "transition_s": 0.0,
                 "brightness_only": False,
                 "include_brightness": True,
+                "unified_color": True,
+                "white_mix": eff_w_mix,
             }
-            w_pal = ("#e0f2fe", "#e0f2fe", "#e0f2fe") if fx_kind == "flash" else ("#ffedd5", "#ffedd5", "#ffedd5")
+            w_pal = ("#e0f2fe", "#e0f2fe", "#e0f2fe") if fx_kind == "flash" else ("#fff7ed", "#fff7ed", "#fff7ed")
             w_act = {
                 "palette": w_pal,
                 "bri_pct": white_peak,
                 "transition_s": 0.0,
                 "brightness_only": False,
+                "unified_color": True,
             }
             return c_act, w_act
 
-        # 2. Etterdønning / tilbakevending til rolig 18 % kinomørke når smellen legger seg
-        hold_dur = 0.16 if state.get("blast_kind") == "flash" else (0.48 if rumble >= 0.35 else 0.26)
-        if in_blast and (now - last_blast_ts) >= hold_dur:
-            if rumble >= 0.42 and not state.get("in_rumble_tail") and (now - last_blast_ts) < 1.35:
-                # Mellomtrinn med dyp glødende brannglød under langvarig eksplosjonsromling
-                state["in_rumble_tail"] = True
-                tail_bri = max(base_bri_pct + 10, min(72, int(round(base_bri_pct + 34 * rumble * fx_scale))))
+        # Trinn 2 -> 4: Overgang fra glovarm antennelse -> dyp oransje-rød ildkule -> levende LFE-glød -> rolig 18 % kinomørke
+        if phase != "idle" and now >= phase_until_ts:
+            b_kind = str(state.get("blast_kind") or "explosion")
+            peak_bri = int(state.get("peak_bri") or min(100, base_bri_pct + 55))
+
+            # Trinn 2: Ildkule-utvidelse (kun for full eksplosjon når vi fremdeles er tett på smellen, < 0.40s)
+            if phase == "ignition" and b_kind == "explosion" and ( since_blast < 0.40 or rumble >= 0.30 ):
+                fb_bri = max(
+                    base_bri_pct + 14,
+                    min(86, int(round(base_bri_pct + (peak_bri - base_bri_pct) * (0.62 + 0.18 * rumble)))),
+                )
+                w_fb_bri = max(base_bri_pct + 8, int(round(base_bri_pct + (fb_bri - base_bri_pct) * 0.68)))
+                state["blast_phase"] = "fireball"
+                state["phase_until_ts"] = now + 0.24
+                state["last_tail_bri"] = fb_bri
                 return (
                     {
-                        "palette": CINEMA_EXPLOSION_TAIL_PALETTE,
-                        "bri_pct": tail_bri,
-                        "transition_s": 0.3,
+                        "palette": CINEMA_EXPLOSION_FIREBALL_PALETTE,
+                        "bri_pct": fb_bri,
+                        "transition_s": 0.16,
                         "brightness_only": False,
                         "include_brightness": True,
+                        "unified_color": True,
+                        "white_mix": 0.0,
                     },
                     {
-                        "palette": CINEMA_CALM_PALETTE,
-                        "bri_pct": max(base_bri_pct, int(round(tail_bri * 0.7))),
-                        "transition_s": 0.3,
-                        "brightness_only": True,
+                        "palette": ("#ea580c", "#ea580c", "#ea580c"),
+                        "bri_pct": w_fb_bri,
+                        "transition_s": 0.18,
+                        "brightness_only": False,
+                        "unified_color": True,
                     },
                 )
+
+            # Trinn 3: Pulserende glødende LFE-etterdønning så lenge dypbass-romling rister i lydsporet (maks 2.4s)
+            if rumble >= 0.30 and since_blast < 2.40 and b_kind in {"explosion", "rumble"}:
+                ember_bri = max(
+                    base_bri_pct + 8,
+                    min(72, int(round(base_bri_pct + 42 * rumble * fx_scale))),
+                )
+                prev_tail = int(state.get("last_tail_bri") or -100)
+                entering_rumble = phase != "rumble"
+                state["blast_phase"] = "rumble"
+                state["phase_until_ts"] = now + 0.26
+                if entering_rumble or abs(ember_bri - prev_tail) >= 6:
+                    state["last_tail_bri"] = ember_bri
+                    return (
+                        {
+                            "palette": CINEMA_EXPLOSION_TAIL_PALETTE,
+                            "bri_pct": ember_bri,
+                            "transition_s": 0.24,
+                            "brightness_only": False,
+                            "include_brightness": True,
+                            "unified_color": False,
+                            "white_mix": 0.0,
+                        },
+                        {
+                            "palette": CINEMA_CALM_PALETTE,
+                            "bri_pct": max(base_bri_pct, int(round(base_bri_pct + (ember_bri - base_bri_pct) * 0.62))),
+                            "transition_s": 0.24,
+                            "brightness_only": False,
+                            "unified_color": True,
+                        },
+                    )
+                return None, None
+
+            # Trinn 4: Myk, garantert tilbakevending til rolig 18 % kinomørke
             state["in_blast"] = False
-            state["in_rumble_tail"] = False
+            state["blast_phase"] = "idle"
+            state["blast_strength"] = 0.0
             state["settled_sig"] = calm_sig
-            fade_s = 0.25 if state.get("blast_kind") == "flash" else 0.75
+            state["post_confirm_due_ts"] = now + 0.95
+            fade_s = 0.20 if b_kind in {"flash", "muzzle"} else 0.65
             return (
                 {
                     "palette": CINEMA_CALM_PALETTE,
@@ -3083,31 +3492,61 @@ class AtmosphereEngine:
                     "transition_s": fade_s,
                     "brightness_only": False,
                     "include_brightness": True,
+                    "unified_color": False,
+                    "white_mix": 0.0,
                 },
                 {
                     "palette": CINEMA_CALM_PALETTE,
                     "bri_pct": base_bri_pct,
                     "transition_s": fade_s,
                     "brightness_only": False,
+                    "unified_color": True,
                 },
             )
 
-        # 3. Første gangs myk innfading til rolig kinolys (0 trafikk under vanlige dialogscener!)
-        if not in_blast and state.get("settled_sig") != calm_sig:
+        # Trinn 5: Enkelt Zigbee-mesh sikkerhetsbekreftelse ~0.95s etter eksplosjon så ingen enkeltpære kan bli hengende lys!
+        confirm_due = float(state.get("post_confirm_due_ts") or 0.0)
+        if phase == "idle" and confirm_due > 0.0 and now >= confirm_due:
+            state["post_confirm_due_ts"] = 0.0
             state["settled_sig"] = calm_sig
             return (
                 {
                     "palette": CINEMA_CALM_PALETTE,
                     "bri_pct": base_bri_pct,
-                    "transition_s": 0.9,
+                    "transition_s": 0.35,
                     "brightness_only": False,
                     "include_brightness": True,
+                    "unified_color": False,
+                    "white_mix": 0.0,
                 },
                 {
                     "palette": CINEMA_CALM_PALETTE,
                     "bri_pct": base_bri_pct,
-                    "transition_s": 0.9,
+                    "transition_s": 0.35,
                     "brightness_only": False,
+                    "unified_color": True,
+                },
+            )
+
+        # Første gangs myk innfading til rolig kinolys (eller automatisk nytt forsøk etter nettverksglipp – 0 trafikk ellers!)
+        if phase == "idle" and state.get("settled_sig") != calm_sig:
+            state["settled_sig"] = calm_sig
+            return (
+                {
+                    "palette": CINEMA_CALM_PALETTE,
+                    "bri_pct": base_bri_pct,
+                    "transition_s": 0.85,
+                    "brightness_only": False,
+                    "include_brightness": True,
+                    "unified_color": False,
+                    "white_mix": 0.0,
+                },
+                {
+                    "palette": CINEMA_CALM_PALETTE,
+                    "bri_pct": base_bri_pct,
+                    "transition_s": 0.85,
+                    "brightness_only": False,
+                    "unified_color": True,
                 },
             )
 
@@ -3124,6 +3563,7 @@ class AtmosphereEngine:
         last_src_mode = ""
         ha_rhythm_state: dict[str, Any] = {}
         hue_rhythm_state: dict[str, Any] = {}
+        mqtt_rhythm_state: dict[str, Any] = {}
         last_eids_key = ""
         wait_sec = 0.85
 
@@ -3149,6 +3589,8 @@ class AtmosphereEngine:
                 ha_tok = str(self._cfg.get("ha_token") or "")
                 ha_eids = list(self._cfg.get("ha_entity_ids") or [])
                 saved_ha_bri_pct = int(self._cfg.get("ha_brightness_pct") or saved_hue_bri_pct or 65)
+                mqtt_topic = str(self._cfg.get("mqtt_light_topic") or "").strip()
+                mqtt_en = bool(mqtt_topic and "/" in mqtt_topic and not mqtt_topic.startswith("$") and self._publish_mqtt_light_cb)
                 cinema_on = bool(self._cinema_override_active or (time.monotonic() < self._browser_fx_until))
                 cinema_bri = int(self._cinema_bri_pct or 18)
                 cinema_fx_live = bool(
@@ -3167,13 +3609,14 @@ class AtmosphereEngine:
                 twinkly_active_eids = set(self._twinkly_active_eids)
 
             prev_src_mode = last_src_mode
-            eids_key = f"{gid}:{','.join(ha_eids)}:{','.join(sorted(twinkly_active_eids))}:{int(cinema_fx_live)}"
+            eids_key = f"{gid}:{','.join(ha_eids)}:{','.join(sorted(twinkly_active_eids))}:{mqtt_topic}:{int(cinema_fx_live)}"
             mode_just_changed = (src_mode != last_src_mode) or (eids_key != last_eids_key)
             if mode_just_changed:
                 last_src_mode = src_mode
                 last_eids_key = eids_key
                 ha_rhythm_state.clear()
                 hue_rhythm_state.clear()
+                mqtt_rhythm_state.clear()
                 last_sent_sig = ""
                 last_ha_sig = ""
 
@@ -3191,6 +3634,11 @@ class AtmosphereEngine:
                         self._push_palette_to_ha(ha_url, ha_tok, ha_eids, restore_pal, saved_ha_bri_pct, transition_s=1.2, brightness_only=True)
                     except Exception:
                         pass
+                if mqtt_en and self._publish_mqtt_light_cb:
+                    try:
+                        self._publish_mqtt_light_cb(mqtt_topic, _hex_to_rgb(restore_pal[0]), saved_ha_bri_pct, 1.2)
+                    except Exception:
+                        pass
 
             playing_now = bool(self._is_playing_cb()) if self._is_playing_cb else False
             is_rhythm_mood = src_mode in {"party_pulse", "album_glow"}
@@ -3200,29 +3648,33 @@ class AtmosphereEngine:
                 and (playing_now or time.monotonic() < self._browser_fx_until)
             )
             wait_sec = (
-                0.055
-                if (
-                    is_cinema_fx_mode
-                    or (is_rhythm_mood and playing_now and (color_mode == "pulse" or white_mode == "pulse"))
+                0.032
+                if is_cinema_fx_mode
+                else (
+                    0.050
+                    if (is_rhythm_mood and playing_now and (color_mode == "pulse" or white_mode == "pulse"))
+                    else 0.75
                 )
-                else 0.75
             )
 
-            if (not hue_en and not ha_en) or not should_drive or self.is_simulator:
+            if (not hue_en and not ha_en and not mqtt_en) or not should_drive or self.is_simulator:
                 last_sent_sig = ""
                 last_ha_sig = ""
                 ha_rhythm_state.clear()
                 hue_rhythm_state.clear()
+                mqtt_rhythm_state.clear()
                 continue
 
             now = time.monotonic()
             lead_sec = self._get_audio_lead_sec()
-            # Kompenser ~160 ms Zigbee/HTTP-ventetid når lyden har AirPlay 2 / Midio Synk-forsprang, så lampene blinker eksakt på slaget/eksplosjonen!
-            zigbee_delay = max(0.0, lead_sec - 0.16)
+            # Kompenser ~95 ms Keep-Alive + Zigbee-radiotid når lyden har AirPlay 2 / Midio Synk-forsprang, så lampene smeller eksakt på lyden!
+            zigbee_delay = max(0.0, lead_sec - (0.095 if is_cinema_fx_mode else 0.14))
 
             if is_cinema_fx_mode:
                 fx_state = self._sample_cinema_fx_state(now, delay_sec=zigbee_delay)
-                if hue_en:
+
+                def _dispatch_hue_cinema() -> None:
+                    nonlocal gid, hue_en
                     if need_groups:
                         try:
                             self._fetch_hue_groups_and_caps(ip, key)
@@ -3232,49 +3684,56 @@ class AtmosphereEngine:
                             with self._lock:
                                 self._hue_last_error = str(exc)
                             hue_en = False
-                    if hue_en:
-                        hue_c_act, hue_w_act = self._compute_cinema_fx_actions(
-                            fx=fx_state,
-                            now=now,
-                            base_bri_pct=bri_pct,
-                            intensity_pct=cinema_fx_int,
-                            state=hue_rhythm_state,
-                        )
-                        try:
-                            if hue_c_act is not None:
-                                c_bri_254 = max(8, min(254, int(round((int(hue_c_act["bri_pct"]) / 100.0) * 254))))
-                                c_tds = max(0, int(round(float(hue_c_act["transition_s"]) * 10)))
-                                self._push_palette_to_hue(
-                                    ip,
-                                    key,
-                                    gid,
-                                    hue_c_act["palette"],
-                                    c_bri_254,
-                                    transition_ds=c_tds,
-                                    only_kind="color",
-                                    brightness_only=bool(hue_c_act["brightness_only"]),
-                                )
-                            if hue_w_act is not None:
-                                w_bri_254 = max(8, min(254, int(round((int(hue_w_act["bri_pct"]) / 100.0) * 254))))
-                                w_tds = max(0, int(round(float(hue_w_act["transition_s"]) * 10)))
-                                self._push_palette_to_hue(
-                                    ip,
-                                    key,
-                                    gid,
-                                    hue_w_act["palette"],
-                                    w_bri_254,
-                                    transition_ds=w_tds,
-                                    only_kind="white",
-                                    brightness_only=bool(hue_w_act["brightness_only"]),
-                                )
-                            if hue_c_act is not None or hue_w_act is not None:
-                                with self._lock:
-                                    self._hue_last_error = ""
-                        except Exception as exc:
+                            return
+                    hue_c_act, hue_w_act = self._compute_cinema_fx_actions(
+                        fx=fx_state,
+                        now=now,
+                        base_bri_pct=bri_pct,
+                        intensity_pct=cinema_fx_int,
+                        state=hue_rhythm_state,
+                    )
+                    try:
+                        if hue_c_act is not None:
+                            c_bri_254 = max(8, min(254, int(round((int(hue_c_act["bri_pct"]) / 100.0) * 254))))
+                            c_tds = max(0, int(round(float(hue_c_act["transition_s"]) * 10)))
+                            self._push_palette_to_hue(
+                                ip,
+                                key,
+                                gid,
+                                hue_c_act["palette"],
+                                c_bri_254,
+                                transition_ds=c_tds,
+                                only_kind="color",
+                                brightness_only=bool(hue_c_act["brightness_only"]),
+                                unified_color=bool(hue_c_act.get("unified_color", False)),
+                                white_mix=float(hue_c_act.get("white_mix", 0.0)),
+                            )
+                        if hue_w_act is not None:
+                            w_bri_254 = max(8, min(254, int(round((int(hue_w_act["bri_pct"]) / 100.0) * 254))))
+                            w_tds = max(0, int(round(float(hue_w_act["transition_s"]) * 10)))
+                            self._push_palette_to_hue(
+                                ip,
+                                key,
+                                gid,
+                                hue_w_act["palette"],
+                                w_bri_254,
+                                transition_ds=w_tds,
+                                only_kind="white",
+                                brightness_only=bool(hue_w_act["brightness_only"]),
+                                unified_color=bool(hue_w_act.get("unified_color", False)),
+                            )
+                        if hue_c_act is not None or hue_w_act is not None:
                             with self._lock:
-                                self._hue_last_error = str(exc)
+                                self._hue_last_error = ""
+                    except Exception as exc:
+                        # Tving automatisk nytt forsøk på tilbakestilling til rolig kinolys hvis broen mistet pakken!
+                        if hue_rhythm_state.get("blast_phase", "idle") == "idle":
+                            hue_rhythm_state["settled_sig"] = ""
+                        with self._lock:
+                            self._hue_last_error = str(exc)
 
-                if ha_en:
+                def _dispatch_ha_cinema() -> None:
+                    nonlocal ha_en
                     if need_ha_caps:
                         try:
                             self.refresh_ha_lights()
@@ -3282,51 +3741,100 @@ class AtmosphereEngine:
                             with self._lock:
                                 self._ha_last_error = str(exc)
                             ha_en = False
-                    if ha_en:
-                        rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
-                        if rest_ha_eids:
-                            with self._lock:
-                                caps_now = dict(self._ha_light_caps)
-                            color_eids = [e for e in rest_ha_eids if caps_now.get(e, "rgb") in {"rgb", "rgbw", "rgbww"}]
-                            white_eids = [e for e in rest_ha_eids if e not in color_eids]
-                            ha_c_act, ha_w_act = self._compute_cinema_fx_actions(
-                                fx=fx_state,
-                                now=now,
-                                base_bri_pct=ha_bri_pct,
-                                intensity_pct=cinema_fx_int,
-                                state=ha_rhythm_state,
+                            return
+                    rest_ha_eids = [e for e in ha_eids if e not in twinkly_active_eids]
+                    if not rest_ha_eids:
+                        return
+                    with self._lock:
+                        caps_now = dict(self._ha_light_caps)
+                    color_eids = [e for e in rest_ha_eids if caps_now.get(e, "rgb") in {"rgb", "rgbw", "rgbww"}]
+                    white_eids = [e for e in rest_ha_eids if e not in color_eids]
+                    ha_c_act, ha_w_act = self._compute_cinema_fx_actions(
+                        fx=fx_state,
+                        now=now,
+                        base_bri_pct=ha_bri_pct,
+                        intensity_pct=cinema_fx_int,
+                        state=ha_rhythm_state,
+                    )
+                    tasks = []
+                    if color_eids and ha_c_act is not None:
+                        tasks.append(
+                            lambda: self._push_palette_to_ha(
+                                ha_url,
+                                ha_tok,
+                                color_eids,
+                                ha_c_act["palette"],
+                                int(ha_c_act["bri_pct"]),
+                                transition_s=float(ha_c_act["transition_s"]),
+                                include_brightness=bool(ha_c_act["include_brightness"]),
+                                brightness_only=bool(ha_c_act["brightness_only"]),
+                                unified_color=bool(ha_c_act.get("unified_color", False)),
+                                white_mix=float(ha_c_act.get("white_mix", 0.0)),
                             )
-                            if white_eids and ha_w_act is not None:
-                                try:
-                                    self._push_palette_to_ha(
-                                        ha_url,
-                                        ha_tok,
-                                        white_eids,
-                                        ha_w_act["palette"],
-                                        int(ha_w_act["bri_pct"]),
-                                        transition_s=float(ha_w_act["transition_s"]),
-                                        brightness_only=bool(ha_w_act["brightness_only"]),
-                                    )
-                                except Exception as exc:
-                                    with self._lock:
-                                        self._ha_last_error = str(exc)
-                            if color_eids and ha_c_act is not None:
-                                try:
-                                    self._push_palette_to_ha(
-                                        ha_url,
-                                        ha_tok,
-                                        color_eids,
-                                        ha_c_act["palette"],
-                                        int(ha_c_act["bri_pct"]),
-                                        transition_s=float(ha_c_act["transition_s"]),
-                                        include_brightness=bool(ha_c_act["include_brightness"]),
-                                        brightness_only=bool(ha_c_act["brightness_only"]),
-                                    )
-                                    with self._lock:
-                                        self._ha_last_error = ""
-                                except Exception as exc:
-                                    with self._lock:
-                                        self._ha_last_error = str(exc)
+                        )
+                    if white_eids and ha_w_act is not None:
+                        tasks.append(
+                            lambda: self._push_palette_to_ha(
+                                ha_url,
+                                ha_tok,
+                                white_eids,
+                                ha_w_act["palette"],
+                                int(ha_w_act["bri_pct"]),
+                                transition_s=float(ha_w_act["transition_s"]),
+                                brightness_only=bool(ha_w_act["brightness_only"]),
+                                unified_color=bool(ha_w_act.get("unified_color", False)),
+                            )
+                        )
+                    if not tasks:
+                        return
+                    try:
+                        if len(tasks) == 1:
+                            tasks[0]()
+                        else:
+                            with ThreadPoolExecutor(max_workers=2) as pool:
+                                futs = [pool.submit(fn) for fn in tasks]
+                                for fut in futs:
+                                    fut.result()
+                        with self._lock:
+                            self._ha_last_error = ""
+                    except Exception as exc:
+                        if ha_rhythm_state.get("blast_phase", "idle") == "idle":
+                            ha_rhythm_state["settled_sig"] = ""
+                        with self._lock:
+                            self._ha_last_error = str(exc)
+
+                if mqtt_en and self._publish_mqtt_light_cb:
+                    mq_c_act, _mq_w = self._compute_cinema_fx_actions(
+                        fx=fx_state,
+                        now=now,
+                        base_bri_pct=ha_bri_pct,
+                        intensity_pct=cinema_fx_int,
+                        state=mqtt_rhythm_state,
+                    )
+                    if mq_c_act is not None:
+                        try:
+                            mr, mg, mb = _hex_to_rgb(mq_c_act["palette"][0])
+                            vr, vg, vb = _cinema_smart_light_rgb(mr, mg, mb, white_mix=float(mq_c_act.get("white_mix", 0.0)))
+                            self._publish_mqtt_light_cb(
+                                mqtt_topic,
+                                (vr, vg, vb),
+                                int(mq_c_act["bri_pct"]),
+                                float(mq_c_act["transition_s"]),
+                            )
+                        except Exception:
+                            if mqtt_rhythm_state.get("blast_phase", "idle") == "idle":
+                                mqtt_rhythm_state["settled_sig"] = ""
+
+                if hue_en and ha_en:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        f1 = pool.submit(_dispatch_hue_cinema)
+                        f2 = pool.submit(_dispatch_ha_cinema)
+                        f1.result()
+                        f2.result()
+                elif hue_en:
+                    _dispatch_hue_cinema()
+                elif ha_en:
+                    _dispatch_ha_cinema()
                 continue
 
             if is_rhythm_mood:

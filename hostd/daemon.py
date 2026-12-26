@@ -333,7 +333,9 @@ class MidioStateEngine:
             get_audio_frame_cb=self._get_live_audio_frame,
             get_audio_lead_sec_cb=self._get_live_audio_lead_sec,
             is_playing_cb=lambda: bool(self.playing or self._active_tv_streaming is not None),
+            publish_mqtt_light_cb=self._publish_mqtt_atmosphere_light,
         )
+        self.audio_meter.set_on_frame_callback(self.atmosphere.notify_audio_frame)
         self.follow_me = FollowMeProximityCoordinator(
             state_dir=self.state_dir,
             self_node_label=self.device_name,
@@ -1201,6 +1203,7 @@ class MidioStateEngine:
             fx_intensity_pct=fx_int,
             paused=False,
         )
+        self._sync_audio_meter_tap()
 
     def _sync_tv_streaming_lipsync_file(self) -> int:
         """Oppdaterer /run/midio/tv_streaming_audio_delay_usec for Chromiums PulseAudio leppesynk-modul mot AirPlay 2."""
@@ -2674,6 +2677,7 @@ class MidioStateEngine:
             self._reconcile_live_output_engines_inner()
         finally:
             self._sync_tv_streaming_lipsync_file()
+            self._sync_audio_meter_tap()
 
     def _reconcile_live_output_engines_inner(self) -> None:
         want_airplay, want_local = self._active_engine_targets()
@@ -4300,6 +4304,7 @@ class MidioStateEngine:
             fx_intensity_pct=fx_int,
             paused=paused,
         )
+        self._sync_audio_meter_tap()
 
     def _tv_movie_monitor_loop(self) -> None:
         while True:
@@ -5896,20 +5901,7 @@ class MidioStateEngine:
                 w_bundle = self.video.tv_widgets.get_hud_overlay_bundle()
                 np_viz = str(w_bundle.get("now_playing_viz") or "cover")
                 tv_lyr_on = bool(w_bundle.get("tv_lyrics_enabled", True))
-                media_active_now = playing_now or streaming_now
-                tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
-                smart_light_on = media_active_now and self._is_smart_light_music_reactive()
-                need_meter_tap = media_active_now and (
-                    tv_viz_on
-                    or smart_light_on
-                    or self.audio_meter.is_wanted(tv_viz_active=tv_viz_on)
-                )
-                cap_sink = self._resolve_audio_meter_target_sink() if need_meter_tap else ""
-                self.audio_meter.set_playback_state(
-                    media_active_now,
-                    tv_viz_active=(tv_viz_on or smart_light_on),
-                    capture_target=cap_sink,
-                )
+                tv_viz_on = self._sync_audio_meter_tap(np_viz=np_viz)
                 if tv_viz_on:
                     with self.video._lock:
                         self.video._live_viz_snapshot = self.audio_meter.get_snapshot(mark_subscriber=False)
@@ -5949,8 +5941,45 @@ class MidioStateEngine:
             except Exception as exc:
                 logger.debug("Bakgrunnssjekk-feil: %s", exc)
 
+    def _publish_mqtt_atmosphere_light(
+        self,
+        topic: str,
+        rgb: tuple[int, int, int],
+        brightness_pct: int,
+        transition_s: float = 0.0,
+    ) -> None:
+        if hasattr(self, "mqtt") and self.mqtt is not None:
+            self.mqtt.publish_direct_light_command(topic, rgb, brightness_pct, transition_s=transition_s)
+
+    def _sync_audio_meter_tap(self, np_viz: str | None = None) -> bool:
+        """Sikrer umiddelbar PipeWire-lydtapping på riktig buss (midio_input_bus vs midio_owntone_out) når Eksplosjonsmodus / VU er aktiv."""
+        with self._lock:
+            playing_now = bool(self.playing)
+            streaming_now = self._active_tv_streaming is not None
+        if np_viz is None:
+            try:
+                np_viz = str(self.video.tv_widgets.get_now_playing_viz() or "cover")
+            except Exception:
+                np_viz = "cover"
+        media_active_now = playing_now or streaming_now
+        tv_viz_on = playing_now and np_viz in {"vu", "spectrum", "spectrum3d"}
+        smart_light_on = media_active_now and self._is_smart_light_music_reactive()
+        need_meter_tap = media_active_now and (
+            tv_viz_on
+            or smart_light_on
+            or self.audio_meter.is_wanted(tv_viz_active=tv_viz_on)
+        )
+        cap_sink = self._resolve_audio_meter_target_sink() if need_meter_tap else ""
+        self.audio_meter.set_playback_state(
+            media_active_now,
+            tv_viz_active=(tv_viz_on or smart_light_on),
+            capture_target=cap_sink,
+        )
+        return tv_viz_on
+
     def _is_smart_light_music_reactive(self) -> bool:
         cfg_atm = self.atmosphere._cfg
+        mqtt_topic = str(cfg_atm.get("mqtt_light_topic") or "").strip()
         any_light = bool(
             (cfg_atm.get("wled_enabled") and cfg_atm.get("wled_host"))
             or (cfg_atm.get("hue_enabled") and cfg_atm.get("hue_app_key"))
@@ -5960,6 +5989,7 @@ class MidioStateEngine:
                 and cfg_atm.get("ha_token")
                 and cfg_atm.get("ha_entity_ids")
             )
+            or (mqtt_topic and "/" in mqtt_topic and not mqtt_topic.startswith("$"))
         )
         if not any_light:
             return False

@@ -658,12 +658,13 @@ class MidioMqttBridge:
         }
         encoded = json.dumps(state_payload, ensure_ascii=False, sort_keys=True)
         light_topic = str((atm.get("config") or {}).get("mqtt_light_topic") or "").strip()
+        cinema_fx_live = bool(atm.get("cinema_override_active") and atm.get("cinema_fx_enabled"))
         send_light = False
         with self._lock:
             if not force and encoded == self._last_state_json:
                 return
             self._last_state_json = encoded
-            if playing and light_topic and primary_hex != self._last_light_hex:
+            if playing and light_topic and not cinema_fx_live and primary_hex != self._last_light_hex:
                 self._last_light_hex = primary_hex
                 send_light = True
         self._send_packet(_build_publish_packet(f"{base}/state", encoded, retain=True))
@@ -673,6 +674,36 @@ class MidioMqttBridge:
                 ensure_ascii=False,
             )
             self._send_packet(_build_publish_packet(light_topic, light_msg, retain=False))
+
+    def publish_direct_light_command(
+        self,
+        topic: str,
+        rgb: tuple[int, int, int],
+        brightness_pct: int,
+        transition_s: float = 0.0,
+    ) -> None:
+        clean_t = (topic or "").strip()
+        if not clean_t or "/" not in clean_t or clean_t.startswith("$"):
+            return
+        with self._lock:
+            if not self._connected:
+                return
+        bri_254 = max(1, min(254, int(round((max(1, min(100, int(brightness_pct))) / 100.0) * 254))))
+        trans_val: int | float = 0 if transition_s <= 0.01 else round(float(transition_s), 2)
+        payload = json.dumps(
+            {
+                "state": "ON",
+                "brightness": bri_254,
+                "color": {
+                    "r": max(0, min(255, int(rgb[0]))),
+                    "g": max(0, min(255, int(rgb[1]))),
+                    "b": max(0, min(255, int(rgb[2]))),
+                },
+                "transition": trans_val,
+            },
+            ensure_ascii=False,
+        )
+        self._send_packet(_build_publish_packet(clean_t, payload, retain=False))
 
     def publish_ha_discovery(self) -> None:
         with self._lock:
