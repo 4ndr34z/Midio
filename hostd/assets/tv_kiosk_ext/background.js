@@ -242,6 +242,15 @@ async function movePointerBy(tabId, dx, dy) {
   });
 }
 
+async function parkPointerAway(tabId) {
+  await sendCdp(tabId, "Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: 2,
+    y: 2,
+    button: "none",
+  });
+}
+
 async function hoverAtCoords(tabId, x, y) {
   pointerX = Math.max(8, Math.round(Number(x) || pointerX));
   pointerY = Math.max(8, Math.round(Number(y) || pointerY));
@@ -254,38 +263,47 @@ async function hoverAtCoords(tabId, x, y) {
 }
 
 async function clickAtCoords(tabId, x, y, showReticle) {
-  if (typeof x === "number" && typeof y === "number") {
-    pointerX = Math.max(8, Math.round(x));
-    pointerY = Math.max(8, Math.round(y));
+  const cx = typeof x === "number" ? Math.max(8, Math.round(x)) : pointerX;
+  const cy = typeof y === "number" ? Math.max(8, Math.round(y)) : pointerY;
+  if (showReticle) {
+    pointerX = cx;
+    pointerY = cy;
   }
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
-    x: pointerX,
-    y: pointerY,
+    x: cx,
+    y: cy,
     button: "none",
   });
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mousePressed",
-    x: pointerX,
-    y: pointerY,
+    x: cx,
+    y: cy,
     button: "left",
     buttons: 1,
     clickCount: 1,
   });
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseReleased",
-    x: pointerX,
-    y: pointerY,
+    x: cx,
+    y: cy,
     button: "left",
     buttons: 0,
     clickCount: 1,
   });
   await sendHudMessage(tabId, {
     type: "pointer_clicked",
-    x: pointerX,
-    y: pointerY,
+    x: cx,
+    y: cy,
     showReticle: Boolean(showReticle),
   });
+  if (!showReticle) {
+    setTimeout(() => {
+      if (navMode === "spatial") {
+        parkPointerAway(tabId);
+      }
+    }, 150);
+  }
 }
 
 async function clickAtPointer(tabId) {
@@ -301,6 +319,9 @@ async function handleStreamingCecKey(tab, key) {
 
   if (key === "f_yellow") {
     navMode = navMode === "spatial" ? "pointer" : "spatial";
+    if (navMode === "spatial") {
+      await parkPointerAway(tabId);
+    }
     await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
     return;
   }

@@ -547,9 +547,19 @@
     if (!el) return null;
     focusedEl = el;
     ensureElementComfortablyInView(el);
-    try {
-      el.focus({ preventScroll: true });
-    } catch (_e) {}
+    const tag = el.tagName ? el.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      try {
+        el.focus({ preventScroll: true });
+      } catch (_e) {}
+    } else if (document.activeElement && document.activeElement !== document.body) {
+      const actTag = document.activeElement.tagName ? document.activeElement.tagName.toLowerCase() : "";
+      if (actTag !== "input" && actTag !== "textarea" && actTag !== "select") {
+        try {
+          document.activeElement.blur();
+        } catch (_e) {}
+      }
+    }
     const pos = updateFocusFramePosition();
     scheduleFocusAutoHideIfVideo();
     if (!pos) return null;
@@ -707,11 +717,9 @@
     if (!focusedEl || !document.contains(focusedEl) || !isElementCandidateUsable(focusedEl, window.innerWidth || 1920, window.innerHeight || 1080)) {
       const initEl = pickInitialCandidate(candidates, videoPlaying);
       if (initEl) {
-        const coords = applySpatialFocus(initEl);
-        if (coords) {
-          sendResponse({ handled: true, action: "hover_at", x: coords.x, y: coords.y });
-          return false;
-        }
+        applySpatialFocus(initEl);
+        sendResponse({ handled: true, action: "noop" });
+        return false;
       }
       scrollPageOrCarouselOnEdge(dir);
       sendResponse({ handled: true, action: "noop" });
@@ -721,24 +729,19 @@
     const curRect = focusedEl.getBoundingClientRect();
     const nextEl = findBestDirectionalCandidate(curRect, dir, candidates);
     if (nextEl) {
-      const coords = applySpatialFocus(nextEl);
-      if (coords) {
-        sendResponse({ handled: true, action: "hover_at", x: coords.x, y: coords.y });
-        return false;
-      }
+      applySpatialFocus(nextEl);
+      sendResponse({ handled: true, action: "noop" });
+      return false;
     }
 
-    // Ved kant (f.eks. nederste synlige rad på Netflix/Disney+/NRK): rull ned så neste rad lazy-loades, og fokuser den!
+    // Ved kant (f.eks. nederste synlige rad på Netflix/Disney+/NRK): rull ned så neste rad lazy-loades, og fokuser den uten muse-hover!
     if (scrollPageOrCarouselOnEdge(dir)) {
       setTimeout(() => {
         const afterCands = collectSpatialCandidates();
         const freshRect = focusedEl && document.contains(focusedEl) ? focusedEl.getBoundingClientRect() : curRect;
         const revealed = findBestDirectionalCandidate(freshRect, dir, afterCands);
         if (revealed) {
-          const coords = applySpatialFocus(revealed);
-          if (coords) {
-            chrome.runtime.sendMessage({ type: "hud_hover_at", x: coords.x, y: coords.y });
-          }
+          applySpatialFocus(revealed);
         } else {
           updateFocusFramePosition();
         }
@@ -943,11 +946,9 @@
       const cands = collectSpatialCandidates();
       const ctrl = pickInitialCandidate(cands, true);
       if (ctrl) {
-        const coords = applySpatialFocus(ctrl);
-        if (coords) {
-          sendResponse({ ok: true, action: "hover_at", x: coords.x, y: coords.y });
-          return false;
-        }
+        applySpatialFocus(ctrl);
+        sendResponse({ ok: true });
+        return false;
       }
       sendResponse({ ok: false });
       return false;
