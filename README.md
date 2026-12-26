@@ -13,6 +13,8 @@
   <a href="#oversikt--alt-i-én-boks">Oversikt</a> &nbsp;&bull;&nbsp;
   <a href="#bruksmanual">Bruksmanual</a> &nbsp;&bull;&nbsp;
   <a href="#wireguard-vpn--gateway-for-andre-enheter">WireGuard &amp; Gateway</a> &nbsp;&bull;&nbsp;
+  <a href="#usb-over-ethernet--del-og-bruk-usb-utstyr-på-tvers-av-rom">USB over Ethernet</a> &nbsp;&bull;&nbsp;
+  <a href="#innebygd-nfs-nas--del-lokal-lagring-og-usb-disker-på-nettverket">Innebygd NAS &amp; Flåte</a> &nbsp;&bull;&nbsp;
   <a href="#hvilken-raspberry-pi-passer">Maskinvare</a> &nbsp;&bull;&nbsp;
   <a href="#test-midio-på-pc-eller-mac">Prøv på PC/Mac</a>
 </p>
@@ -42,7 +44,9 @@ Alt kjører lokalt hos deg, helt uten apper fra App Store, brukerkontoer, abonne
 | **TV, Veggpanel & Møterom** | Styr kanaler med TV-fjernkontrollen, vis Yr-vær, kalender og bildekarusell på TV-en, sett opp fast **veggpanel (`/panel`)** eller **fest-jukebox (`/jukebox`)** med QR-kode for gjester, og del skjerm trådløst fra Mac, iPhone, Windows og nettleser (`/cast`). |
 | **Smarthjem & Musikklys** | Kobles direkte til **Home Assistant**, **Philips Hue**, **Twinkly**, **WLED** og **Apple HomeKit**. Velg ferdige romstemninger, synkroniser lyset i takt med musikken, eller bruk innebygd **Hus-Intercom** med norsk stemme. |
 | **WireGuard VPN & Gateway** | Last inn en ferdig WireGuard `.conf`-fil på sekunder – og la gjerne andre enheter på lokalnettet (som Apple TV, Smart-TV eller PC) bruke Midio som sin **VPN-Gateway** uten ekstra apper. |
-| **USB over Ethernet** | Del og bruk fysisk USB-utstyr (som CD/DVD-spiller, DAB+-antenne eller platespiller) på tvers av rom mellom Midio-bokser og maskiner på lokalnettet eller over WireGuard – med automatisk gjenoppkobling. |
+| **USB over Ethernet** | Del og bruk fysisk USB-utstyr (som CD/DVD-spiller, DAB+-antenne eller platespiller) på tvers av rom mellom Midio-bokser og maskiner på lokalnettet eller over WireGuard – med 1-klikks rombytte og automatisk gjenoppkobling. |
+| **Innebygd NAS & «Del i flåte»** | Del boksens lokale lagring og tilkoblede USB-harddisker/minnepenner som **NAS over NFS**, og huk av **`Del i flåte`** slik at NAS-biblioteker (filmer, lydbøker, musikk) og USB-utstyr kobles opp automatisk på alle Midio-bokser i huset. |
+| **Selvhelbredende App & Drift** | Utviklet for nettbrett og veggpaneler som står på døgnet rundt – rydder selv bort feilmeldinger ved korte Wi-Fi-brudd, og holder lagringsplassen ren automatisk ved både manuelle og nattlige oppdateringer. |
 
 ---
 
@@ -110,7 +114,7 @@ Midio kan se helt forskjellig ut på telefonen i lomma og på nettbrettet på kj
 - **Velg hvor lyden skal spilles:** Trykk **`Høyttalere`** nederst til høyre for å slå rom og høyttalere av eller på mens musikken spiller – kombiner fritt lokal forsterker/DAC, TV-lyd (HDMI), **AirPlay 2-høyttalere** og **Bluetooth-høyttalere**.
 - **Lytt direkte på telefonen eller PC-en:** I samme meny kan du velge **Kun her** eller **Begge** under *Denne telefonen / PC-en* dersom du vil ta med deg lyden i øreproppene på verandaen.
 - **Lagre Rom-scener:** Har du en fast kombinasjon av høyttalere (f.eks. *«Kjøkken + Stue»*), trykker du **`+ Lagre aktive rom`** for å lagre den som en hurtigknapp – og bruke den i vekkerklokker eller når du setter på en vinylplate.
-- **Grupper flere Midio-bokser:** Har du flere Raspberry Pi-er med Midio i huset, finner de hverandre automatisk i **Flåte-menyen** øverst. Trykk **`🔗 Grupper alle bokser`** for å spille synkronisert i hele huset med felles gruppevolum, eller la **«Følg meg i huset»** flytte lyden etter telefonen/klokken din fra rom til rom.
+- **Grupper flere Midio-bokser & «Følg meg»:** Har du flere Raspberry Pi-er med Midio i huset, trykker du **`Skann LAN`** i **Flåte-menyen** øverst for å finne dem automatisk (eller parer direkte med `navn.local / IP` + Admin-PIN, også over VLAN og WireGuard). Trykk **`🔗 Grupper alle bokser`** for å spille synkronisert i hele huset med felles gruppevolum, eller trykk **`Skann nærhet`** under **«Følg meg i huset»** for å la lyden følge telefonen eller smartklokken din fra rom til rom.
 - **Akustisk romkalibrering på 12 sekunder (*TrueRoom*) & Subwoofer:**
   1. Åpne **`Lyd & Timer`** (over `https://`) og velg **`Studio-EQ, Romkorreksjon & 2.1 Delefilter`**.
   2. Velg utgangen du vil tilpasse, trykk **`Kalibrer rommet (12 sek)`** og hold mobilen der du pleier å sitte – Midio måler rommet og tilpasser lyden automatisk for akkurat den høyttaleren.
@@ -146,7 +150,7 @@ Midio kan se helt forskjellig ut på telefonen i lomma og på nettbrettet på kj
 
 - **Ett samlet film- og seriebibliotek:** Under **TV → 🎬 Filmer & DVD** samles filmer og TV-serier fra lokal lagring og nettverksdisk, sortert med plakater, sesonger og *«Fortsett der du slapp»* per profil.
 - **Se på TV-en eller direkte på mobilen/nettbrettet:**
-  - Velg **Spill på TV** for visning på tilkoblet HDMI-TV (med valg av lydspor, undertekst og kapitler rett fra mobilen eller TV-fjernkontrollen).
+  - Velg **Spill på TV** for fullskjerms kino på tilkoblet HDMI-TV. Trykk **`OK`** eller piltastene på TV-fjernkontrollen under filmen for å hente frem **Kino-HUD på skjermen** – der ser du tidslinje og gjenværende spilletid, spoler (`-30s` / `+30s`), justerer volum, bytter lydspor, undertekst eller kapittel, og kan slå på **Action / Nattkino** *(tydeligere dialog og jevnere lydeffekter)*. **`Tilbake`** lukker først kontrollinjen trygt uten å avbryte filmen.
   - Velg **Spill her i nettleseren** for å strømme filmen med undertekster direkte til telefonen, iPad-en eller laptopen i senga eller på kjøkkenet.
 - **Fysisk DVD-spiller & lagring:** Setter du en DVD-film i USB-drevet, dukker den opp automatisk på Hjem- og TV-skjermen. Spill filmen direkte, eller kopier den med kapitler og lydspor rett inn i filmbiblioteket (lokalt eller på NAS).
 - **Automatisk kinolys:** Har du koblet til smarthjem-lys, kan Midio dempe stua automatisk når filmen begynner og løfte lyset forsiktig når du setter på pause.
@@ -217,9 +221,10 @@ Har du for eksempel et USB CD/DVD-drev i bokhylla, en DAB+-antenne ved vinduet p
 2. **Del USB-utstyr fra en boks (Tjener):**
    - Trykk **`Del på nettet`** ved USB-enheten du vil gjøre tilgjengelig. Systemdisk og aktiv nettverksforbindelse er automatisk beskyttet så du aldri kan koble ut noe boksen trenger for å kjøre.
    - Under **Tilgangskontroll** er delingen som standard låst til **kun privat lokalnett og WireGuard**, og du kan i tillegg begrense tilgangen til en egen **IP-hviteliste**.
-3. **Koble til USB-utstyr på en annen boks (Klient):**
+3. **Koble til USB-utstyr på en annen boks – eller del med hele flåten:**
    - Trykk **`Søk i Midio-flåten`** for å finne delte USB-enheter fra andre Midio-bokser i huset automatisk, eller søk direkte på IP-adresse/vertsnavn (fungerer også over WireGuard mellom hjem og hytte).
    - Trykk **`Koble til`** – enheten dukker opp direkte i Midio med **automatisk gjenoppkobling** etter omstart eller nettverksbrudd.
+   - Huker du av **`Del i flåte`**, registreres USB-enheten automatisk som klar på alle sammenkoblede Midio-bokser i huset. Da kan du bytte hvilket rom som bruker USB-utstyret med ett klikk på **`Koble til her`** *(forrige boks frigjør automatisk enheten i bakgrunnen)*.
 
 ---
 
@@ -244,11 +249,11 @@ Hver Midio-enhet kan også fungere som din egen **NAS (nettverkslagring) over NF
 ### Sikkerhet, Backup, Enhetsnavn og Oppdatering
 
 - **Bytt nettverksnavn (`.local`):** Under **Innstillinger → System & Backup** kan du gi boksen nytt visningsnavn og adresse (f.eks. fra `midio.local` til `stue.local` eller `hytte.local`) med ett klikk.
-- **«Del i flåte» på tvers av alle Midio-bokser:** Har du flere Midio-enheter sammenkoblet i huset, kan du huke av **`Del i flåte`** direkte på NAS-mapper (Musikk, Lydbøker, Filmer, Medieserver), innebygd NFS-deling og **USB over Ethernet**-utstyr. Da sendes og monteres konfigurasjonen automatisk på de andre boksene i flåten (og til nye bokser du parer inn senere) uten at du trenger å taste inn serveradresse eller passord på nytt.
+- **«Del i flåte» med automatisk biblioteksoppkobling:** Har du flere Midio-enheter sammenkoblet i huset, kan du huke av **`Del i flåte`** direkte på NAS-mapper (Musikk, Lydbøker, Filmer & Serier, Medieserver), innebygd NFS-deling og **USB over Ethernet**-utstyr. Da sendes konfigurasjonen kryptert til alle sammenkoblede bokser, nettverksdiskene monteres automatisk, og film-, lydbok- og musikkbibliotekene dukker opp uten at du må sette opp noe på nytt. Kobler du sammen en ny Midio-boks senere, synkroniseres aktive flåtedelinger automatisk begge veier.
 - **Sikkerhetskopi & Flåte-kloning:** Last ned hele oppsettet som én fil, eller synkroniser kanaler, podkaster, lydbokprofiler, EQ, vekkerklokker, NAS-oppsett og USB over Ethernet-enheter direkte til **hele Midio-flåten** (eller én valgt boks) under **Innstillinger → System & Backup**.
-- **Selvhelbredende app for fast åpen iPad og veggpanel:** Står en iPad eller skjerm fast åpen på kjøkkenbenken eller veggen, håndterer appen midlertidige Wi-Fi-brudd og omstarter helt automatisk – den rydder selv bort feilmeldinger og laster inn innholdet på nytt så snart kontakten er tilbake.
+- **Selvhelbredende app for fast åpen iPad og veggpanel:** Står en iPad eller skjerm fast åpen på kjøkkenbenken eller veggen (`/panel`), håndterer appen midlertidige Wi-Fi-brudd og omstarter helt på egen hånd – den fjerner selv feilmeldinger og laster inn åpne visninger på nytt så snart kontakten er tilbake, uten å hoppe ut av hjemskjermen.
 - **Admin-PIN, Gjestelås & Ekte HTTPS:** Under **Innstillinger → Sikkerhet & VPN** velger du egen Admin-PIN, kan låse hovedsiden på bedriftsnett med egen tilgangskode, og hente gratis, gyldig HTTPS-sertifikat (Let's Encrypt) for eget domene (f.eks. via Domeneshop eller Cloudflare) helt uten å åpne porter i ruteren.
-- **Ett-klikks systemoppdatering:** Oppgrader til nyeste versjon direkte under **Innstillinger → System & Backup** (med automatisk sikkerhetskopi og tilbakerulling dersom noe skulle feile).
+- **Ett-klikks og nattlig systemoppdatering med automatisk opprydding:** Oppgrader manuelt eller slå på nattlig auto-oppdatering (kjører kun når ingenting spilles og ingen alarm ringer den neste timen) under **Innstillinger → System & Backup** – med automatisk tilbakerulling ved feil og automatisk sletting av gamle midlertidige byggefiler slik at lagringsplassen aldri fylles opp.
 
 ---
 

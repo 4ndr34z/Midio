@@ -345,22 +345,24 @@
         {
           tag_nb: "Flere bokser",
           tag_en: "Multi-Box Fleet",
-          title_nb: "Flere Midio-bokser i huset & «Følg meg»",
-          title_en: "Multiple Midio Boxes & “Follow Me” Audio",
-          summary_nb: "Har du en Midio i stua og en på kjøkkenet eller loftet? Koble dem sammen for felles avspilling i hele huset.",
-          summary_en: "Have Midio boxes in multiple rooms? Link them together for whole-home synchronized playback.",
+          title_nb: "Flere Midio-bokser i huset, «Del i flåte» & «Følg meg»",
+          title_en: "Multiple Midio Boxes, “Share in Fleet” & “Follow Me”",
+          summary_nb: "Har du en Midio i stua og en på kjøkkenet, soverommet eller hytta? Koble dem sammen for felles lyd, delte NAS-biblioteker og automatisk rombytte.",
+          summary_en: "Have Midio boxes in multiple rooms? Link them together for synchronized whole-home audio, shared NAS libraries, and automatic room handoff.",
           steps_nb: [
-            "Trykk på status-/flåteknappen ved siden av Midio-logoen øverst til venstre.",
-            "Første gang parer du naboboksen med ett klikk og Admin-PIN. Deretter kan du trykke «🔗 Grupper alle bokser» for 100 % taktfast lyd med felles gruppevolum, eller «Flytt hit».",
-            "Under «Følg meg i huset» kan lyden automatisk flytte seg til det rommet telefonen eller smartklokken din befinner seg i."
+            "Trykk på flåteknappen ved siden av Midio-logoen øverst til venstre og trykk «Skann LAN» for å finne andre Midio-bokser automatisk – eller skriv inn «navn.local / IP» og Admin-PIN nederst i menyen (fungerer også over VLAN og WireGuard).",
+            "Når to bokser pares, synkroniseres aktive «Del i flåte»-innstillinger (som film-, lydbok- og musikk-NAS eller USB over Ethernet) automatisk begge veier slik at bibliotekene dukker opp uten dobbelt oppsett.",
+            "Trykk «🔗 Grupper alle bokser» for 100 % taktfast lyd i hele huset med felles gruppevolum, eller «Flytt hit» for å ta med avspillingen til et annet rom.",
+            "Følg meg i huset: Trykk «Skann nærhet» (viser aktivt Bluetooth-søk i ca. 5 sek) og velg klokken, telefonen eller brikken din – så flytter lyden seg automatisk til rommet du går inn i."
           ],
           steps_en: [
-            "Tap the status/fleet pill next to the Midio logo at the top left.",
-            "Pair another Midio box on your network once with your Admin PIN, then tap “🔗 Group all boxes” for sample-synced audio and shared volume.",
-            "Enable “Follow Me” to automatically hand off playback to the room closest to your phone or watch."
+            "Tap the fleet pill next to the Midio logo at the top left and tap “Scan LAN” to discover other Midio boxes – or enter “name.local / IP” and Admin PIN directly (also works across VLANs and WireGuard).",
+            "Pairing automatically syncs active “Share in fleet” configurations (Movie, Audiobook, and Music NAS shares plus USB over Ethernet devices) in both directions so libraries appear immediately.",
+            "Tap “🔗 Group all boxes” for sample-synced whole-home audio with shared volume, or “Move here” to transfer playback.",
+            "Follow Me: Tap “Scan nearby” (runs a live ~5s Bluetooth proximity scan) and pick your watch, phone, or tag so audio follows you from room to room."
           ],
           action: { type: "click", target: "fleet-switcher-btn", label_nb: "Åpne Flåte-meny", label_en: "Open Fleet Menu" },
-          keywords: "flåte flere bokser synk grupper følg meg bluetooth nærhet"
+          keywords: "flåte flere bokser synk grupper følg meg bluetooth nærhet skann lan del i flåte paring"
         },
         {
           tag_nb: "Familie",
@@ -526,12 +528,14 @@
           summary_en: "Browse and play your entire music archive straight from your NAS or home server.",
           steps_nb: [
             "Åpne Innstillinger → Lagring (SMB & NAS).",
-            "Her kan du koble til delte nettverksmapper (SMB eller NFS, med eller uten brukernavn/passord) separat for Musikk, Lydbøker og Filmer.",
+            "Her kan du koble til delte nettverksmapper (SMB eller NFS, med eller uten brukernavn/passord) separat for Musikk, Lydbøker og Filmer & Serier.",
+            "Huker du av «Del i flåte», monteres NAS-mappen automatisk på alle sammenkoblede Midio-bokser i huset slik at film-, lydbok- og musikkbibliotekene dukker opp overalt uten dobbelt arbeid.",
             "Har du Navidrome, Subsonic, Jellyfin eller Lyrion Music Server (Squeezelite), aktiverer du disse på samme side."
           ],
           steps_en: [
             "Open Settings → Storage (SMB & NAS).",
-            "Mount shared network folders (SMB or NFS, guest or password-protected) separately for Music, Audiobooks, and Movies.",
+            "Mount shared network folders (SMB or NFS, guest or password-protected) separately for Music, Audiobooks, and Movies & Series.",
+            "Check “Share in fleet” to automatically mount the NAS across all paired Midio boxes so your Movie, Audiobook, and Music libraries appear everywhere.",
             "You can also connect directly to Navidrome, Subsonic, Jellyfin, or Lyrion Music Server (Squeezelite)."
           ],
           action: { type: "admin", tab: "tab-storage", label_nb: "Åpne Lagring & NAS", label_en: "Open Storage & NAS" },
@@ -556,12 +560,14 @@
           summary_en: "Play common video formats (.mkv, .mp4, .avi, .mpg, etc.) both on your HDMI TV and directly in your mobile/desktop browser with subtitles.",
           steps_nb: [
             "Åpne TV-fanen → «🎬 Filmer & DVD». Her vises filmer og serier (sortert på sesonger og episoder) fra lokal lagring og tilkoblet film-NAS.",
-            "Trykk på en film for å velge «Spill på TV» (med valg av lydspor, undertekst og kapitler) eller strøm filmen direkte på skjermen du holder i hånden.",
+            "Trykk på en film for å velge «Spill på TV» eller strøm filmen direkte på telefonen/nettbrettet med undertekster.",
+            "Fullskjerms Kino-HUD på TV: Trykk OK eller piltastene på TV-fjernkontrollen mens filmen spiller for å hente frem kontrollinjen med tidslinje, spoling (-30s/+30s), volum, lydspor, undertekst, kapittelvalg og «Action / Nattkino»-lydmodus. Tilbake-tasten lukker først kontrollinjen trygt uten å stoppe filmen.",
             "Hver familieprofil husker automatisk hvor langt ut i filmen eller episoden du kom."
           ],
           steps_en: [
             "Open the TV tab → “🎬 Movies & DVD” to browse movies and series from local storage and your mounted movie NAS.",
-            "Tap any title to play fullscreen on your HDMI TV (with audio track, subtitle, and chapter selection) or stream directly in your browser.",
+            "Tap any title to play fullscreen on your HDMI TV or stream directly in your mobile/tablet browser with subtitles.",
+            "Fullscreen Cinema HUD on TV: Press OK or arrow keys on your TV remote during playback to open the on-screen HUD for timeline/seek (-30s/+30s), volume, audio track, subtitles, chapters, and “Action / Night Cinema” sound mode. Pressing Back safely dismisses the HUD without stopping playback.",
             "Each family profile remembers its own resume position."
           ],
           action: { type: "view", target: "tv", label_nb: "Åpne Filmer & DVD", label_en: "Open Movies & DVD" },
@@ -796,12 +802,14 @@
             "Åpne Innstillinger → Utstyr, CD & TV → «USB over Ethernet (USB/IP – Klient & Tjener)».",
             "Dele en USB-enhet fra en boks (Tjener): Klikk «Del på nettet» ved ønsket USB-enhet. Systemdisk og aktiv nettverksforbindelse er automatisk låst og beskyttet mot feilutkobling.",
             "Koble til en delt USB-enhet (Klient): Klikk «Søk i Midio-flåten» for å finne USB-utstyr som andre Midio-bokser deler, eller skriv inn IP-adresse/vertsnavn (f.eks. over WireGuard) og trykk «Koble til».",
+            "Del i flåte & 1-klikks rombytte: Huker du av «Del i flåte», legges USB-enheten klar på alle sammenkoblede Midio-bokser slik at du kan ta over enheten i et annet rom med ett klikk på «Koble til her» (forrige boks frigjør den automatisk).",
             "Automatisk gjenoppkobling: Midio husker tilkoblede USB-enheter og kobler dem automatisk opp igjen etter omstart eller nettverksbrudd, mens brannmuren sperrer all tilgang utenfor lokalnett/WireGuard (eller valgt IP-hviteliste)."
           ],
           steps_en: [
             "Open Settings → Devices, CD & TV → “USB over Ethernet (USB/IP – Client & Server)”.",
             "Share a USB device (Server): Tap “Share on network” next to any physical USB device. Boot/system drives and active network adapters are automatically protected.",
             "Attach a shared USB device (Client): Tap “Scan Midio Fleet” to discover USB devices shared by other Midio boxes, or enter an IP/hostname and tap “Attach”.",
+            "Share in Fleet & 1-Click Room Handoff: Check “Share in fleet” to register the USB device across all paired Midio boxes so any room can take over in one tap via “Attach here” (automatically releasing the previous box).",
             "Auto-reconnect & Firewall: Midio automatically reconnects devices after reboots or network drops, while blocking access outside your LAN/WireGuard (or an optional IP allowlist)."
           ],
           action: { type: "admin", tab: "tab-devices", label_nb: "Åpne USB over Ethernet", label_en: "Open USB over Ethernet" },
@@ -858,18 +866,20 @@
           summary_en: "Name the box after its room, export or clone your setup in one tap, and upgrade safely.",
           steps_nb: [
             "Enhetsnavn: Under Innstillinger → System & Backup kan du endre både visningsnavn og nettverksadresse (f.eks. til stue.local eller hytte.local).",
-            "Del i flåte (NAS & USB over Ethernet): Kryss av for «Del i flåte» på NAS-tilkoblinger (Musikk, Lydbøker, Filmer, Medieserver), innebygd NFS NAS eller USB over Ethernet – så deles konfigurasjonen automatisk til alle sammenkoblede Midio-enheter i flåten! Parer du inn en ny boks senere, mottar den automatisk flåtedelte oppsett.",
-            "Sikkerhetskopi & Kloning: Under System & Backup kan du også dytte kanaler, podkaster, lydbokprofiler, EQ, alarmer, NAS-tilkoblinger og USB over Ethernet-enheter til hele flåten (eller én valgt boks) med ett klikk.",
-            "Selvhelbredende app (iPad / Veggpanel): Står en iPad eller skjerm åpen og mister Wi-Fi-kontakt et øyeblikk, rydder appen automatisk bort feilmeldinger og oppdaterer innholdet selv straks forbindelsen er tilbake."
+            "Del i flåte (NAS & USB over Ethernet): Kryss av for «Del i flåte» på NAS-tilkoblinger (Musikk, Lydbøker, Filmer, Medieserver), innebygd NFS NAS eller USB over Ethernet – så monteres NAS-ene og bibliotekene dukker opp automatisk på alle sammenkoblede Midio-enheter i flåten! Parer du inn en ny boks senere, synkroniseres flåtedelte oppsett automatisk begge veier.",
+            "Sikkerhetskopi & Kloning: Under System & Backup kan du eksportere hele oppsettet til fil eller dytte kanaler, podkaster, lydbokprofiler, EQ, alarmer, NAS-tilkoblinger og USB over Ethernet-enheter til hele flåten (eller én valgt boks) med ett klikk.",
+            "Selvhelbredende app (iPad / Veggpanel): Står en iPad eller skjerm fast åpen og mister Wi-Fi-kontakt et øyeblikk, rydder appen automatisk bort feilmeldinger og oppdaterer innholdet selv straks forbindelsen er tilbake.",
+            "Systemoppdatering (manuell & nattlig): Oppgrader med ett klikk eller slå på nattlig auto-oppdatering. Midio tar sikkerhetskopi med automatisk tilbakerulling ved feil og sletter gamle midlertidige byggefiler automatisk så lagringsplassen aldri fylles opp."
           ],
           steps_en: [
             "Device Name: Under Settings → System & Backup you can rename both display name and .local address (e.g. livingroom.local).",
-            "Share in Fleet (NAS & USB over Ethernet): Check “Share in fleet” on any NAS share (Music, Audiobooks, Movies, Media Server), built-in NFS NAS, or USB over Ethernet device to automatically sync the setup across all paired Midio devices in your fleet.",
-            "Backup & Fleet Sync: Under System & Backup you can push stations, podcasts, audiobook profiles, EQ, alarms, NAS shares, and USB over Ethernet devices to the entire fleet (or a single box) in one tap.",
-            "Self-Healing App (iPad / Wall Panel): If an open iPad briefly loses Wi-Fi or Midio restarts, the app automatically clears transient errors and refreshes itself as soon as contact returns."
+            "Share in Fleet (NAS & USB over Ethernet): Check “Share in fleet” on any NAS share (Music, Audiobooks, Movies, Media Server), built-in NFS NAS, or USB over Ethernet device to automatically mount and populate libraries across all paired Midio boxes – and sync both ways whenever new boxes are paired.",
+            "Backup & Fleet Sync: Under System & Backup you can export a backup file or push stations, podcasts, audiobook profiles, EQ, alarms, NAS shares, and USB over Ethernet devices to the entire fleet (or a single box) in one tap.",
+            "Self-Healing App (iPad / Wall Panel): If an always-on iPad briefly loses Wi-Fi or Midio restarts, the app automatically clears transient errors and refreshes itself as soon as contact returns.",
+            "System Upgrade (Manual & Nightly): Upgrade in one tap or enable nightly auto-updates – complete with automatic rollback protection and automatic cleanup of old temporary build cache files so disk space never fills up."
           ],
           action: { type: "admin", tab: "tab-update", label_nb: "Åpne System & Backup", label_en: "Open System & Backup" },
-          keywords: "navn vertsnavn local backup sikkerhetskopi klone oppdatering oppgradere versjon"
+          keywords: "navn vertsnavn local backup sikkerhetskopi klone oppdatering oppgradere versjon del i flåte fleet selvhelbredende self-healing ipad cache nattlig"
         }
       ]
     }
