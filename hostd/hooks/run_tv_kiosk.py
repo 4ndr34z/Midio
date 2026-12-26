@@ -195,8 +195,17 @@ def _prepare_clean_chromium_profile(
     content_settings = profile_sec.get("default_content_setting_values")
     if not isinstance(content_settings, dict):
         content_settings = {}
+    # Tillat varsler, DRM, lyd, lokasjon og lagringstilgang automatisk uten sprettopp-dialoger på TV
+    content_settings["notifications"] = 1
     content_settings["protected_media_identifier"] = 1
     content_settings["sound"] = 1
+    content_settings["geolocation"] = 1
+    content_settings["cookies"] = 1
+    content_settings["popups"] = 1
+    content_settings["clipboard"] = 1
+    content_settings["local_fonts"] = 1
+    content_settings["window_placement"] = 1
+    content_settings["storage_access"] = 1
     profile_sec["default_content_setting_values"] = content_settings
     prefs["profile"] = profile_sec
 
@@ -277,6 +286,7 @@ def _build_chromium_argv(
         "--no-first-run",
         "--no-default-browser-check",
         "--noerrdialogs",
+        "--deny-permission-prompts",
         "--disable-infobars",
         "--disable-session-crashed-bubble",
         "--disable-save-password-bubble",

@@ -470,6 +470,14 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 prefs["profile"]["default_content_setting_values"]["protected_media_identifier"],
                 1,
             )
+            self.assertEqual(
+                prefs["profile"]["default_content_setting_values"]["notifications"],
+                1,
+            )
+            self.assertEqual(
+                prefs["profile"]["default_content_setting_values"]["geolocation"],
+                1,
+            )
 
             argv = _build_chromium_argv(
                 chromium_bin="/usr/bin/chromium",
@@ -479,10 +487,20 @@ class TvKioskAndRemoteTests(unittest.TestCase):
                 ext_dir=DEFAULT_EXT_DIR,
             )
             self.assertNotIn("--mute-audio", argv)
+            self.assertIn("--deny-permission-prompts", argv)
             self.assertIn(f"--user-agent={WINDOWS_CHROME_UA}", argv)
             self.assertIn("Windows NT 10.0; Win64; x64", WINDOWS_CHROME_UA)
             self.assertIn("--silent-debugger-extension-api", argv)
             self.assertIn(f"--load-extension={DEFAULT_EXT_DIR}", argv)
+
+        ext_manifest = json.loads((DEFAULT_EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("contentSettings", ext_manifest["permissions"])
+        deploy_sh = (REPO_ROOT / "deploy" / "pi" / "deploy_update.sh").read_text(encoding="utf-8")
+        self.assertIn('"NotificationsAllowedForUrls"', deploy_sh)
+        self.assertIn('"https://[*.]netflix.com"', deploy_sh)
+        self.assertIn('"https://[*.]nrk.no"', deploy_sh)
+        self.assertIn('"https://[*.]primevideo.com"', deploy_sh)
+        self.assertIn('"https://[*.]disneyplus.com"', deploy_sh)
 
         # Sikkerhetsrevisjon av Manifest V3 TV-utvidelsen (null innerHTML og null ekstern CDN)
         for ext_file in ("manifest.json", "rules.json", "ua_spoof.js", "background.js", "streaming_hud.js"):

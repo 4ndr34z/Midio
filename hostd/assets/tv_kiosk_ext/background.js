@@ -7,6 +7,52 @@
 const MIDIO_HOME_URL = "http://127.0.0.1/?tv_kiosk=1#tv_home=1";
 const REMOTE_STREAM_URL = "http://127.0.0.1/api/player/tv/remote-stream";
 
+const STREAMING_PERMISSION_PATTERNS = [
+  "https://*.nrk.no/*",
+  "https://*.netflix.com/*",
+  "https://*.primevideo.com/*",
+  "https://*.amazon.com/*",
+  "https://*.disneyplus.com/*",
+  "https://*.bamgrid.com/*",
+  "https://*.dssott.com/*",
+  "http://127.0.0.1/*",
+  "http://localhost/*",
+];
+
+function autoAllowStreamingContentSettings() {
+  if (!chrome.contentSettings) return;
+  const settingApis = [
+    "notifications",
+    "location",
+    "popups",
+    "cookies",
+    "javascript",
+    "images",
+    "automaticDownloads",
+    "unsandboxedPlugins",
+  ];
+  for (const pattern of STREAMING_PERMISSION_PATTERNS) {
+    for (const apiName of settingApis) {
+      const api = chrome.contentSettings[apiName];
+      if (api && typeof api.set === "function") {
+        try {
+          api.set({ primaryPattern: pattern, setting: "allow" }, () => {
+            void chrome.runtime.lastError;
+          });
+        } catch (_e) {}
+      }
+    }
+  }
+}
+
+autoAllowStreamingContentSettings();
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => autoAllowStreamingContentSettings());
+}
+if (chrome.runtime && chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => autoAllowStreamingContentSettings());
+}
+
 let eventSource = null;
 let reconnectTimer = null;
 let remoteSeq = 0;

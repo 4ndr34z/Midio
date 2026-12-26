@@ -202,7 +202,76 @@ EOF
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
   "TranslateEnabled": false,
-  "DefaultProtectedMediaIdentifierSetting": 1
+  "AutoplayAllowed": true,
+  "DefaultGeolocationSetting": 1,
+  "DefaultNotificationsSetting": 2,
+  "DefaultProtectedMediaIdentifierSetting": 1,
+  "NotificationsAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "https://[*.]bamgrid.com",
+    "http://127.0.0.1",
+    "http://localhost"
+  ],
+  "AutoplayAllowlist": [
+    "https://[*.]nrk.no",
+    "https://[*.]akamaized.net",
+    "https://[*.]netflix.com",
+    "https://[*.]nflxvideo.net",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]aiv-cdn.net",
+    "https://[*.]disneyplus.com",
+    "https://[*.]bamgrid.com",
+    "https://[*.]dssott.com",
+    "http://127.0.0.1",
+    "http://localhost"
+  ],
+  "PopupsAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "https://[*.]bamgrid.com"
+  ],
+  "CookiesAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "https://[*.]bamgrid.com",
+    "http://127.0.0.1",
+    "http://localhost"
+  ],
+  "ClipboardAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "http://127.0.0.1"
+  ],
+  "LocalFontsAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "http://127.0.0.1"
+  ],
+  "WindowManagementAllowedForUrls": [
+    "https://[*.]nrk.no",
+    "https://[*.]netflix.com",
+    "https://[*.]primevideo.com",
+    "https://[*.]amazon.com",
+    "https://[*.]disneyplus.com",
+    "http://127.0.0.1"
+  ]
 }
 POLEOF
       sudo chmod 0644 "${pol_dir}/midio-tv-kiosk.json"
