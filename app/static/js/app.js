@@ -189,8 +189,17 @@
     return localeCountry;
   }
 
+  function isEnglish() {
+    return Boolean(window.MidioI18n && window.MidioI18n.isEn());
+  }
+  const is_english = isEnglish;
+
+  function getCsrfToken() {
+    return csrfToken || document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  }
+
   function tx(nbText, enText) {
-    return window.MidioI18n && window.MidioI18n.isEn() ? enText : nbText;
+    return isEnglish() ? enText : nbText;
   }
 
   function tr(key) {
@@ -8707,10 +8716,20 @@
       const btn = document.getElementById("usbip-scan-fleet-btn");
       const box = document.getElementById("usbip-fleet-results");
       if (!box) return;
-      if (btn) btn.disabled = true;
+      if (btn) {
+        btn.disabled = true;
+        clearChildren(btn);
+        const row = el("span", "inline-flex items-center gap-1.5");
+        row.appendChild(createSpinnerSvg("h-3.5 w-3.5 shrink-0 animate-spin text-sky-200"));
+        row.appendChild(el("span", "", tx("Skanner LAN…", "Scanning LAN…")));
+        btn.appendChild(row);
+      }
       box.classList.remove("hidden");
       clearChildren(box);
-      box.appendChild(el("p", "text-xs text-sky-200", tx("Søker etter delte USB-enheter på andre Midio-bokser…", "Scanning Midio fleet for shared USB devices…")));
+      const loadingRow = el("div", "flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200");
+      loadingRow.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-sky-300"));
+      loadingRow.appendChild(el("span", "", tx("Søker etter delte USB-enheter på andre Midio-bokser…", "Scanning Midio fleet for shared USB devices…")));
+      box.appendChild(loadingRow);
       try {
         const res = await apiRequest("/api/admin/usbip/scan", "POST", { fleet: true });
         clearChildren(box);
@@ -8735,7 +8754,11 @@
         clearChildren(box);
         showToast(err.message, true);
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          clearChildren(btn);
+          btn.textContent = tr("usbip_scan_fleet_btn") || tx("Søk i Midio-flåten", "Scan Midio fleet");
+        }
       }
     });
 
@@ -9406,9 +9429,19 @@
       const btn = document.getElementById("nfs-srv-fleet-scan-btn");
       const box = document.getElementById("nfs-srv-fleet-results");
       if (!box) return;
-      if (btn) btn.disabled = true;
+      if (btn) {
+        btn.disabled = true;
+        clearChildren(btn);
+        const row = el("span", "inline-flex items-center gap-1.5");
+        row.appendChild(createSpinnerSvg("h-3.5 w-3.5 shrink-0 animate-spin text-amber-200"));
+        row.appendChild(el("span", "", tx("Skanner LAN…", "Scanning LAN…")));
+        btn.appendChild(row);
+      }
       clearChildren(box);
-      box.appendChild(el("p", "text-xs text-zinc-400", tx("Søker etter delte NFS-mapper på lokalnettet...", "Scanning Midio fleet for shared NFS folders...")));
+      const loadingRow = el("div", "flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200");
+      loadingRow.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-amber-300"));
+      loadingRow.appendChild(el("span", "", tx("Søker etter delte NFS-mapper på lokalnettet…", "Scanning Midio fleet for shared NFS folders…")));
+      box.appendChild(loadingRow);
       try {
         const res = await apiRequest("/api/admin/nfs-server/discover-fleet", "POST", {});
         clearChildren(box);
@@ -9479,7 +9512,11 @@
         clearChildren(box);
         box.appendChild(el("p", "text-xs text-rose-300", err.message));
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          clearChildren(btn);
+          btn.textContent = tr("nfs_srv_fleet_scan_btn") || tx("Søk i Midio-flåten", "Scan Midio fleet");
+        }
       }
     });
   }
@@ -9720,7 +9757,56 @@
     return boxes.filter((cb) => cb.checked).map((cb) => cb.value);
   }
 
-  async function loadFleetOverview(forceRefresh = false) {
+  let fleetLanScanInProgress = false;
+
+  function setFleetLanScanUiState(scanning) {
+    const refreshBtn = document.getElementById("fleet-refresh-btn");
+    if (refreshBtn) {
+      refreshBtn.disabled = scanning;
+      clearChildren(refreshBtn);
+      if (scanning) {
+        const row = el("span", "inline-flex items-center gap-1.5");
+        row.appendChild(createSpinnerSvg("h-3.5 w-3.5 shrink-0 animate-spin text-amber-200"));
+        row.appendChild(el("span", "", tx("Skanner LAN…", "Scanning LAN…")));
+        refreshBtn.appendChild(row);
+      } else {
+        refreshBtn.textContent = tr("fleet_refresh_btn") || tx("Skann LAN", "Scan LAN");
+      }
+    }
+    const list = document.getElementById("fleet-peers-list");
+    const existing = document.getElementById("fleet-lan-scan-indicator");
+    if (scanning && list && !existing) {
+      const card = el(
+        "div",
+        "flex items-center gap-2.5 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3.5 py-3 text-xs font-bold text-amber-100 shadow"
+      );
+      card.id = "fleet-lan-scan-indicator";
+      card.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-amber-300"));
+      card.appendChild(
+        el(
+          "span",
+          "",
+          tx(
+            "Skanner lokalnettet og WireGuard etter Midio-enheter…",
+            "Scanning local network and WireGuard for Midio devices…"
+          )
+        )
+      );
+      list.prepend(card);
+    } else if (!scanning && existing) {
+      existing.remove();
+    }
+  }
+
+  async function loadFleetOverview(forceRefresh = false, userTriggered = false) {
+    const showVisualScan = Boolean(userTriggered || (forceRefresh && !document.getElementById("fleet-popover")?.classList.contains("hidden")));
+    if (showVisualScan) {
+      fleetLanScanInProgress = true;
+      setFleetLanScanUiState(true);
+      if (userTriggered) {
+        showProgressToast(tx("Skanner lokalnettet etter Midio-enheter…", "Scanning local network for Midio devices…"));
+      }
+    }
     try {
       const data = await apiRequest(`/api/player/fleet${forceRefresh ? "?refresh=1" : ""}`);
       if (data.identity) {
@@ -9734,7 +9820,27 @@
       }
       const peers = Array.isArray(data.peers) ? data.peers : [];
       latestFleetPeers = peers;
+      fleetLanScanInProgress = false;
+      setFleetLanScanUiState(false);
       renderFleetPopover(peers);
+
+      if (userTriggered) {
+        if (peers.length > 0) {
+          showToast(
+            tx(
+              `LAN-skanning ferdig – fant ${peers.length} Midio-enhet${peers.length === 1 ? "" : "er"}.`,
+              `LAN scan complete – found ${peers.length} Midio device${peers.length === 1 ? "" : "s"}.`
+            )
+          );
+        } else {
+          showToast(
+            tx(
+              "LAN-skanning ferdig – ingen andre Midio-enheter funnet på nettet.",
+              "LAN scan complete – no other Midio devices found on the network."
+            )
+          );
+        }
+      }
 
       const cntBadge = document.getElementById("fleet-peer-count-badge");
       if (cntBadge) {
@@ -9780,7 +9886,15 @@
           }
         }
       }
-    } catch (_err) {}
+    } catch (err) {
+      if (showVisualScan || fleetLanScanInProgress) {
+        fleetLanScanInProgress = false;
+        setFleetLanScanUiState(false);
+      }
+      if (userTriggered && err?.message) {
+        showToast(err.message, true);
+      }
+    }
   }
 
   function renderFleetPopover(peers) {
@@ -10004,9 +10118,13 @@
     document.getElementById("fleet-switcher-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       togglePopover("fleet-popover");
+      const pop = document.getElementById("fleet-popover");
+      if (pop && !pop.classList.contains("hidden")) {
+        loadFleetOverview(true, false);
+      }
     });
     document.getElementById("fleet-refresh-btn")?.addEventListener("click", () => {
-      loadFleetOverview(true);
+      loadFleetOverview(true, true);
     });
     document.getElementById("fleet-open-rename-btn")?.addEventListener("click", () => {
       closeAllPopovers();
@@ -10638,7 +10756,7 @@
       );
     } catch (err) {
       showToast(err.message, true);
-      fetchStatus();
+      refreshPlayerStatus(true);
     }
   }
 
@@ -13314,10 +13432,60 @@
   }
 
   let latestFollowMeState = null;
+  let followMeScanInProgress = false;
+  let followMeLastScanEmpty = false;
+
+  function setFollowMeScanUiState(scanning) {
+    followMeScanInProgress = scanning;
+    const scanBtn = document.getElementById("fm-scan-btn");
+    if (scanBtn) {
+      scanBtn.disabled = scanning;
+      clearChildren(scanBtn);
+      if (scanning) {
+        const row = el("span", "inline-flex items-center gap-1.5");
+        row.appendChild(createSpinnerSvg("h-3.5 w-3.5 shrink-0 animate-spin text-sky-200"));
+        row.appendChild(el("span", "", tx("Skanner Bluetooth…", "Scanning Bluetooth…")));
+        scanBtn.appendChild(row);
+      } else {
+        scanBtn.textContent = tr("fm_scan_btn") || tx("Skann nærhet", "Scan nearby");
+      }
+    }
+    if (scanning) {
+      const stTxt = document.getElementById("fm-tracked-status");
+      if (stTxt) {
+        stTxt.textContent = tx(
+          "📡 Søker etter Bluetooth-enheter i nærheten…",
+          "📡 Scanning for nearby Bluetooth devices…"
+        );
+      }
+      const list = document.getElementById("fm-discovered-list");
+      if (list) {
+        list.dataset.sig = "scanning";
+        clearChildren(list);
+        const box = el(
+          "div",
+          "flex items-center gap-2.5 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-2.5 text-[11px] font-bold text-sky-100"
+        );
+        box.appendChild(createSpinnerSvg("h-4 w-4 shrink-0 animate-spin text-sky-300"));
+        box.appendChild(
+          el(
+            "span",
+            "",
+            tx(
+              "Skanner etter Bluetooth-klokker, telefoner og brikker i nærheten (ca. 5 sek)…",
+              "Scanning for nearby Bluetooth watches, phones, and tags (~5s)…"
+            )
+          )
+        );
+        list.appendChild(box);
+      }
+    }
+  }
 
   function renderFollowMeView(fm) {
     if (!fm || typeof fm !== "object") return;
     latestFollowMeState = fm;
+    if (followMeScanInProgress) return;
     const cfg = fm.config || {};
     const enCb = document.getElementById("fm-enable-cb");
     const modeSel = document.getElementById("fm-mode-select");
@@ -13349,12 +13517,26 @@
     const list = document.getElementById("fm-discovered-list");
     if (list) {
       if (!Array.isArray(fm.discovered) || fm.discovered.length === 0) {
-        if (list.dataset.sig !== "empty") {
-          list.dataset.sig = "empty";
+        const emptySig = followMeLastScanEmpty ? "empty-warn" : "empty";
+        if (list.dataset.sig !== emptySig) {
+          list.dataset.sig = emptySig;
           clearChildren(list);
+          if (followMeLastScanEmpty) {
+            list.appendChild(
+              el(
+                "p",
+                "rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] text-zinc-300",
+                tx(
+                  "Fant ingen synlige Bluetooth-enheter akkurat nå. Vekk skjermen på telefonen eller klokken og trykk «Skann nærhet» igjen.",
+                  "No visible Bluetooth devices found right now. Wake your phone or watch screen and tap 'Scan nearby' again."
+                )
+              )
+            );
+          }
         }
         return;
       }
+      followMeLastScanEmpty = false;
       const sig = `${cfg.tracked_mac}:${fm.discovered.map((d) => `${d.mac}:${d.rssi_dbm}`).join("|")}`;
       if (list.dataset.sig !== sig) {
         list.dataset.sig = sig;
@@ -16488,16 +16670,42 @@
     });
 
     const runFollowMeScan = async () => {
-      const scanBtn = document.getElementById("fm-scan-btn");
-      if (scanBtn) scanBtn.disabled = true;
-      showToast(tx("Skanner Bluetooth-nærhet...", "Scanning nearby Bluetooth devices..."));
+      if (followMeScanInProgress) return;
+      setFollowMeScanUiState(true);
+      showProgressToast(tx("Skanner etter Bluetooth-enheter i nærheten (ca. 5 sek)…", "Scanning for nearby Bluetooth devices (~5s)…"));
       try {
         const res = await apiRequest("/api/player/follow-me/scan", "POST", {});
-        if (res.follow_me) renderFollowMeView(res.follow_me);
+        setFollowMeScanUiState(false);
+        const foundList = Array.isArray(res.discovered)
+          ? res.discovered
+          : Array.isArray(res.follow_me?.discovered)
+            ? res.follow_me.discovered
+            : [];
+        followMeLastScanEmpty = foundList.length === 0;
+        if (res.follow_me) {
+          renderFollowMeView(res.follow_me);
+        } else if (latestFollowMeState) {
+          renderFollowMeView(latestFollowMeState);
+        }
+        if (foundList.length > 0) {
+          showToast(
+            tx(
+              `Bluetooth-skanning ferdig – fant ${foundList.length} enhet${foundList.length === 1 ? "" : "er"} i nærheten.`,
+              `Bluetooth scan complete – found ${foundList.length} nearby device${foundList.length === 1 ? "" : "s"}.`
+            )
+          );
+        } else {
+          showToast(
+            tx(
+              "Bluetooth-skanning ferdig – ingen synlige enheter funnet akkurat nå.",
+              "Bluetooth scan complete – no visible devices found right now."
+            )
+          );
+        }
       } catch (err) {
+        setFollowMeScanUiState(false);
+        if (latestFollowMeState) renderFollowMeView(latestFollowMeState);
         showToast(err.message, true);
-      } finally {
-        if (scanBtn) scanBtn.disabled = false;
       }
     };
     document.getElementById("fm-scan-btn")?.addEventListener("click", runFollowMeScan);
