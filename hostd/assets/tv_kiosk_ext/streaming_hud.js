@@ -277,14 +277,23 @@
   let lastUrlHref = window.location.href;
 
   function isActiveFullscreenOrLargeVideo() {
+    if (document.fullscreenElement) return true;
+    const hostName = (window.location.hostname || "").toLowerCase();
+    const pathName = window.location.pathname || "/";
+    if (hostName.endsWith("netflix.com")) {
+      return pathName.startsWith("/watch");
+    }
+    if (hostName.endsWith("disneyplus.com")) {
+      return pathName.includes("/video/") || pathName.includes("/play/");
+    }
     const vw = window.innerWidth || 1920;
     const vh = window.innerHeight || 1080;
     const vids = document.querySelectorAll("video");
     for (let i = 0; i < vids.length; i += 1) {
       const v = vids[i];
-      if (v.paused || v.ended || v.readyState < 2) continue;
+      if (v.paused || v.ended || v.muted || v.readyState < 2) continue;
       const r = v.getBoundingClientRect();
-      if (r.width >= vw * 0.55 && r.height >= vh * 0.5) {
+      if (r.width >= vw * 0.82 && r.height >= vh * 0.78) {
         return true;
       }
     }
@@ -601,11 +610,76 @@
       if (bestCtrl) return bestCtrl.el;
     }
 
+    // Når en filmdetalj-modal er åpen (f.eks. Netflix /title/... eller ?jbv=...): fremhev «Spill av / Play / Fortsett» først!
+    const activeModal = findActiveModalScope();
+    if (activeModal) {
+      for (let i = 0; i < pool.length; i += 1) {
+        const el = pool[i].el;
+        const uia = (el.getAttribute("data-uia") || "").toLowerCase();
+        const href = (el.getAttribute("href") || "").toLowerCase();
+        const lbl = ((el.textContent || "") + " " + (el.getAttribute("aria-label") || "")).trim().toLowerCase();
+        if (
+          uia.includes("play-button") ||
+          el.classList.contains("playLink") ||
+          href.startsWith("/watch/") ||
+          lbl === "spill av" ||
+          lbl === "play" ||
+          lbl.startsWith("spill av ") ||
+          lbl.startsWith("fortsett") ||
+          lbl.startsWith("resume")
+        ) {
+          return el;
+        }
+      }
+    }
+
     // Velg første naturlige hovedkort i innholdsflaten (under toppmenyen hvis det finnes kort der, f.eks. profilkort / filmkort)
     const contentCards = pool.filter((c) => c.rect.top >= 82 && c.rect.height >= 34);
     const targetPool = contentCards.length > 0 ? contentCards : pool;
     targetPool.sort((a, b) => a.rect.top * 2.2 + a.rect.left - (b.rect.top * 2.2 + b.rect.left));
     return targetPool[0].el;
+  }
+
+  function resolveDirectStreamingAction(el) {
+    if (!el) return null;
+    const hostName = (window.location.hostname || "").toLowerCase();
+    const anchor = el.tagName && el.tagName.toLowerCase() === "a" ? el : (el.closest("a[href]") || el.querySelector("a[href]"));
+
+    if (hostName.endsWith("netflix.com") && anchor) {
+      const rawHref = anchor.getAttribute("href") || "";
+      const m = rawHref.match(/\/(?:watch|title)\/(\d+)/);
+      if (m && m[1]) {
+        const videoId = m[1];
+        const inModal = Boolean(findActiveModalScope());
+        const isPlayBtn =
+          anchor.classList.contains("playLink") ||
+          ((anchor.getAttribute("data-uia") || "").toLowerCase().includes("play")) ||
+          inModal;
+        const isBrowsePoster =
+          !inModal &&
+          !isPlayBtn &&
+          (anchor.classList.contains("slider-refocus") ||
+            Boolean(anchor.closest(".title-card-container, .slider-item, .galleryLockups, .rowContainer")));
+        if (isBrowsePoster) {
+          // På Netflix Desktop blokkerer a.slider-refocus direkteklikk uten forutgående muse-hover (e.preventDefault()).
+          // Åpne derfor tittelsiden (?jbv=<id> / /title/<id>) direkte – der «Spill av» og episodevalg får fokus med en gang!
+          const curUrl = new URL(window.location.href);
+          if (curUrl.pathname.startsWith("/browse") || curUrl.pathname.startsWith("/search") || curUrl.pathname.startsWith("/latest")) {
+            curUrl.searchParams.set("jbv", videoId);
+            return { directUrl: "https://www.netflix.com/title/" + videoId };
+          }
+          return { directUrl: "https://www.netflix.com/title/" + videoId };
+        }
+        if (rawHref.startsWith("/watch/")) {
+          return { fallbackUrl: new URL(rawHref, window.location.origin).href };
+        }
+      }
+    }
+
+    if (anchor && anchor.href && /^https?:\/\//i.test(anchor.href) && !anchor.href.endsWith("#")) {
+      return { fallbackUrl: anchor.href, anchorEl: anchor };
+    }
+    return null;
   }
 
   function findBestDirectionalCandidate(curRect, dir, candidates) {
@@ -923,14 +997,27 @@
     hudPill.classList.remove("is-faded");
   }
 
-  // Auto-marker første profilkort/filmkort når strømmesiden er ferdig lastet
-  setTimeout(() => {
-    if (currentMode === "spatial" && !focusedEl && !isActiveFullscreenOrLargeVideo()) {
-      const cands = collectSpatialCandidates();
-      const first = pickInitialCandidate(cands, false);
+  // Auto-marker første profilkort/filmkort (og «Spill av» så snart en filmdetalj-modal åpnes eller lukkes!)
+  let lastSeenModalEl = null;
+  function syncAutoSpatialFocus() {
+    if (currentMode !== "spatial" || overlayState !== "none" || isActiveFullscreenOrLargeVideo()) return;
+    const modalNow = findActiveModalScope();
+    if (modalNow && modalNow !== lastSeenModalEl) {
+      lastSeenModalEl = modalNow;
+      const playOrFirst = pickInitialCandidate(collectSpatialCandidates(), false);
+      if (playOrFirst) applySpatialFocus(playOrFirst);
+      return;
+    }
+    if (!modalNow && lastSeenModalEl) {
+      lastSeenModalEl = null;
+    }
+    if (!focusedEl || !document.contains(focusedEl)) {
+      const first = pickInitialCandidate(collectSpatialCandidates(), false);
       if (first) applySpatialFocus(first);
     }
-  }, 850);
+  }
+  setTimeout(syncAutoSpatialFocus, 650);
+  setInterval(syncAutoSpatialFocus, 650);
 
   wakeHud(false);
 
@@ -1110,6 +1197,34 @@
           if (!focusedEl || !document.contains(focusedEl)) {
             const initEl = pickInitialCandidate(collectSpatialCandidates(), videoPlaying);
             if (initEl) applySpatialFocus(initEl);
+          }
+          if (focusedEl && document.contains(focusedEl)) {
+            const directAct = resolveDirectStreamingAction(focusedEl);
+            if (directAct && directAct.directUrl) {
+              focusFrameEl.classList.add("is-clicking");
+              setTimeout(() => focusFrameEl.classList.remove("is-clicking"), 160);
+              sendResponse({ handled: true, action: "navigate", url: directAct.directUrl });
+              return false;
+            }
+            try {
+              focusedEl.focus({ preventScroll: true });
+            } catch (_e) {}
+            const prevHref = window.location.href;
+            const hadModalBefore = Boolean(findActiveModalScope());
+            if (directAct && directAct.fallbackUrl) {
+              const fbUrl = directAct.fallbackUrl;
+              setTimeout(() => {
+                const modalOpened = !hadModalBefore && Boolean(findActiveModalScope());
+                if (
+                  window.location.href === prevHref &&
+                  !modalOpened &&
+                  !isActiveFullscreenOrLargeVideo() &&
+                  overlayState === "none"
+                ) {
+                  window.location.assign(fbUrl);
+                }
+              }, 360);
+            }
           }
           const pos = updateFocusFramePosition();
           if (pos) {

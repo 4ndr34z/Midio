@@ -62,6 +62,7 @@ let attachedTabId = null;
 let pointerX = 960;
 let pointerY = 520;
 let navMode = "spatial"; // "spatial" (TV-fokus kort-til-kort) | "pointer" (fri peker)
+let pointerParked = false;
 let lastMoveTs = 0;
 let stepAccel = 0;
 
@@ -243,6 +244,8 @@ async function movePointerBy(tabId, dx, dy) {
 }
 
 async function parkPointerAway(tabId) {
+  if (pointerParked) return;
+  pointerParked = true;
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
     x: 2,
@@ -252,6 +255,7 @@ async function parkPointerAway(tabId) {
 }
 
 async function hoverAtCoords(tabId, x, y) {
+  pointerParked = false;
   pointerX = Math.max(8, Math.round(Number(x) || pointerX));
   pointerY = Math.max(8, Math.round(Number(y) || pointerY));
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
@@ -263,6 +267,7 @@ async function hoverAtCoords(tabId, x, y) {
 }
 
 async function clickAtCoords(tabId, x, y, showReticle) {
+  pointerParked = false;
   const cx = typeof x === "number" ? Math.max(8, Math.round(x)) : pointerX;
   const cy = typeof y === "number" ? Math.max(8, Math.round(y)) : pointerY;
   if (showReticle) {
@@ -297,13 +302,6 @@ async function clickAtCoords(tabId, x, y, showReticle) {
     y: cy,
     showReticle: Boolean(showReticle),
   });
-  if (!showReticle) {
-    setTimeout(() => {
-      if (navMode === "spatial") {
-        parkPointerAway(tabId);
-      }
-    }, 150);
-  }
 }
 
 async function clickAtPointer(tabId) {
@@ -324,6 +322,11 @@ async function handleStreamingCecKey(tab, key) {
     }
     await sendHudMessage(tabId, { type: "mode_changed", mode: navMode, x: pointerX, y: pointerY });
     return;
+  }
+
+  // I TV-Fokus: parker alltid pekeren i hjørnet (2,2) så snart brukeren blar med piltastene
+  if (navMode === "spatial" && (key === "up" || key === "down" || key === "left" || key === "right")) {
+    await parkPointerAway(tabId);
   }
 
   // Gi HUD (TV-Fokus, skjermtastatur og tjenestevelger) førsterett
