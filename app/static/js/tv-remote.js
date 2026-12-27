@@ -25,6 +25,7 @@
   const LAYER_PRIORITY_IDS = [
     "tv-vkbd-overlay",
     "tv-select-overlay",
+    "nas-folder-browser-modal",
     "customize-home-modal",
     "login-modal",
     "help-guide-modal",

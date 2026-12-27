@@ -88,7 +88,7 @@ apt-get install "${APT_OPTS[@]}" \
 
 # Debian Trixie flyttet systemd.pc til en egen pakke 'systemd-dev'
 apt-get install "${APT_OPTS[@]}" systemd-dev gstreamer1.0-pipewire 2>/dev/null || true
-apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils nfs-common nfs-kernel-server exfatprogs ntfs-3g 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" --no-install-recommends cifs-utils smbclient nfs-common nfs-kernel-server exfatprogs ntfs-3g 2>/dev/null || true
 systemctl stop nfs-server.service 2>/dev/null || true
 apt-get install "${APT_OPTS[@]}" --no-install-recommends \
   libchromaprint-tools cdparanoia lsdvd eject 7zip flac rtl-sdr squeezelite 2>/dev/null || true

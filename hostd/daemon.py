@@ -3958,6 +3958,125 @@ class MidioStateEngine:
             return {"ok": False, "error": f"Kunne ikke koble fra SMB-musikkmappe: {exc}"}
         return self.get_music_smb_status()
 
+    def browse_nas_directory(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        target_key = str(cfg.get("target") or "movies").strip().lower()
+        if target_key not in {"music", "audiobooks", "movies"}:
+            return {"ok": False, "error": "Ugyldig mål for mappevelger."}
+        proto = str(cfg.get("protocol") or "smb").strip().lower()
+        if proto not in {"smb", "nfs"}:
+            return {"ok": False, "error": "Protokoll må være 'smb' eller 'nfs'."}
+
+        if self.backend.is_simulator:
+            from hostd.hooks.manage_audiobook_nas import (
+                _SHARE_RE,
+                _natural_sort_key,
+                _resolve_nas_ip,
+                parse_smb_location_fields,
+                scan_local_browse_directory,
+            )
+
+            norm_host, norm_share, norm_subdir = parse_smb_location_fields(
+                str(cfg.get("host") or ""),
+                str(cfg.get("share") or ""),
+                str(cfg.get("subdir") or ""),
+            )
+            if bool(cfg.get("list_shares")):
+                norm_share = ""
+                norm_subdir = ""
+            try:
+                _resolve_nas_ip(norm_host)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+
+            sim_server_root = self.state_dir / "sim-remote-nas" / norm_host
+            if not sim_server_root.is_dir():
+                sim_server_root = self.state_dir / "sim-remote-nas"
+            sim_server_root.mkdir(parents=True, exist_ok=True)
+
+            if not norm_share:
+                entries = []
+                for child in sorted(sim_server_root.iterdir(), key=lambda p: _natural_sort_key(p.name)):
+                    if child.is_dir() and not child.name.startswith("."):
+                        disp = ("/" + child.name) if proto == "nfs" else child.name
+                        entries.append(
+                            {
+                                "kind": "share",
+                                "name": disp,
+                                "share": child.name,
+                                "subdir": "",
+                                "comment": "",
+                                "already_mounted": False,
+                            }
+                        )
+                return {
+                    "ok": True,
+                    "mode": "shares",
+                    "target": target_key,
+                    "protocol": proto,
+                    "host": norm_host,
+                    "share": "",
+                    "subdir": "",
+                    "parent_subdir": None,
+                    "entries": entries,
+                }
+
+            combined_share = f"{norm_share}/{norm_subdir}".strip("/") if norm_subdir else norm_share
+            if (
+                not combined_share
+                or ".." in combined_share.split("/")
+                or any(ord(ch) < 32 for ch in combined_share)
+                or not _SHARE_RE.match(combined_share)
+            ):
+                return {"ok": False, "error": "Ugyldig delt mappenavn eller undermappe."}
+            share_root = sim_server_root / norm_share
+            if not share_root.is_dir():
+                return {"ok": False, "error": f"Fant ikke den delte mappen «{norm_share}» på serveren."}
+            try:
+                return scan_local_browse_directory(
+                    share_root,
+                    norm_subdir,
+                    target_key=target_key,
+                    norm_host=norm_host,
+                    norm_share=norm_share,
+                    proto=proto,
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        hook = self._nas_hook_path()
+        payload = {
+            "action": "browse",
+            "target": target_key,
+            "protocol": proto,
+            "list_shares": bool(cfg.get("list_shares", False)),
+            "auth_mode": str(cfg.get("auth_mode") or "").strip().lower(),
+            "host": str(cfg.get("host") or "").strip(),
+            "share": str(cfg.get("share") or "").strip(),
+            "subdir": str(cfg.get("subdir") or "").strip(),
+            "username": str(cfg.get("username") or "").strip(),
+            "password": str(cfg.get("password") or ""),
+            "domain": str(cfg.get("domain") or "").strip(),
+            "smb_version": str(cfg.get("smb_version") or "auto").strip().lower(),
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+        }
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", str(hook), "mount"],
+                input=json.dumps(payload, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                timeout=24.0,
+                check=False,
+            )
+            data = json.loads((res.stdout or "{}").strip() or "{}")
+            if isinstance(data, dict) and ("ok" in data):
+                return data
+            err_fb = (res.stderr or res.stdout or "").strip()[:200]
+            return {"ok": False, "error": err_fb or "Kunne ikke bla i nettverksmappen."}
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"Kunne ikke bla i nettverksmappen: {exc}"}
+
     def _auto_remount_music_smb_on_boot(self) -> None:
         time.sleep(4.0)
         try:
@@ -4223,14 +4342,17 @@ class MidioStateEngine:
 
     def get_media_scan_status(self) -> dict[str, Any]:
         ab_scan = self.audiobooks.get_scan_status()
+        mv_scan = self.movies.get_scan_status()
         last_ab = int(ab_scan.get("last_scan_ts") or 0)
+        last_mv = int(mv_scan.get("last_scan_ts") or 0)
         last_mu = int(self._media_scan_cfg.get("last_music_scan_ts") or 0)
         return {
             "ok": True,
             "interval_mode": self._media_scan_cfg.get("interval_mode", "daily"),
             "last_auto_scan_ts": int(self._media_scan_cfg.get("last_auto_scan_ts") or 0),
-            "last_scan_ts": max(last_ab, last_mu),
+            "last_scan_ts": max(last_ab, last_mv, last_mu),
             "audiobooks": ab_scan,
+            "movies": mv_scan,
             "music": {
                 "scanning": bool(self._music_scanning),
                 "last_scan_ts": last_mu,
@@ -4245,9 +4367,11 @@ class MidioStateEngine:
         def _bg_music_and_remount() -> None:
             try:
                 if tgt in {"all", "movies"}:
-                    self._ensure_boot_cache_mounts("movies")
+                    if self._ensure_boot_cache_mounts("movies"):
+                        self.movies.start_background_scan(force=True, reason=reason)
                 if tgt in {"all", "audiobooks"}:
-                    self._ensure_boot_cache_mounts("audiobooks")
+                    if self._ensure_boot_cache_mounts("audiobooks"):
+                        self.audiobooks.start_background_scan(force=True, reason=reason)
                 if tgt in {"all", "music"}:
                     self._music_scanning = True
                     self._ensure_boot_cache_mounts("music")
@@ -10446,8 +10570,8 @@ class MidioStateEngine:
                 snap["library_rev"] = self.library_rev
             return snap
         if cmd == "movies_rescan":
-            started = self.movies.start_background_scan(force=True, reason="manual")
-            return {"ok": True, "started": started}
+            ms = self.trigger_media_scan(target="movies", reason="manual")
+            return {"ok": True, "started": True, "scan": ms.get("movies", self.movies.get_scan_status()), "media_scan": ms}
         if cmd == "movies_get_one":
             mov = self.movies.get_movie(str(req.get("movie_uid") or ""))
             if not mov:
@@ -10541,6 +10665,9 @@ class MidioStateEngine:
             return self.control_tv_movie(req)
         if cmd == "movie_nas_status":
             return {"ok": True, "nas_mount": self.movies.get_nas_mount_status()}
+        if cmd == "nas_browse":
+            cfg_in = req.get("config") if isinstance(req.get("config"), dict) else req
+            return self.browse_nas_directory(cfg_in)
         if cmd == "movie_nas_mount":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
             boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None

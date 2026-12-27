@@ -19,6 +19,7 @@ Funksjoner:
 
 from __future__ import annotations
 
+import concurrent.futures
 import errno
 import fcntl
 import hashlib
@@ -874,7 +875,18 @@ class MovieEngine:
         self._rar_unpack_lock = threading.Lock()
         self._failed_rar_sigs: set[str] = set()
         self._scanning = False
+        self._pending_rescan = False
         self._last_scan_ts = 0.0
+        self._scan_status: dict[str, Any] = {
+            "scanning": False,
+            "phase": "idle",
+            "processed": 0,
+            "total": 0,
+            "last_scan_ts": 0,
+            "movies_count": 0,
+            "series_count": 0,
+            "last_reason": "",
+        }
         self._probe_cache: dict[str, dict[str, Any]] = {}
         self._meta_cache: dict[str, dict[str, Any]] = {}
         self._movies_by_uid: dict[str, dict[str, Any]] = {}
@@ -1559,8 +1571,23 @@ class MovieEngine:
         except OSError:
             pass
 
+    def get_scan_status(self) -> dict[str, Any]:
+        with self._lock:
+            standalone_movies = sum(1 for m in self._catalog_list if not m.get("is_series"))
+            return {
+                **self._scan_status,
+                "scanning": bool(self._scanning),
+                "last_scan_ts": int(self._last_scan_ts),
+                "movies_count": standalone_movies,
+                "series_count": len(self._series_list),
+                "total_items": len(self._catalog_list),
+            }
+
     def start_background_scan(self, *, force: bool = False, reason: str = "manual") -> bool:
         if self._scanning:
+            if force:
+                self._pending_rescan = True
+                return True
             return False
         if not force and (time.time() - self._last_scan_ts) < 8.0 and self._catalog_list:
             return False
@@ -1580,131 +1607,203 @@ class MovieEngine:
             else self._scan_lock.acquire(blocking=False)
         )
         if not acquired:
+            if reason in {"manual", "nas_mount", "nas_unmount"}:
+                self._pending_rescan = True
             with self._lock:
                 return list(self._catalog_list)
         self._scanning = True
         try:
-            with self._lock:
-                prev_by_path: dict[str, dict[str, Any]] = {
-                    str(m.get("path") or ""): dict(m)
-                    for m in self._catalog_list
-                    if isinstance(m, dict) and m.get("path")
-                }
-                prev_uids_sig = tuple(
-                    (str(m.get("uid") or ""), int(m.get("mtime") or 0), str(m.get("title") or ""))
-                    for m in self._catalog_list
-                )
-
-            discovered: list[tuple[str, Path, Path]] = []
-            rar_candidates: list[Path] = []
-            seen_resolved: set[str] = set()
-
-            for source_kind, root_dir in self.get_allowed_roots():
-                if not _safe_is_dir(root_dir):
-                    continue
-                try:
-                    resolved_root = root_dir.resolve(strict=True)
-                    self._walk_movie_tree(
-                        source_kind,
-                        resolved_root,
-                        resolved_root,
-                        discovered,
-                        seen_resolved,
-                        rar_out=rar_candidates,
-                    )
-                except OSError as exc:
-                    logger.warning("Hopper over utilgjengelig filmmappe %s under skanning: %s", root_dir, exc)
-                    continue
-
-            movies: list[dict[str, Any]] = []
-            needs_enrichment: list[dict[str, Any]] = []
-            online_ok = bool(self.get_config().get("online_posters_enabled"))
-            force_meta_retry = reason == "manual"
-
-            for idx_d, (source_kind, root_dir, media_path) in enumerate(discovered, start=1):
-                entry: dict[str, Any] | None = None
-                try:
-                    prev_cand = None if force_meta_retry else prev_by_path.get(str(media_path))
-                    if prev_cand is not None and not prev_cand.get("is_dvd_folder"):
-                        st_fast = media_path.stat()
-                        fast_parsed = parse_movie_filename(media_path, root_dir)
-                        is_unupgraded_dvd_img = (
-                            media_path.suffix.lower() in DVD_IMAGE_EXTS
-                            and (not prev_cand.get("is_dvd_image") or int(prev_cand.get("duration_sec") or 0) <= 0)
-                        )
-                        parsed_changed = (
-                            fast_parsed["title"] != prev_cand.get("title")
-                            or fast_parsed["clean_name"] != prev_cand.get("clean_name")
-                            or (fast_parsed["year"] and fast_parsed["year"] != prev_cand.get("year"))
-                        )
-                        if (
-                            not is_unupgraded_dvd_img
-                            and not parsed_changed
-                            and int(prev_cand.get("size_bytes") or -1) == int(st_fast.st_size)
-                            and int(prev_cand.get("mtime") or -1) == int(st_fast.st_mtime)
-                        ):
-                            entry = dict(prev_cand)
-                            uid_fast = str(entry.get("uid") or "")
-                            if uid_fast:
-                                entry["has_poster"] = (self.posters_dir / f"{uid_fast}.jpg").is_file()
-                            self._apply_cached_metadata_to_entry(entry)
-                    if entry is None:
-                        entry = self._build_movie_entry(source_kind, root_dir, media_path)
-                except OSError:
-                    continue
-                if entry is not None:
-                    movies.append(entry)
-                    if (not entry.get("has_poster")) or (
-                        online_ok and self._should_try_online_meta(entry, force_retry=force_meta_retry)
-                    ):
-                        needs_enrichment.append(entry)
-                # Del-oppdater kun ved aller første kalde skanning når cachen var tom – slett ALDRI eksisterende filmer midt i en bakgrunnsskann!
-                if not self.is_simulator and not prev_by_path and idx_d % 16 == 0 and movies:
-                    self._apply_scanned_movies(list(movies), last_scan_ts=time.time())
-                    self._notify_state_changed()
-
-            # Filtrer bort filer som evt. ble slettet eller flyttet mens bakgrunnsskanningen pågikk
-            if not prev_by_path or reason in {"movie_delete", "movie_move", "nas_unmount"}:
-                movies = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
-
-            movies.sort(
-                key=lambda m: (
-                    str(m.get("series_title") or m.get("title") or "").lower(),
-                    int(m.get("season_num") or 0),
-                    int(m.get("episode_num") or 0),
-                    int(m.get("year") or 0),
-                )
-            )
-            new_uids_sig = tuple(
-                (str(m.get("uid") or ""), int(m.get("mtime") or 0), str(m.get("title") or ""))
-                for m in movies
-            )
-            now_ts = time.time()
-            self._apply_scanned_movies(movies, last_scan_ts=now_ts)
-            self._save_index_cache()
-            if new_uids_sig != prev_uids_sig or reason == "manual":
-                self._notify_state_changed()
-
-            if needs_enrichment:
-                threading.Thread(
-                    target=self._enrich_metadata_and_posters_worker,
-                    args=(needs_enrichment[:120],),
-                    name="movie-posters",
-                    daemon=True,
-                ).start()
-
-            if rar_candidates and not self.is_simulator:
-                threading.Thread(
-                    target=self._unpack_rar_archives_worker,
-                    args=(list(rar_candidates),),
-                    name="movie-rar-unpack",
-                    daemon=True,
-                ).start()
-
-            return movies
+            cur_reason = reason
+            last_movies: list[dict[str, Any]] = []
+            while True:
+                self._pending_rescan = False
+                last_movies = self._run_single_scan_pass(reason=cur_reason)
+                if not self._pending_rescan:
+                    break
+                cur_reason = "follow_up"
+            return last_movies
         finally:
-            self._scanning = False
+            with self._lock:
+                self._scanning = False
+                self._scan_status["scanning"] = False
+                self._scan_status["phase"] = "idle"
             self._scan_lock.release()
+
+    def _run_single_scan_pass(self, *, reason: str = "manual") -> list[dict[str, Any]]:
+        with self._lock:
+            self._scan_status["scanning"] = True
+            self._scan_status["phase"] = "discovering"
+            self._scan_status["processed"] = 0
+            self._scan_status["total"] = 0
+            self._scan_status["last_reason"] = reason
+            prev_by_path: dict[str, dict[str, Any]] = {
+                str(m.get("path") or ""): dict(m)
+                for m in self._catalog_list
+                if isinstance(m, dict) and m.get("path")
+            }
+            prev_uids_sig = tuple(
+                (str(m.get("uid") or ""), int(m.get("mtime") or 0), str(m.get("title") or ""))
+                for m in self._catalog_list
+            )
+
+        discovered: list[tuple[str, Path, Path]] = []
+        rar_candidates: list[Path] = []
+        seen_resolved: set[str] = set()
+
+        for source_kind, root_dir in self.get_allowed_roots():
+            if not _safe_is_dir(root_dir):
+                continue
+            try:
+                resolved_root = root_dir.resolve(strict=True)
+                self._walk_movie_tree(
+                    source_kind,
+                    resolved_root,
+                    resolved_root,
+                    discovered,
+                    seen_resolved,
+                    rar_out=rar_candidates,
+                )
+            except OSError as exc:
+                logger.warning("Hopper over utilgjengelig filmmappe %s under skanning: %s", root_dir, exc)
+                continue
+
+        total_disc = len(discovered)
+        discovered_paths_set = {str(mp) for _, _, mp in discovered}
+        with self._lock:
+            self._scan_status["phase"] = "probing"
+            self._scan_status["total"] = total_disc
+            self._scan_status["processed"] = 0
+
+        movies: list[dict[str, Any]] = []
+        needs_enrichment: list[dict[str, Any]] = []
+        online_ok = bool(self.get_config().get("online_posters_enabled"))
+        force_meta_retry = reason == "manual"
+
+        # Del opp i hurtig-treff fra cache vs. nye filer som krever ffprobe (kjøres 4x parallelt!)
+        to_probe: list[tuple[int, str, Path, Path]] = []
+        ordered_entries: list[dict[str, Any] | None] = [None] * total_disc
+
+        for idx0, (source_kind, root_dir, media_path) in enumerate(discovered):
+            try:
+                prev_cand = None if force_meta_retry else prev_by_path.get(str(media_path))
+                if prev_cand is not None and not prev_cand.get("is_dvd_folder"):
+                    st_fast = media_path.stat()
+                    fast_parsed = parse_movie_filename(media_path, root_dir)
+                    is_unupgraded_dvd_img = (
+                        media_path.suffix.lower() in DVD_IMAGE_EXTS
+                        and (not prev_cand.get("is_dvd_image") or int(prev_cand.get("duration_sec") or 0) <= 0)
+                    )
+                    parsed_changed = (
+                        fast_parsed["title"] != prev_cand.get("title")
+                        or fast_parsed["clean_name"] != prev_cand.get("clean_name")
+                        or (fast_parsed["year"] and fast_parsed["year"] != prev_cand.get("year"))
+                    )
+                    if (
+                        not is_unupgraded_dvd_img
+                        and not parsed_changed
+                        and int(prev_cand.get("size_bytes") or -1) == int(st_fast.st_size)
+                        and int(prev_cand.get("mtime") or -1) == int(st_fast.st_mtime)
+                    ):
+                        fast_entry = dict(prev_cand)
+                        uid_fast = str(fast_entry.get("uid") or "")
+                        if uid_fast:
+                            fast_entry["has_poster"] = (self.posters_dir / f"{uid_fast}.jpg").is_file()
+                        self._apply_cached_metadata_to_entry(fast_entry)
+                        ordered_entries[idx0] = fast_entry
+                        continue
+            except OSError:
+                continue
+            to_probe.append((idx0, source_kind, root_dir, media_path))
+
+        already_cached_cnt = sum(1 for e in ordered_entries if e is not None)
+        with self._lock:
+            self._scan_status["processed"] = already_cached_cnt
+
+        if to_probe:
+            workers = 1 if self.is_simulator else min(4, len(to_probe))
+            newly_done = 0
+
+            def _probe_one(item_tup: tuple[int, str, Path, Path]) -> tuple[int, dict[str, Any] | None]:
+                i0, sk, rd, mp = item_tup
+                try:
+                    return i0, self._build_movie_entry(sk, rd, mp)
+                except OSError:
+                    return i0, None
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mv-probe") as pool:
+                for i0, built_entry in pool.map(_probe_one, to_probe):
+                    ordered_entries[i0] = built_entry
+                    newly_done += 1
+                    with self._lock:
+                        self._scan_status["processed"] = already_cached_cnt + newly_done
+
+                    # Progresiv publisering hvert 20. nye element: beholder eksisterende filmer og viser nye fortløpende!
+                    if not self.is_simulator and newly_done % 20 == 0:
+                        partial_list: list[dict[str, Any]] = []
+                        built_paths: set[str] = set()
+                        for e_part in ordered_entries:
+                            if e_part is not None:
+                                partial_list.append(e_part)
+                                built_paths.add(str(e_part.get("path") or ""))
+                        for p_old, m_old in prev_by_path.items():
+                            if p_old in discovered_paths_set and p_old not in built_paths:
+                                partial_list.append(m_old)
+                        if partial_list:
+                            self._apply_scanned_movies(partial_list, last_scan_ts=time.time())
+                            if newly_done % 80 == 0:
+                                self._save_index_cache()
+                            self._notify_state_changed()
+
+        for built in ordered_entries:
+            if built is not None:
+                movies.append(built)
+                if (not built.get("has_poster")) or (
+                    online_ok and self._should_try_online_meta(built, force_retry=force_meta_retry)
+                ):
+                    needs_enrichment.append(built)
+
+        if not prev_by_path or reason in {"movie_delete", "movie_move", "nas_unmount"}:
+            movies = [m for m in movies if _safe_exists(Path(str(m.get("path") or "")))]
+
+        movies.sort(
+            key=lambda m: (
+                str(m.get("series_title") or m.get("title") or "").lower(),
+                int(m.get("season_num") or 0),
+                int(m.get("episode_num") or 0),
+                int(m.get("year") or 0),
+            )
+        )
+        new_uids_sig = tuple(
+            (str(m.get("uid") or ""), int(m.get("mtime") or 0), str(m.get("title") or ""))
+            for m in movies
+        )
+        now_ts = time.time()
+        self._apply_scanned_movies(movies, last_scan_ts=now_ts)
+        with self._lock:
+            self._scan_status["last_scan_ts"] = int(now_ts)
+            self._scan_status["movies_count"] = len(self._catalog_list)
+            self._scan_status["series_count"] = len(self._series_list)
+        self._save_index_cache()
+        if new_uids_sig != prev_uids_sig or reason in {"manual", "nas_mount", "follow_up"}:
+            self._notify_state_changed()
+
+        if needs_enrichment:
+            threading.Thread(
+                target=self._enrich_metadata_and_posters_worker,
+                args=(needs_enrichment[:120],),
+                name="movie-posters",
+                daemon=True,
+            ).start()
+
+        if rar_candidates and not self.is_simulator:
+            threading.Thread(
+                target=self._unpack_rar_archives_worker,
+                args=(list(rar_candidates),),
+                name="movie-rar-unpack",
+                daemon=True,
+            ).start()
+
+        return movies
 
     def _walk_movie_tree(
         self,
@@ -3085,6 +3184,7 @@ class MovieEngine:
             return {
                 "ok": True,
                 "scanning": self._scanning,
+                "scan": self.get_scan_status(),
                 "last_scan_ts": int(self._last_scan_ts),
                 "movies": public_movies,
                 "series": list(self._series_list),

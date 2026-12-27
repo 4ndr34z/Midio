@@ -1664,6 +1664,19 @@ def _execute_smb_mount_operation(
         st_obj = st_resp.get(status_field, {}) if st_resp.get("ok") else {"mounted": False}
         if not m_resp.get("ok"):
             return False, m_resp, st_obj
+        # Sikre at eventuelle søsken-tilkoblinger (f.eks. nas_1 etter migrering fra gammel direkte-mount) også er montert!
+        mounts_now = st_obj.get("mounts") if isinstance(st_obj.get("mounts"), dict) else {}
+        remounted_sibling = False
+        for item in (boot_conns or []):
+            sib_id = str(item.get("slot_id") or item.get("id") or "").strip().lower()
+            if sib_id and sib_id != slot_id and not (isinstance(mounts_now.get(sib_id), dict) and mounts_now[sib_id].get("mounted")):
+                r_sib = hostd_rpc({"cmd": mount_cmd, "config": item, "boot_connections": boot_conns}, timeout=timeout_sec)
+                if r_sib.get("ok"):
+                    remounted_sibling = True
+        if remounted_sibling:
+            st_resp2 = hostd_rpc({"cmd": status_cmd}, timeout=5.0)
+            if st_resp2.get("ok"):
+                st_obj = st_resp2.get(status_field, st_obj)
         return True, st_obj, st_obj
 
     if op == "unmount_slot":
@@ -1998,6 +2011,101 @@ def admin_media_scan_control():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke kommunisere med skannemotoren.")}), 502
     return jsonify({"ok": True, "media_scan": resp})
+
+
+@admin_api_bp.post("/nas-browse")
+@admin_required
+def admin_browse_nas_folders():
+    """Blar gjennom tilgjengelige SMB-shares / NFS-exports og undermapper på lokalnettet (skrivebeskyttet)."""
+    from app.services.audiobooks import load_audiobook_nas_config
+    from app.services.movies import load_movie_nas_config
+    from app.services.nas_music import decrypt_nas_secret, normalize_smb_connections_store
+
+    body = request.get_json(silent=True) or {}
+    cfg_in = dict(body.get("config") if isinstance(body.get("config"), dict) else body)
+    target = str(cfg_in.get("target") or "movies").strip().lower()
+    if target not in {"music", "audiobooks", "movies"}:
+        return jsonify({"ok": False, "error": "Ugyldig mål for mappevelger."}), 400
+
+    raw_host = str(cfg_in.get("host") or "").strip()[:220]
+    raw_share = str(cfg_in.get("share") or "").strip()[:220]
+    raw_subdir = str(cfg_in.get("subdir") or "").strip()[:220]
+    if not raw_host and not raw_share:
+        return jsonify({"ok": False, "error": "Skriv inn serveradresse (IP eller vertsnavn, f.eks. 192.168.6.23) først."}), 400
+
+    proto = str(cfg_in.get("protocol") or "smb").strip().lower()
+    if proto not in {"smb", "nfs"}:
+        return jsonify({"ok": False, "error": "Protokoll må være SMB eller NFS."}), 400
+
+    auth_mode = str(cfg_in.get("auth_mode") or "anonymous").strip().lower()
+    username = str(cfg_in.get("username") or "").strip()[:96]
+    password = str(cfg_in.get("password") or "")[:256]
+    domain = str(cfg_in.get("domain") or "").strip()[:64]
+    smb_version = str(cfg_in.get("smb_version") or "auto").strip().lower()
+    slot_id = str(cfg_in.get("id") or cfg_in.get("slot_id") or "").strip().lower()
+
+    # Gjenbruk lagret, kryptert passord hvis brukeren redigerer eller legger til ny mappe på en allerede lagret server
+    if not password and auth_mode == "credentials":
+        with get_db_conn() as conn:
+            stores = []
+            if target == "movies":
+                stores = [load_movie_nas_config(conn), load_audiobook_nas_config(conn), load_music_smb_config(conn)]
+            elif target == "audiobooks":
+                stores = [load_audiobook_nas_config(conn), load_movie_nas_config(conn), load_music_smb_config(conn)]
+            else:
+                stores = [load_music_smb_config(conn), load_movie_nas_config(conn), load_audiobook_nas_config(conn)]
+
+        matched_enc = ""
+        host_low = raw_host.strip("/\\").split("/")[0].split("\\")[0].lower()
+        for raw_st in stores:
+            norm_st = normalize_smb_connections_store(raw_st)
+            for idx_s, c in enumerate(norm_st.get("connections") or []):
+                pw_enc = str(c.get("password_enc") or "")
+                if not pw_enc:
+                    continue
+                if idx_s == 0 and slot_id and c.get("id") == slot_id:
+                    matched_enc = pw_enc
+                    if not username:
+                        username = str(c.get("username") or "")
+                    if not domain:
+                        domain = str(c.get("domain") or "")
+                    break
+                c_host = str(c.get("host") or "").lower()
+                c_user = str(c.get("username") or "")
+                if c_host and c_host == host_low and (not username or c_user.lower() == username.lower()):
+                    matched_enc = pw_enc
+                    if not username:
+                        username = c_user
+                    if not domain:
+                        domain = str(c.get("domain") or "")
+                    break
+            if matched_enc:
+                break
+        if matched_enc:
+            password = decrypt_nas_secret(matched_enc)
+
+    resp = hostd_rpc(
+        {
+            "cmd": "nas_browse",
+            "config": {
+                "target": target,
+                "protocol": proto,
+                "list_shares": bool(cfg_in.get("list_shares", False)),
+                "auth_mode": auth_mode,
+                "host": raw_host,
+                "share": raw_share,
+                "subdir": raw_subdir,
+                "username": username,
+                "password": password,
+                "domain": domain,
+                "smb_version": smb_version,
+            },
+        },
+        timeout=26.0,
+    )
+    if not resp.get("ok"):
+        return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke bla i nettverksmappen.")}), 400
+    return jsonify(resp)
 
 
 @admin_api_bp.get("/movies/nas")

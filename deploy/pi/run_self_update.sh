@@ -179,10 +179,10 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v wg-quick >/dev/null 2>&1 
 fi
 
 # Sikre NAS SMB/CIFS og NFS-verktøy (både klient og innebygd NFS NAS-tjener) isolert
-if ! [[ -x /sbin/mount.cifs || -x /usr/sbin/mount.cifs ]] || ! [[ -x /sbin/mount.nfs || -x /usr/sbin/mount.nfs ]] || ! [[ -x /usr/sbin/exportfs || -x /sbin/exportfs ]]; then
-  echo "[$(date -Is)] Installerer cifs-utils, nfs-common og nfs-kernel-server for SMB/NFS-deling..."
+if ! [[ -x /sbin/mount.cifs || -x /usr/sbin/mount.cifs ]] || ! command -v smbclient >/dev/null 2>&1 || ! [[ -x /sbin/mount.nfs || -x /usr/sbin/mount.nfs ]] || ! [[ -x /usr/sbin/exportfs || -x /sbin/exportfs ]]; then
+  echo "[$(date -Is)] Installerer cifs-utils, smbclient, nfs-common og nfs-kernel-server for SMB/NFS-deling..."
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 update -y >/dev/null 2>&1 || true
-  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends cifs-utils nfs-common nfs-kernel-server exfatprogs ntfs-3g >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends cifs-utils smbclient nfs-common nfs-kernel-server exfatprogs ntfs-3g >/dev/null 2>&1 || true
   if [[ ! -f /etc/exports.d/midio-nas.exports ]]; then
     systemctl stop nfs-server.service 2>/dev/null || true
   fi

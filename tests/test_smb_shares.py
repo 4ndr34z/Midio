@@ -674,6 +674,125 @@ class SmbShareMusicAndAudiobooksTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 nas_hook._resolve_slot_mount_point(base_ab, "../etc")
 
+    def test_nas_folder_browser_and_progressive_movie_scan(self) -> None:
+        from hostd.backends.movie_engine import MovieEngine
+        from hostd.daemon import MidioStateEngine
+
+        run_dir = self.tmp_dir / "browse_run"
+        state_dir = self.tmp_dir / "browse_state"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(parents=True, exist_ok=True)
+
+        # Simuler ekte NAS-struktur som på 192.168.6.23/Disk2 (med tomme sda..sdc + DEV3302_1/Filmer + Serier)
+        sim_nas = state_dir / "sim-remote-nas" / "192.168.6.23"
+        (sim_nas / "StarTech" / "Video").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "sda").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "sdb").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "sdc").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "DEV3302_1" / "Filmer" / "Action").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "DEV3302_1" / "Filmer" / "Komedie").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "DEV3302_1" / "Serier" / "Dexter").mkdir(parents=True, exist_ok=True)
+        (sim_nas / "Disk2" / "DEV3302_1" / "Filmer" / "Interstellar.2014.1080p.mkv").write_bytes(b"\x00" * 64)
+
+        mv_local = self.tmp_dir / "mv_browse_local"
+        mv_nas = self.tmp_dir / "mv_browse_nas"
+        mv_local.mkdir(parents=True, exist_ok=True)
+        mv_nas.mkdir(parents=True, exist_ok=True)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "MIDIO_MOVIES_DIR": str(mv_local),
+                "MIDIO_MOVIES_NAS_DIR": str(mv_nas),
+                "MIDIO_AUDIOBOOKS_DIR": str(self.tmp_dir / "ab_b_loc"),
+                "MIDIO_AUDIOBOOKS_NAS_DIR": str(self.tmp_dir / "ab_b_nas"),
+            },
+        ):
+            engine = MidioStateEngine(run_dir=run_dir, state_dir=state_dir, env_mode="dev")
+            try:
+                # 1. Bla på server-roten -> lister shares (Disk2 og StarTech)
+                res_shares = engine.handle_rpc(
+                    {
+                        "cmd": "nas_browse",
+                        "config": {"target": "movies", "protocol": "smb", "host": "192.168.6.23", "share": ""},
+                    }
+                )
+                self.assertTrue(res_shares["ok"])
+                self.assertEqual(res_shares["mode"], "shares")
+                self.assertEqual([e["share"] for e in res_shares["entries"]], ["Disk2", "StarTech"])
+
+                # 2. Bla i Disk2 -> DEV3302_1 (ikke-tom) skal sorteres FØR tomme sda, sdb, sdc!
+                res_disk2 = engine.handle_rpc(
+                    {
+                        "cmd": "nas_browse",
+                        "config": {"target": "movies", "protocol": "smb", "host": "192.168.6.23", "share": "Disk2"},
+                    }
+                )
+                self.assertTrue(res_disk2["ok"])
+                self.assertEqual(res_disk2["mode"], "folders")
+                names_disk2 = [e["name"] for e in res_disk2["entries"]]
+                self.assertEqual(names_disk2[0], "DEV3302_1")
+                self.assertFalse(res_disk2["entries"][0]["is_empty"])
+                self.assertTrue(all(e["is_empty"] for e in res_disk2["entries"][1:]))
+
+                # 3. Bla ned i Disk2 / DEV3302_1 -> viser Filmer (2 undermapper + 1 mediefil) og Serier (1 undermappe)
+                res_sub = engine.handle_rpc(
+                    {
+                        "cmd": "nas_browse",
+                        "config": {
+                            "target": "movies",
+                            "protocol": "smb",
+                            "host": "192.168.6.23",
+                            "share": "Disk2",
+                            "subdir": "DEV3302_1",
+                        },
+                    }
+                )
+                self.assertTrue(res_sub["ok"])
+                self.assertEqual(res_sub["parent_subdir"], "")
+                by_name = {e["name"]: e for e in res_sub["entries"]}
+                self.assertIn("Filmer", by_name)
+                self.assertIn("Serier", by_name)
+                self.assertEqual(by_name["Filmer"]["subdir"], "DEV3302_1/Filmer")
+                self.assertEqual(by_name["Filmer"]["subfolder_count"], 2)
+                self.assertEqual(by_name["Filmer"]["media_count"], 1)
+
+                # 4. Sikkerhet: Loopback og path-traversal blokkeres
+                bad_loop = engine.handle_rpc(
+                    {"cmd": "nas_browse", "config": {"target": "movies", "host": "127.0.0.1", "share": "Disk2"}}
+                )
+                self.assertFalse(bad_loop["ok"])
+                bad_trav = engine.handle_rpc(
+                    {
+                        "cmd": "nas_browse",
+                        "config": {"target": "movies", "host": "192.168.6.23", "share": "Disk2", "subdir": "../StarTech"},
+                    }
+                )
+                self.assertFalse(bad_trav["ok"])
+
+                # 5. Skannestatus for Filmer & Serier eksponeres både i media_scan_status og movies snapshot
+                nas_root = engine.movies.nas_root
+                (nas_root / "nas_1").mkdir(parents=True, exist_ok=True)
+                (nas_root / "nas_2").mkdir(parents=True, exist_ok=True)
+                (nas_root / "nas_1" / "Dune.2021.1080p.mkv").write_bytes(b"\x00" * 16384)
+                (nas_root / "nas_2" / "Dexter.S01E01.720p.mkv").write_bytes(b"\x00" * 16384)
+                engine.movies.mount_nas_share({"slot_id": "nas_1", "host": "192.168.6.23", "share": "StarTech"})
+                engine.movies.mount_nas_share({"slot_id": "nas_2", "host": "192.168.6.23", "share": "Disk2", "subdir": "DEV3302_1/Serier"})
+                engine.movies.scan_now(reason="unit_test", blocking=True)
+
+                snap = engine.movies.get_catalog_snapshot()
+                self.assertIn("scan", snap)
+                self.assertFalse(snap["scan"]["scanning"])
+                self.assertEqual(snap["scan"]["movies_count"], 1)
+                self.assertEqual(snap["scan"]["series_count"], 1)
+
+                ms_status = engine.get_media_scan_status()
+                self.assertIn("movies", ms_status)
+                self.assertEqual(ms_status["movies"]["movies_count"], 1)
+                self.assertEqual(ms_status["movies"]["series_count"], 1)
+            finally:
+                engine.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

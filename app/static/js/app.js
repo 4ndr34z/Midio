@@ -5294,6 +5294,460 @@
     return `//${c.host}/${c.share || ""}${subPart}`;
   }
 
+  const nasBrowserState = {
+    open: false,
+    target: "movies",
+    prefix: "movie-nas",
+    formId: "movie-nas-form",
+    host: "",
+    share: "",
+    subdir: "",
+    parentSubdir: null,
+    mode: "shares",
+    reqSeq: 0,
+  };
+
+  function getNasBrowserTargetMeta(target) {
+    if (target === "music") {
+      return {
+        target: "music",
+        prefix: "music-smb",
+        formId: "music-smb-form",
+        titleLabel: tx("Musikk", "Music"),
+        getAuthMode: () => (musicSmbState.authMode === "credentials" ? "credentials" : "anonymous"),
+        getEditingId: () => musicSmbState.editingId || "",
+        getConnections: () => musicSmbState.lastInfo?.connections || [],
+        markTouched: () => {
+          musicSmbState.formTouched = true;
+        },
+      };
+    }
+    if (target === "audiobooks") {
+      return {
+        target: "audiobooks",
+        prefix: "ab-nas",
+        formId: "ab-nas-form",
+        titleLabel: tx("Lydbøker", "Audiobooks"),
+        getAuthMode: () => (abState.nasAuthMode === "credentials" ? "credentials" : "anonymous"),
+        getEditingId: () => abState.nasEditingId || "",
+        getConnections: () => abState.lastNasInfo?.connections || [],
+        markTouched: () => {
+          abState.nasFormTouched = true;
+        },
+      };
+    }
+    return {
+      target: "movies",
+      prefix: "movie-nas",
+      formId: "movie-nas-form",
+      titleLabel: tx("Filmer & Serier", "Movies & Series"),
+      getAuthMode: () => (movieState.nasAuthMode === "credentials" ? "credentials" : "anonymous"),
+      getEditingId: () => movieState.nasEditingId || "",
+      getConnections: () => movieState.lastNasInfo?.connections || [],
+      markTouched: () => {
+        movieState.nasFormTouched = true;
+      },
+    };
+  }
+
+  function closeNasFolderBrowser() {
+    const modal = document.getElementById("nas-folder-browser-modal");
+    if (!modal) return;
+    nasBrowserState.open = false;
+    nasBrowserState.reqSeq += 1;
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+
+  function applyNasBrowserSelection(shareVal, subdirVal, { connectImmediately = false } = {}) {
+    const meta = getNasBrowserTargetMeta(nasBrowserState.target);
+    const hEl = document.getElementById(`${meta.prefix}-host`);
+    const sEl = document.getElementById(`${meta.prefix}-share`);
+    const subEl = document.getElementById(`${meta.prefix}-subdir`);
+    const lblEl = document.getElementById(`${meta.prefix}-label`);
+
+    if (hEl && nasBrowserState.host) hEl.value = nasBrowserState.host;
+    if (sEl) sEl.value = shareVal || "";
+    if (subEl) subEl.value = subdirVal || "";
+
+    if (lblEl && !lblEl.value.trim() && shareVal) {
+      const leaf = subdirVal ? subdirVal.split("/").filter(Boolean).slice(-1)[0] : "";
+      lblEl.value = leaf ? `${shareVal} · ${leaf}` : shareVal;
+    }
+    meta.markTouched();
+    closeNasFolderBrowser();
+
+    if (connectImmediately) {
+      const formEl = document.getElementById(meta.formId);
+      if (formEl && typeof formEl.requestSubmit === "function") {
+        formEl.requestSubmit();
+      } else if (formEl) {
+        formEl.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      }
+    } else {
+      const disp = subdirVal ? `${shareVal}/${subdirVal}` : shareVal;
+      showToast(tx(`Valgte mappen «${disp}». Trykk Koble til for å lagre.`, `Selected "${disp}". Click Connect to save.`));
+    }
+  }
+
+  function renderNasBrowserBreadcrumbs() {
+    const bcWrap = document.getElementById("nas-browser-breadcrumbs");
+    const upBtn = document.getElementById("nas-browser-up-btn");
+    if (!bcWrap) return;
+    clearChildren(bcWrap);
+
+    const srvBtn = el(
+      "button",
+      !nasBrowserState.share
+        ? "rounded-lg bg-amber-500/20 border border-amber-400/40 px-2.5 py-1 font-mono text-xs font-extrabold text-amber-200"
+        : "rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-zinc-200 hover:bg-white/12",
+      `🖧 ${nasBrowserState.host}`
+    );
+    srvBtn.type = "button";
+    srvBtn.addEventListener("click", () => {
+      fetchNasBrowserLevel({ share: "", subdir: "", listShares: true });
+    });
+    bcWrap.appendChild(srvBtn);
+
+    if (nasBrowserState.share) {
+      bcWrap.appendChild(el("span", "px-0.5 text-zinc-500", "/"));
+      const shActive = !nasBrowserState.subdir;
+      const shBtn = el(
+        "button",
+        shActive
+          ? "rounded-lg bg-amber-500/20 border border-amber-400/40 px-2.5 py-1 text-xs font-extrabold text-amber-200"
+          : "rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-200 hover:bg-white/12",
+        nasBrowserState.share
+      );
+      shBtn.type = "button";
+      shBtn.addEventListener("click", () => {
+        fetchNasBrowserLevel({ share: nasBrowserState.share, subdir: "" });
+      });
+      bcWrap.appendChild(shBtn);
+    }
+
+    if (nasBrowserState.share && nasBrowserState.subdir) {
+      const parts = nasBrowserState.subdir.split("/").filter(Boolean);
+      parts.forEach((seg, idx) => {
+        bcWrap.appendChild(el("span", "px-0.5 text-zinc-500", "/"));
+        const cumSub = parts.slice(0, idx + 1).join("/");
+        const isLast = idx === parts.length - 1;
+        const segBtn = el(
+          "button",
+          isLast
+            ? "rounded-lg bg-amber-500/20 border border-amber-400/40 px-2.5 py-1 text-xs font-extrabold text-amber-200"
+            : "rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-bold text-zinc-200 hover:bg-white/12",
+          seg
+        );
+        segBtn.type = "button";
+        segBtn.addEventListener("click", () => {
+          fetchNasBrowserLevel({ share: nasBrowserState.share, subdir: cumSub });
+        });
+        bcWrap.appendChild(segBtn);
+      });
+    }
+
+    if (upBtn) {
+      upBtn.disabled = !nasBrowserState.share;
+    }
+  }
+
+  function renderNasBrowserPayload(data) {
+    const listWrap = document.getElementById("nas-browser-list");
+    const curBar = document.getElementById("nas-browser-current-bar");
+    const curPathEl = document.getElementById("nas-browser-current-path");
+    const curBadgeEl = document.getElementById("nas-browser-current-badge");
+    const manualBar = document.getElementById("nas-browser-manual-share-bar");
+    const selCurBtn = document.getElementById("nas-browser-select-current-btn");
+    const connCurBtn = document.getElementById("nas-browser-connect-current-btn");
+    if (!listWrap) return;
+    clearChildren(listWrap);
+
+    nasBrowserState.mode = data.mode || "shares";
+    nasBrowserState.host = data.host || nasBrowserState.host;
+    nasBrowserState.share = data.share || "";
+    nasBrowserState.subdir = data.subdir || "";
+    nasBrowserState.parentSubdir = data.parent_subdir ?? null;
+
+    renderNasBrowserBreadcrumbs();
+
+    const hasSelectedShare = Boolean(nasBrowserState.share);
+    if (selCurBtn) selCurBtn.disabled = !hasSelectedShare;
+    if (connCurBtn) connCurBtn.disabled = !hasSelectedShare;
+
+    if (manualBar) {
+      const showManual = !hasSelectedShare;
+      manualBar.classList.toggle("hidden", !showManual);
+      manualBar.classList.toggle("flex", showManual);
+    }
+
+    if (curBar && curPathEl && curBadgeEl) {
+      if (hasSelectedShare) {
+        const proto = data.protocol || "smb";
+        const dispPath = formatSmbConnectionDisplayPath({
+          protocol: proto,
+          host: nasBrowserState.host,
+          share: nasBrowserState.share,
+          subdir: nasBrowserState.subdir,
+        });
+        curPathEl.textContent = dispPath;
+        const mCnt = Number(data.current_media_count || 0);
+        const dCnt = Array.isArray(data.entries) ? data.entries.length : 0;
+        if (mCnt > 0) {
+          curBadgeEl.textContent = tx(`${mCnt} mediefiler her`, `${mCnt} media files here`);
+        } else {
+          curBadgeEl.textContent = tx(`${dCnt} undermapper`, `${dCnt} subfolders`);
+        }
+        curBar.classList.remove("hidden");
+        curBar.classList.add("flex");
+      } else {
+        curBar.classList.add("hidden");
+        curBar.classList.remove("flex");
+      }
+    }
+
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    if (entries.length === 0) {
+      const emptyMsg = hasSelectedShare
+        ? tx(
+            Number(data.current_media_count || 0) > 0
+              ? `Ingen flere undermapper her (${data.current_media_count} mediefiler ligger direkte i denne mappen). Klikk «✓ Koble til denne mappen nå» nederst.`
+              : "Ingen undermapper funnet i denne mappen. Du kan fortsatt velge denne mappen nederst.",
+            "No subfolders inside this directory. You can select this directory below."
+          )
+        : tx(
+            "Fant ingen synlige delte mapper på serveren. Skriv inn share-navnet direkte i feltet over (f.eks. Disk2) og trykk «Åpne share».",
+            "No shares listed by server. Enter the share name above (e.g. Disk2) and click Open share."
+          );
+      listWrap.appendChild(
+        el("div", "rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-xs text-zinc-300", emptyMsg)
+      );
+      return;
+    }
+
+    entries.forEach((entry) => {
+      const isShare = entry.kind === "share";
+      const isEmptyDir = !isShare && Boolean(entry.is_empty);
+      const row = el(
+        "div",
+        isEmptyDir
+          ? "flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2 opacity-65 transition hover:opacity-100"
+          : "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] p-2 transition hover:border-amber-400/35 hover:bg-white/[0.08]"
+      );
+
+      const drillBtn = el("button", "flex min-w-0 flex-1 items-center gap-2.5 text-left px-1.5 py-1");
+      drillBtn.type = "button";
+      const iconSpan = el("span", "shrink-0 text-base", isShare ? "🗄️" : isEmptyDir ? "📁" : "📂");
+      drillBtn.appendChild(iconSpan);
+
+      const textCol = el("div", "min-w-0 flex-1");
+      const titleRow = el("div", "flex flex-wrap items-center gap-2");
+      titleRow.appendChild(el("span", "truncate text-xs font-extrabold text-white sm:text-sm", entry.name || entry.share));
+
+      if (isShare && entry.already_mounted) {
+        titleRow.appendChild(
+          el(
+            "span",
+            "rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200",
+            tx("Tilkoblet", "Mounted")
+          )
+        );
+      } else if (!isShare) {
+        const subCnt = Number(entry.subfolder_count || 0);
+        const medCnt = Number(entry.media_count || 0);
+        const plus = entry.has_more ? "+" : "";
+        if (isEmptyDir) {
+          titleRow.appendChild(
+            el("span", "rounded-full bg-white/[0.05] px-2 py-0.5 text-[10px] font-semibold text-zinc-400", tx("Tom mappe", "Empty"))
+          );
+        } else {
+          const parts = [];
+          if (subCnt > 0) parts.push(`${subCnt}${plus} ${tx(subCnt === 1 ? "undermappe" : "undermapper", "subfolders")}`);
+          if (medCnt > 0) parts.push(`${medCnt}${plus} ${tx(medCnt === 1 ? "mediefil" : "mediefiler", "media files")}`);
+          if (parts.length > 0) {
+            titleRow.appendChild(
+              el(
+                "span",
+                "rounded-full border border-amber-400/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-200",
+                parts.join(" · ")
+              )
+            );
+          }
+        }
+      }
+      textCol.appendChild(titleRow);
+
+      if (isShare && entry.comment && !entry.already_mounted) {
+        textCol.appendChild(el("p", "truncate text-[11px] text-zinc-400", entry.comment));
+      }
+      drillBtn.appendChild(textCol);
+
+      drillBtn.addEventListener("click", () => {
+        fetchNasBrowserLevel({
+          share: entry.share || "",
+          subdir: entry.subdir || "",
+        });
+      });
+      row.appendChild(drillBtn);
+
+      const actionsWrap = el("div", "flex shrink-0 items-center gap-1.5");
+      const pickBtn = el(
+        "button",
+        "rounded-lg border border-white/15 bg-white/[0.07] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/15 hover:text-white",
+        tx("Velg", "Select")
+      );
+      pickBtn.type = "button";
+      pickBtn.addEventListener("click", () => {
+        applyNasBrowserSelection(entry.share || "", entry.subdir || "", { connectImmediately: false });
+      });
+      actionsWrap.appendChild(pickBtn);
+
+      if (!isEmptyDir) {
+        const quickConnBtn = el(
+          "button",
+          "rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/25",
+          tx("Koble til", "Connect")
+        );
+        quickConnBtn.type = "button";
+        quickConnBtn.addEventListener("click", () => {
+          applyNasBrowserSelection(entry.share || "", entry.subdir || "", { connectImmediately: true });
+        });
+        actionsWrap.appendChild(quickConnBtn);
+      }
+
+      row.appendChild(actionsWrap);
+      listWrap.appendChild(row);
+    });
+  }
+
+  async function fetchNasBrowserLevel({ share = "", subdir = "", listShares = false } = {}) {
+    const meta = getNasBrowserTargetMeta(nasBrowserState.target);
+    const loadingEl = document.getElementById("nas-browser-loading");
+    const errEl = document.getElementById("nas-browser-error");
+    const listWrap = document.getElementById("nas-browser-list");
+    const manualBar = document.getElementById("nas-browser-manual-share-bar");
+
+    const reqId = nasBrowserState.reqSeq + 1;
+    nasBrowserState.reqSeq = reqId;
+    nasBrowserState.share = listShares ? "" : share;
+    nasBrowserState.subdir = listShares ? "" : subdir;
+    renderNasBrowserBreadcrumbs();
+
+    if (errEl) errEl.classList.add("hidden");
+    if (listWrap) clearChildren(listWrap);
+    if (loadingEl) {
+      loadingEl.classList.remove("hidden");
+      loadingEl.classList.add("flex");
+    }
+
+    const authMode = meta.getAuthMode();
+    const proto = document.getElementById(`${meta.prefix}-proto`)?.value || "smb";
+    const userVal = authMode === "credentials" ? (document.getElementById(`${meta.prefix}-user`)?.value?.trim() || "") : "";
+    const passVal = authMode === "credentials" ? (document.getElementById(`${meta.prefix}-pass`)?.value || "") : "";
+    const domVal = authMode === "credentials" ? (document.getElementById(`${meta.prefix}-domain`)?.value?.trim() || "") : "";
+    const versVal = document.getElementById(`${meta.prefix}-vers`)?.value || "auto";
+
+    try {
+      const res = await apiRequest("/api/admin/nas-browse", "POST", {
+        target: meta.target,
+        id: meta.getEditingId(),
+        protocol: proto,
+        list_shares: Boolean(listShares),
+        auth_mode: authMode,
+        host: nasBrowserState.host,
+        share: listShares ? "" : share,
+        subdir: listShares ? "" : subdir,
+        username: userVal,
+        password: passVal,
+        domain: domVal,
+        smb_version: versVal,
+      });
+      if (reqId !== nasBrowserState.reqSeq || !nasBrowserState.open) return;
+      renderNasBrowserPayload(res);
+    } catch (err) {
+      if (reqId !== nasBrowserState.reqSeq || !nasBrowserState.open) return;
+      if (errEl) {
+        errEl.textContent = err.message || tx("Kunne ikke bla i nettverksmappen.", "Could not browse network share.");
+        errEl.classList.remove("hidden");
+      }
+      if (manualBar) {
+        manualBar.classList.remove("hidden");
+        manualBar.classList.add("flex");
+      }
+    } finally {
+      if (reqId === nasBrowserState.reqSeq && loadingEl) {
+        loadingEl.classList.add("hidden");
+        loadingEl.classList.remove("flex");
+      }
+    }
+  }
+
+  function openNasFolderBrowser(target) {
+    const meta = getNasBrowserTargetMeta(target);
+    const hEl = document.getElementById(`${meta.prefix}-host`);
+    const sEl = document.getElementById(`${meta.prefix}-share`);
+    const subEl = document.getElementById(`${meta.prefix}-subdir`);
+
+    autoSplitSmbUncInputs(hEl, sEl, subEl);
+    let hostVal = hEl?.value?.trim() || "";
+    if (!hostVal) {
+      // Hent gjerne sist brukte server-IP fra eksisterende tilkoblinger slik at ny mappe fra samme NAS tar 1 klikk
+      const existingConns = [
+        ...meta.getConnections(),
+        ...(movieState.lastNasInfo?.connections || []),
+        ...(abState.lastNasInfo?.connections || []),
+        ...(musicSmbState.lastInfo?.connections || []),
+      ];
+      const prevHost = existingConns.find((c) => c && c.host)?.host || "";
+      if (prevHost && hEl) {
+        hostVal = prevHost;
+        hEl.value = prevHost;
+      }
+    }
+
+    if (!hostVal) {
+      showToast(
+        tx(
+          "Skriv inn serverens IP-adresse eller vertsnavn (f.eks. 192.168.6.23) først.",
+          "Enter the server IP address or hostname (e.g. 192.168.6.23) first."
+        ),
+        true
+      );
+      hEl?.focus();
+      return;
+    }
+
+    nasBrowserState.open = true;
+    nasBrowserState.target = meta.target;
+    nasBrowserState.prefix = meta.prefix;
+    nasBrowserState.formId = meta.formId;
+    nasBrowserState.host = hostVal;
+    const initShare = sEl?.value?.trim() || "";
+    const initSubdir = subEl?.value?.trim() || "";
+
+    const titleEl = document.getElementById("nas-browser-title");
+    if (titleEl) {
+      titleEl.textContent = tx(
+        `Bla gjennom mapper – ${meta.titleLabel} (${hostVal})`,
+        `Browse folders — ${meta.titleLabel} (${hostVal})`
+      );
+    }
+    const manualInp = document.getElementById("nas-browser-manual-share-input");
+    if (manualInp) manualInp.value = initShare;
+
+    const modal = document.getElementById("nas-folder-browser-modal");
+    if (modal) {
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
+
+    fetchNasBrowserLevel({
+      share: initShare,
+      subdir: initSubdir,
+      listShares: !initShare,
+    });
+  }
+
   function populateSmbFormInputs(prefix, conn, setAuthModeFn) {
     const lblEl = document.getElementById(`${prefix}-label`);
     const pEl = document.getElementById(`${prefix}-proto`);
@@ -13120,33 +13574,120 @@
     }
   }
 
+  const adminMediaScanState = {
+    cache: {},
+    pollTimer: null,
+  };
+
+  function ensureAdminMediaScanPoller() {
+    if (adminMediaScanState.pollTimer) return;
+    adminMediaScanState.pollTimer = setTimeout(async () => {
+      adminMediaScanState.pollTimer = null;
+      const adminModal = document.getElementById("admin-modal");
+      if (!isAdmin || !adminModal || adminModal.classList.contains("hidden")) return;
+      try {
+        const res = await apiRequest("/api/admin/media-scan", "POST", {});
+        if (res?.media_scan) renderAdminMediaScan(res.media_scan);
+      } catch (_e) {}
+    }, 2500);
+  }
+
   function renderAdminMediaScan(ms) {
     if (!ms || typeof ms !== "object") return;
+    adminMediaScanState.cache = {
+      ...adminMediaScanState.cache,
+      ...ms,
+      audiobooks: ms.audiobooks ? { ...(adminMediaScanState.cache.audiobooks || {}), ...ms.audiobooks } : (adminMediaScanState.cache.audiobooks || {}),
+      movies: ms.movies ? { ...(adminMediaScanState.cache.movies || {}), ...ms.movies } : (adminMediaScanState.cache.movies || {}),
+      music: ms.music ? { ...(adminMediaScanState.cache.music || {}), ...ms.music } : (adminMediaScanState.cache.music || {}),
+    };
+    const merged = adminMediaScanState.cache;
+
     const sel = document.getElementById("admin-media-scan-interval");
-    if (sel && ms.interval_mode) {
-      sel.value = ms.interval_mode;
+    if (sel && merged.interval_mode) {
+      sel.value = merged.interval_mode;
     }
+    const abScan = merged.audiobooks || {};
+    const mvScan = merged.movies || {};
+    const muScan = merged.music || {};
+    const isScanning = Boolean(mvScan.scanning || abScan.scanning || muScan.scanning);
+
+    // Oppdater statuslinje på Film-NAS og Lydbok-NAS kortene i Innstillinger -> Lagring
+    const mvMsg = document.getElementById("movie-nas-status-msg");
+    const mvRescanBtn = document.getElementById("movie-nas-rescan-btn");
+    if (mvRescanBtn) {
+      mvRescanBtn.textContent = mvScan.scanning ? tx("⏳ Skanner...", "⏳ Scanning...") : tx("↻ Skann nå", "↻ Scan now");
+    }
+    if (mvMsg) {
+      if (mvScan.scanning) {
+        const pTxt = mvScan.total > 0 ? ` (${mvScan.processed || 0}/${mvScan.total})` : "";
+        const foundTxt = (mvScan.movies_count || mvScan.series_count)
+          ? ` · ${mvScan.movies_count || 0} filmer / ${mvScan.series_count || 0} serier`
+          : "";
+        mvMsg.textContent = `${tx("Skanner nå", "Scanning")}${pTxt}${foundTxt}...`;
+        mvMsg.className = "font-mono text-xs font-bold text-amber-300";
+      } else if (Number(mvScan.movies_count || 0) > 0 || Number(mvScan.series_count || 0) > 0) {
+        mvMsg.textContent = `${mvScan.movies_count || 0} ${tx("filmer", "movies")} · ${mvScan.series_count || 0} ${tx("serier", "series")}`;
+        mvMsg.className = "font-mono text-xs font-medium text-emerald-300";
+      }
+    }
+
+    const abMsg = document.getElementById("ab-nas-status-msg");
+    const abRescanBtn = document.getElementById("ab-nas-rescan-btn");
+    if (abRescanBtn) {
+      abRescanBtn.textContent = abScan.scanning ? tx("⏳ Skanner...", "⏳ Scanning...") : tx("↻ Skann nå", "↻ Scan now");
+    }
+    if (abMsg && abScan.scanning) {
+      const pTxt = abScan.total > 0 ? ` (${abScan.processed || 0}/${abScan.total})` : "";
+      abMsg.textContent = `${tx("Skanner lydbøker", "Scanning audiobooks")}${pTxt}...`;
+      abMsg.className = "font-mono text-xs font-bold text-amber-300";
+    } else if (abMsg && Number(abScan.books_count || 0) > 0) {
+      abMsg.textContent = `${abScan.books_count || 0} ${tx("lydbøker indeksert", "audiobooks indexed")}`;
+      abMsg.className = "font-mono text-xs font-medium text-emerald-300";
+    }
+
     const badge = document.getElementById("admin-media-scan-badge");
     if (badge) {
-      const abScan = ms.audiobooks || {};
-      const muScan = ms.music || {};
-      const isScanning = Boolean(abScan.scanning || muScan.scanning);
       if (isScanning) {
-        const progPart = abScan.total > 0 ? ` (${abScan.processed || 0}/${abScan.total})` : "";
-        badge.textContent = `${tx("Skanner nå", "Scanning")}${progPart}...`;
+        const parts = [];
+        if (mvScan.scanning) {
+          parts.push(mvScan.total > 0 ? `${tx("Filmer", "Movies")} ${mvScan.processed || 0}/${mvScan.total}` : tx("Filmer", "Movies"));
+        }
+        if (abScan.scanning) {
+          parts.push(abScan.total > 0 ? `${tx("Lydbøker", "Audiobooks")} ${abScan.processed || 0}/${abScan.total}` : tx("Lydbøker", "Audiobooks"));
+        }
+        if (muScan.scanning) {
+          parts.push(tx("Musikk", "Music"));
+        }
+        badge.textContent = `${tx("Skanner", "Scanning")}: ${parts.join(" • ")}...`;
         badge.className = "self-start rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-bold text-amber-200 sm:self-center";
       } else {
-        const ts = Number(ms.last_scan_ts || abScan.last_scan_ts || 0);
+        const ts = Math.max(
+          Number(merged.last_scan_ts || 0),
+          Number(mvScan.last_scan_ts || 0),
+          Number(abScan.last_scan_ts || 0)
+        );
         const booksCnt = Number(abScan.books_count || 0);
+        const movCnt = Number(mvScan.movies_count || 0);
+        const serCnt = Number(mvScan.series_count || 0);
         if (ts > 0) {
           const dt = new Date(ts * 1000);
           const hhmm = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-          badge.textContent = `${tx("Sist skannet", "Last scan")}: ${hhmm} • ${booksCnt} ${tx("lydbøker", "audiobooks")}`;
+          const summaryParts = [];
+          if (movCnt > 0 || serCnt > 0) {
+            summaryParts.push(`${movCnt} ${tx("filmer", "movies")}${serCnt > 0 ? ` / ${serCnt} ${tx("serier", "series")}` : ""}`);
+          }
+          summaryParts.push(`${booksCnt} ${tx("lydbøker", "audiobooks")}`);
+          badge.textContent = `${tx("Sist skannet", "Last scan")}: ${hhmm} • ${summaryParts.join(" • ")}`;
         } else {
           badge.textContent = tx("Klar", "Ready");
         }
         badge.className = "self-start rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200 sm:self-center";
       }
+    }
+
+    if (isScanning) {
+      ensureAdminMediaScanPoller();
     }
   }
 
@@ -16577,15 +17118,76 @@
     });
     document.getElementById("admin-media-scan-now-btn")?.addEventListener("click", async () => {
       try {
-        showToast(tx("Starter bakgrunnsskanning av musikk og lydbøker...", "Starting background scan of music and audiobooks..."));
+        showToast(tx("Starter bakgrunnsskanning av musikk, lydbøker, filmer og serier...", "Starting background scan of music, audiobooks, movies and series..."));
         const res = await apiRequest("/api/admin/media-scan", "POST", { run_now: true, target: "all" });
         if (res?.media_scan) renderAdminMediaScan(res.media_scan);
         loadAudiobooksOverview(false);
+        loadMoviesOverview(false);
         const qVal = document.getElementById("library-search")?.value?.trim() || "";
         setTimeout(() => loadLocalLibrary(qVal), 1800);
       } catch (err) {
         showToast(err.message, true);
       }
+    });
+
+    // Mappevelger-modal (SMB / NFS) hendelser
+    document.getElementById("music-smb-browse-btn")?.addEventListener("click", () => openNasFolderBrowser("music"));
+    document.getElementById("ab-nas-browse-btn")?.addEventListener("click", () => openNasFolderBrowser("audiobooks"));
+    document.getElementById("movie-nas-browse-btn")?.addEventListener("click", () => openNasFolderBrowser("movies"));
+    document.getElementById("nas-browser-close-btn")?.addEventListener("click", closeNasFolderBrowser);
+    document.getElementById("nas-browser-cancel-btn")?.addEventListener("click", closeNasFolderBrowser);
+    document.getElementById("nas-folder-browser-modal")?.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.id === "nas-folder-browser-modal") closeNasFolderBrowser();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && nasBrowserState.open) {
+        ev.stopPropagation();
+        closeNasFolderBrowser();
+      }
+    });
+    document.getElementById("nas-browser-up-btn")?.addEventListener("click", () => {
+      if (!nasBrowserState.share) return;
+      if (nasBrowserState.subdir) {
+        fetchNasBrowserLevel({ share: nasBrowserState.share, subdir: nasBrowserState.parentSubdir || "" });
+      } else {
+        fetchNasBrowserLevel({ share: "", subdir: "", listShares: true });
+      }
+    });
+    document.getElementById("nas-browser-refresh-btn")?.addEventListener("click", () => {
+      fetchNasBrowserLevel({
+        share: nasBrowserState.share,
+        subdir: nasBrowserState.subdir,
+        listShares: !nasBrowserState.share,
+      });
+    });
+    const openManualShareInBrowser = () => {
+      const inp = document.getElementById("nas-browser-manual-share-input");
+      const raw = inp?.value?.trim()?.replace(/\\/g, "/")?.replace(/^\/+|\/+$/g, "") || "";
+      if (!raw) {
+        showToast(tx("Skriv inn share-navn (f.eks. Disk2).", "Enter share name (e.g. Disk2)."), true);
+        inp?.focus();
+        return;
+      }
+      const segs = raw.split("/").filter(Boolean);
+      fetchNasBrowserLevel({
+        share: segs[0] || "",
+        subdir: segs.slice(1).join("/"),
+      });
+    };
+    document.getElementById("nas-browser-manual-share-btn")?.addEventListener("click", openManualShareInBrowser);
+    document.getElementById("nas-browser-manual-share-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        openManualShareInBrowser();
+      }
+    });
+    document.getElementById("nas-browser-select-current-btn")?.addEventListener("click", () => {
+      if (!nasBrowserState.share) return;
+      applyNasBrowserSelection(nasBrowserState.share, nasBrowserState.subdir, { connectImmediately: false });
+    });
+    document.getElementById("nas-browser-connect-current-btn")?.addEventListener("click", () => {
+      if (!nasBrowserState.share) return;
+      applyNasBrowserSelection(nasBrowserState.share, nasBrowserState.subdir, { connectImmediately: true });
     });
 
     // 4B. SMB / Nettverksmappe for Musikk (under Innstillinger -> Lagring)
@@ -19813,6 +20415,16 @@
         showToast(err.message, true);
       }
     });
+    document.getElementById("ab-nas-rescan-btn")?.addEventListener("click", async () => {
+      try {
+        showToast(tx("Starter skanning av lydbokmapper i bakgrunnen...", "Starting audiobook folder scan in background..."));
+        const res = await apiRequest("/api/admin/media-scan", "POST", { run_now: true, target: "audiobooks" });
+        if (res?.media_scan) renderAdminMediaScan(res.media_scan);
+        loadAudiobooksOverview(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
     document.getElementById("ab-nas-unmount-btn")?.addEventListener("click", async () => {
       try {
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
@@ -20342,6 +20954,9 @@
     movies: [],
     series: [],
     continueWatching: [],
+    scanning: false,
+    scanPollTimer: null,
+    overviewInFlight: false,
     dvd: null,
     dvdRip: null,
     dvdRipPollTimer: null,
@@ -20409,7 +21024,82 @@
     }
   }
 
+  function updateMovieScanBanner(scan) {
+    const wasScanning = Boolean(movieState.scanning);
+    const isScanning = Boolean(scan && scan.scanning);
+    movieState.scanning = isScanning;
+
+    const total = Number(scan?.total || 0);
+    const proc = Number(scan?.processed || 0);
+    const movCnt = Number(scan?.movies_count ?? movieState.movies.filter((m) => !m.is_series).length);
+    const serCnt = Number(scan?.series_count ?? movieState.series.length);
+
+    const banner = document.getElementById("movies-scan-banner");
+    const txt = document.getElementById("movies-scan-banner-text");
+    const pct = document.getElementById("movies-scan-banner-pct");
+    const tbBtn = document.getElementById("movies-toolbar-rescan-btn");
+
+    if (tbBtn) {
+      tbBtn.textContent = isScanning
+        ? (total > 0 ? `⏳ ${proc}/${total}` : tx("⏳ Skanner...", "⏳ Scanning..."))
+        : tx("↻ Skann", "↻ Scan");
+    }
+    if (banner) {
+      banner.classList.toggle("hidden", !isScanning);
+      banner.classList.toggle("flex", isScanning);
+    }
+    if (scan) {
+      renderAdminMediaScan({ movies: scan });
+    }
+
+    if (isScanning) {
+      if (txt) {
+        txt.textContent = total > 0
+          ? tx(
+              `Skanner filmer og serier (${proc} / ${total}) – ${movCnt} filmer og ${serCnt} serier klare...`,
+              `Scanning movies & series (${proc} / ${total}) — ${movCnt} movies and ${serCnt} series ready...`
+            )
+          : tx(
+              `Skanner nettverksmapper etter filmer og serier (${movCnt} filmer / ${serCnt} serier funnet)...`,
+              `Scanning folders for movies & series (${movCnt} movies / ${serCnt} series found)...`
+            );
+      }
+      if (pct) {
+        pct.textContent = total > 0 ? `${Math.min(99, Math.round((proc / total) * 100))}%` : "";
+      }
+      if (movieState.scanPollTimer) clearTimeout(movieState.scanPollTimer);
+      const scheduleMovieScanPoll = () => {
+        movieState.scanPollTimer = setTimeout(() => {
+          movieState.scanPollTimer = null;
+          if (!movieState.scanning) return;
+          if (movieState.overviewInFlight || document.hidden || movieState.modalOpen) {
+            scheduleMovieScanPoll();
+            return;
+          }
+          loadMoviesOverview(false);
+        }, 2500);
+      };
+      scheduleMovieScanPoll();
+    } else {
+      if (movieState.scanPollTimer) {
+        clearTimeout(movieState.scanPollTimer);
+        movieState.scanPollTimer = null;
+      }
+      if (wasScanning) {
+        renderAdminMediaScan({
+          movies: scan || {
+            scanning: false,
+            movies_count: movCnt,
+            series_count: serCnt,
+            last_scan_ts: Math.floor(Date.now() / 1000),
+          },
+        });
+      }
+    }
+  }
+
   async function loadMoviesOverview(forceRescan = false) {
+    movieState.overviewInFlight = true;
     try {
       const qProf = encodeURIComponent(movieState.profileSlug || "felles");
       const url = `/api/player/movies?profile=${qProf}${forceRescan ? "&rescan=1" : ""}`;
@@ -20440,6 +21130,7 @@
       syncDvdRipOptionsPanelUi();
       refreshOpenCinemaModalMetadata();
       renderMoviesCatalog();
+      updateMovieScanBanner(data.scan || null);
       if (data.tv_movie !== undefined) {
         renderTvMovieRemote(data.tv_movie);
       }
@@ -20454,6 +21145,8 @@
       }
     } catch (_err) {
       // Stille ved bakgrunnslasting
+    } finally {
+      movieState.overviewInFlight = false;
     }
   }
 
@@ -23203,13 +23896,15 @@
 
     const triggerRescan = async () => {
       try {
-        showToast(tx("Skanner filmbiblioteket...", "Scanning movie library..."));
-        await apiRequest("/api/player/movies/rescan", "POST", {});
-        setTimeout(() => loadMoviesOverview(true), 1200);
+        showToast(tx("Skanner etter nye filmer og serier i bakgrunnen...", "Scanning for new movies and series in background..."));
+        const res = await apiRequest("/api/player/movies/rescan", "POST", {});
+        updateMovieScanBanner(res?.scan || { scanning: true, phase: "walking", processed: 0, total: 0 });
+        setTimeout(() => loadMoviesOverview(false), 800);
       } catch (err) {
         showToast(err.message, true);
       }
     };
+    document.getElementById("movies-toolbar-rescan-btn")?.addEventListener("click", triggerRescan);
     document.getElementById("movies-rescan-btn")?.addEventListener("click", triggerRescan);
     document.getElementById("movies-empty-scan-btn")?.addEventListener("click", triggerRescan);
     document.getElementById("movies-open-nas-btn")?.addEventListener("click", openMovieNasAdminSetup);
@@ -24295,13 +24990,25 @@
         movieState.nasEditingId = "";
         movieState.nasFormTouched = false;
         renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+        updateMovieScanBanner({ scanning: true, phase: "walking", processed: 0, total: 0 });
         const syncedPeers = res.fleet_sync?.synced_peers || [];
         showToast(
           syncedPeers.length
             ? tx(`Film-NAS tilkoblet og delt i flåten (${syncedPeers.join(", ")})!`, `Movie NAS connected & synced to fleet (${syncedPeers.join(", ")})!`)
-            : tx("Film-NAS tilkoblet! Skanner filmer i bakgrunnen...", "Movie NAS connected! Indexing movies in background...")
+            : tx("Film-NAS tilkoblet! Skanner filmer og serier i bakgrunnen...", "Movie NAS connected! Indexing movies and series in background...")
         );
-        setTimeout(() => loadMoviesOverview(true), 1200);
+        setTimeout(() => loadMoviesOverview(false), 900);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    document.getElementById("movie-nas-rescan-btn")?.addEventListener("click", async () => {
+      try {
+        showToast(tx("Starter skanning av filmer og serier i bakgrunnen...", "Starting movies & series scan in background..."));
+        const res = await apiRequest("/api/admin/media-scan", "POST", { run_now: true, target: "movies" });
+        if (res?.media_scan) renderAdminMediaScan(res.media_scan);
+        updateMovieScanBanner(res?.media_scan?.movies || { scanning: true, phase: "walking", processed: 0, total: 0 });
+        setTimeout(() => loadMoviesOverview(false), 800);
       } catch (err) {
         showToast(err.message, true);
       }
