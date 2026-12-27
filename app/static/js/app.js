@@ -21077,7 +21077,7 @@
             return;
           }
           loadMoviesOverview(false);
-        }, 2500);
+        }, 4000);
       };
       scheduleMovieScanPoll();
     } else {

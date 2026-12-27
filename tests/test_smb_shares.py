@@ -790,6 +790,22 @@ class SmbShareMusicAndAudiobooksTests(unittest.TestCase):
                 self.assertIn("movies", ms_status)
                 self.assertEqual(ms_status["movies"]["movies_count"], 1)
                 self.assertEqual(ms_status["movies"]["series_count"], 1)
+
+                # 6. Verifiser at hostd.sock backlog >= 128 og at lydbokskanneren ignorerer Filmer/Serier-undermapper
+                from hostd.daemon import ThreadedUnixStreamServer
+
+                self.assertGreaterEqual(ThreadedUnixStreamServer.request_queue_size, 128)
+                ab_nas = engine.audiobooks.nas_root
+                (ab_nas / "nas_2" / "Filmer").mkdir(parents=True, exist_ok=True)
+                (ab_nas / "nas_2" / "Serier").mkdir(parents=True, exist_ok=True)
+                (ab_nas / "nas_2" / "Lydbøker" / "Snømannen").mkdir(parents=True, exist_ok=True)
+                (ab_nas / "nas_2" / "Filmer" / "Avatar.mp4").write_bytes(b"fake-video-mp4")
+                (ab_nas / "nas_2" / "Serier" / "Ep01.mp4").write_bytes(b"fake-series-mp4")
+                (ab_nas / "nas_2" / "Lydbøker" / "Snømannen" / "01.mp3").write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00")
+                engine.audiobooks.mount_nas_share({"slot_id": "nas_2", "host": "192.168.6.23", "share": "Disk2", "subdir": "DEV3302_1"})
+                ab_titles = [b["title"] for b in engine.audiobooks.list_books(force_rescan=True)]
+                self.assertTrue(any("Snømannen" in t for t in ab_titles))
+                self.assertFalse(any("Avatar" in t or "Filmer" in t or "Serier" in t for t in ab_titles))
             finally:
                 engine.shutdown()
 

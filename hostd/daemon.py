@@ -7335,6 +7335,18 @@ class MidioStateEngine:
             return fresh
 
     def get_status(self) -> dict[str, Any]:
+        if not self.backend.is_simulator:
+            now_m = time.monotonic()
+            with self._lock:
+                cur_rev = self.state_rev
+                cached_tup = getattr(self, "_fast_status_cache", None)
+                if (
+                    cached_tup is not None
+                    and cached_tup[0] == cur_rev
+                    and (now_m - cached_tup[1]) < 0.22
+                ):
+                    return dict(cached_tup[2])
+
         speakers = self.list_all_speakers()
         has_extra = any(sp.get("selected") and sp.get("type") in {"AirPlay 2", "Bluetooth", "HDMI TV"} for sp in speakers)
         aux = self._get_cached_aux_status()
@@ -7361,7 +7373,7 @@ class MidioStateEngine:
         dvd_rip_st = self.movies.get_dvd_rip_status()
         ab_cd_rip_st = self.audiobooks.get_cd_rip_status()
         with self._lock:
-            return {
+            status_out = {
                 "state_rev": self.state_rev,
                 "device_name": self.device_name,
                 "is_simulator": self.backend.is_simulator,
@@ -7431,6 +7443,9 @@ class MidioStateEngine:
                 "lyrics_offset_sec": round(float(self.lyrics_offset_sec), 2),
                 "mqtt": mqtt_st,
             }
+            if not self.backend.is_simulator:
+                self._fast_status_cache = (self.state_rev, time.monotonic(), dict(status_out))
+            return status_out
 
     # --- Platespiller / USB Line-In, TrueRoom Romkorreksjon, Flåte-synkgruppe & MQTT ---
     def _on_linein_auto_trigger(self, dev: dict[str, Any]) -> None:
@@ -11155,9 +11170,13 @@ class MidioStateEngine:
 
 class ThreadedUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = 128
 
 
 def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHandler]:
+    active_rpc_sem = threading.BoundedSemaphore(24)
+    long_poll_cmds = {"wait_status", "tv_remote_wait"}
+
     class RpcHandler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
             raw = self.rfile.readline(6_291_456)
@@ -11167,8 +11186,11 @@ def make_handler(engine: MidioStateEngine) -> type[socketserver.StreamRequestHan
                 req = json.loads(raw.decode("utf-8"))
                 if not isinstance(req, dict):
                     resp = {"ok": False, "error": "Forventet JSON-objekt"}
-                else:
+                elif str(req.get("cmd") or "") in long_poll_cmds:
                     resp = engine.handle_rpc(req)
+                else:
+                    with active_rpc_sem:
+                        resp = engine.handle_rpc(req)
             except Exception as exc:
                 logger.warning("RPC-feil: %s", exc)
                 resp = {"ok": False, "error": "Intern RPC-feil"}

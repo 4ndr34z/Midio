@@ -16,6 +16,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -185,9 +186,15 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+_SHARED_PUBLIC_SSL_CTX = ssl.create_default_context()
+_SHARED_SAFE_OPENER = urllib.request.build_opener(
+    _SafeRedirectHandler(),
+    urllib.request.HTTPSHandler(context=_SHARED_PUBLIC_SSL_CTX),
+)
+
+
 def _safe_fetch_bytes(url: str, timeout: float = 2.4, max_bytes: int = 262_144) -> tuple[bytes, str]:
     validated = _validate_public_url(url)
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
     req = urllib.request.Request(
         validated,
         headers={
@@ -196,7 +203,7 @@ def _safe_fetch_bytes(url: str, timeout: float = 2.4, max_bytes: int = 262_144) 
         },
     )
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with _SHARED_SAFE_OPENER.open(req, timeout=timeout) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:

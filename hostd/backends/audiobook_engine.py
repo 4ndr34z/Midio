@@ -27,6 +27,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
+from hostd.backends.scan_governor import (
+    GLOBAL_MEDIA_PROBE_SEM,
+    adaptive_scan_pace_sleep,
+    low_priority_subprocess_preexec,
+)
+
 logger = logging.getLogger("midio.audiobooks")
 
 AUDIOBOOK_EXTS = {
@@ -68,6 +74,14 @@ _IGNORED_SCAN_DIRS = {
     "$recycle.bin",
     "system volume information",
     "lost+found",
+    "filmer",
+    "movies",
+    "serier",
+    "tv-serier",
+    "tv series",
+    "musikkvideoer",
+    "music videos",
+    "video_ts",
 }
 
 _DISC_DIR_RE = re.compile(
@@ -828,11 +842,12 @@ class AudiobookEngine:
                     if books_snapshot is not None
                     else list(self._books_by_uid.values())
                 )
+                probes_copy = dict(self._file_probe_cache)
                 last_ts = self._last_scan_ts
             payload = {
                 "saved_at": time.time(),
                 "last_scan_ts": last_ts,
-                "probes": self._file_probe_cache,
+                "probes": probes_copy,
                 "books": books_to_save,
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -1107,29 +1122,33 @@ class AudiobookEngine:
         if ffprobe_bin:
             # Rask header-først probing (256 KB) slik at store .m4b/.mp3 over SMB/Wi-Fi aldri leser 5 MB unødvendig eller timer ut.
             # Faller tilbake til dyp 5 MB-analyse kun dersom varighet fortsatt er 0.
+            preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
+            adaptive_scan_pace_sleep(is_simulator=self.is_simulator)
             for probesize, analyzedur, tout in (("256k", "500k", 25.0), ("5M", "5M", 35.0)):
                 try:
-                    res = subprocess.run(
-                        [
-                            ffprobe_bin,
-                            "-v",
-                            "quiet",
-                            "-probesize",
-                            probesize,
-                            "-analyzeduration",
-                            analyzedur,
-                            "-print_format",
-                            "json",
-                            "-show_format",
-                            "-show_chapters",
-                            "-show_streams",
-                            str(path),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=tout,
-                        check=False,
-                    )
+                    with GLOBAL_MEDIA_PROBE_SEM:
+                        res = subprocess.run(
+                            [
+                                ffprobe_bin,
+                                "-v",
+                                "quiet",
+                                "-probesize",
+                                probesize,
+                                "-analyzeduration",
+                                analyzedur,
+                                "-print_format",
+                                "json",
+                                "-show_format",
+                                "-show_chapters",
+                                "-show_streams",
+                                str(path),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=tout,
+                            check=False,
+                            preexec_fn=preexec,
+                        )
                     if res.returncode == 0 and res.stdout:
                         pdata = json.loads(res.stdout)
                         probe_succeeded = True
@@ -1654,13 +1673,17 @@ class AudiobookEngine:
             with self._lock:
                 self._scan_status["phase"] = "probing"
                 self._scan_status["total"] = int(self._scan_status.get("total") or 0) + len(uncached_files)
-            workers = 3 if source_kind == "nas" else 4
+            workers = 1 if self.is_simulator else 2
             if len(uncached_files) > 1:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
+                done_batch = 0
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ab-probe") as pool:
                     futures = [pool.submit(self._probe_audio_file, uf) for uf in uncached_files]
                     for _fut in as_completed(futures):
+                        done_batch += 1
                         with self._lock:
                             self._scan_status["processed"] = int(self._scan_status.get("processed") or 0) + 1
+                        if not self.is_simulator and done_batch % 60 == 0:
+                            self._save_probe_cache()
             else:
                 self._probe_audio_file(uncached_files[0])
                 with self._lock:

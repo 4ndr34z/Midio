@@ -48,6 +48,13 @@ from hostd.backends.dvd_nav_pipe import (
 )
 from hostd.backends.video_player import _lock_optical_dvd_speed
 
+from hostd.backends.scan_governor import (
+    GLOBAL_MEDIA_PROBE_SEM,
+    SHARED_PUBLIC_SSL_CTX,
+    adaptive_scan_pace_sleep,
+    low_priority_subprocess_preexec,
+)
+
 logger = logging.getLogger("midio.movies")
 
 DVD_IMAGE_EXTS = {".iso", ".img"}
@@ -1532,7 +1539,7 @@ class MovieEngine:
                 if (not m.get("has_poster"))
                 or (online_ok and self._should_try_online_meta(m, force_retry=force_retry))
             ]
-        if not candidates:
+        if not candidates or self._enrich_lock.locked():
             return
         threading.Thread(
             target=self._enrich_metadata_and_posters_worker,
@@ -1720,12 +1727,13 @@ class MovieEngine:
             self._scan_status["processed"] = already_cached_cnt
 
         if to_probe:
-            workers = 1 if self.is_simulator else min(4, len(to_probe))
+            workers = 1 if self.is_simulator else min(2, len(to_probe))
             newly_done = 0
 
             def _probe_one(item_tup: tuple[int, str, Path, Path]) -> tuple[int, dict[str, Any] | None]:
                 i0, sk, rd, mp = item_tup
                 try:
+                    adaptive_scan_pace_sleep(is_simulator=self.is_simulator)
                     return i0, self._build_movie_entry(sk, rd, mp)
                 except OSError:
                     return i0, None
@@ -1737,8 +1745,8 @@ class MovieEngine:
                     with self._lock:
                         self._scan_status["processed"] = already_cached_cnt + newly_done
 
-                    # Progresiv publisering hvert 20. nye element: beholder eksisterende filmer og viser nye fortløpende!
-                    if not self.is_simulator and newly_done % 20 == 0:
+                    # Progresiv publisering hvert 25. nye element UTEN å vekke alle SSE-klienter midt i skanningen
+                    if not self.is_simulator and newly_done % 25 == 0:
                         partial_list: list[dict[str, Any]] = []
                         built_paths: set[str] = set()
                         for e_part in ordered_entries:
@@ -1750,9 +1758,8 @@ class MovieEngine:
                                 partial_list.append(m_old)
                         if partial_list:
                             self._apply_scanned_movies(partial_list, last_scan_ts=time.time())
-                            if newly_done % 80 == 0:
+                            if newly_done % 75 == 0:
                                 self._save_index_cache()
-                            self._notify_state_changed()
 
         for built in ordered_entries:
             if built is not None:
@@ -1787,7 +1794,7 @@ class MovieEngine:
         if new_uids_sig != prev_uids_sig or reason in {"manual", "nas_mount", "follow_up"}:
             self._notify_state_changed()
 
-        if needs_enrichment:
+        if needs_enrichment and not self._enrich_lock.locked():
             threading.Thread(
                 target=self._enrich_metadata_and_posters_worker,
                 args=(needs_enrichment[:120],),
@@ -1853,7 +1860,18 @@ class MovieEngine:
                 continue
 
             if is_d:
-                if name_low in {"subs", "subtitles", "undertekster", "sample", "extras", "featurettes"}:
+                if name_low in {
+                    "subs",
+                    "subtitles",
+                    "undertekster",
+                    "sample",
+                    "extras",
+                    "featurettes",
+                    "lydbøker",
+                    "lydboker",
+                    "audiobooks",
+                    "podcasts",
+                }:
                     continue
                 self._walk_movie_tree(
                     source_kind,
@@ -2039,26 +2057,52 @@ class MovieEngine:
                 "chapters": [],
             }
 
-        cmd = [
-            ffprobe_bin,
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-show_chapters",
-        ]
-        if is_dvd_src:
-            cmd.extend(["-f", "dvdvideo", "-title", str(dvd_main_title), str(media_path)])
-        else:
-            cmd.append(str(media_path))
+        def _build_ffprobe_cmd(fast_header: bool) -> list[str]:
+            c = [
+                ffprobe_bin,
+                "-v",
+                "quiet",
+            ]
+            if fast_header and not is_dvd_src:
+                c.extend(["-probesize", "1M", "-analyzeduration", "1500k"])
+            c.extend(
+                [
+                    "-print_format",
+                    "json",
+                    "-show_format",
+                    "-show_streams",
+                    "-show_chapters",
+                ]
+            )
+            if is_dvd_src:
+                c.extend(["-f", "dvdvideo", "-title", str(dvd_main_title), str(media_path)])
+            else:
+                c.append(str(media_path))
+            return c
 
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=16.0, check=False)
-            data = json.loads(res.stdout or "{}") if res.returncode == 0 else {}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            data = {}
+        data: dict[str, Any] = {}
+        preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
+        for fast_hdr in ((True, False) if not is_dvd_src else (False,)):
+            try:
+                with GLOBAL_MEDIA_PROBE_SEM:
+                    res = subprocess.run(
+                        _build_ffprobe_cmd(fast_hdr),
+                        capture_output=True,
+                        text=True,
+                        timeout=16.0,
+                        check=False,
+                        preexec_fn=preexec,
+                    )
+                parsed_d = json.loads(res.stdout or "{}") if res.returncode == 0 else {}
+                if isinstance(parsed_d, dict) and (parsed_d.get("streams") or parsed_d.get("format")):
+                    data = parsed_d
+                    if any(
+                        isinstance(s, dict) and str(s.get("codec_type") or "").lower() == "video"
+                        for s in (parsed_d.get("streams") or [])
+                    ):
+                        break
+            except (OSError, subprocess.SubprocessError, ValueError):
+                data = {}
 
         fmt = data.get("format") or {}
         fmt_tags = fmt.get("tags") if isinstance(fmt.get("tags"), dict) else {}
@@ -2525,11 +2569,11 @@ class MovieEngine:
         self._enrich_metadata_and_posters_worker(entries)
 
     def _wait_if_playback_busy(self) -> bool:
-        """Gir vikeplikt under aktiv TV-film eller DVD-avspilling. Returnerer True hvis motor stoppes."""
+        """Gir vikeplikt under aktiv TV-film, DVD-avspilling eller pågående katalogskanning."""
         wait_loops = 0
         while (
             not self._stop_ev.is_set()
-            and (self._tv_movie_playing or self.is_dvd_drive_busy())
+            and (self._tv_movie_playing or self.is_dvd_drive_busy() or self._scanning)
             and wait_loops < 600
         ):
             wait_loops += 1
@@ -2644,7 +2688,10 @@ class MovieEngine:
                             ]
                         )
                         try:
-                            subprocess.run(cmd, capture_output=True, timeout=10.0, check=False)
+                            adaptive_scan_pace_sleep(is_simulator=self.is_simulator)
+                            preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
+                            with GLOBAL_MEDIA_PROBE_SEM:
+                                subprocess.run(cmd, capture_output=True, timeout=10.0, check=False, preexec_fn=preexec)
                             if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
                                 tmp_jpg.replace(poster_file)
                                 self._mark_poster_ready(uid)
@@ -2759,7 +2806,7 @@ class MovieEngine:
                     sq_url,
                     headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"},
                 )
-                with urllib.request.urlopen(req, timeout=7.5) as resp:
+                with urllib.request.urlopen(req, timeout=7.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
                     sq_data = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
                 for row in (sq_data.get("results") or {}).get("bindings") or []:
                     tt = str((row.get("imdb") or {}).get("value") or "").strip()
@@ -2831,7 +2878,7 @@ class MovieEngine:
                         api_url,
                         headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"},
                     )
-                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    with urllib.request.urlopen(req, timeout=8.0, context=SHARED_PUBLIC_SSL_CTX) as resp:
                         w_data = json.loads(resp.read(1_800_000).decode("utf-8", errors="replace"))
                 except Exception as exc:
                     logger.debug("Wikipedia batch (%s) feilet: %s", host, exc)
@@ -2926,7 +2973,7 @@ class MovieEngine:
             if not need_image or not img_url or not _is_public_https_url(img_url):
                 return b""
             req_img = urllib.request.Request(img_url, headers={"User-Agent": "Midio-Cinema/2.3"})
-            with urllib.request.urlopen(req_img, timeout=3.5) as aresp:
+            with urllib.request.urlopen(req_img, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as aresp:
                 raw_b = aresp.read(1_600_000)
             if len(raw_b) > 1500 and (raw_b[:3] == b"\xff\xd8\xff" or raw_b[:4] == b"\x89PNG"):
                 return raw_b
@@ -2943,7 +2990,7 @@ class MovieEngine:
                     imdb_url,
                     headers={"User-Agent": "Midio-Cinema/2.3", "Accept": "application/json"},
                 )
-                with urllib.request.urlopen(req, timeout=3.5) as resp:
+                with urllib.request.urlopen(req, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
                     data = json.loads(resp.read(98304).decode("utf-8", errors="replace"))
                 candidates = [
                     d
@@ -3014,7 +3061,7 @@ class MovieEngine:
                 api_url = f"https://itunes.apple.com/search?{q}"
                 if _is_public_https_url(api_url):
                     req = urllib.request.Request(api_url, headers={"User-Agent": "Midio-Cinema/2.3"})
-                    with urllib.request.urlopen(req, timeout=2.8) as resp:
+                    with urllib.request.urlopen(req, timeout=2.8, context=SHARED_PUBLIC_SSL_CTX) as resp:
                         data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
                     for res_item in (data.get("results") or [])[:3]:
                         art_url = str(res_item.get("artworkUrl100") or "").strip()

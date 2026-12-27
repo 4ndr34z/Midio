@@ -157,6 +157,11 @@ def save_fleet_config(conn, cfg: dict[str, Any]) -> None:
     conn.commit()
 
 
+_LAN_UNVERIFIED_SSL_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_LAN_UNVERIFIED_SSL_CTX.check_hostname = False
+_LAN_UNVERIFIED_SSL_CTX.verify_mode = ssl.CERT_NONE
+
+
 def call_peer_json(
     host_or_ip: str,
     path: str,
@@ -210,9 +215,7 @@ def call_peer_json(
         ctx = None
         if scheme == "https":
             # Møteroms-/LAN-bokser har typisk lokalt selvsignert sertifikat (.local); autentisering sikres av Admin-PIN / 256-bit HMAC
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+            ctx = _LAN_UNVERIFIED_SSL_CTX
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 raw = resp.read(2_097_152)

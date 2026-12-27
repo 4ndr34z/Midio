@@ -430,12 +430,14 @@ def mutate_nas_music_store(
     return normalize_nas_music_store({"servers": servers, "active_server_id": active_id}), test_msg
 
 
+_VERIFIED_NAS_SSL_CTX = ssl.create_default_context()
+_UNVERIFIED_NAS_SSL_CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+_UNVERIFIED_NAS_SSL_CTX.check_hostname = False
+_UNVERIFIED_NAS_SSL_CTX.verify_mode = ssl.CERT_NONE
+
+
 def _build_ssl_ctx(verify_tls: bool) -> ssl.SSLContext:
-    ctx = ssl.create_default_context()
-    if not verify_tls:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    return _VERIFIED_NAS_SSL_CTX if verify_tls else _UNVERIFIED_NAS_SSL_CTX
 
 
 def _http_request(

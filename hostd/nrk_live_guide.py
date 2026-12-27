@@ -33,8 +33,10 @@ _CHANNEL_ALIASES: dict[str, str] = {
 
 _OSLO_TZ = ZoneInfo("Europe/Oslo")
 _LOCK = threading.Lock()
+_BATCH_SINGLEFLIGHT_LOCK = threading.Lock()
 _CHANNEL_NOW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _PROG_META_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_BATCH_GUIDE_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict[str, Any]]]] = {}
 
 
 def _parse_dotnet_epoch(raw_val: Any) -> float:
@@ -237,17 +239,36 @@ def fetch_nrk_guide_batch(channel_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not clean_ids:
         return {}
 
-    out: dict[str, dict[str, Any]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(clean_ids))) as pool:
-        futs = {pool.submit(fetch_nrk_channel_now, cid): cid for cid in clean_ids}
-        for fut, cid in futs.items():
-            try:
-                data = fut.result(timeout=4.0)
-                if data:
-                    out[cid] = data
-            except Exception:
-                continue
-    return out
+    batch_key = tuple(clean_ids)
+    now = time.time()
+    with _LOCK:
+        b_cached = _BATCH_GUIDE_CACHE.get(batch_key)
+        if b_cached and b_cached[0] > now:
+            return dict(b_cached[1])
+
+    # Singleflight-lås slik at samtidige forespørsler fra TV, Mac og mobil aldri spinner opp parallelle trådpuljer i Gunicorn
+    with _BATCH_SINGLEFLIGHT_LOCK:
+        now2 = time.time()
+        with _LOCK:
+            b_cached2 = _BATCH_GUIDE_CACHE.get(batch_key)
+            if b_cached2 and b_cached2[0] > now2:
+                return dict(b_cached2[1])
+
+        out: dict[str, dict[str, Any]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(clean_ids))) as pool:
+            futs = {pool.submit(fetch_nrk_channel_now, cid): cid for cid in clean_ids}
+            for fut, cid in futs.items():
+                try:
+                    data = fut.result(timeout=4.0)
+                    if data:
+                        out[cid] = data
+                except Exception:
+                    continue
+
+        if out:
+            with _LOCK:
+                _BATCH_GUIDE_CACHE[batch_key] = (time.time() + 20.0, dict(out))
+        return out
 
 
 def resolve_nrk_restart_playback(raw_channel_id: str, station_name: str = "") -> dict[str, Any]:
