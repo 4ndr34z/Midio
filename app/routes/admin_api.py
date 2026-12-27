@@ -43,6 +43,7 @@ from app.services.nas_music import (
     encrypt_nas_secret,
     load_music_smb_config,
     load_nas_config,
+    mutate_nas_music_store,
     public_music_smb_view,
     public_nas_config_view,
     test_nas_connection,
@@ -285,18 +286,28 @@ def admin_overview():
             )
             podcast_feeds = cur.fetchall()
         nas_cfg_pub = public_nas_config_view(load_nas_config(conn))
-        music_smb_pub = public_music_smb_view(load_music_smb_config(conn))
+        music_smb_raw = load_music_smb_config(conn)
         from app.services.audiobooks import load_audiobook_nas_config, public_audiobook_nas_view
         from app.services.fleet_config_sync import load_fleet_share_prefs
-        ab_nas_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn))
+        from app.services.movies import load_movie_nas_config, public_movie_nas_config
+        ab_nas_raw = load_audiobook_nas_config(conn)
+        movie_nas_raw = load_movie_nas_config(conn)
         fleet_share_prefs = load_fleet_share_prefs(conn)
 
     host_resp = hostd_rpc({"cmd": "status"})
     host_status = host_resp.get("status", {}) if host_resp.get("ok") else {}
     smb_st_resp = hostd_rpc({"cmd": "music_smb_status"}, timeout=4.0)
-    music_smb_pub["mount"] = smb_st_resp.get("smb_mount", {}) if smb_st_resp.get("ok") else {"mounted": False}
+    smb_mount_obj = smb_st_resp.get("smb_mount", {}) if smb_st_resp.get("ok") else {"mounted": False}
+    music_smb_pub = public_music_smb_view(music_smb_raw, mount_status=smb_mount_obj)
+    music_smb_pub["mount"] = smb_mount_obj
     ab_st_resp = hostd_rpc({"cmd": "audiobook_nas_status"}, timeout=4.0)
-    ab_nas_pub["mount"] = ab_st_resp.get("nas_mount", {}) if ab_st_resp.get("ok") else {"mounted": False}
+    ab_mount_obj = ab_st_resp.get("nas_mount", {}) if ab_st_resp.get("ok") else {"mounted": False}
+    ab_nas_pub = public_audiobook_nas_view(ab_nas_raw, mount_status=ab_mount_obj)
+    ab_nas_pub["mount"] = ab_mount_obj
+    mv_st_resp = hostd_rpc({"cmd": "movie_nas_status"}, timeout=4.0)
+    mv_mount_obj = mv_st_resp.get("nas_mount", {}) if mv_st_resp.get("ok") else {"mounted": False}
+    movie_nas_pub = public_movie_nas_config(movie_nas_raw, mount_status=mv_mount_obj)
+    movie_nas_pub["mount"] = mv_mount_obj
     hw_resp = hostd_rpc({"cmd": "hw_test"})
     hw_report = hw_resp.get("hardware", {}) if hw_resp.get("ok") else {}
     upd_resp = hostd_rpc({"cmd": "update_status", "force_check": False})
@@ -345,6 +356,7 @@ def admin_overview():
         "nas_music": nas_cfg_pub,
         "music_smb": music_smb_pub,
         "audiobook_nas": ab_nas_pub,
+        "movie_nas": movie_nas_pub,
         "media_scan": media_scan,
         "wireguard": wg_state,
         "usbip": usbip_state,
@@ -1630,6 +1642,58 @@ def admin_save_vinyl_id():
     return jsonify({"ok": True, "vinyl_id": resp.get("vinyl_id", {})})
 
 
+def _execute_smb_mount_operation(
+    *,
+    mount_cmd: str,
+    unmount_cmd: str,
+    status_cmd: str,
+    status_field: str,
+    mount_payload: dict[str, Any],
+    timeout_sec: float = 24.0,
+) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+    op = str(mount_payload.get("op") or ("mount" if mount_payload.get("enabled") else "unmount_all"))
+    boot_conns = mount_payload.get("boot_connections")
+    slot_id = str(mount_payload.get("slot_id") or "").strip().lower()
+
+    if op == "mount":
+        m_resp = hostd_rpc(
+            {"cmd": mount_cmd, "config": mount_payload, "boot_connections": boot_conns},
+            timeout=timeout_sec,
+        )
+        st_resp = hostd_rpc({"cmd": status_cmd}, timeout=5.0)
+        st_obj = st_resp.get(status_field, {}) if st_resp.get("ok") else {"mounted": False}
+        if not m_resp.get("ok"):
+            return False, m_resp, st_obj
+        return True, st_obj, st_obj
+
+    if op == "unmount_slot":
+        m_resp = hostd_rpc(
+            {"cmd": unmount_cmd, "slot_id": slot_id, "boot_connections": boot_conns},
+            timeout=14.0,
+        )
+        st_resp = hostd_rpc({"cmd": status_cmd}, timeout=5.0)
+        st_obj = st_resp.get(status_field, {}) if st_resp.get("ok") else {"mounted": False}
+        return True, st_obj if st_resp.get("ok") else m_resp, st_obj
+
+    if op == "sync_all":
+        hostd_rpc({"cmd": unmount_cmd, "boot_connections": boot_conns or []}, timeout=14.0)
+        last_err = ""
+        for item in (boot_conns or []):
+            r_one = hostd_rpc({"cmd": mount_cmd, "config": item, "boot_connections": boot_conns}, timeout=timeout_sec)
+            if not r_one.get("ok"):
+                last_err = str(r_one.get("error") or last_err)
+        st_resp = hostd_rpc({"cmd": status_cmd}, timeout=5.0)
+        st_obj = st_resp.get(status_field, {}) if st_resp.get("ok") else {"mounted": False}
+        if last_err and not st_obj.get("mounted"):
+            return False, {"ok": False, "error": last_err}, st_obj
+        return True, st_obj, st_obj
+
+    m_resp = hostd_rpc({"cmd": unmount_cmd, "boot_connections": []}, timeout=14.0)
+    st_resp = hostd_rpc({"cmd": status_cmd}, timeout=5.0)
+    st_obj = st_resp.get(status_field, {}) if st_resp.get("ok") else {"mounted": False}
+    return True, st_obj if st_resp.get("ok") else m_resp, st_obj
+
+
 @admin_api_bp.get("/nas-music")
 @admin_required
 def admin_get_nas_music():
@@ -1642,45 +1706,19 @@ def admin_get_nas_music():
 @admin_required
 def admin_save_nas_music():
     body = request.get_json(silent=True) or {}
-    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    cfg_in = dict(body.get("config") if isinstance(body.get("config"), dict) else body)
+    if "action" in body and "action" not in cfg_in:
+        cfg_in["action"] = body["action"]
+    if "id" in body and "id" not in cfg_in:
+        cfg_in["id"] = body["id"]
 
     with get_db_conn() as conn:
         existing = load_nas_config(conn)
 
-    enabled = bool(cfg_in.get("enabled", existing["enabled"]))
-    provider = str(cfg_in.get("provider") or existing["provider"] or "subsonic").strip().lower()
-    if provider not in {"subsonic", "jellyfin"}:
-        return jsonify({"ok": False, "error": "Ugyldig NAS-type (velg Subsonic/Navidrome eller Jellyfin)."}), 400
-
-    raw_base = str(cfg_in.get("base_url") if "base_url" in cfg_in else existing["base_url"]).strip()
-    clean_base = ""
-    if raw_base:
-        try:
-            clean_base = validate_nas_base_url(raw_base)
-        except ValidationError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-
-    new_secret = str(cfg_in.get("password") or cfg_in.get("api_key") or "").strip()
-    secret_enc = encrypt_nas_secret(new_secret) if new_secret else existing.get("secret_enc", "")
-    new_cfg = {
-        "enabled": enabled,
-        "provider": provider,
-        "server_label": str(cfg_in.get("server_label") or existing["server_label"] or "NAS Musikk").strip()[:64],
-        "base_url": clean_base,
-        "username": str(cfg_in.get("username") if "username" in cfg_in else existing["username"]).strip()[:120],
-        "secret_enc": secret_enc,
-        "verify_tls": bool(cfg_in.get("verify_tls", existing.get("verify_tls", False))),
-        "jellyfin_user_id": "",
-        "jellyfin_token_enc": "",
-    }
-
-    test_msg = ""
-    if body.get("test_now") and clean_base:
-        try:
-            t_res = test_nas_connection(new_cfg)
-            test_msg = str(t_res.get("message") or "")
-        except ValidationError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
+    try:
+        new_cfg, test_msg = mutate_nas_music_store(existing, cfg_in, test_now=bool(body.get("test_now")))
+    except ValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
     fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
@@ -1694,19 +1732,29 @@ def admin_save_nas_music():
                 (json.dumps(new_cfg, ensure_ascii=False),),
             )
         conn.commit()
-        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
-            from app.services.fleet_config_sync import (
-                broadcast_fleet_config_to_peers,
-                build_local_fleet_sync_payload,
-                save_fleet_share_prefs,
-            )
+        from app.services.fleet_config_sync import (
+            broadcast_fleet_config_to_peers,
+            build_local_fleet_sync_payload,
+            load_fleet_share_prefs,
+            save_fleet_share_prefs,
+        )
 
+        prefs = load_fleet_share_prefs(conn)
+        if "share_in_fleet" in body or "share_in_fleet" in cfg_in:
             want_share = bool(body.get("share_in_fleet", cfg_in.get("share_in_fleet", False)))
-            save_fleet_share_prefs(conn, {"nas_music": want_share})
-            if want_share:
-                p_sync = build_local_fleet_sync_payload(conn, ["nas_music"])
-                fleet_sync_info = broadcast_fleet_config_to_peers(conn, p_sync)
-    log_audit_event("nas_music_updated", _client_ip(), {"enabled": enabled, "provider": provider, "base_url": clean_base})
+            prefs = save_fleet_share_prefs(conn, {"nas_music": want_share})
+        if prefs.get("nas_music"):
+            p_sync = build_local_fleet_sync_payload(conn, ["nas_music"])
+            fleet_sync_info = broadcast_fleet_config_to_peers(conn, p_sync)
+    log_audit_event(
+        "nas_music_updated",
+        _client_ip(),
+        {
+            "enabled": new_cfg.get("enabled"),
+            "servers_count": len(new_cfg.get("servers") or []),
+            "active_server_id": new_cfg.get("active_server_id"),
+        },
+    )
     return jsonify({"ok": True, "nas_music": public_nas_config_view(new_cfg), "message": test_msg, "fleet_sync": fleet_sync_info})
 
 
@@ -1716,10 +1764,11 @@ def admin_get_music_smb():
     with get_db_conn() as conn:
         cfg = load_music_smb_config(conn)
     m_resp = hostd_rpc({"cmd": "music_smb_status"}, timeout=5.0)
+    m_obj = m_resp.get("smb_mount", {}) if m_resp.get("ok") else {"mounted": False}
     return jsonify({
         "ok": True,
-        "smb": public_music_smb_view(cfg),
-        "mount": m_resp.get("smb_mount", {}) if m_resp.get("ok") else {"mounted": False},
+        "smb": public_music_smb_view(cfg, mount_status=m_obj),
+        "mount": m_obj,
     })
 
 
@@ -1727,23 +1776,32 @@ def admin_get_music_smb():
 @admin_required
 def admin_save_music_smb():
     body = request.get_json(silent=True) or {}
-    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    cfg_in = dict(body.get("config") if isinstance(body.get("config"), dict) else body)
+    if "action" in body and "action" not in cfg_in:
+        cfg_in["action"] = body["action"]
+    if "id" in body and "id" not in cfg_in:
+        cfg_in["id"] = body["id"]
     try:
         with get_db_conn() as conn:
             stored, mount_payload = validate_and_save_music_smb_config(conn, cfg_in)
     except ValidationError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
-    if stored["enabled"]:
-        m_resp = hostd_rpc({"cmd": "music_smb_mount", "config": mount_payload}, timeout=24.0)
-        if not m_resp.get("ok"):
-            return jsonify({
-                "ok": False,
-                "error": m_resp.get("error", "Kunne ikke koble til SMB-musikkmappen."),
-                "smb": public_music_smb_view(stored),
-            }), 400
-    else:
-        m_resp = hostd_rpc({"cmd": "music_smb_unmount"}, timeout=12.0)
+    ok_m, m_resp, st_obj = _execute_smb_mount_operation(
+        mount_cmd="music_smb_mount",
+        unmount_cmd="music_smb_unmount",
+        status_cmd="music_smb_status",
+        status_field="smb_mount",
+        mount_payload=mount_payload,
+        timeout_sec=24.0,
+    )
+    if not ok_m:
+        return jsonify({
+            "ok": False,
+            "error": m_resp.get("error", "Kunne ikke koble til SMB-musikkmappen."),
+            "smb": public_music_smb_view(stored, mount_status=st_obj),
+            "mount": st_obj,
+        }), 400
 
     fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
@@ -1769,16 +1827,14 @@ def admin_save_music_smb():
         _client_ip(),
         {
             "enabled": stored["enabled"],
-            "protocol": stored["protocol"],
-            "auth_mode": stored["auth_mode"],
-            "host": stored["host"],
-            "share": stored["share"],
-            "subdir": stored["subdir"],
+            "connections_count": len(stored.get("connections") or []),
+            "slot_id": mount_payload.get("slot_id", ""),
+            "op": mount_payload.get("op", ""),
         },
     )
     return jsonify({
         "ok": True,
-        "smb": public_music_smb_view(stored),
+        "smb": public_music_smb_view(stored, mount_status=st_obj),
         "mount": m_resp,
         "fleet_sync": fleet_sync_info,
     })
@@ -1840,10 +1896,11 @@ def admin_get_audiobook_nas():
     with get_db_conn() as conn:
         cfg = load_audiobook_nas_config(conn)
     m_resp = hostd_rpc({"cmd": "audiobook_nas_status"}, timeout=5.0)
+    m_obj = m_resp.get("nas_mount", {}) if m_resp.get("ok") else {"mounted": False}
     return jsonify({
         "ok": True,
-        "nas": public_audiobook_nas_view(cfg),
-        "mount": m_resp.get("nas_mount", {}) if m_resp.get("ok") else {"mounted": False},
+        "nas": public_audiobook_nas_view(cfg, mount_status=m_obj),
+        "mount": m_obj,
     })
 
 
@@ -1853,23 +1910,32 @@ def admin_save_audiobook_nas():
     from app.services.audiobooks import public_audiobook_nas_view, validate_and_save_audiobook_nas_config
 
     body = request.get_json(silent=True) or {}
-    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    cfg_in = dict(body.get("config") if isinstance(body.get("config"), dict) else body)
+    if "action" in body and "action" not in cfg_in:
+        cfg_in["action"] = body["action"]
+    if "id" in body and "id" not in cfg_in:
+        cfg_in["id"] = body["id"]
     try:
         with get_db_conn() as conn:
             stored, mount_payload = validate_and_save_audiobook_nas_config(conn, cfg_in)
     except ValidationError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
-    if stored["enabled"]:
-        m_resp = hostd_rpc({"cmd": "audiobook_nas_mount", "config": mount_payload}, timeout=20.0)
-        if not m_resp.get("ok"):
-            return jsonify({
-                "ok": False,
-                "error": m_resp.get("error", "Kunne ikke montere delt NAS-mappe."),
-                "nas": public_audiobook_nas_view(stored),
-            }), 400
-    else:
-        m_resp = hostd_rpc({"cmd": "audiobook_nas_unmount"}, timeout=12.0)
+    ok_m, m_resp, st_obj = _execute_smb_mount_operation(
+        mount_cmd="audiobook_nas_mount",
+        unmount_cmd="audiobook_nas_unmount",
+        status_cmd="audiobook_nas_status",
+        status_field="nas_mount",
+        mount_payload=mount_payload,
+        timeout_sec=22.0,
+    )
+    if not ok_m:
+        return jsonify({
+            "ok": False,
+            "error": m_resp.get("error", "Kunne ikke montere delt NAS-mappe."),
+            "nas": public_audiobook_nas_view(stored, mount_status=st_obj),
+            "mount": st_obj,
+        }), 400
 
     fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
@@ -1893,11 +1959,16 @@ def admin_save_audiobook_nas():
     log_audit_event(
         "audiobook_nas_updated",
         _client_ip(),
-        {"enabled": stored["enabled"], "protocol": stored["protocol"], "host": stored["host"], "share": stored["share"]},
+        {
+            "enabled": stored["enabled"],
+            "connections_count": len(stored.get("connections") or []),
+            "slot_id": mount_payload.get("slot_id", ""),
+            "op": mount_payload.get("op", ""),
+        },
     )
     return jsonify({
         "ok": True,
-        "nas": public_audiobook_nas_view(stored),
+        "nas": public_audiobook_nas_view(stored, mount_status=st_obj),
         "mount": m_resp,
         "fleet_sync": fleet_sync_info,
     })
@@ -1934,13 +2005,14 @@ def admin_media_scan_control():
 def admin_get_movie_nas():
     from app.services.movies import load_movie_nas_config, public_movie_nas_config
 
-    with get_db_conn() as conn:
-        cfg = public_movie_nas_config(load_movie_nas_config(conn))
     m_st = hostd_rpc({"cmd": "movie_nas_status"}, timeout=6.0)
+    m_obj = m_st.get("nas_mount", {"mounted": False}) if m_st.get("ok") else {"mounted": False}
+    with get_db_conn() as conn:
+        cfg = public_movie_nas_config(load_movie_nas_config(conn), mount_status=m_obj)
     return jsonify({
         "ok": True,
         "nas": cfg,
-        "mount": m_st.get("nas_mount", {"mounted": False}),
+        "mount": m_obj,
     })
 
 
@@ -1950,19 +2022,31 @@ def admin_save_and_mount_movie_nas():
     from app.services.movies import public_movie_nas_config, save_movie_nas_config
 
     body = request.get_json(silent=True) or {}
-    cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+    cfg_in = dict(body.get("config") if isinstance(body.get("config"), dict) else body)
+    if "action" in body and "action" not in cfg_in:
+        cfg_in["action"] = body["action"]
+    if "id" in body and "id" not in cfg_in:
+        cfg_in["id"] = body["id"]
     try:
         with get_db_conn() as conn:
             stored, mount_payload = save_movie_nas_config(conn, cfg_in)
     except ValidationError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
-    m_resp = hostd_rpc({"cmd": "movie_nas_mount", "config": mount_payload}, timeout=38.0)
-    if not m_resp.get("ok"):
+    ok_m, m_resp, st_obj = _execute_smb_mount_operation(
+        mount_cmd="movie_nas_mount",
+        unmount_cmd="movie_nas_unmount",
+        status_cmd="movie_nas_status",
+        status_field="nas_mount",
+        mount_payload=mount_payload,
+        timeout_sec=38.0,
+    )
+    if not ok_m:
         return jsonify({
             "ok": False,
             "error": m_resp.get("error", "Kunne ikke montere film-NAS."),
-            "nas": public_movie_nas_config(stored),
+            "nas": public_movie_nas_config(stored, mount_status=st_obj),
+            "mount": st_obj,
         }), 400
 
     fleet_sync_info: dict[str, Any] | None = None
@@ -1987,11 +2071,16 @@ def admin_save_and_mount_movie_nas():
     log_audit_event(
         "movie_nas_mounted",
         _client_ip(),
-        {"protocol": stored["protocol"], "host": stored["host"], "share": stored["share"]},
+        {
+            "enabled": stored.get("enabled"),
+            "connections_count": len(stored.get("connections") or []),
+            "slot_id": mount_payload.get("slot_id", ""),
+            "op": mount_payload.get("op", ""),
+        },
     )
     return jsonify({
         "ok": True,
-        "nas": public_movie_nas_config(stored),
+        "nas": public_movie_nas_config(stored, mount_status=st_obj),
         "mount": m_resp,
         "fleet_sync": fleet_sync_info,
     })
@@ -2007,17 +2096,28 @@ def admin_unmount_movie_nas():
     )
     from app.services.movies import clear_movie_nas_enabled, load_movie_nas_config, public_movie_nas_config
 
+    body = request.get_json(silent=True) or {}
+    slot_id = str(body.get("id") or body.get("slot_id") or "").strip().lower()
+
     fleet_sync_info: dict[str, Any] | None = None
     with get_db_conn() as conn:
-        clear_movie_nas_enabled(conn)
-        cfg = public_movie_nas_config(load_movie_nas_config(conn))
+        mount_op = clear_movie_nas_enabled(conn, slot_id=slot_id)
+        raw_cfg = load_movie_nas_config(conn)
         if load_fleet_share_prefs(conn).get("movie_nas"):
             fleet_sync_info = broadcast_fleet_config_to_peers(
                 conn,
                 build_local_fleet_sync_payload(conn, ["movie_nas"]),
             )
-    m_resp = hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=15.0)
-    log_audit_event("movie_nas_unmounted", _client_ip(), {})
+    _ok_u, m_resp, st_obj = _execute_smb_mount_operation(
+        mount_cmd="movie_nas_mount",
+        unmount_cmd="movie_nas_unmount",
+        status_cmd="movie_nas_status",
+        status_field="nas_mount",
+        mount_payload=mount_op,
+        timeout_sec=15.0,
+    )
+    cfg = public_movie_nas_config(raw_cfg, mount_status=st_obj)
+    log_audit_event("movie_nas_unmounted", _client_ip(), {"slot_id": slot_id})
     return jsonify({"ok": True, "nas": cfg, "mount": m_resp, "fleet_sync": fleet_sync_info})
 
 

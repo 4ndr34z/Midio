@@ -76,6 +76,7 @@ MOVIE_EXTS = {
 SUBTITLE_EXTS = {".srt", ".vtt", ".ass", ".ssa", ".idx"}
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "utf8"}
 BITMAP_SUB_CODECS = {"dvd_subtitle", "hdmv_pgs_subtitle", "xsub", "dvb_subtitle"}
+_NAS_SLOT_DIR_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
 
 POSTER_FILENAMES = (
     "poster.jpg",
@@ -555,6 +556,8 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
     try:
         rel = file_path.relative_to(root_path) if root_path else file_path
         parts = rel.parts
+        if parts and _NAS_SLOT_DIR_RE.match(parts[0]):
+            parts = parts[1:]
         if len(parts) >= 2:
             p_cand = parts[-2]
             if p_cand.upper() == "VIDEO_TS" and len(parts) >= 3:
@@ -1102,59 +1105,150 @@ class MovieEngine:
 
     def get_nas_mount_status(self, *, include_free: bool = True) -> dict[str, Any]:
         if self.is_simulator:
+            sim_mounts: dict[str, dict[str, Any]] = dict(getattr(self, "_sim_nas_mounts", None) or {})
             try:
                 has_files = _safe_is_dir(self.nas_root) and any(self.nas_root.iterdir())
             except OSError:
                 has_files = False
-            mounted = bool(self._sim_nas_mounted or has_files)
+            legacy_mounted = bool(self._sim_nas_mounted or (has_files and not sim_mounts))
+            if legacy_mounted and not sim_mounts:
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "writable": True,
+                        "source": "//nas.local/movies",
+                        "target": str(self.nas_root),
+                        "fstype": "cifs",
+                    }
+                }
+            mounted = len(sim_mounts) > 0
             free_b = 0
             if include_free and mounted and _safe_is_dir(self.nas_root):
                 try:
                     free_b = int(shutil.disk_usage(self.nas_root).free)
                 except OSError:
                     free_b = 0
+            sources = [m["source"] for m in sim_mounts.values() if m.get("source")]
             return {
                 "ok": True,
                 "mounted": mounted,
+                "mounted_count": len(sim_mounts),
                 "writable": mounted,
                 "free_bytes": free_b,
-                "source": "//nas.local/movies" if mounted else "",
+                "source": sources[0] if sources else "",
+                "sources": sources,
                 "target": str(self.nas_root),
                 "fstype": "cifs" if mounted else "",
+                "mounts": sim_mounts,
             }
         target = str(self.nas_root)
+        prefix = target + "/"
+        mounts: dict[str, dict[str, Any]] = {}
+        stale_slots: list[str] = []
+        total_free_b = 0
+        any_writable = False
+        any_live = False
         try:
             for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
                 parts = ln.split()
-                if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
-                    opts_list = parts[3].split(",") if len(parts) >= 4 else []
-                    writable = "rw" in opts_list
-                    stale = False
-                    free_b = 0
-                    if include_free:
-                        try:
-                            os.stat(self.nas_root)
-                            if writable:
-                                writable = os.access(self.nas_root, os.W_OK)
-                            free_b = int(shutil.disk_usage(self.nas_root).free)
-                        except OSError as exc:
-                            stale = True
-                            writable = False
-                            free_b = 0
-                            logger.warning("Film-NAS %s svarer med OSError (%s) – merker mount som stale.", target, exc)
-                    return {
-                        "ok": True,
-                        "mounted": not stale,
-                        "stale": stale,
-                        "writable": writable,
-                        "free_bytes": free_b,
-                        "source": parts[0].replace("\\040", " "),
-                        "target": target,
-                        "fstype": parts[2],
-                    }
+                if len(parts) < 3:
+                    continue
+                mp = parts[1].replace("\\040", " ")
+                slot_key = ""
+                if mp == target:
+                    slot_key = "legacy"
+                elif mp.startswith(prefix):
+                    rel = mp[len(prefix) :]
+                    if "/" not in rel and _NAS_SLOT_DIR_RE.match(rel):
+                        slot_key = rel
+                if not slot_key:
+                    continue
+                mp_path = Path(mp)
+                opts_list = parts[3].split(",") if len(parts) >= 4 else []
+                writable = "rw" in opts_list
+                stale = False
+                free_b = 0
+                if include_free:
+                    try:
+                        os.stat(mp_path)
+                        if writable:
+                            writable = os.access(mp_path, os.W_OK)
+                        free_b = int(shutil.disk_usage(mp_path).free)
+                    except OSError as exc:
+                        stale = True
+                        writable = False
+                        free_b = 0
+                        logger.warning("Film-NAS %s svarer med OSError (%s) – merker mount som stale.", mp, exc)
+                if stale:
+                    stale_slots.append(slot_key)
+                else:
+                    any_live = True
+                    total_free_b = max(total_free_b, free_b)
+                    if writable:
+                        any_writable = True
+                mounts[slot_key] = {
+                    "mounted": not stale,
+                    "stale": stale,
+                    "slot_id": "" if slot_key == "legacy" else slot_key,
+                    "writable": writable,
+                    "free_bytes": free_b,
+                    "source": parts[0].replace("\\040", " "),
+                    "target": mp,
+                    "fstype": parts[2],
+                }
         except OSError:
             pass
-        return {"ok": True, "mounted": False, "stale": False, "writable": False, "free_bytes": 0, "source": "", "target": target, "fstype": ""}
+        if mounts:
+            live_list = [m for m in mounts.values() if m.get("mounted")]
+            sources = [m["source"] for m in (live_list or list(mounts.values())) if m.get("source")]
+            first_fs = (live_list[0] if live_list else next(iter(mounts.values()))).get("fstype", "")
+            return {
+                "ok": True,
+                "mounted": any_live,
+                "mounted_count": len(live_list),
+                "stale": len(stale_slots) > 0,
+                "stale_slots": stale_slots,
+                "writable": any_writable,
+                "free_bytes": total_free_b,
+                "source": sources[0] if sources else "",
+                "sources": sources,
+                "target": target,
+                "fstype": first_fs,
+                "mounts": mounts,
+            }
+        return {
+            "ok": True,
+            "mounted": False,
+            "mounted_count": 0,
+            "stale": False,
+            "stale_slots": [],
+            "writable": False,
+            "free_bytes": 0,
+            "source": "",
+            "sources": [],
+            "target": target,
+            "fstype": "",
+            "mounts": {},
+        }
+
+    def _resolve_writable_nas_dir(self, preferred_slot_id: str = "") -> Path | None:
+        nas_st = self.get_nas_mount_status()
+        if not nas_st.get("mounted") or not nas_st.get("writable"):
+            return None
+        mounts = nas_st.get("mounts") if isinstance(nas_st.get("mounts"), dict) else {}
+        if preferred_slot_id and preferred_slot_id in mounts:
+            cand = Path(str(mounts[preferred_slot_id].get("target") or ""))
+            if mounts[preferred_slot_id].get("mounted") and mounts[preferred_slot_id].get("writable") and os.access(cand, os.W_OK):
+                return cand
+        for info in mounts.values():
+            if isinstance(info, dict) and info.get("mounted") and info.get("writable"):
+                cand = Path(str(info.get("target") or ""))
+                if os.access(cand, os.W_OK):
+                    return cand
+        if os.access(self.nas_root, os.W_OK) and (self.is_simulator or "legacy" in mounts):
+            return self.nas_root
+        return None
 
     def get_storage_summary(self) -> dict[str, Any]:
         local_free = 0
@@ -1175,13 +1269,45 @@ class MovieEngine:
         }
 
     def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        raw_slot = str(cfg.get("slot_id") or cfg.get("id") or "").strip().lower()
+        slot_id = raw_slot if _NAS_SLOT_DIR_RE.match(raw_slot) else ""
         if self.is_simulator:
+            self.nas_root.mkdir(parents=True, exist_ok=True)
+            target_dir = (self.nas_root / slot_id) if slot_id else self.nas_root
+            target_dir.mkdir(parents=True, exist_ok=True)
+            sub = str(cfg.get("subdir") or "").strip("/")
+            share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
+            src_str = f"//{cfg.get('host', 'nas.local')}/{share_disp or 'movies'}"
+            sim_mounts = dict(getattr(self, "_sim_nas_mounts", None) or {})
+            if slot_id:
+                sim_mounts.pop("legacy", None)
+                sim_mounts[slot_id] = {
+                    "mounted": True,
+                    "slot_id": slot_id,
+                    "writable": True,
+                    "source": src_str,
+                    "target": str(target_dir),
+                    "fstype": "cifs",
+                }
+            else:
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "writable": True,
+                        "source": src_str,
+                        "target": str(self.nas_root),
+                        "fstype": "cifs",
+                    }
+                }
+            self._sim_nas_mounts = sim_mounts
             self._sim_nas_mounted = True
             self.start_background_scan(force=True, reason="nas_mount")
             return self.get_nas_mount_status()
         hook = self._nas_hook_path()
         payload = {
             "target": "movies",
+            "slot_id": slot_id,
             "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
             "host": str(cfg.get("host") or "").strip(),
             "share": str(cfg.get("share") or "").strip(),
@@ -1211,20 +1337,42 @@ class MovieEngine:
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             return {"ok": False, "error": f"Montering av film-NAS feilet: {exc}"}
 
-    def unmount_nas_share(self) -> dict[str, Any]:
+    def unmount_nas_share(self, slot_id: str = "") -> dict[str, Any]:
+        clean_slot = str(slot_id or "").strip().lower()
+        if clean_slot and not _NAS_SLOT_DIR_RE.match(clean_slot):
+            return {"ok": False, "error": "Ugyldig tilkoblings-ID."}
         if self.is_simulator:
-            self._sim_nas_mounted = False
+            sim_mounts = dict(getattr(self, "_sim_nas_mounts", None) or {})
+            if clean_slot:
+                sim_mounts.pop(clean_slot, None)
+                slot_dir = self.nas_root / clean_slot
+                if slot_dir.is_dir() and not any(slot_dir.iterdir()):
+                    slot_dir.rmdir()
+            else:
+                sim_mounts.clear()
+            self._sim_nas_mounts = sim_mounts
+            self._sim_nas_mounted = len(sim_mounts) > 0
             self.start_background_scan(force=True, reason="nas_unmount")
             return self.get_nas_mount_status()
         hook = self._nas_hook_path()
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "movies"],
-                capture_output=True,
-                text=True,
-                timeout=12.0,
-                check=False,
-            )
+            if clean_slot:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "mount"],
+                    input=json.dumps({"action": "unmount_slot", "target": "movies", "slot_id": clean_slot}, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=14.0,
+                    check=False,
+                )
+            else:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "movies"],
+                    capture_output=True,
+                    text=True,
+                    timeout=12.0,
+                    check=False,
+                )
             parsed = json.loads(res.stdout.strip() or "{}")
             self.start_background_scan(force=True, reason="nas_unmount")
             return parsed if isinstance(parsed, dict) else {"ok": True, "mounted": False}
@@ -3677,12 +3825,13 @@ class MovieEngine:
                     "ok": False,
                     "error": "Film-NAS er ikke tilkoblet. Koble til NAS-mappen først, eller velg Lokal lagring.",
                 }
-            if not nas_st.get("writable") or not os.access(self.nas_root, os.W_OK):
+            writable_nas_dir = self._resolve_writable_nas_dir()
+            if not writable_nas_dir:
                 return {
                     "ok": False,
                     "error": "NAS-mappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
                 }
-            target_root = self.nas_root
+            target_root = writable_nas_dir
         else:
             self.local_root.mkdir(parents=True, exist_ok=True)
             target_root = self.local_root
@@ -4179,6 +4328,8 @@ class MovieEngine:
             stop_res = stop_root.resolve()
             cur = child_dir.resolve()
             while cur != stop_res and cur.is_relative_to(stop_res):
+                if cur.parent == stop_res and _NAS_SLOT_DIR_RE.match(cur.name):
+                    break
                 if any(cur.iterdir()):
                     break
                 cur.rmdir()
@@ -4326,18 +4477,20 @@ class MovieEngine:
         if mov.get("is_dvd_folder"):
             return {"ok": False, "error": "Rå VIDEO_TS-mapper støtter ikke direkte flytting (lagre som .mkv først)."}
 
+        writable_nas_dst: Path | None = None
         if dest_kind == "nas":
             nas_st = self.get_nas_mount_status()
             if not nas_st.get("mounted"):
                 return {"ok": False, "error": "Film-NAS er ikke tilkoblet. Koble til NAS under Innstillinger → Lagring først."}
-            if not nas_st.get("writable") or not os.access(self.nas_root, os.W_OK):
+            writable_nas_dst = self._resolve_writable_nas_dir()
+            if not writable_nas_dst:
                 return {
                     "ok": False,
                     "error": "NAS-mappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
                 }
 
         src_root = self.nas_root if src_kind == "nas" else self.local_root
-        dst_root = self.nas_root if dest_kind == "nas" else self.local_root
+        dst_root = (writable_nas_dst or self.nas_root) if dest_kind == "nas" else self.local_root
         dst_root.mkdir(parents=True, exist_ok=True)
 
         raw_src = Path(str(mov.get("path") or ""))
@@ -4361,6 +4514,8 @@ class MovieEngine:
         rel_path = src_res.relative_to(src_root_res)
         if any(part.startswith(".") or part in {".."} for part in rel_path.parts):
             return {"ok": False, "error": "Ugyldig relativ filsti."}
+        if src_kind == "nas" and len(rel_path.parts) > 1 and _NAS_SLOT_DIR_RE.match(rel_path.parts[0]):
+            rel_path = Path(*rel_path.parts[1:])
 
         dst_path = (dst_root_res / rel_path).resolve(strict=False)
         if not dst_path.is_relative_to(dst_root_res):

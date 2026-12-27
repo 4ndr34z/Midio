@@ -1503,7 +1503,7 @@ def player_list_library():
     smb_mount = resp.get("smb_mount", {}) if resp.get("ok") and isinstance(resp.get("smb_mount"), dict) else {"mounted": False}
     try:
         with get_db_conn() as conn:
-            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+            smb_pub = public_music_smb_view(load_music_smb_config(conn), mount_status=smb_mount)
     except Exception:
         smb_pub = public_music_smb_view({})
     smb_pub["mount"] = smb_mount
@@ -1665,7 +1665,7 @@ def player_delete_library_track():
     smb_mount = list_resp.get("smb_mount", {}) if isinstance(list_resp.get("smb_mount"), dict) else {"mounted": False}
     try:
         with get_db_conn() as conn:
-            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+            smb_pub = public_music_smb_view(load_music_smb_config(conn), mount_status=smb_mount)
     except Exception:
         smb_pub = public_music_smb_view({})
     smb_pub["mount"] = smb_mount
@@ -1700,7 +1700,7 @@ def player_move_library_track():
     smb_mount = list_resp.get("smb_mount", {}) if isinstance(list_resp.get("smb_mount"), dict) else {"mounted": False}
     try:
         with get_db_conn() as conn:
-            smb_pub = public_music_smb_view(load_music_smb_config(conn))
+            smb_pub = public_music_smb_view(load_music_smb_config(conn), mount_status=smb_mount)
     except Exception:
         smb_pub = public_music_smb_view({})
     smb_pub["mount"] = smb_mount
@@ -3824,6 +3824,7 @@ def player_nas_browse():
         load_nas_config,
         public_music_smb_view,
         public_nas_config_view,
+        resolve_nas_server_config,
     )
 
     section = str(request.args.get("section") or "recent").strip().lower()
@@ -3832,26 +3833,33 @@ def player_nas_browse():
     q = str(request.args.get("q") or "").strip()[:90]
     album_id = str(request.args.get("album_id") or "").strip()[:160]
     playlist_id = str(request.args.get("playlist_id") or "").strip()[:160]
+    server_id = str(request.args.get("server_id") or "").strip()[:32]
 
     with get_db_conn() as conn:
         cfg = load_nas_config(conn)
         smb_cfg = load_music_smb_config(conn)
 
+    srv_cfg = resolve_nas_server_config(cfg, server_id=server_id)
+    nas_pub = public_nas_config_view(cfg)
+    if srv_cfg.get("id"):
+        nas_pub["selected_server_id"] = srv_cfg["id"]
+        nas_pub["server_label"] = srv_cfg.get("server_label") or nas_pub["server_label"]
+
     lib_resp = hostd_rpc({"cmd": "library_list", "query": q})
     all_lib_tracks = lib_resp.get("tracks", []) if lib_resp.get("ok") else []
     smb_mount = lib_resp.get("smb_mount", {}) if lib_resp.get("ok") and isinstance(lib_resp.get("smb_mount"), dict) else {"mounted": False}
-    smb_pub = public_music_smb_view(smb_cfg)
+    smb_pub = public_music_smb_view(smb_cfg, mount_status=smb_mount)
     smb_pub["mount"] = smb_mount
     smb_tracks = [
         tr for tr in all_lib_tracks
         if isinstance(tr, dict) and (tr.get("is_smb") or str(tr.get("folder") or "") == "SMB" or str(tr.get("folder") or "").startswith("SMB/"))
     ]
 
-    if not cfg.get("enabled") or not cfg.get("base_url"):
+    if not srv_cfg.get("enabled") or not srv_cfg.get("base_url"):
         return jsonify({
             "ok": True,
             "configured": False,
-            "nas": public_nas_config_view(cfg),
+            "nas": nas_pub,
             "smb": smb_pub,
             "smb_tracks": smb_tracks,
             "smb_folders": _library_folders_summary(smb_tracks),
@@ -3860,8 +3868,8 @@ def player_nas_browse():
             "tracks": [],
         })
     try:
-        data = browse_nas_library(cfg, section=section, query=q, album_id=album_id, playlist_id=playlist_id)
-        data["nas"] = public_nas_config_view(cfg)
+        data = browse_nas_library(srv_cfg, section=section, query=q, album_id=album_id, playlist_id=playlist_id)
+        data["nas"] = nas_pub
         data["smb"] = smb_pub
         data["smb_tracks"] = smb_tracks
         data["smb_folders"] = _library_folders_summary(smb_tracks)
@@ -3870,7 +3878,7 @@ def player_nas_browse():
         return jsonify({
             "ok": False,
             "configured": True,
-            "nas": public_nas_config_view(cfg),
+            "nas": nas_pub,
             "smb": smb_pub,
             "smb_tracks": smb_tracks,
             "smb_folders": _library_folders_summary(smb_tracks),
@@ -3881,10 +3889,11 @@ def player_nas_browse():
 @player_api_bp.get("/nas/cover/<path:cover_id>")
 def player_nas_cover_proxy(cover_id: str):
     """Lokal cover-proxy for Navidrome / Subsonic / Jellyfin under streng 'self' CSP."""
-    from app.services.nas_music import fetch_nas_cover_bytes, load_nas_config
+    from app.services.nas_music import fetch_nas_cover_bytes, load_nas_config, resolve_nas_server_config
 
     clean_id = (cover_id or "").strip()[:160]
-    cache_key = f"nas_cov::{clean_id}"
+    server_id = str(request.args.get("server_id") or "").strip()[:32]
+    cache_key = f"nas_cov::{server_id}::{clean_id}"
     now = time.time()
     with _ARTWORK_CACHE_LOCK:
         hit = _ARTWORK_CACHE.get(cache_key)
@@ -3894,10 +3903,11 @@ def player_nas_cover_proxy(cover_id: str):
 
     with get_db_conn() as conn:
         cfg = load_nas_config(conn)
-    if not cfg.get("enabled") or not cfg.get("base_url"):
+    srv_cfg = resolve_nas_server_config(cfg, server_id=server_id)
+    if not srv_cfg.get("enabled") or not srv_cfg.get("base_url"):
         return Response(b"", status=404)
     try:
-        raw_bytes, _ct = fetch_nas_cover_bytes(cfg, clean_id)
+        raw_bytes, _ct = fetch_nas_cover_bytes(srv_cfg, clean_id)
     except Exception:
         return Response(b"", status=404)
 
@@ -3912,12 +3922,14 @@ def player_nas_cover_proxy(cover_id: str):
 @player_api_bp.post("/nas/play")
 @lan_session_required
 def player_nas_play():
-    from app.services.nas_music import browse_nas_library, build_nas_stream_url, load_nas_config
+    from app.services.nas_music import browse_nas_library, build_nas_stream_url, load_nas_config, resolve_nas_server_config
 
     body = request.get_json(silent=True) or {}
+    server_id = str(body.get("server_id") or "").strip()[:32]
     with get_db_conn() as conn:
         cfg = load_nas_config(conn)
-    if not cfg.get("enabled") or not cfg.get("base_url"):
+    srv_cfg = resolve_nas_server_config(cfg, server_id=server_id)
+    if not srv_cfg.get("enabled") or not srv_cfg.get("base_url"):
         return jsonify({"ok": False, "error": "NAS-musikkbibliotek er ikke aktivert ennå."}), 400
 
     album_id = str(body.get("album_id") or "").strip()[:160]
@@ -3926,22 +3938,22 @@ def player_nas_play():
 
     try:
         if album_id or playlist_id:
-            b_res = browse_nas_library(cfg, album_id=album_id, playlist_id=playlist_id)
+            b_res = browse_nas_library(srv_cfg, album_id=album_id, playlist_id=playlist_id)
             tracks = list(b_res.get("tracks") or [])
             if not tracks:
                 return jsonify({"ok": False, "error": "Fant ingen lydspor i albumet/spillelisten."}), 404
             idx = min(len(tracks) - 1, start_index)
             first = dict(tracks[idx])
-            first["stream_url"] = build_nas_stream_url(cfg, str(first["id"]))
+            first["stream_url"] = build_nas_stream_url(srv_cfg, str(first["id"]))
             rest = []
             for qt in tracks[idx + 1 : idx + 120]:
                 q_copy = dict(qt)
-                q_copy["stream_url"] = build_nas_stream_url(cfg, str(qt["id"]))
+                q_copy["stream_url"] = build_nas_stream_url(srv_cfg, str(qt["id"]))
                 rest.append(q_copy)
             resp = hostd_rpc({"cmd": "play_nas_track", "track": first, "queue_rest": rest}, timeout=12.0)
         else:
             track_id = str(body.get("track_id") or body.get("id") or "").strip()[:160]
-            stream_url = build_nas_stream_url(cfg, track_id)
+            stream_url = build_nas_stream_url(srv_cfg, track_id)
             tr_payload = {
                 "id": track_id,
                 "stream_url": stream_url,
@@ -3951,7 +3963,7 @@ def player_nas_play():
                 "codec": str(body.get("codec") or "FLAC")[:16],
                 "bitrate": int(body.get("bitrate") or 0),
                 "duration_sec": max(0, int(body.get("duration_sec") or 0)),
-                "server_label": str(cfg.get("server_label") or "NAS Musikk"),
+                "server_label": str(srv_cfg.get("server_label") or "NAS Musikk"),
             }
             resp = hostd_rpc({"cmd": "play_nas_track", "track": tr_payload}, timeout=12.0)
     except ValidationError as exc:
@@ -4224,23 +4236,33 @@ def player_jukebox_guest_search():
                 "badge": "FLAC",
             })
 
-    # 2. NAS (Navidrome / OpenSubsonic / Jellyfin)
+    # 2. NAS (Navidrome / OpenSubsonic / Jellyfin – søker på tvers av alle aktive servere)
     try:
         with get_db_conn() as conn:
             nas_cfg = load_nas_config(conn)
-        if nas_cfg.get("enabled") and nas_cfg.get("base_url"):
-            nas_res = browse_nas_library(nas_cfg, section="recent", query=q, limit=20)
-            for nt in (nas_res.get("tracks") or [])[:25]:
-                items.append({
-                    "kind": "nas",
-                    "nas_track_id": str(nt["id"]),
-                    "title": nt["title"],
-                    "artist": nt["artist"],
-                    "album": nt.get("album", ""),
-                    "duration_sec": int(nt.get("duration_sec") or 0),
-                    "cover_url": nt.get("cover_url", ""),
-                    "badge": f"NAS {nt.get('codec','FLAC')}",
-                })
+        enabled_srvs = [
+            s for s in (nas_cfg.get("servers") or [])
+            if isinstance(s, dict) and s.get("enabled") and s.get("base_url")
+        ]
+        if not enabled_srvs and nas_cfg.get("enabled") and nas_cfg.get("base_url"):
+            enabled_srvs = [nas_cfg]
+        for srv_c in enabled_srvs:
+            try:
+                nas_res = browse_nas_library(srv_c, section="recent", query=q, limit=20)
+                for nt in (nas_res.get("tracks") or [])[:20]:
+                    items.append({
+                        "kind": "nas",
+                        "nas_track_id": str(nt["id"]),
+                        "server_id": str(nt.get("server_id") or srv_c.get("id") or ""),
+                        "title": nt["title"],
+                        "artist": nt["artist"],
+                        "album": nt.get("album", ""),
+                        "duration_sec": int(nt.get("duration_sec") or 0),
+                        "cover_url": nt.get("cover_url", ""),
+                        "badge": f"NAS {nt.get('codec','FLAC')}",
+                    })
+            except Exception:
+                continue
     except Exception:
         pass
 
@@ -4292,11 +4314,15 @@ def player_jukebox_guest_add():
     }
 
     if kind == "nas":
+        from app.services.nas_music import resolve_nas_server_config
+
         nas_tid = str(body.get("nas_track_id") or body.get("id") or "").strip()[:160]
+        nas_srv_id = str(body.get("server_id") or "").strip()[:32]
         with get_db_conn() as conn:
             nas_cfg = load_nas_config(conn)
+        srv_cfg = resolve_nas_server_config(nas_cfg, server_id=nas_srv_id)
         try:
-            item_payload["stream_url"] = build_nas_stream_url(nas_cfg, nas_tid)
+            item_payload["stream_url"] = build_nas_stream_url(srv_cfg, nas_tid)
         except ValidationError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
     elif kind == "podcast":
@@ -4656,7 +4682,7 @@ def player_list_audiobooks():
         profiles = list_profiles(conn)
         active_profile = resolve_profile(conn, prof_arg)
         prog_rows = get_profile_progress_list(conn, int(active_profile["id"]))
-        nas_cfg_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn))
+        nas_cfg_pub = public_audiobook_nas_view(load_audiobook_nas_config(conn), mount_status=nas_mount)
 
     enriched_books: list[dict[str, Any]] = []
     continue_books: list[dict[str, Any]] = []
@@ -5335,7 +5361,7 @@ def player_list_movies():
     with get_db_conn() as conn:
         profiles = list_profiles(conn)
         active_profile = resolve_profile(conn, prof_arg)
-        nas_cfg_pub = public_movie_nas_config(load_movie_nas_config(conn))
+        raw_movie_nas_cfg = load_movie_nas_config(conn)
 
     resp = hostd_rpc(
         {
@@ -5348,6 +5374,7 @@ def player_list_movies():
     if not resp.get("ok"):
         return jsonify({"ok": False, "error": resp.get("error", "Kunne ikke hente filmbiblioteket.")}), 502
 
+    nas_cfg_pub = public_movie_nas_config(raw_movie_nas_cfg, mount_status=resp.get("nas_mount") if isinstance(resp.get("nas_mount"), dict) else None)
     resp["profiles"] = profiles
     resp["active_profile"] = active_profile
     resp["nas_config"] = nas_cfg_pub

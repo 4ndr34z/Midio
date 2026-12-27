@@ -5280,9 +5280,169 @@
   const musicSmbState = {
     authMode: "anonymous",
     formTouched: false,
+    editingId: "",
     activeNasSmbFolder: "",
     lastInfo: null,
   };
+
+  function formatSmbConnectionDisplayPath(c) {
+    if (!c || !c.host) return "";
+    const subPart = c.subdir ? `/${c.subdir}` : "";
+    if (c.protocol === "nfs") {
+      return `${c.host}:/${c.share || ""}${subPart}`;
+    }
+    return `//${c.host}/${c.share || ""}${subPart}`;
+  }
+
+  function populateSmbFormInputs(prefix, conn, setAuthModeFn) {
+    const lblEl = document.getElementById(`${prefix}-label`);
+    const pEl = document.getElementById(`${prefix}-proto`);
+    const hEl = document.getElementById(`${prefix}-host`);
+    const sEl = document.getElementById(`${prefix}-share`);
+    const subEl = document.getElementById(`${prefix}-subdir`);
+    const uEl = document.getElementById(`${prefix}-user`);
+    const pwEl = document.getElementById(`${prefix}-pass`);
+    const dEl = document.getElementById(`${prefix}-domain`);
+    const vEl = document.getElementById(`${prefix}-vers`);
+    if (lblEl) lblEl.value = conn?.label || "";
+    if (pEl) pEl.value = conn?.protocol || "smb";
+    if (hEl) hEl.value = conn?.host || "";
+    if (sEl) sEl.value = conn?.share || "";
+    if (subEl) subEl.value = conn?.subdir || "";
+    if (uEl) uEl.value = conn?.username || "";
+    if (pwEl) {
+      pwEl.value = "";
+      pwEl.placeholder = conn?.has_password
+        ? tx("•••••••• (lagret kryptert – tomt beholder)", "•••••••• (saved encrypted — blank keeps)")
+        : tx("Passord (lagres kryptert)", "Password (saved encrypted)");
+    }
+    if (dEl) dEl.value = conn?.domain || "";
+    if (vEl) vEl.value = conn?.smb_version || "auto";
+    if (typeof setAuthModeFn === "function") {
+      setAuthModeFn(conn?.auth_mode || (conn?.username ? "credentials" : "anonymous"));
+    }
+  }
+
+  function syncSmbFormModeHeader({ prefix, editingId, editingConn, mountBtnId }) {
+    const modeLbl = document.getElementById(`${prefix}-form-mode-label`);
+    const newBtn = document.getElementById(`${prefix}-new-btn`);
+    const submitBtn = document.getElementById(mountBtnId);
+    if (editingId && editingConn) {
+      const disp = editingConn.label || formatSmbConnectionDisplayPath(editingConn) || editingId;
+      if (modeLbl) modeLbl.textContent = tx(`Redigerer: ${disp}`, `Editing: ${disp}`);
+      newBtn?.classList.remove("hidden");
+      if (submitBtn) submitBtn.textContent = tx("Lagre og koble til", "Save & connect");
+    } else {
+      if (modeLbl) modeLbl.textContent = tx("+ Legg til SMB / NFS-tilkobling", "+ Add SMB / NFS connection");
+      newBtn?.classList.add("hidden");
+      if (submitBtn) submitBtn.textContent = tx("+ Legg til og koble til", "+ Add & connect");
+    }
+  }
+
+  function renderSmbConnectionsListWidget({
+    listElId,
+    connections,
+    editingId,
+    onEdit,
+    onToggle,
+    onDelete,
+  }) {
+    const wrap = document.getElementById(listElId);
+    if (!wrap) return;
+    clearChildren(wrap);
+    const items = Array.isArray(connections) ? connections : [];
+    if (items.length === 0) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    const hdr = el(
+      "p",
+      "text-[11px] font-extrabold uppercase tracking-wider text-zinc-400",
+      tx(`Registrerte nettverksmapper (${items.length})`, `Registered network shares (${items.length})`)
+    );
+    wrap.appendChild(hdr);
+
+    items.forEach((c) => {
+      const isMounted = Boolean(c.mounted);
+      const isEditing = Boolean(editingId && c.id === editingId);
+      const row = el(
+        "div",
+        isEditing
+          ? "flex flex-col gap-2 rounded-xl border border-amber-400/50 bg-amber-500/[0.08] p-3 sm:flex-row sm:items-center sm:justify-between"
+          : "flex flex-col gap-2 rounded-xl border border-white/10 bg-black/35 p-3 sm:flex-row sm:items-center sm:justify-between"
+      );
+
+      const left = el("div", "flex min-w-0 items-start gap-2.5");
+      const dot = el(
+        "span",
+        isMounted
+          ? "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"
+          : c.enabled
+            ? "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400"
+            : "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-500"
+      );
+      left.appendChild(dot);
+
+      const meta = el("div", "min-w-0");
+      const pathStr = formatSmbConnectionDisplayPath(c);
+      const titleRow = el("div", "flex flex-wrap items-center gap-1.5");
+      titleRow.appendChild(
+        el("span", "truncate text-xs font-extrabold text-white", c.label || pathStr || c.id)
+      );
+      titleRow.appendChild(
+        el(
+          "span",
+          isMounted
+            ? "rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-200"
+            : "rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-400",
+          isMounted ? tx("Tilkoblet", "Mounted") : tx("Frakoblet", "Disconnected")
+        )
+      );
+      meta.appendChild(titleRow);
+
+      const authTxt = c.protocol === "nfs"
+        ? "NFS"
+        : `${(c.protocol || "smb").toUpperCase()} • ${c.auth_mode === "credentials" ? (c.username || tx("Passord", "Password")) : tx("Anonym", "Guest")}`;
+      const subTxt = c.label && pathStr ? `${pathStr} • ${authTxt}` : authTxt;
+      meta.appendChild(el("p", "mt-0.5 truncate font-mono text-[11px] text-zinc-400", subTxt));
+      left.appendChild(meta);
+      row.appendChild(left);
+
+      const actions = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
+      const toggleBtn = el(
+        "button",
+        isMounted || c.enabled
+          ? "rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/12"
+          : "rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25",
+        isMounted || c.enabled ? tx("Koble fra", "Disconnect") : tx("Koble til", "Connect")
+      );
+      toggleBtn.type = "button";
+      toggleBtn.addEventListener("click", () => onToggle(c));
+      actions.appendChild(toggleBtn);
+
+      const editBtn = el(
+        "button",
+        "rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20",
+        tx("Rediger", "Edit")
+      );
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => onEdit(c));
+      actions.appendChild(editBtn);
+
+      const delBtn = el(
+        "button",
+        "rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
+        tx("Fjern", "Remove")
+      );
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => onDelete(c));
+      actions.appendChild(delBtn);
+
+      row.appendChild(actions);
+      wrap.appendChild(row);
+    });
+  }
 
   function autoSplitSmbUncInputs(hostInp, shareInp, subInp) {
     if (!hostInp) return;
@@ -5353,10 +5513,15 @@
       musicSmbState.lastMount = smb.mount;
     }
     syncCdRipStorageSelectorUi();
-    const mounted = Boolean(smb.mount?.mounted);
-    const sharePath = smb.host
-      ? `//${smb.host}/${smb.share || ""}${smb.subdir ? "/" + smb.subdir : ""}`
-      : (smb.mount?.source || "");
+    const conns = Array.isArray(smb.connections) ? smb.connections : [];
+    const mountedConns = conns.filter((c) => c.mounted);
+    const mountedCount = Number(smb.mount?.mounted_count || mountedConns.length || (smb.mount?.mounted ? 1 : 0));
+    const mounted = Boolean(smb.mount?.mounted || mountedCount > 0);
+    const sharePath = mountedConns.length > 1
+      ? mountedConns.map((c) => c.label || formatSmbConnectionDisplayPath(c)).join(" + ")
+      : smb.host
+        ? `//${smb.host}/${smb.share || ""}${smb.subdir ? "/" + smb.subdir : ""}`
+        : (smb.mount?.source || "");
     const authTag = smb.auth_mode === "credentials"
       ? tx("Brukernavn/passord", "Credentials")
       : tx("Anonym / Gjest", "Anonymous / Guest");
@@ -5373,8 +5538,12 @@
     const badge = document.getElementById("music-smb-status-badge");
     if (badge) {
       badge.textContent = mounted
-        ? `${tx("Tilkoblet", "Mounted")} (${(smb.protocol || "smb").toUpperCase()})`
-        : tx("Ikke tilkoblet", "Not mounted");
+        ? (mountedCount > 1
+          ? `${mountedCount} ${tx("tilkoblet", "mounted")}`
+          : `${tx("Tilkoblet", "Mounted")} (${(smb.protocol || "smb").toUpperCase()})`)
+        : conns.length > 0
+          ? `${conns.length} ${tx("lagret (frakoblet)", "saved (unmounted)")}`
+          : tx("Ikke tilkoblet", "Not mounted");
       badge.className = mounted
         ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
         : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
@@ -5382,46 +5551,94 @@
 
     const msg = document.getElementById("music-smb-status-msg");
     if (msg) {
-      msg.textContent = mounted && sharePath ? `${sharePath} • ${authTag}` : "";
+      msg.textContent = mounted && sharePath ? (mountedConns.length > 1 ? sharePath : `${sharePath} • ${authTag}`) : "";
     }
 
     const nasSub = document.getElementById("nas-smb-subline");
     if (nasSub) {
       nasSub.textContent = mounted && sharePath
-        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath} (${authTag})`
+        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath}`
         : tx("Ingen SMB-mappe tilkoblet ennå – trykk «SMB-mappe» for å koble til anonymt eller med passord.", "No SMB share mounted yet — tap 'SMB Share' to connect anonymously or with credentials.");
     }
 
     const admSum = document.getElementById("admin-music-smb-summary");
     if (admSum) {
       admSum.textContent = mounted && sharePath
-        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath} (${authTag})`
+        ? `${tx("Tilkoblet", "Mounted")}: ${sharePath}`
         : tx("Ikke tilkoblet", "Not mounted");
     }
 
-    const pwInp = document.getElementById("music-smb-pass");
-    if (pwInp) {
-      pwInp.placeholder = smb.has_password
-        ? tx("•••••••• (lagret kryptert – tomt beholder)", "•••••••• (saved encrypted — blank keeps)")
-        : tx("SMB-passord (krypteres)", "SMB password (encrypted)");
+    if (musicSmbState.editingId && !conns.some((c) => c.id === musicSmbState.editingId)) {
+      musicSmbState.editingId = "";
+    }
+    const editingConn = conns.find((c) => c.id === musicSmbState.editingId) || null;
+    syncSmbFormModeHeader({
+      prefix: "music-smb",
+      editingId: musicSmbState.editingId,
+      editingConn,
+      mountBtnId: "music-smb-mount-btn",
+    });
+    const unmountAllBtn = document.getElementById("music-smb-unmount-btn");
+    if (unmountAllBtn) {
+      unmountAllBtn.classList.toggle("hidden", !mounted);
+      unmountAllBtn.textContent = mountedCount > 1 ? tx("Koble fra alle", "Disconnect all") : tx("Koble fra", "Disconnect");
     }
 
+    renderSmbConnectionsListWidget({
+      listElId: "music-smb-connections-list",
+      connections: conns,
+      editingId: musicSmbState.editingId,
+      onEdit: (c) => {
+        musicSmbState.editingId = c.id;
+        musicSmbState.formTouched = false;
+        populateSmbFormInputs("music-smb", c, setMusicSmbAuthMode);
+        renderMusicSmbSummary(musicSmbState.lastInfo || smb);
+        document.getElementById("music-smb-host")?.focus();
+      },
+      onToggle: async (c) => {
+        const wantConnect = !(c.mounted || c.enabled);
+        try {
+          showToast(
+            wantConnect
+              ? tx("Kobler til nettverksmappe...", "Connecting network share...")
+              : tx("Kobler fra nettverksmappe...", "Disconnecting network share...")
+          );
+          const res = await apiRequest("/api/admin/music-smb", "POST", {
+            action: wantConnect ? "connect" : "disconnect",
+            id: c.id,
+            share_in_fleet: Boolean(document.getElementById("music-smb-share-fleet-cb")?.checked),
+          });
+          renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
+          await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+          if (activeLibSubtab === "nas") {
+            await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+      onDelete: async (c) => {
+        try {
+          const res = await apiRequest("/api/admin/music-smb", "POST", {
+            action: "delete",
+            id: c.id,
+            share_in_fleet: Boolean(document.getElementById("music-smb-share-fleet-cb")?.checked),
+          });
+          if (musicSmbState.editingId === c.id) {
+            musicSmbState.editingId = "";
+            musicSmbState.formTouched = false;
+          }
+          renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
+          showToast(tx("Tilkobling fjernet.", "Connection removed."));
+          await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+    });
+
     if (!musicSmbState.formTouched) {
-      const pSel = document.getElementById("music-smb-proto");
-      const hInp = document.getElementById("music-smb-host");
-      const sInp = document.getElementById("music-smb-share");
-      const subInp = document.getElementById("music-smb-subdir");
-      const uInp = document.getElementById("music-smb-user");
-      const dInp = document.getElementById("music-smb-domain");
-      const vSel = document.getElementById("music-smb-vers");
-      if (pSel && smb.protocol) pSel.value = smb.protocol;
-      if (hInp && smb.host != null) hInp.value = smb.host || "";
-      if (sInp && smb.share != null) sInp.value = smb.share || "";
-      if (subInp && smb.subdir != null) subInp.value = smb.subdir || "";
-      if (uInp && smb.username != null) uInp.value = smb.username || "";
-      if (dInp && smb.domain != null) dInp.value = smb.domain || "";
-      if (vSel && smb.smb_version) vSel.value = smb.smb_version;
-      setMusicSmbAuthMode(smb.auth_mode || (smb.username ? "credentials" : "anonymous"));
+      populateSmbFormInputs("music-smb", editingConn, setMusicSmbAuthMode);
     }
   }
 
@@ -9009,6 +9226,8 @@
       showToast(tx(`Kobler til NFS-deling «${label}»...`, `Mounting NFS share "${label}"...`));
       if (targetKind === "music") {
         const res = await apiRequest("/api/admin/music-smb", "POST", {
+          action: "add",
+          label: String(label || "").slice(0, 64),
           enabled: true,
           protocol: "nfs",
           auth_mode: "anonymous",
@@ -9021,6 +9240,8 @@
         await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
       } else if (targetKind === "audiobooks") {
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          action: "add",
+          label: String(label || "").slice(0, 64),
           enabled: true,
           protocol: "nfs",
           auth_mode: "anonymous",
@@ -9033,6 +9254,8 @@
         await loadAudiobooksOverview(false);
       } else if (targetKind === "movies") {
         const res = await apiRequest("/api/admin/movies/nas", "POST", {
+          action: "add",
+          label: String(label || "").slice(0, 64),
           enabled: true,
           protocol: "nfs",
           auth_mode: "anonymous",
@@ -12132,7 +12355,9 @@
   // --- 8. Generasjon: Vinyl-ID, Live Lyrics, 2.1 Subwoofer-delefilter, NAS, USB CD, RTL-SDR DAB+/FM & Fest-Jukebox ---
   let activeLibSubtab = "local";
   let activeNasSection = "recent";
+  let activeSelectedNasServerId = "";
   let activeNasDetail = null; // { kind: 'album' | 'playlist', id: string }
+  const nasMusicAdminState = { editingId: "", lastData: null };
   let liveLyricsState = { sig: "", lines: [], plainLines: [], synced: false, offsetSec: 0, baseElapsedSec: 0, baseClientTs: 0, activeIdx: -1 };
 
   async function fetchAndRenderLiveLyrics(force = false) {
@@ -12747,12 +12972,48 @@
     try {
       const qs = new URLSearchParams({ section: activeNasSection });
       if (query) qs.set("q", query);
+      if (activeSelectedNasServerId) qs.set("server_id", activeSelectedNasServerId);
       if (activeNasDetail?.kind === "album") qs.set("album_id", activeNasDetail.id);
       if (activeNasDetail?.kind === "playlist") qs.set("playlist_id", activeNasDetail.id);
 
       const res = await apiRequest(`/api/player/nas/browse?${qs.toString()}`);
       if (res.smb) renderMusicSmbSummary(res.smb);
-      if (badge && res.nas) badge.textContent = res.nas.server_label || "Medieserver";
+      if (res.nas) {
+        const curSrvId = res.nas.selected_server_id || res.nas.active_server_id || "";
+        if (curSrvId) activeSelectedNasServerId = curSrvId;
+        if (badge) badge.textContent = res.nas.server_label || "Medieserver";
+        const swWrap = document.getElementById("nas-server-switcher");
+        if (swWrap) {
+          clearChildren(swWrap);
+          const enabledServers = (res.nas.servers || []).filter((s) => s.enabled && s.base_url);
+          if (enabledServers.length > 1) {
+            swWrap.classList.remove("hidden");
+            swWrap.classList.add("flex");
+            enabledServers.forEach((srv) => {
+              const isCur = srv.id === activeSelectedNasServerId;
+              const sBtn = el(
+                "button",
+                isCur
+                  ? "rounded-full border border-purple-300/60 bg-purple-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 shadow"
+                  : "rounded-full border border-white/12 bg-white/[0.05] px-3 py-1 text-[11px] font-bold text-zinc-300 hover:bg-white/12 hover:text-white",
+                srv.server_label || srv.id
+              );
+              sBtn.type = "button";
+              sBtn.addEventListener("click", () => {
+                if (activeSelectedNasServerId !== srv.id) {
+                  activeSelectedNasServerId = srv.id;
+                  activeNasDetail = null;
+                  loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+                }
+              });
+              swWrap.appendChild(sBtn);
+            });
+          } else {
+            swWrap.classList.add("hidden");
+            swWrap.classList.remove("flex");
+          }
+        }
+      }
       clearChildren(grid);
       clearChildren(tracksWrap);
 
@@ -12801,8 +13062,8 @@
             pBtn.type = "button";
             pBtn.addEventListener("click", async () => {
               const payload = activeNasDetail.kind === "album"
-                ? { album_id: activeNasDetail.id, start_index: idx }
-                : { playlist_id: activeNasDetail.id, start_index: idx };
+                ? { album_id: activeNasDetail.id, start_index: idx, server_id: activeSelectedNasServerId }
+                : { playlist_id: activeNasDetail.id, start_index: idx, server_id: activeSelectedNasServerId };
               const pRes = await apiRequest("/api/player/nas/play", "POST", payload);
               if (pRes.status) renderStatus(pRes.status);
             });
@@ -12845,7 +13106,10 @@
         const pBtn = el("button", "rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", "▶");
         pBtn.type = "button";
         pBtn.addEventListener("click", async () => {
-          const pRes = await apiRequest("/api/player/nas/play", "POST", tr);
+          const pRes = await apiRequest("/api/player/nas/play", "POST", {
+            ...tr,
+            server_id: tr.server_id || activeSelectedNasServerId,
+          });
           if (pRes.status) renderStatus(pRes.status);
         });
         row.appendChild(pBtn);
@@ -12886,6 +13150,190 @@
     }
   }
 
+  function populateNasMusicAdminForm(srv) {
+    const nCb = document.getElementById("nas-enable-cb");
+    const nLbl = document.getElementById("nas-label-input");
+    const nProv = document.getElementById("nas-provider-select");
+    const nUrl = document.getElementById("nas-url-input");
+    const nUser = document.getElementById("nas-user-input");
+    const nPass = document.getElementById("nas-pass-input");
+    if (nCb) nCb.checked = srv ? Boolean(srv.enabled) : true;
+    if (nLbl) nLbl.value = srv?.server_label || "";
+    if (nProv) nProv.value = srv?.provider || "subsonic";
+    if (nUrl) nUrl.value = srv?.base_url || "";
+    if (nUser) nUser.value = srv?.username || "";
+    if (nPass) {
+      nPass.value = "";
+      nPass.placeholder = srv?.has_secret
+        ? tx("•••••••• (lagret – tomt beholder)", "•••••••• (saved — blank keeps)")
+        : "••••••••";
+    }
+  }
+
+  function renderAdminNasMusicSummary(n) {
+    if (!n || typeof n !== "object") return;
+    nasMusicAdminState.lastData = n;
+    const servers = Array.isArray(n.servers) ? n.servers : [];
+    const activeCount = servers.filter((s) => s.enabled && s.base_url).length;
+    const nBadge = document.getElementById("nas-admin-status-badge");
+    if (nBadge) {
+      nBadge.textContent = activeCount > 1
+        ? `${activeCount} ${tx("aktive", "active")}`
+        : activeCount === 1 || (n.enabled && n.base_url)
+          ? tx("Aktiv", "Active")
+          : servers.length > 0
+            ? `${servers.length} ${tx("lagret (av)", "saved (off)")}`
+            : tx("Av", "Off");
+    }
+
+    if (nasMusicAdminState.editingId && !servers.some((s) => s.id === nasMusicAdminState.editingId)) {
+      nasMusicAdminState.editingId = "";
+    }
+    const editingSrv = servers.find((s) => s.id === nasMusicAdminState.editingId) || null;
+    const modeLbl = document.getElementById("nas-music-form-mode-label");
+    const newBtn = document.getElementById("nas-music-new-btn");
+    if (editingSrv) {
+      if (modeLbl) modeLbl.textContent = tx(`Redigerer: ${editingSrv.server_label || editingSrv.base_url}`, `Editing: ${editingSrv.server_label || editingSrv.base_url}`);
+      newBtn?.classList.remove("hidden");
+    } else {
+      if (modeLbl) modeLbl.textContent = tx("+ Legg til medieserver", "+ Add media server");
+      newBtn?.classList.add("hidden");
+    }
+
+    const wrap = document.getElementById("nas-music-servers-list");
+    if (wrap) {
+      clearChildren(wrap);
+      if (servers.length === 0) {
+        wrap.classList.add("hidden");
+      } else {
+        wrap.classList.remove("hidden");
+        wrap.appendChild(
+          el(
+            "p",
+            "text-[11px] font-extrabold uppercase tracking-wider text-zinc-400",
+            tx(`Registrerte medieservere (${servers.length})`, `Registered media servers (${servers.length})`)
+          )
+        );
+        servers.forEach((srv) => {
+          const isEditing = nasMusicAdminState.editingId === srv.id;
+          const row = el(
+            "div",
+            isEditing
+              ? "flex flex-col gap-2 rounded-xl border border-purple-400/50 bg-purple-500/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+              : "flex flex-col gap-2 rounded-xl border border-white/10 bg-black/35 p-3 sm:flex-row sm:items-center sm:justify-between"
+          );
+          const left = el("div", "flex min-w-0 items-start gap-2.5");
+          left.appendChild(
+            el(
+              "span",
+              srv.enabled
+                ? "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"
+                : "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-500"
+            )
+          );
+          const meta = el("div", "min-w-0");
+          const tRow = el("div", "flex flex-wrap items-center gap-1.5");
+          tRow.appendChild(el("span", "truncate text-xs font-extrabold text-white", srv.server_label || srv.base_url || srv.id));
+          if (srv.is_active) {
+            tRow.appendChild(
+              el(
+                "span",
+                "rounded-full border border-purple-400/40 bg-purple-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-purple-200",
+                tx("Standard", "Primary")
+              )
+            );
+          }
+          meta.appendChild(tRow);
+          meta.appendChild(
+            el(
+              "p",
+              "mt-0.5 truncate font-mono text-[11px] text-zinc-400",
+              `${srv.provider === "jellyfin" ? "Jellyfin" : "Subsonic/Navidrome"} • ${srv.base_url || ""}`
+            )
+          );
+          left.appendChild(meta);
+          row.appendChild(left);
+
+          const actions = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
+          if (!srv.is_active && srv.enabled) {
+            const actBtn = el(
+              "button",
+              "rounded-lg border border-purple-400/35 bg-purple-500/15 px-2.5 py-1 text-[11px] font-extrabold text-purple-200 hover:bg-purple-500/25",
+              tx("Sett standard", "Set primary")
+            );
+            actBtn.type = "button";
+            actBtn.addEventListener("click", async () => {
+              try {
+                const res = await apiRequest("/api/admin/nas-music", "POST", { action: "activate", id: srv.id });
+                activeSelectedNasServerId = srv.id;
+                if (res.nas_music) renderAdminNasMusicSummary(res.nas_music);
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            });
+            actions.appendChild(actBtn);
+          }
+
+          const togBtn = el(
+            "button",
+            "rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-bold text-zinc-200 hover:bg-white/12",
+            srv.enabled ? tx("Deaktiver", "Disable") : tx("Aktiver", "Enable")
+          );
+          togBtn.type = "button";
+          togBtn.addEventListener("click", async () => {
+            try {
+              const res = await apiRequest("/api/admin/nas-music", "POST", {
+                action: "toggle",
+                id: srv.id,
+                enabled: !srv.enabled,
+              });
+              if (res.nas_music) renderAdminNasMusicSummary(res.nas_music);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          actions.appendChild(togBtn);
+
+          const edBtn = el(
+            "button",
+            "rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20",
+            tx("Rediger", "Edit")
+          );
+          edBtn.type = "button";
+          edBtn.addEventListener("click", () => {
+            nasMusicAdminState.editingId = srv.id;
+            populateNasMusicAdminForm(srv);
+            renderAdminNasMusicSummary(nasMusicAdminState.lastData || n);
+            document.getElementById("nas-url-input")?.focus();
+          });
+          actions.appendChild(edBtn);
+
+          const rmBtn = el(
+            "button",
+            "rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
+            tx("Fjern", "Remove")
+          );
+          rmBtn.type = "button";
+          rmBtn.addEventListener("click", async () => {
+            try {
+              const res = await apiRequest("/api/admin/nas-music", "POST", { action: "delete", id: srv.id });
+              if (nasMusicAdminState.editingId === srv.id) nasMusicAdminState.editingId = "";
+              if (res.nas_music) renderAdminNasMusicSummary(res.nas_music);
+              showToast(tx("Medieserver fjernet.", "Media server removed."));
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          actions.appendChild(rmBtn);
+
+          row.appendChild(actions);
+          wrap.appendChild(row);
+        });
+      }
+    }
+    populateNasMusicAdminForm(editingSrv);
+  }
+
   function renderAdminEighthGen(data) {
     if (!data || typeof data !== "object") return;
     const vidCb = document.getElementById("vinyl-id-enable-cb");
@@ -12896,23 +13344,16 @@
     }
 
     if (data.nas_music) {
-      const n = data.nas_music;
-      const nCb = document.getElementById("nas-enable-cb");
-      const nProv = document.getElementById("nas-provider-select");
-      const nUrl = document.getElementById("nas-url-input");
-      const nUser = document.getElementById("nas-user-input");
-      const nBadge = document.getElementById("nas-admin-status-badge");
-      if (nCb) nCb.checked = Boolean(n.enabled);
-      if (nProv && n.provider) nProv.value = n.provider;
-      if (nUrl && n.base_url != null) nUrl.value = n.base_url;
-      if (nUser && n.username != null) nUser.value = n.username;
-      if (nBadge) nBadge.textContent = n.enabled && n.base_url ? tx("Aktiv", "Active") : tx("Av", "Off");
+      renderAdminNasMusicSummary(data.nas_music);
     }
     if (data.music_smb) {
       renderMusicSmbSummary(data.music_smb);
     }
     if (data.audiobook_nas) {
       renderAudiobookNasSummary(data.audiobook_nas);
+    }
+    if (data.movie_nas) {
+      renderMovieNasSummary(data.movie_nas);
     }
     if (data.squeezelite) {
       const sqCb = document.getElementById("sq-enable-cb");
@@ -16094,7 +16535,9 @@
     });
     document.getElementById("nas-play-all-btn")?.addEventListener("click", async () => {
       if (!activeNasDetail) return;
-      const payload = activeNasDetail.kind === "album" ? { album_id: activeNasDetail.id } : { playlist_id: activeNasDetail.id };
+      const payload = activeNasDetail.kind === "album"
+        ? { album_id: activeNasDetail.id, server_id: activeSelectedNasServerId }
+        : { playlist_id: activeNasDetail.id, server_id: activeSelectedNasServerId };
       try {
         const res = await apiRequest("/api/player/nas/play", "POST", payload);
         if (res.status) renderStatus(res.status);
@@ -16163,6 +16606,13 @@
         document.getElementById("music-smb-subdir")
       );
     });
+    document.getElementById("music-smb-new-btn")?.addEventListener("click", () => {
+      musicSmbState.editingId = "";
+      musicSmbState.formTouched = false;
+      populateSmbFormInputs("music-smb", null, setMusicSmbAuthMode);
+      if (musicSmbState.lastInfo) renderMusicSmbSummary(musicSmbState.lastInfo);
+      document.getElementById("music-smb-host")?.focus();
+    });
     document.getElementById("music-smb-form")?.addEventListener("input", () => {
       musicSmbState.formTouched = true;
     });
@@ -16175,7 +16625,11 @@
       );
       try {
         showToast(tx("Kobler til SMB-musikkmappe...", "Mounting SMB music share..."));
+        const isEdit = Boolean(musicSmbState.editingId);
         const res = await apiRequest("/api/admin/music-smb", "POST", {
+          action: isEdit ? "upsert" : "add",
+          id: isEdit ? musicSmbState.editingId : "",
+          label: document.getElementById("music-smb-label")?.value?.trim() || "",
           enabled: true,
           protocol: document.getElementById("music-smb-proto")?.value || "smb",
           auth_mode: musicSmbState.authMode,
@@ -16190,6 +16644,7 @@
         });
         const pwInp = document.getElementById("music-smb-pass");
         if (pwInp) pwInp.value = "";
+        musicSmbState.editingId = "";
         musicSmbState.formTouched = false;
         renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount });
         const syncedPeers = res.fleet_sync?.synced_peers || [];
@@ -16209,16 +16664,14 @@
     document.getElementById("music-smb-unmount-btn")?.addEventListener("click", async () => {
       try {
         const res = await apiRequest("/api/admin/music-smb", "POST", {
+          action: "disconnect",
           enabled: false,
-          protocol: document.getElementById("music-smb-proto")?.value || "smb",
-          auth_mode: musicSmbState.authMode,
-          host: document.getElementById("music-smb-host")?.value?.trim() || "",
-          share: document.getElementById("music-smb-share")?.value?.trim() || "",
-          subdir: document.getElementById("music-smb-subdir")?.value?.trim() || "",
+          share_in_fleet: Boolean(document.getElementById("music-smb-share-fleet-cb")?.checked),
         });
+        musicSmbState.editingId = "";
         musicSmbState.formTouched = false;
-        renderMusicSmbSummary({ ...(res.smb || {}), mount: { mounted: false } });
-        showToast(tx("SMB-musikkmappe koblet fra.", "SMB music share unmounted."));
+        renderMusicSmbSummary({ ...(res.smb || {}), mount: res.mount || { mounted: false } });
+        showToast(tx("SMB-musikktilkoblinger koblet fra.", "SMB music shares disconnected."));
         await loadLocalLibrary(document.getElementById("library-search")?.value?.trim() || "");
         if (activeLibSubtab === "nas") {
           await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
@@ -16690,10 +17143,20 @@
     });
 
     // 8. Admin-skjemaer (NAS, Squeezelite, CD, RTL-SDR)
+    document.getElementById("nas-music-new-btn")?.addEventListener("click", () => {
+      nasMusicAdminState.editingId = "";
+      populateNasMusicAdminForm(null);
+      if (nasMusicAdminState.lastData) renderAdminNasMusicSummary(nasMusicAdminState.lastData);
+      document.getElementById("nas-url-input")?.focus();
+    });
     document.getElementById("nas-music-config-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      const isEdit = Boolean(nasMusicAdminState.editingId);
       const cfg = {
+        action: isEdit ? "upsert" : "add",
+        id: isEdit ? nasMusicAdminState.editingId : "",
         enabled: Boolean(document.getElementById("nas-enable-cb")?.checked),
+        server_label: (document.getElementById("nas-label-input")?.value || "").trim(),
         provider: document.getElementById("nas-provider-select")?.value || "subsonic",
         base_url: (document.getElementById("nas-url-input")?.value || "").trim(),
         username: (document.getElementById("nas-user-input")?.value || "").trim(),
@@ -16708,12 +17171,17 @@
         const msgEl = document.getElementById("nas-test-msg");
         if (msgEl) msgEl.textContent = res.message || tx("Lagret!", "Saved!");
         if (document.getElementById("nas-pass-input")) document.getElementById("nas-pass-input").value = "";
+        nasMusicAdminState.editingId = "";
+        if (res.nas_music) renderAdminNasMusicSummary(res.nas_music);
         const syncedPeers = res.fleet_sync?.synced_peers || [];
         showToast(
           syncedPeers.length
             ? tx(`Medieserver lagret og delt i flåten (${syncedPeers.join(", ")})!`, `Media server saved & synced to fleet (${syncedPeers.join(", ")})!`)
             : (res.message || tx("NAS-innstillinger lagret!", "NAS settings saved!"))
         );
+        if (activeLibSubtab === "nas") {
+          await loadNasLibrary(document.getElementById("library-search")?.value?.trim() || "");
+        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -18034,7 +18502,11 @@
 
   function renderAudiobookNasSummary(nas) {
     if (!nas) return;
-    const mounted = Boolean(nas.mount?.mounted);
+    abState.lastNasInfo = nas;
+    const conns = Array.isArray(nas.connections) ? nas.connections : [];
+    const mountedConns = conns.filter((c) => c.mounted);
+    const mountedCount = Number(nas.mount?.mounted_count || mountedConns.length || (nas.mount?.mounted ? 1 : 0));
+    const mounted = Boolean(nas.mount?.mounted || mountedCount > 0);
     const authTag = nas.auth_mode === "credentials"
       ? tx("Brukernavn/passord", "Credentials")
       : tx("Anonym / Gjest", "Anonymous / Guest");
@@ -18047,40 +18519,95 @@
     const badge = document.getElementById("ab-nas-status-badge");
     if (badge) {
       badge.textContent = mounted
-        ? `${tx("Tilkoblet", "Mounted")} (${(nas.protocol || "smb").toUpperCase()})`
-        : tx("Ikke tilkoblet", "Not mounted");
+        ? (mountedCount > 1
+          ? `${mountedCount} ${tx("tilkoblet", "mounted")}`
+          : `${tx("Tilkoblet", "Mounted")} (${(nas.protocol || "smb").toUpperCase()})`)
+        : conns.length > 0
+          ? `${conns.length} ${tx("lagret (frakoblet)", "saved (unmounted)")}`
+          : tx("Ikke tilkoblet", "Not mounted");
       badge.className = mounted
         ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-bold text-emerald-200"
         : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
     }
     const msg = document.getElementById("ab-nas-status-msg");
     if (msg) {
-      msg.textContent = mounted && nas.host
-        ? `//${nas.host}/${nas.share || ""}${nas.subdir ? "/" + nas.subdir : ""} • ${authTag}`
-        : "";
+      if (mountedConns.length > 1) {
+        msg.textContent = mountedConns.map((c) => c.label || formatSmbConnectionDisplayPath(c)).join(" + ");
+      } else {
+        msg.textContent = mounted && nas.host
+          ? `//${nas.host}/${nas.share || ""}${nas.subdir ? "/" + nas.subdir : ""} • ${authTag}`
+          : "";
+      }
     }
-    const pwInp = document.getElementById("ab-nas-pass");
-    if (pwInp) {
-      pwInp.placeholder = nas.has_password
-        ? tx("•••••••• (lagret kryptert – tomt beholder)", "•••••••• (saved encrypted — blank keeps)")
-        : tx("SMB-passord (krypteres)", "SMB password (encrypted)");
+
+    if (abState.nasEditingId && !conns.some((c) => c.id === abState.nasEditingId)) {
+      abState.nasEditingId = "";
     }
+    const editingConn = conns.find((c) => c.id === abState.nasEditingId) || null;
+    syncSmbFormModeHeader({
+      prefix: "ab-nas",
+      editingId: abState.nasEditingId || "",
+      editingConn,
+      mountBtnId: "ab-nas-mount-btn",
+    });
+    const unmountAllBtn = document.getElementById("ab-nas-unmount-btn");
+    if (unmountAllBtn) {
+      unmountAllBtn.classList.toggle("hidden", !mounted);
+      unmountAllBtn.textContent = mountedCount > 1 ? tx("Koble fra alle", "Disconnect all") : tx("Koble fra", "Disconnect");
+    }
+
+    renderSmbConnectionsListWidget({
+      listElId: "ab-nas-connections-list",
+      connections: conns,
+      editingId: abState.nasEditingId || "",
+      onEdit: (c) => {
+        abState.nasEditingId = c.id;
+        abState.nasFormTouched = false;
+        populateSmbFormInputs("ab-nas", c, setAudiobookNasAuthMode);
+        renderAudiobookNasSummary(abState.lastNasInfo || nas);
+        document.getElementById("ab-nas-host")?.focus();
+      },
+      onToggle: async (c) => {
+        const wantConnect = !(c.mounted || c.enabled);
+        try {
+          showToast(
+            wantConnect
+              ? tx("Kobler til lydbok-NAS...", "Connecting Audiobook NAS...")
+              : tx("Kobler fra lydbok-NAS...", "Disconnecting Audiobook NAS...")
+          );
+          const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+            action: wantConnect ? "connect" : "disconnect",
+            id: c.id,
+            share_in_fleet: Boolean(document.getElementById("ab-nas-share-fleet-cb")?.checked),
+          });
+          renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
+          await loadAudiobooksOverview(true);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+      onDelete: async (c) => {
+        try {
+          const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+            action: "delete",
+            id: c.id,
+            share_in_fleet: Boolean(document.getElementById("ab-nas-share-fleet-cb")?.checked),
+          });
+          if (abState.nasEditingId === c.id) {
+            abState.nasEditingId = "";
+            abState.nasFormTouched = false;
+          }
+          renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
+          showToast(tx("Tilkobling fjernet.", "Connection removed."));
+          await loadAudiobooksOverview(true);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+    });
+
     if (!abState.nasFormTouched) {
-      const pSel = document.getElementById("ab-nas-proto");
-      const hInp = document.getElementById("ab-nas-host");
-      const sInp = document.getElementById("ab-nas-share");
-      const subInp = document.getElementById("ab-nas-subdir");
-      const uInp = document.getElementById("ab-nas-user");
-      const dInp = document.getElementById("ab-nas-domain");
-      const vSel = document.getElementById("ab-nas-vers");
-      if (pSel && nas.protocol) pSel.value = nas.protocol;
-      if (hInp && nas.host != null) hInp.value = nas.host || "";
-      if (sInp && nas.share != null) sInp.value = nas.share || "";
-      if (subInp && nas.subdir != null) subInp.value = nas.subdir || "";
-      if (uInp && nas.username != null) uInp.value = nas.username || "";
-      if (dInp && nas.domain != null) dInp.value = nas.domain || "";
-      if (vSel && nas.smb_version) vSel.value = nas.smb_version;
-      setAudiobookNasAuthMode(nas.auth_mode || (nas.username ? "credentials" : "anonymous"));
+      populateSmbFormInputs("ab-nas", editingConn, setAudiobookNasAuthMode);
     }
   }
 
@@ -19232,6 +19759,13 @@
         document.getElementById("ab-nas-subdir")
       );
     });
+    document.getElementById("ab-nas-new-btn")?.addEventListener("click", () => {
+      abState.nasEditingId = "";
+      abState.nasFormTouched = false;
+      populateSmbFormInputs("ab-nas", null, setAudiobookNasAuthMode);
+      if (abState.lastNasInfo) renderAudiobookNasSummary(abState.lastNasInfo);
+      document.getElementById("ab-nas-host")?.focus();
+    });
     document.getElementById("ab-nas-form")?.addEventListener("input", () => {
       abState.nasFormTouched = true;
     });
@@ -19243,9 +19777,13 @@
         document.getElementById("ab-nas-subdir")
       );
       const authMode = abState.nasAuthMode === "credentials" ? "credentials" : "anonymous";
+      const isEdit = Boolean(abState.nasEditingId);
       try {
         showToast(tx("Kobler til SMB/NAS-lydbokmappe...", "Mounting Audiobook SMB/NAS share..."));
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          action: isEdit ? "upsert" : "add",
+          id: isEdit ? abState.nasEditingId : "",
+          label: document.getElementById("ab-nas-label")?.value?.trim() || "",
           enabled: true,
           protocol: document.getElementById("ab-nas-proto")?.value || "smb",
           auth_mode: authMode,
@@ -19260,6 +19798,7 @@
         });
         const pwInp = document.getElementById("ab-nas-pass");
         if (pwInp) pwInp.value = "";
+        abState.nasEditingId = "";
         abState.nasFormTouched = false;
         renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount });
         renderAdminMediaScan({ audiobooks: { scanning: true } });
@@ -19277,16 +19816,14 @@
     document.getElementById("ab-nas-unmount-btn")?.addEventListener("click", async () => {
       try {
         const res = await apiRequest("/api/admin/audiobooks/nas", "POST", {
+          action: "disconnect",
           enabled: false,
-          protocol: document.getElementById("ab-nas-proto")?.value || "smb",
-          auth_mode: abState.nasAuthMode || "anonymous",
-          host: document.getElementById("ab-nas-host")?.value?.trim() || "",
-          share: document.getElementById("ab-nas-share")?.value?.trim() || "",
-          subdir: document.getElementById("ab-nas-subdir")?.value?.trim() || "",
+          share_in_fleet: Boolean(document.getElementById("ab-nas-share-fleet-cb")?.checked),
         });
+        abState.nasEditingId = "";
         abState.nasFormTouched = false;
-        renderAudiobookNasSummary({ ...(res.nas || {}), mount: { mounted: false } });
-        showToast(tx("SMB/NAS-lydbokmappe koblet fra.", "Audiobook SMB/NAS unmounted."));
+        renderAudiobookNasSummary({ ...(res.nas || {}), mount: res.mount || { mounted: false } });
+        showToast(tx("Lydbok-NAS koblet fra.", "Audiobook NAS disconnected."));
         await loadAudiobooksOverview(true);
       } catch (err) {
         showToast(err.message, true);
@@ -22331,33 +22868,102 @@
 
   function renderMovieNasSummary(info) {
     if (!info) return;
+    movieState.lastNasInfo = info;
+    const conns = Array.isArray(info.connections) ? info.connections : [];
+    const mountedConns = conns.filter((c) => c.mounted);
+    const mountedCount = Number(info.mount?.mounted_count || mountedConns.length || (info.mount?.mounted ? 1 : 0));
+    const mounted = Boolean(info.mount?.mounted || mountedCount > 0);
     const badge = document.getElementById("movie-nas-status-badge");
     const msg = document.getElementById("movie-nas-status-msg");
-    const mounted = Boolean(info.mount?.mounted);
     if (badge) {
-      badge.textContent = mounted ? tx("Tilkoblet", "Mounted") : tx("Ikke tilkoblet", "Not mounted");
+      badge.textContent = mounted
+        ? (mountedCount > 1 ? `${mountedCount} ${tx("tilkoblet", "mounted")}` : tx("Tilkoblet", "Mounted"))
+        : conns.length > 0
+          ? `${conns.length} ${tx("lagret (frakoblet)", "saved (unmounted)")}`
+          : tx("Ikke tilkoblet", "Not mounted");
       badge.className = mounted
         ? "shrink-0 self-start whitespace-nowrap rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-1 font-mono text-[11px] font-extrabold text-emerald-300"
         : "shrink-0 self-start whitespace-nowrap rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 font-mono text-[11px] font-bold text-zinc-300";
     }
     if (msg) {
-      msg.textContent = mounted && info.mount?.source ? `✓ ${info.mount.source}` : "";
+      if (mountedConns.length > 1) {
+        msg.textContent = `✓ ${mountedConns.map((c) => c.label || formatSmbConnectionDisplayPath(c)).join(" + ")}`;
+      } else {
+        msg.textContent = mounted && info.mount?.source ? `✓ ${info.mount.source}` : "";
+      }
     }
-    const pEl = document.getElementById("movie-nas-proto");
-    const hEl = document.getElementById("movie-nas-host");
-    const sEl = document.getElementById("movie-nas-share");
-    const subEl = document.getElementById("movie-nas-subdir");
-    const uEl = document.getElementById("movie-nas-user");
-    const dEl = document.getElementById("movie-nas-domain");
-    const vEl = document.getElementById("movie-nas-vers");
-    if (pEl && info.protocol) pEl.value = info.protocol;
-    if (hEl && info.host !== undefined) hEl.value = info.host || "";
-    if (sEl && info.share !== undefined) sEl.value = info.share || "";
-    if (subEl && info.subdir !== undefined) subEl.value = info.subdir || "";
-    if (uEl && info.username !== undefined) uEl.value = info.username || "";
-    if (dEl && info.domain !== undefined) dEl.value = info.domain || "";
-    if (vEl && info.smb_version) vEl.value = info.smb_version;
-    setMovieNasAuthMode(info.auth_mode || (info.username ? "credentials" : "anonymous"));
+
+    if (movieState.nasEditingId && !conns.some((c) => c.id === movieState.nasEditingId)) {
+      movieState.nasEditingId = "";
+    }
+    const editingConn = conns.find((c) => c.id === movieState.nasEditingId) || null;
+    syncSmbFormModeHeader({
+      prefix: "movie-nas",
+      editingId: movieState.nasEditingId || "",
+      editingConn,
+      mountBtnId: "movie-nas-mount-btn",
+    });
+    const unmountAllBtn = document.getElementById("movie-nas-unmount-btn");
+    if (unmountAllBtn) {
+      unmountAllBtn.classList.toggle("hidden", !mounted);
+      unmountAllBtn.textContent = mountedCount > 1 ? tx("Koble fra alle", "Disconnect all") : tx("Koble fra", "Disconnect");
+    }
+
+    renderSmbConnectionsListWidget({
+      listElId: "movie-nas-connections-list",
+      connections: conns,
+      editingId: movieState.nasEditingId || "",
+      onEdit: (c) => {
+        movieState.nasEditingId = c.id;
+        movieState.nasFormTouched = false;
+        populateSmbFormInputs("movie-nas", c, setMovieNasAuthMode);
+        renderMovieNasSummary(movieState.lastNasInfo || info);
+        document.getElementById("movie-nas-host")?.focus();
+      },
+      onToggle: async (c) => {
+        const wantConnect = !(c.mounted || c.enabled);
+        try {
+          showToast(
+            wantConnect
+              ? tx("Kobler til Film-NAS...", "Connecting Movie NAS...")
+              : tx("Kobler fra Film-NAS...", "Disconnecting Movie NAS...")
+          );
+          const res = wantConnect
+            ? await apiRequest("/api/admin/movies/nas", "POST", {
+                action: "connect",
+                id: c.id,
+                share_in_fleet: Boolean(document.getElementById("movie-nas-share-fleet-cb")?.checked),
+              })
+            : await apiRequest("/api/admin/movies/nas/unmount", "POST", { id: c.id });
+          renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+          setTimeout(() => loadMoviesOverview(true), 800);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+      onDelete: async (c) => {
+        try {
+          const res = await apiRequest("/api/admin/movies/nas", "POST", {
+            action: "delete",
+            id: c.id,
+            share_in_fleet: Boolean(document.getElementById("movie-nas-share-fleet-cb")?.checked),
+          });
+          if (movieState.nasEditingId === c.id) {
+            movieState.nasEditingId = "";
+            movieState.nasFormTouched = false;
+          }
+          renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
+          showToast(tx("Tilkobling fjernet.", "Connection removed."));
+          setTimeout(() => loadMoviesOverview(true), 800);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+    });
+
+    if (!movieState.nasFormTouched) {
+      populateSmbFormInputs("movie-nas", editingConn, setMovieNasAuthMode);
+    }
   }
 
   async function loadAdminMovieNas() {
@@ -23647,6 +24253,13 @@
         document.getElementById("movie-nas-subdir")
       );
     });
+    document.getElementById("movie-nas-new-btn")?.addEventListener("click", () => {
+      movieState.nasEditingId = "";
+      movieState.nasFormTouched = false;
+      populateSmbFormInputs("movie-nas", null, setMovieNasAuthMode);
+      if (movieState.lastNasInfo) renderMovieNasSummary(movieState.lastNasInfo);
+      document.getElementById("movie-nas-host")?.focus();
+    });
     document.getElementById("movie-nas-form")?.addEventListener("input", () => {
       movieState.nasFormTouched = true;
     });
@@ -23658,9 +24271,14 @@
         document.getElementById("movie-nas-subdir")
       );
       const authMode = movieState.nasAuthMode === "credentials" ? "credentials" : "anonymous";
+      const isEdit = Boolean(movieState.nasEditingId);
       try {
         showToast(tx("Kobler til Film-NAS (SMB/NFS)...", "Mounting Movie NAS (SMB/NFS)..."));
         const res = await apiRequest("/api/admin/movies/nas", "POST", {
+          action: isEdit ? "upsert" : "add",
+          id: isEdit ? movieState.nasEditingId : "",
+          label: document.getElementById("movie-nas-label")?.value?.trim() || "",
+          enabled: true,
           protocol: document.getElementById("movie-nas-proto")?.value || "smb",
           auth_mode: authMode,
           host: document.getElementById("movie-nas-host")?.value?.trim() || "",
@@ -23674,6 +24292,7 @@
         });
         const pwInp = document.getElementById("movie-nas-pass");
         if (pwInp) pwInp.value = "";
+        movieState.nasEditingId = "";
         movieState.nasFormTouched = false;
         renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount });
         const syncedPeers = res.fleet_sync?.synced_peers || [];
@@ -23690,9 +24309,10 @@
     document.getElementById("movie-nas-unmount-btn")?.addEventListener("click", async () => {
       try {
         const res = await apiRequest("/api/admin/movies/nas/unmount", "POST", {});
+        movieState.nasEditingId = "";
         movieState.nasFormTouched = false;
-        renderMovieNasSummary({ ...(res.nas || {}), mount: { mounted: false } });
-        showToast(tx("Film-NAS koblet fra.", "Movie NAS unmounted."));
+        renderMovieNasSummary({ ...(res.nas || {}), mount: res.mount || { mounted: false } });
+        showToast(tx("Film-NAS koblet fra.", "Movie NAS disconnected."));
         loadMoviesOverview(true);
       } catch (err) {
         showToast(err.message, true);

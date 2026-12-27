@@ -3441,60 +3441,191 @@ class MidioStateEngine:
             ok = ok_ap or ok_loc
         return {"ok": ok, "position_sec": self.media_position_sec, "status": self.get_status()}
 
+    _NAS_SLOT_DIR_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
+
+    @staticmethod
+    def _extract_boot_cache_connections(raw_obj: Any) -> list[dict[str, Any]]:
+        if isinstance(raw_obj, dict):
+            raw_list = raw_obj.get("connections")
+            if isinstance(raw_list, list):
+                return [
+                    dict(c)
+                    for c in raw_list
+                    if isinstance(c, dict) and c.get("enabled", True) and c.get("host") and c.get("share")
+                ]
+            if raw_obj.get("enabled") and raw_obj.get("host") and raw_obj.get("share"):
+                return [dict(raw_obj)]
+        elif isinstance(raw_obj, list):
+            return [
+                dict(c)
+                for c in raw_obj
+                if isinstance(c, dict) and c.get("enabled", True) and c.get("host") and c.get("share")
+            ]
+        return []
+
+    def _update_nas_boot_cache_file(
+        self,
+        boot_file: Path,
+        cfg: dict[str, Any] | None,
+        *,
+        connections: list[dict[str, Any]] | None = None,
+        remove_slot_id: str = "",
+    ) -> None:
+        try:
+            clean_rm = str(remove_slot_id or "").strip().lower()
+            existing: list[dict[str, Any]] = []
+            if boot_file.is_file():
+                try:
+                    existing = self._extract_boot_cache_connections(json.loads(boot_file.read_text(encoding="utf-8")))
+                except Exception:
+                    existing = []
+
+            if connections is not None:
+                final_list = self._extract_boot_cache_connections(connections)
+            elif cfg is None:
+                if clean_rm:
+                    final_list = [
+                        c for c in existing if str(c.get("slot_id") or c.get("id") or "").strip().lower() != clean_rm
+                    ]
+                else:
+                    final_list = []
+            elif isinstance(cfg.get("connections"), list):
+                final_list = self._extract_boot_cache_connections(cfg["connections"])
+            elif not cfg.get("enabled"):
+                slot_c = str(cfg.get("slot_id") or cfg.get("id") or clean_rm).strip().lower()
+                if slot_c:
+                    final_list = [
+                        c for c in existing if str(c.get("slot_id") or c.get("id") or "").strip().lower() != slot_c
+                    ]
+                else:
+                    final_list = []
+            else:
+                entry = dict(cfg)
+                slot_c = str(entry.get("slot_id") or entry.get("id") or "").strip().lower()
+                if slot_c:
+                    entry["slot_id"] = slot_c
+                    replaced = False
+                    final_list = []
+                    for prev in existing:
+                        prev_slot = str(prev.get("slot_id") or prev.get("id") or "").strip().lower()
+                        if prev_slot == slot_c or (
+                            not prev_slot
+                            and prev.get("host") == entry.get("host")
+                            and prev.get("share") == entry.get("share")
+                            and str(prev.get("subdir") or "") == str(entry.get("subdir") or "")
+                        ):
+                            final_list.append(entry)
+                            replaced = True
+                        else:
+                            final_list.append(prev)
+                    if not replaced:
+                        final_list.append(entry)
+                else:
+                    final_list = [entry]
+
+            if not final_list:
+                boot_file.unlink(missing_ok=True)
+                return
+
+            primary = dict(final_list[0])
+            payload = {**primary, "enabled": True, "connections": final_list}
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = boot_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(boot_file)
+        except OSError:
+            pass
+
+    def _ensure_boot_cache_mounts(self, target_kind: str, *, require_writable: bool = False) -> bool:
+        file_map = {
+            "audiobooks": self._ab_nas_boot_file,
+            "movies": self._movie_nas_boot_file,
+            "music": self._music_smb_boot_file,
+        }
+        bf = file_map.get(target_kind)
+        if not bf or not bf.is_file():
+            return False
+        try:
+            conns = self._extract_boot_cache_connections(json.loads(bf.read_text(encoding="utf-8")))
+        except Exception:
+            return False
+        if not conns:
+            return False
+
+        if target_kind == "audiobooks":
+            st = self.audiobooks.get_nas_mount_status()
+            mount_fn = self.audiobooks.mount_nas_share
+        elif target_kind == "movies":
+            st = self.movies.get_nas_mount_status()
+            mount_fn = self.movies.mount_nas_share
+        else:
+            st = self.get_music_smb_status()
+            mount_fn = self.mount_music_smb
+
+        mounts_map = st.get("mounts") if isinstance(st.get("mounts"), dict) else {}
+        mounted_any = False
+        for c in conns:
+            slot = str(c.get("slot_id") or c.get("id") or "").strip().lower()
+            cur_m = mounts_map.get(slot) if slot else (mounts_map.get("legacy") or (st if st.get("mounted") else None))
+            already_ok = bool(
+                isinstance(cur_m, dict)
+                and cur_m.get("mounted")
+                and not cur_m.get("stale")
+                and (not require_writable or cur_m.get("writable", st.get("writable", True)))
+            )
+            if not already_ok:
+                res = mount_fn(c)
+                if res.get("ok"):
+                    mounted_any = True
+        return mounted_any
+
     # --- Dedikert Lydbok-avspilling (mpv + scaletempo2 + synkron AirPlay 2 PCM-bro) ---
     def _auto_remount_audiobook_nas_on_boot(self) -> None:
         time.sleep(3.5)
         try:
-            if self._ab_nas_boot_file.is_file():
-                cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
-                if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                    st = self.audiobooks.get_nas_mount_status()
-                    if not st.get("mounted"):
-                        self.audiobooks.mount_nas_share(cfg)
-                        return
+            if self._ensure_boot_cache_mounts("audiobooks"):
+                return
             self.audiobooks.start_background_scan(force=False, reason="boot")
         except Exception as exc:
             logger.debug("Auto-remount av lydbok-NAS ved boot feilet: %s", exc)
 
-    def save_audiobook_nas_boot_cache(self, cfg: dict[str, Any] | None) -> None:
-        try:
-            if not cfg or not cfg.get("enabled"):
-                self._ab_nas_boot_file.unlink(missing_ok=True)
-                return
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self._ab_nas_boot_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-            os.chmod(tmp, 0o600)
-            tmp.replace(self._ab_nas_boot_file)
-        except OSError:
-            pass
+    def save_audiobook_nas_boot_cache(
+        self,
+        cfg: dict[str, Any] | None,
+        *,
+        connections: list[dict[str, Any]] | None = None,
+        remove_slot_id: str = "",
+    ) -> None:
+        self._update_nas_boot_cache_file(
+            self._ab_nas_boot_file,
+            cfg,
+            connections=connections,
+            remove_slot_id=remove_slot_id,
+        )
 
     def _auto_remount_movie_nas_on_boot(self) -> None:
         time.sleep(4.2)
         try:
-            if self._movie_nas_boot_file.is_file():
-                cfg = json.loads(self._movie_nas_boot_file.read_text(encoding="utf-8"))
-                if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                    st = self.movies.get_nas_mount_status()
-                    if not st.get("mounted") or not st.get("writable"):
-                        self.movies.mount_nas_share(cfg)
-                        return
+            if self._ensure_boot_cache_mounts("movies", require_writable=True):
+                return
             self.movies.start_background_scan(force=False, reason="boot")
         except Exception as exc:
             logger.debug("Auto-remount av film-NAS ved boot feilet: %s", exc)
 
-    def save_movie_nas_boot_cache(self, cfg: dict[str, Any] | None) -> None:
-        try:
-            if not cfg or not cfg.get("enabled"):
-                self._movie_nas_boot_file.unlink(missing_ok=True)
-                return
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self._movie_nas_boot_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-            os.chmod(tmp, 0o600)
-            tmp.replace(self._movie_nas_boot_file)
-        except OSError:
-            pass
+    def save_movie_nas_boot_cache(
+        self,
+        cfg: dict[str, Any] | None,
+        *,
+        connections: list[dict[str, Any]] | None = None,
+        remove_slot_id: str = "",
+    ) -> None:
+        self._update_nas_boot_cache_file(
+            self._movie_nas_boot_file,
+            cfg,
+            connections=connections,
+            remove_slot_id=remove_slot_id,
+        )
 
     # --- SMB/CIFS & NFS Musikkbibliotek (/var/lib/midio/owntone-media/SMB) ---
     def _nas_hook_path(self) -> Path:
@@ -3522,107 +3653,230 @@ class MidioStateEngine:
         def _worker() -> None:
             try:
                 if target_kind == "movies":
-                    remounted = False
-                    if self._movie_nas_boot_file.is_file():
-                        cfg = json.loads(self._movie_nas_boot_file.read_text(encoding="utf-8"))
-                        if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                            res = self.movies.mount_nas_share(cfg)
-                            remounted = bool(res.get("ok") and res.get("mounted"))
+                    st_now = self.movies.get_nas_mount_status()
+                    stale_slots = list(st_now.get("stale_slots") or [])
+                    remounted = self._ensure_boot_cache_mounts("movies")
                     if not remounted:
-                        self.movies.unmount_nas_share()
+                        for s_key in stale_slots:
+                            self.movies.unmount_nas_share("" if s_key == "legacy" else s_key)
                 elif target_kind == "music":
-                    remounted = False
-                    if self._music_smb_boot_file.is_file():
-                        cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
-                        if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                            res = self.mount_music_smb(cfg)
-                            remounted = bool(res.get("ok") and res.get("mounted"))
+                    st_now = self.get_music_smb_status()
+                    stale_slots = list(st_now.get("stale_slots") or [])
+                    remounted = self._ensure_boot_cache_mounts("music")
                     if not remounted:
-                        self.unmount_music_smb()
+                        for s_key in stale_slots:
+                            self.unmount_music_smb("" if s_key == "legacy" else s_key)
                 self.bump_library_rev()
             except Exception as exc:
                 logger.debug("Selvreparasjon av stale %s-NAS feilet: %s", target_kind, exc)
 
         threading.Thread(target=_worker, name=f"heal-stale-{target_kind}", daemon=True).start()
 
-    @staticmethod
-    def _read_proc_mount_info(mount_point: Path, *, include_free: bool = True) -> dict[str, Any]:
-        """Leser monteringsstatus direkte fra /proc/mounts på <0.1 ms uten sudo eller subprosesser."""
+    @classmethod
+    def _read_proc_mount_info(cls, mount_point: Path, *, include_free: bool = True) -> dict[str, Any]:
+        """Leser monteringsstatus direkte fra /proc/mounts (inkl. <mount_point>/nas_* undermapper) på <0.1 ms."""
         target = str(mount_point)
+        prefix = target + "/"
         try:
             lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             lines = []
+        mounts: dict[str, dict[str, Any]] = {}
+        stale_slots: list[str] = []
+        total_free_b = 0
+        any_writable = False
+        any_live = False
         for ln in lines:
             parts = ln.split()
-            if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
-                opts_list = parts[3].split(",") if len(parts) >= 4 else []
-                writable = "rw" in opts_list
-                stale = False
-                free_b = 0
-                if include_free:
-                    try:
-                        os.stat(mount_point)
-                        if writable:
-                            writable = os.access(mount_point, os.W_OK)
-                        free_b = int(shutil.disk_usage(mount_point).free)
-                    except OSError:
-                        stale = True
-                        writable = False
-                        free_b = 0
-                return {
-                    "ok": True,
-                    "mounted": not stale,
-                    "stale": stale,
-                    "writable": writable,
-                    "free_bytes": free_b,
-                    "source": parts[0].replace("\\040", " "),
-                    "target": target,
-                    "fstype": parts[2],
-                }
-        return {"ok": True, "mounted": False, "stale": False, "writable": False, "free_bytes": 0, "source": "", "target": target, "fstype": ""}
+            if len(parts) < 3:
+                continue
+            mp = parts[1].replace("\\040", " ")
+            slot_key = ""
+            if mp == target:
+                slot_key = "legacy"
+            elif mp.startswith(prefix):
+                rel = mp[len(prefix) :]
+                if "/" not in rel and cls._NAS_SLOT_DIR_RE.match(rel):
+                    slot_key = rel
+            if not slot_key:
+                continue
+            mp_path = Path(mp)
+            opts_list = parts[3].split(",") if len(parts) >= 4 else []
+            writable = "rw" in opts_list
+            stale = False
+            free_b = 0
+            if include_free:
+                try:
+                    os.stat(mp_path)
+                    if writable:
+                        writable = os.access(mp_path, os.W_OK)
+                    free_b = int(shutil.disk_usage(mp_path).free)
+                except OSError:
+                    stale = True
+                    writable = False
+                    free_b = 0
+            if stale:
+                stale_slots.append(slot_key)
+            else:
+                any_live = True
+                total_free_b = max(total_free_b, free_b)
+                if writable:
+                    any_writable = True
+            mounts[slot_key] = {
+                "mounted": not stale,
+                "stale": stale,
+                "slot_id": "" if slot_key == "legacy" else slot_key,
+                "writable": writable,
+                "free_bytes": free_b,
+                "source": parts[0].replace("\\040", " "),
+                "target": mp,
+                "fstype": parts[2],
+            }
+        if mounts:
+            live_list = [m for m in mounts.values() if m.get("mounted")]
+            sources = [m["source"] for m in (live_list or list(mounts.values())) if m.get("source")]
+            first_fs = (live_list[0] if live_list else next(iter(mounts.values()))).get("fstype", "")
+            return {
+                "ok": True,
+                "mounted": any_live,
+                "mounted_count": len(live_list),
+                "stale": len(stale_slots) > 0,
+                "stale_slots": stale_slots,
+                "writable": any_writable,
+                "free_bytes": total_free_b,
+                "source": sources[0] if sources else "",
+                "sources": sources,
+                "target": target,
+                "fstype": first_fs,
+                "mounts": mounts,
+            }
+        return {
+            "ok": True,
+            "mounted": False,
+            "mounted_count": 0,
+            "stale": False,
+            "stale_slots": [],
+            "writable": False,
+            "free_bytes": 0,
+            "source": "",
+            "sources": [],
+            "target": target,
+            "fstype": "",
+            "mounts": {},
+        }
 
     def get_music_smb_status(self, *, include_free: bool = True) -> dict[str, Any]:
         if self.backend.is_simulator:
+            sim_mounts: dict[str, dict[str, Any]] = dict(getattr(self, "_sim_music_smb_mounts", None) or {})
             has_files = self._music_smb_root.is_dir() and any(self._music_smb_root.iterdir())
-            mounted = bool(self._sim_music_smb_mounted or has_files)
+            legacy_mounted = bool(self._sim_music_smb_mounted or (has_files and not sim_mounts))
+            if legacy_mounted and not sim_mounts:
+                src0 = self._sim_music_smb_source or "simulator://smb/music"
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "writable": True,
+                        "source": src0,
+                        "target": str(self._music_smb_root),
+                        "fstype": "sim",
+                    }
+                }
+            mounted = len(sim_mounts) > 0
             free_b = 0
             if include_free and mounted and self._music_smb_root.is_dir():
                 try:
                     free_b = int(shutil.disk_usage(self._music_smb_root).free)
                 except OSError:
                     free_b = 0
+            sources = [m["source"] for m in sim_mounts.values() if m.get("source")]
             return {
                 "ok": True,
                 "mounted": mounted,
+                "mounted_count": len(sim_mounts),
                 "writable": mounted,
                 "free_bytes": free_b,
                 "target": str(self._music_smb_root),
-                "source": (self._sim_music_smb_source or "simulator://smb/music") if mounted else "",
+                "source": sources[0] if sources else "",
+                "sources": sources,
                 "fstype": "sim" if mounted else "",
+                "mounts": sim_mounts,
             }
         return self._read_proc_mount_info(self._music_smb_root, include_free=include_free)
 
+    def _resolve_writable_music_smb_dir(self, preferred_slot_id: str = "") -> Path | None:
+        smb_st = self.get_music_smb_status()
+        if not smb_st.get("mounted") or not smb_st.get("writable"):
+            return None
+        mounts = smb_st.get("mounts") if isinstance(smb_st.get("mounts"), dict) else {}
+        if preferred_slot_id and preferred_slot_id in mounts:
+            cand = Path(str(mounts[preferred_slot_id].get("target") or ""))
+            if mounts[preferred_slot_id].get("mounted") and mounts[preferred_slot_id].get("writable") and os.access(cand, os.W_OK):
+                return cand
+        for info in mounts.values():
+            if isinstance(info, dict) and info.get("mounted") and info.get("writable"):
+                cand = Path(str(info.get("target") or ""))
+                if os.access(cand, os.W_OK):
+                    return cand
+        if os.access(self._music_smb_root, os.W_OK) and (self.backend.is_simulator or "legacy" in mounts):
+            return self._music_smb_root
+        return None
+
     def mount_music_smb(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        raw_slot = str(cfg.get("slot_id") or cfg.get("id") or "").strip().lower()
+        slot_id = raw_slot if self._NAS_SLOT_DIR_RE.match(raw_slot) else ""
         if self.backend.is_simulator:
             self._music_smb_root.mkdir(parents=True, exist_ok=True)
+            target_dir = (self._music_smb_root / slot_id) if slot_id else self._music_smb_root
+            target_dir.mkdir(parents=True, exist_ok=True)
             sub = str(cfg.get("subdir") or "").strip("/")
             share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
+            src_str = f"//{cfg.get('host', '')}/{share_disp}"
+            auth_m = str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials"))
+            sim_mounts = dict(getattr(self, "_sim_music_smb_mounts", None) or {})
+            if slot_id:
+                sim_mounts.pop("legacy", None)
+                sim_mounts[slot_id] = {
+                    "mounted": True,
+                    "slot_id": slot_id,
+                    "writable": True,
+                    "source": src_str,
+                    "target": str(target_dir),
+                    "fstype": "sim",
+                    "auth_mode": auth_m,
+                }
+            else:
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "writable": True,
+                        "source": src_str,
+                        "target": str(self._music_smb_root),
+                        "fstype": "sim",
+                        "auth_mode": auth_m,
+                    }
+                }
+            self._sim_music_smb_mounts = sim_mounts
             self._sim_music_smb_mounted = True
-            self._sim_music_smb_source = f"//{cfg.get('host', '')}/{share_disp}"
+            self._sim_music_smb_source = src_str
             with self._lock:
                 self._bump_rev_locked()
             return {
                 "ok": True,
                 "mounted": True,
-                "target": str(self._music_smb_root),
-                "source": self._sim_music_smb_source,
+                "slot_id": slot_id,
+                "mounted_count": len(sim_mounts),
+                "target": str(target_dir),
+                "source": src_str,
                 "fstype": "sim",
-                "auth_mode": str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials")),
+                "auth_mode": auth_m,
+                "mounts": sim_mounts,
             }
         hook = self._nas_hook_path()
         payload = {
             "target": "music",
+            "slot_id": slot_id,
             "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
             "auth_mode": str(cfg.get("auth_mode") or "").strip().lower(),
             "host": str(cfg.get("host") or "").strip(),
@@ -3655,22 +3909,45 @@ class MidioStateEngine:
             return {"ok": False, "error": f"Kunne ikke montere SMB-musikkmappe: {exc}"}
         return {"ok": False, "error": "Ukjent feil ved SMB-montering."}
 
-    def unmount_music_smb(self) -> dict[str, Any]:
+    def unmount_music_smb(self, slot_id: str = "") -> dict[str, Any]:
+        clean_slot = str(slot_id or "").strip().lower()
+        if clean_slot and not self._NAS_SLOT_DIR_RE.match(clean_slot):
+            return {"ok": False, "error": "Ugyldig tilkoblings-ID."}
         if self.backend.is_simulator:
-            self._sim_music_smb_mounted = False
-            self._sim_music_smb_source = ""
+            sim_mounts = dict(getattr(self, "_sim_music_smb_mounts", None) or {})
+            if clean_slot:
+                sim_mounts.pop(clean_slot, None)
+                slot_dir = self._music_smb_root / clean_slot
+                if slot_dir.is_dir() and not any(slot_dir.iterdir()):
+                    slot_dir.rmdir()
+            else:
+                sim_mounts.clear()
+            self._sim_music_smb_mounts = sim_mounts
+            self._sim_music_smb_mounted = len(sim_mounts) > 0
+            if not self._sim_music_smb_mounted:
+                self._sim_music_smb_source = ""
             with self._lock:
                 self._bump_rev_locked()
-            return {"ok": True, "mounted": False, "target": str(self._music_smb_root)}
+            return self.get_music_smb_status()
         hook = self._nas_hook_path()
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "music"],
-                capture_output=True,
-                text=True,
-                timeout=10.0,
-                check=False,
-            )
+            if clean_slot:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "mount"],
+                    input=json.dumps({"action": "unmount_slot", "target": "music", "slot_id": clean_slot}, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=12.0,
+                    check=False,
+                )
+            else:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "music"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                    check=False,
+                )
             data = json.loads((res.stdout or "{}").strip() or "{}")
             self.airplay_sender.rescan_local_library()
             with self._lock:
@@ -3679,18 +3956,13 @@ class MidioStateEngine:
                 return data
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return {"ok": False, "error": f"Kunne ikke koble fra SMB-musikkmappe: {exc}"}
-        return {"ok": True, "mounted": False}
+        return self.get_music_smb_status()
 
     def _auto_remount_music_smb_on_boot(self) -> None:
         time.sleep(4.0)
         try:
-            if self._music_smb_boot_file.is_file():
-                cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
-                if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("host") and cfg.get("share"):
-                    st = self.get_music_smb_status()
-                    if not st.get("mounted") or not st.get("writable"):
-                        self.mount_music_smb(cfg)
-                        return
+            if self._ensure_boot_cache_mounts("music", require_writable=True):
+                return
             self.airplay_sender.rescan_local_library()
             self._media_scan_cfg["last_music_scan_ts"] = int(time.time())
         except Exception as exc:
@@ -3735,12 +4007,14 @@ class MidioStateEngine:
         is_nas = src_res.is_relative_to(smb_root_res)
         return src_res, media_root_res, smb_root_res, is_nas
 
-    @staticmethod
-    def _cleanup_empty_music_dirs(start_dir: Path, stop_root: Path) -> None:
+    @classmethod
+    def _cleanup_empty_music_dirs(cls, start_dir: Path, stop_root: Path) -> None:
         try:
             stop_res = stop_root.resolve()
             cur = start_dir.resolve()
             while cur != stop_res and cur.is_relative_to(stop_res):
+                if cur.parent == stop_res and cls._NAS_SLOT_DIR_RE.match(cur.name):
+                    break
                 if any(cur.iterdir()):
                     break
                 cur.rmdir()
@@ -3818,19 +4092,22 @@ class MidioStateEngine:
                 "ok": False,
                 "error": "NAS-musikkmappe er ikke tilkoblet. Koble til delt mappe under Innstillinger → Lagring først.",
             }
-        if not smb_st.get("writable") or not os.access(smb_root_res, os.W_OK):
+        writable_smb_dir = self._resolve_writable_music_smb_dir()
+        if (dest_kind == "nas" and not writable_smb_dir) or (is_nas and not os.access(src_res.parent, os.W_OK)):
             return {
                 "ok": False,
                 "error": "NAS-musikkmappen er skrivebeskyttet på nettverksserveren. Gi skrivetilgang (Read/Write) på NAS-delingen.",
             }
 
         src_base = smb_root_res if is_nas else media_root_res
-        dst_base = smb_root_res if dest_kind == "nas" else media_root_res
+        dst_base = (writable_smb_dir.resolve(strict=False) if writable_smb_dir else smb_root_res) if dest_kind == "nas" else media_root_res
         rel_path = src_res.relative_to(src_base)
         if any(p.startswith(".") or p == ".." for p in rel_path.parts):
             return {"ok": False, "error": "Ugyldig relativ filsti."}
         if dest_kind == "local" and rel_path.parts and rel_path.parts[0].upper() == "SMB":
             rel_path = Path(*rel_path.parts[1:]) if len(rel_path.parts) > 1 else Path(src_res.name)
+        if is_nas and len(rel_path.parts) > 1 and self._NAS_SLOT_DIR_RE.match(rel_path.parts[0]):
+            rel_path = Path(*rel_path.parts[1:])
 
         dst_path = (dst_base / rel_path).resolve(strict=False)
         if not dst_path.is_relative_to(dst_base) or (dest_kind == "local" and dst_path.is_relative_to(smb_root_res)):
@@ -3967,32 +4244,13 @@ class MidioStateEngine:
 
         def _bg_music_and_remount() -> None:
             try:
-                if tgt in {"all", "movies"} and self._movie_nas_boot_file.is_file():
-                    try:
-                        mv_cfg = json.loads(self._movie_nas_boot_file.read_text(encoding="utf-8"))
-                        if isinstance(mv_cfg, dict) and mv_cfg.get("enabled") and mv_cfg.get("host") and mv_cfg.get("share"):
-                            if not self.movies.get_nas_mount_status().get("mounted"):
-                                self.movies.mount_nas_share(mv_cfg)
-                    except Exception:
-                        pass
-                if tgt in {"all", "audiobooks"} and self._ab_nas_boot_file.is_file():
-                    try:
-                        ab_cfg = json.loads(self._ab_nas_boot_file.read_text(encoding="utf-8"))
-                        if isinstance(ab_cfg, dict) and ab_cfg.get("enabled") and ab_cfg.get("host") and ab_cfg.get("share"):
-                            if not self.audiobooks.get_nas_mount_status().get("mounted"):
-                                self.audiobooks.mount_nas_share(ab_cfg)
-                    except Exception:
-                        pass
+                if tgt in {"all", "movies"}:
+                    self._ensure_boot_cache_mounts("movies")
+                if tgt in {"all", "audiobooks"}:
+                    self._ensure_boot_cache_mounts("audiobooks")
                 if tgt in {"all", "music"}:
                     self._music_scanning = True
-                    if self._music_smb_boot_file.is_file():
-                        try:
-                            mu_cfg = json.loads(self._music_smb_boot_file.read_text(encoding="utf-8"))
-                            if isinstance(mu_cfg, dict) and mu_cfg.get("enabled") and mu_cfg.get("host") and mu_cfg.get("share"):
-                                if not self.get_music_smb_status().get("mounted"):
-                                    self.mount_music_smb(mu_cfg)
-                        except Exception:
-                            pass
+                    self._ensure_boot_cache_mounts("music")
                     self.airplay_sender.rescan_local_library()
                     self._media_scan_cfg["last_music_scan_ts"] = int(time.time())
                     self._save_media_scan_config()
@@ -4041,18 +4299,19 @@ class MidioStateEngine:
                 logger.info("Starter planlagt automatisk skanning av musikk og lydbøker (%s)...", mode)
                 self.trigger_media_scan(target="all", reason="scheduled")
 
-    def save_music_smb_boot_cache(self, cfg: dict[str, Any] | None) -> None:
-        try:
-            if not cfg or not cfg.get("enabled"):
-                self._music_smb_boot_file.unlink(missing_ok=True)
-                return
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self._music_smb_boot_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-            os.chmod(tmp, 0o600)
-            tmp.replace(self._music_smb_boot_file)
-        except OSError:
-            pass
+    def save_music_smb_boot_cache(
+        self,
+        cfg: dict[str, Any] | None,
+        *,
+        connections: list[dict[str, Any]] | None = None,
+        remove_slot_id: str = "",
+    ) -> None:
+        self._update_nas_boot_cache_file(
+            self._music_smb_boot_file,
+            cfg,
+            connections=connections,
+            remove_slot_id=remove_slot_id,
+        )
 
     def play_audiobook(
         self,
@@ -9399,14 +9658,25 @@ class MidioStateEngine:
             return {"ok": True, "smb_mount": self.get_music_smb_status()}
         if cmd == "music_smb_mount":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
             res_m = self.mount_music_smb(cfg_in)
             if res_m.get("ok"):
-                self.save_music_smb_boot_cache({**cfg_in, "enabled": True})
+                if boot_conns is not None:
+                    self.save_music_smb_boot_cache(None, connections=boot_conns)
+                else:
+                    self.save_music_smb_boot_cache({**cfg_in, "enabled": True})
                 self.bump_library_rev()
             return res_m
         if cmd == "music_smb_unmount":
-            self.save_music_smb_boot_cache(None)
-            res_u = self.unmount_music_smb()
+            slot_id = str(req.get("slot_id") or "").strip().lower()
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
+            if boot_conns is not None:
+                self.save_music_smb_boot_cache(None, connections=boot_conns)
+            elif slot_id:
+                self.save_music_smb_boot_cache(None, remove_slot_id=slot_id)
+            else:
+                self.save_music_smb_boot_cache(None)
+            res_u = self.unmount_music_smb(slot_id)
             self.bump_library_rev()
             return res_u
         if cmd == "tv_list_videos":
@@ -9910,15 +10180,18 @@ class MidioStateEngine:
                         "error": "NAS-musikkmappe er ikke tilkoblet. Koble til delt mappe under Innstillinger → Lagring først.",
                         "usb_cd": self.usb_cd.status(),
                     }
-                if not smb_st.get("writable"):
+                writable_cd_nas = self._resolve_writable_music_smb_dir()
+                if not smb_st.get("writable") or not writable_cd_nas:
                     return {
                         "ok": False,
                         "error": "NAS-musikkmappen er skrivebeskyttet på nettverksserveren.",
                         "usb_cd": self.usb_cd.status(),
                     }
+            else:
+                writable_cd_nas = None
             ok_rip, msg_rip = self.usb_cd.start_rip_to_flac(
                 storage=req_storage,
-                target_root=self._music_smb_root if req_storage == "nas" else self.usb_cd.library_root,
+                target_root=(writable_cd_nas or self._music_smb_root) if req_storage == "nas" else self.usb_cd.library_root,
             )
             return {"ok": ok_rip, "message": msg_rip, "error": "" if ok_rip else msg_rip, "usb_cd": self.usb_cd.status()}
         if cmd == "cd_cancel_rip":
@@ -10121,14 +10394,25 @@ class MidioStateEngine:
             return {"ok": True, "nas_mount": self.audiobooks.get_nas_mount_status()}
         if cmd == "audiobook_nas_mount":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
             res_m = self.audiobooks.mount_nas_share(cfg_in)
             if res_m.get("ok"):
-                self.save_audiobook_nas_boot_cache({**cfg_in, "enabled": True})
+                if boot_conns is not None:
+                    self.save_audiobook_nas_boot_cache(None, connections=boot_conns)
+                else:
+                    self.save_audiobook_nas_boot_cache({**cfg_in, "enabled": True})
                 self.bump_library_rev()
             return res_m
         if cmd == "audiobook_nas_unmount":
-            self.save_audiobook_nas_boot_cache(None)
-            res_u = self.audiobooks.unmount_nas_share()
+            slot_id = str(req.get("slot_id") or "").strip().lower()
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
+            if boot_conns is not None:
+                self.save_audiobook_nas_boot_cache(None, connections=boot_conns)
+            elif slot_id:
+                self.save_audiobook_nas_boot_cache(None, remove_slot_id=slot_id)
+            else:
+                self.save_audiobook_nas_boot_cache(None)
+            res_u = self.audiobooks.unmount_nas_share(slot_id)
             self.bump_library_rev()
             return res_u
         if cmd == "audiobook_cd_rip_status":
@@ -10259,14 +10543,25 @@ class MidioStateEngine:
             return {"ok": True, "nas_mount": self.movies.get_nas_mount_status()}
         if cmd == "movie_nas_mount":
             cfg_in = req.get("config") if isinstance(req.get("config"), dict) else {}
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
             res_m = self.movies.mount_nas_share(cfg_in)
             if res_m.get("ok"):
-                self.save_movie_nas_boot_cache({**cfg_in, "enabled": True})
+                if boot_conns is not None:
+                    self.save_movie_nas_boot_cache(None, connections=boot_conns)
+                else:
+                    self.save_movie_nas_boot_cache({**cfg_in, "enabled": True})
                 self.bump_library_rev()
             return res_m
         if cmd == "movie_nas_unmount":
-            self.save_movie_nas_boot_cache(None)
-            res_u = self.movies.unmount_nas_share()
+            slot_id = str(req.get("slot_id") or "").strip().lower()
+            boot_conns = req.get("boot_connections") if isinstance(req.get("boot_connections"), list) else None
+            if boot_conns is not None:
+                self.save_movie_nas_boot_cache(None, connections=boot_conns)
+            elif slot_id:
+                self.save_movie_nas_boot_cache(None, remove_slot_id=slot_id)
+            else:
+                self.save_movie_nas_boot_cache(None)
+            res_u = self.movies.unmount_nas_share(slot_id)
             self.bump_library_rev()
             return res_u
         if cmd == "dvd_status":

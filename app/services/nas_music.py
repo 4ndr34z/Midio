@@ -114,18 +114,32 @@ def validate_nas_base_url(raw_url: str) -> str:
     return f"{sp.scheme}://{netloc}{clean_path}"
 
 
-def load_nas_config(conn: Any) -> dict[str, Any]:
-    with conn.cursor() as cur:
-        cur.execute("SELECT value_json FROM app_settings WHERE key = 'nas_music_config' LIMIT 1")
-        row = cur.fetchone()
-    raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
-    if not isinstance(raw, dict):
-        raw = {}
+MAX_NAS_MUSIC_SERVERS = 8
+_NAS_SRV_ID_RE = re.compile(r"^srv_[a-z0-9]{1,16}$")
+
+
+def _normalize_single_nas_server_entry(raw: dict[str, Any], fallback_id: str) -> dict[str, Any]:
+    raw_id = str(raw.get("id") or "").strip().lower()
+    srv_id = raw_id if _NAS_SRV_ID_RE.match(raw_id) else fallback_id
+    prov = str(raw.get("provider") or "subsonic").strip().lower()
+    if prov not in {"subsonic", "jellyfin"}:
+        prov = "subsonic"
+    base_u = str(raw.get("base_url") or "").strip().rstrip("/")
+    default_lbl = "Jellyfin" if prov == "jellyfin" else "Navidrome / NAS"
+    if base_u:
+        try:
+            sp = urllib.parse.urlsplit(base_u if "://" in base_u else f"http://{base_u}")
+            if sp.hostname:
+                default_lbl = f"{default_lbl.split('/')[0].strip()} ({sp.hostname})"
+        except ValueError:
+            pass
+    lbl = str(raw.get("server_label") or default_lbl).strip()[:64] or default_lbl
     return {
+        "id": srv_id,
         "enabled": bool(raw.get("enabled", False)),
-        "provider": str(raw.get("provider") or "subsonic").strip().lower(),  # subsonic | jellyfin
-        "server_label": str(raw.get("server_label") or "NAS Musikk").strip()[:64],
-        "base_url": str(raw.get("base_url") or "").strip(),
+        "provider": prov,
+        "server_label": lbl,
+        "base_url": base_u,
         "username": str(raw.get("username") or "").strip()[:120],
         "secret_enc": str(raw.get("secret_enc") or ""),
         "verify_tls": bool(raw.get("verify_tls", False)),
@@ -134,16 +148,286 @@ def load_nas_config(conn: Any) -> dict[str, Any]:
     }
 
 
-def public_nas_config_view(cfg: dict[str, Any]) -> dict[str, Any]:
+def normalize_nas_music_store(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    servers: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    if isinstance(raw.get("servers"), list):
+        for idx, item in enumerate(raw["servers"][:MAX_NAS_MUSIC_SERVERS], start=1):
+            if not isinstance(item, dict):
+                continue
+            cand = _normalize_single_nas_server_entry(item, f"srv_{idx}")
+            if not cand["base_url"] and len(raw["servers"]) > 1:
+                continue
+            while cand["id"] in seen_ids:
+                cand["id"] = f"srv_{len(seen_ids) + 1}"
+            seen_ids.add(cand["id"])
+            servers.append(cand)
+    elif raw.get("base_url") or raw.get("username") or raw.get("secret_enc") or raw.get("enabled"):
+        cand = _normalize_single_nas_server_entry(raw, "srv_1")
+        servers.append(cand)
+
+    req_active = str(raw.get("active_server_id") or "").strip().lower()
+    active_srv: dict[str, Any] | None = None
+    if req_active:
+        for s in servers:
+            if s["id"] == req_active and s.get("enabled") and s.get("base_url"):
+                active_srv = s
+                break
+        if active_srv is None:
+            for s in servers:
+                if s["id"] == req_active:
+                    active_srv = s
+                    break
+    if active_srv is None:
+        for s in servers:
+            if s.get("enabled") and s.get("base_url"):
+                active_srv = s
+                break
+    if active_srv is None and servers:
+        active_srv = servers[0]
+
+    if active_srv is None:
+        empty = _normalize_single_nas_server_entry({}, "srv_1")
+        return {
+            **empty,
+            "id": "",
+            "enabled": False,
+            "server_label": str(raw.get("server_label") or "NAS Musikk").strip()[:64] or "NAS Musikk",
+            "active_server_id": "",
+            "servers": [],
+        }
+
+    any_enabled = any(bool(s.get("enabled") and s.get("base_url")) for s in servers)
     return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "provider": str(cfg.get("provider") or "subsonic"),
-        "server_label": str(cfg.get("server_label") or "NAS Musikk"),
-        "base_url": str(cfg.get("base_url") or ""),
-        "username": str(cfg.get("username") or ""),
-        "has_secret": bool(cfg.get("secret_enc") or cfg.get("jellyfin_token_enc")),
-        "verify_tls": bool(cfg.get("verify_tls", False)),
+        **active_srv,
+        "enabled": any_enabled,
+        "active_server_id": active_srv["id"],
+        "servers": servers,
     }
+
+
+def load_nas_config(conn: Any) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT value_json FROM app_settings WHERE key = 'nas_music_config' LIMIT 1")
+        row = cur.fetchone()
+    raw = (row.get("value_json") if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return normalize_nas_music_store(raw)
+
+
+def resolve_nas_server_config(cfg: dict[str, Any], server_id: str = "") -> dict[str, Any]:
+    if not isinstance(cfg, dict):
+        return normalize_nas_music_store({})
+    servers = cfg.get("servers")
+    if not isinstance(servers, list) or not servers:
+        return cfg
+    clean_id = str(server_id or "").strip().lower()
+    if clean_id:
+        for s in servers:
+            if isinstance(s, dict) and s.get("id") == clean_id:
+                return s
+    act_id = str(cfg.get("active_server_id") or "").strip().lower()
+    if act_id:
+        for s in servers:
+            if isinstance(s, dict) and s.get("id") == act_id and s.get("enabled") and s.get("base_url"):
+                return s
+    for s in servers:
+        if isinstance(s, dict) and s.get("enabled") and s.get("base_url"):
+            return s
+    return servers[0]
+
+
+def _public_single_nas_server_view(srv: dict[str, Any], active_id: str = "") -> dict[str, Any]:
+    sid = str(srv.get("id") or "")
+    return {
+        "id": sid,
+        "is_active": bool(sid and sid == active_id),
+        "enabled": bool(srv.get("enabled", False)),
+        "provider": str(srv.get("provider") or "subsonic"),
+        "server_label": str(srv.get("server_label") or "NAS Musikk"),
+        "base_url": str(srv.get("base_url") or ""),
+        "username": str(srv.get("username") or ""),
+        "has_secret": bool(srv.get("secret_enc") or srv.get("jellyfin_token_enc")),
+        "verify_tls": bool(srv.get("verify_tls", False)),
+    }
+
+
+def public_nas_config_view(cfg: dict[str, Any]) -> dict[str, Any]:
+    norm = normalize_nas_music_store(cfg)
+    act_id = str(norm.get("active_server_id") or "")
+    pub_servers = [_public_single_nas_server_view(s, act_id) for s in (norm.get("servers") or [])]
+    return {
+        "enabled": bool(norm.get("enabled", False)),
+        "provider": str(norm.get("provider") or "subsonic"),
+        "server_label": str(norm.get("server_label") or "NAS Musikk"),
+        "base_url": str(norm.get("base_url") or ""),
+        "username": str(norm.get("username") or ""),
+        "has_secret": bool(norm.get("secret_enc") or norm.get("jellyfin_token_enc")),
+        "verify_tls": bool(norm.get("verify_tls", False)),
+        "active_server_id": act_id,
+        "servers": pub_servers,
+    }
+
+
+def _allocate_next_server_id(servers: list[dict[str, Any]]) -> str:
+    used = {str(s.get("id") or "") for s in servers}
+    for n in range(1, MAX_NAS_MUSIC_SERVERS + 2):
+        cand = f"srv_{n}"
+        if cand not in used:
+            return cand
+    return f"srv_{secrets.token_hex(4)}"
+
+
+def mutate_nas_music_store(
+    existing_raw: dict[str, Any],
+    cfg_in: dict[str, Any],
+    *,
+    test_now: bool = False,
+) -> tuple[dict[str, Any], str]:
+    norm = normalize_nas_music_store(existing_raw)
+    servers: list[dict[str, Any]] = [dict(s) for s in (norm.get("servers") or [])]
+    active_id = str(norm.get("active_server_id") or "")
+    action = str(cfg_in.get("action") or "upsert").strip().lower()
+    req_id = str(cfg_in.get("id") or cfg_in.get("server_id") or "").strip().lower()
+    test_msg = ""
+
+    if isinstance(cfg_in.get("servers"), list):
+        synced_servers: list[dict[str, Any]] = []
+        by_id_prev = {s["id"]: s for s in servers}
+        by_url_prev = {s["base_url"].lower(): s for s in servers if s.get("base_url")}
+        for idx, item in enumerate(cfg_in["servers"][:MAX_NAS_MUSIC_SERVERS], start=1):
+            if not isinstance(item, dict):
+                continue
+            prov = str(item.get("provider") or "subsonic").strip().lower()
+            if prov not in {"subsonic", "jellyfin"}:
+                continue
+            raw_b = str(item.get("base_url") or "").strip()
+            if not raw_b:
+                continue
+            clean_b = validate_nas_base_url(raw_b)
+            cand_id = str(item.get("id") or "").strip().lower()
+            if not _NAS_SRV_ID_RE.match(cand_id):
+                cand_id = f"srv_{idx}"
+            prev_match = by_id_prev.get(cand_id) or by_url_prev.get(clean_b.lower()) or {}
+            plain_pw = str(item.get("password") or item.get("api_key") or "").strip()
+            sec_enc = (
+                encrypt_nas_secret(plain_pw)
+                if plain_pw
+                else str(item.get("secret_enc") or prev_match.get("secret_enc") or "")
+            )
+            entry = _normalize_single_nas_server_entry(
+                {
+                    "id": cand_id,
+                    "enabled": bool(item.get("enabled", True)),
+                    "provider": prov,
+                    "server_label": str(item.get("server_label") or prev_match.get("server_label") or ""),
+                    "base_url": clean_b,
+                    "username": str(item.get("username") or ""),
+                    "secret_enc": sec_enc,
+                    "verify_tls": bool(item.get("verify_tls", False)),
+                },
+                cand_id,
+            )
+            synced_servers.append(entry)
+        req_act = str(cfg_in.get("active_server_id") or active_id).strip().lower()
+        return normalize_nas_music_store({"servers": synced_servers, "active_server_id": req_act}), ""
+
+    if action == "delete" and req_id:
+        servers = [s for s in servers if s["id"] != req_id]
+        if active_id == req_id:
+            active_id = servers[0]["id"] if servers else ""
+        return normalize_nas_music_store({"servers": servers, "active_server_id": active_id}), ""
+
+    if action == "activate" and req_id:
+        for s in servers:
+            if s["id"] == req_id:
+                active_id = req_id
+                break
+        return normalize_nas_music_store({"servers": servers, "active_server_id": active_id}), ""
+
+    if action == "toggle" and req_id:
+        for s in servers:
+            if s["id"] == req_id:
+                s["enabled"] = bool(cfg_in.get("enabled", not s.get("enabled", False)))
+                if s["enabled"]:
+                    active_id = req_id
+                break
+        return normalize_nas_music_store({"servers": servers, "active_server_id": active_id}), ""
+
+    target_existing: dict[str, Any] | None = None
+    is_new_add = action == "add" or req_id == "new"
+    if req_id and req_id != "new":
+        for s in servers:
+            if s["id"] == req_id:
+                target_existing = s
+                break
+    elif not is_new_add and len(servers) == 1:
+        target_existing = servers[0]
+
+    base_ref = target_existing or {}
+    enabled = bool(cfg_in.get("enabled", base_ref.get("enabled", True)))
+    provider = str(cfg_in.get("provider") or base_ref.get("provider") or "subsonic").strip().lower()
+    if provider not in {"subsonic", "jellyfin"}:
+        raise ValidationError("Ugyldig NAS-type (velg Subsonic/Navidrome eller Jellyfin).")
+
+    raw_base = str(cfg_in.get("base_url") if "base_url" in cfg_in else (base_ref.get("base_url") or "")).strip()
+    clean_base = ""
+    if raw_base:
+        clean_base = validate_nas_base_url(raw_base)
+    elif enabled and is_new_add:
+        raise ValidationError("Mangler serveradresse til Navidrome / Subsonic / Jellyfin.")
+
+    if target_existing is None and clean_base:
+        for s in servers:
+            if s["base_url"].lower() == clean_base.lower() and s["provider"] == provider:
+                target_existing = s
+                base_ref = s
+                break
+
+    if target_existing is None and len(servers) >= MAX_NAS_MUSIC_SERVERS:
+        raise ValidationError(f"Maks {MAX_NAS_MUSIC_SERVERS} medieservere kan registreres.")
+
+    new_secret = str(cfg_in.get("password") or cfg_in.get("api_key") or "").strip()
+    secret_enc = encrypt_nas_secret(new_secret) if new_secret else str(base_ref.get("secret_enc") or "")
+    srv_id = target_existing["id"] if target_existing else _allocate_next_server_id(servers)
+    entry = _normalize_single_nas_server_entry(
+        {
+            "id": srv_id,
+            "enabled": enabled,
+            "provider": provider,
+            "server_label": str(cfg_in.get("server_label") if "server_label" in cfg_in else (base_ref.get("server_label") or "")),
+            "base_url": clean_base,
+            "username": str(cfg_in.get("username") if "username" in cfg_in else (base_ref.get("username") or "")),
+            "secret_enc": secret_enc,
+            "verify_tls": bool(cfg_in.get("verify_tls", base_ref.get("verify_tls", False))),
+            "jellyfin_user_id": "",
+            "jellyfin_token_enc": "",
+        },
+        srv_id,
+    )
+
+    if test_now and clean_base and enabled:
+        t_res = test_nas_connection(entry)
+        test_msg = str(t_res.get("message") or "")
+
+    if target_existing is not None:
+        servers = [entry if s["id"] == srv_id else s for s in servers]
+    elif clean_base or not servers:
+        servers.append(entry)
+
+    if enabled and clean_base:
+        active_id = srv_id
+    elif not active_id and servers:
+        active_id = servers[0]["id"]
+
+    return normalize_nas_music_store({"servers": servers, "active_server_id": active_id}), test_msg
 
 
 def _build_ssl_ctx(verify_tls: bool) -> ssl.SSLContext:
@@ -225,12 +509,24 @@ def _subsonic_json(cfg: dict[str, Any], endpoint: str, extra: dict[str, Any] | N
     return sub
 
 
+def _nas_cover_url(item_id: str, cfg: dict[str, Any]) -> str:
+    clean = str(item_id or "").strip()
+    if not clean:
+        return ""
+    srv_id = str(cfg.get("id") or "").strip().lower()
+    base_u = f"/api/player/nas/cover/{urllib.parse.quote(clean)}"
+    if srv_id and _NAS_SRV_ID_RE.match(srv_id):
+        return f"{base_u}?server_id={urllib.parse.quote(srv_id)}"
+    return base_u
+
+
 def _format_subsonic_song(s: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     sid = str(s.get("id") or "").strip()
     cov_id = str(s.get("coverArt") or sid).strip()
     suffix = str(s.get("suffix") or "flac").upper()[:12]
     return {
         "id": sid,
+        "server_id": str(cfg.get("id") or ""),
         "title": str(s.get("title") or "Spor")[:180],
         "artist": str(s.get("artist") or "Ukjent artist")[:140],
         "album": str(s.get("album") or "")[:160],
@@ -238,7 +534,7 @@ def _format_subsonic_song(s: dict[str, Any], cfg: dict[str, Any]) -> dict[str, A
         "duration_sec": max(0, int(s.get("duration") or 0)),
         "codec": suffix,
         "bitrate": int(s.get("bitRate") or 0),
-        "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(cov_id)}" if cov_id else "",
+        "cover_url": _nas_cover_url(cov_id, cfg),
         "server_label": str(cfg.get("server_label") or "Navidrome / NAS"),
     }
 
@@ -326,6 +622,7 @@ def _format_jellyfin_song(it: dict[str, Any], cfg: dict[str, Any]) -> dict[str, 
     artist_str = ", ".join(str(a) for a in artists[:3]) if isinstance(artists, list) and artists else str(it.get("AlbumArtist") or "Ukjent artist")
     return {
         "id": iid,
+        "server_id": str(cfg.get("id") or ""),
         "title": str(it.get("Name") or "Spor")[:180],
         "artist": artist_str[:140],
         "album": str(it.get("Album") or "")[:160],
@@ -333,7 +630,7 @@ def _format_jellyfin_song(it: dict[str, Any], cfg: dict[str, Any]) -> dict[str, 
         "duration_sec": max(0, ticks // 10_000_000),
         "codec": str(it.get("Container") or "FLAC").upper()[:12],
         "bitrate": 0,
-        "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(alb_id)}" if alb_id else "",
+        "cover_url": _nas_cover_url(alb_id, cfg),
         "server_label": str(cfg.get("server_label") or "Jellyfin"),
     }
 
@@ -392,9 +689,10 @@ def browse_nas_library(
             pls = [
                 {
                     "id": str(it.get("Id") or ""),
+                    "server_id": str(cfg.get("id") or ""),
                     "name": str(it.get("Name") or "Spilleliste")[:120],
                     "song_count": int(it.get("ChildCount") or 0),
-                    "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(it.get('Id') or ''))}",
+                    "cover_url": _nas_cover_url(str(it.get("Id") or ""), cfg),
                 }
                 for it in ((data or {}).get("Items") or [])
                 if isinstance(it, dict)
@@ -414,11 +712,12 @@ def browse_nas_library(
             albums = [
                 {
                     "id": str(it.get("Id") or ""),
+                    "server_id": str(cfg.get("id") or ""),
                     "name": str(it.get("Name") or "Album")[:140],
                     "artist": str(it.get("AlbumArtist") or "")[:120],
                     "year": str(it.get("ProductionYear") or "")[:4],
                     "song_count": int(it.get("ChildCount") or 0),
-                    "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(it.get('Id') or ''))}",
+                    "cover_url": _nas_cover_url(str(it.get("Id") or ""), cfg),
                 }
                 for it in ((a_data or {}).get("Items") or [])
                 if isinstance(it, dict)
@@ -436,11 +735,12 @@ def browse_nas_library(
         albums = [
             {
                 "id": str(it.get("Id") or ""),
+                "server_id": str(cfg.get("id") or ""),
                 "name": str(it.get("Name") or "Album")[:140],
                 "artist": str(it.get("AlbumArtist") or "")[:120],
                 "year": str(it.get("ProductionYear") or "")[:4],
                 "song_count": int(it.get("ChildCount") or 0),
-                "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(it.get('Id') or ''))}",
+                "cover_url": _nas_cover_url(str(it.get("Id") or ""), cfg),
             }
             for it in ((data or {}).get("Items") or [])
             if isinstance(it, dict)
@@ -482,9 +782,10 @@ def browse_nas_library(
         pls = [
             {
                 "id": str(p.get("id") or ""),
+                "server_id": str(cfg.get("id") or ""),
                 "name": str(p.get("name") or "Spilleliste")[:120],
                 "song_count": int(p.get("songCount") or 0),
-                "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(p.get('coverArt') or p.get('id') or ''))}",
+                "cover_url": _nas_cover_url(str(p.get("coverArt") or p.get("id") or ""), cfg),
             }
             for p in raw_pls
             if isinstance(p, dict)
@@ -503,11 +804,12 @@ def browse_nas_library(
         albums = [
             {
                 "id": str(a.get("id") or ""),
+                "server_id": str(cfg.get("id") or ""),
                 "name": str(a.get("name") or a.get("title") or "Album")[:140],
                 "artist": str(a.get("artist") or "")[:120],
                 "year": str(a.get("year") or "")[:4],
                 "song_count": int(a.get("songCount") or 0),
-                "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(a.get('coverArt') or a.get('id') or ''))}",
+                "cover_url": _nas_cover_url(str(a.get("coverArt") or a.get("id") or ""), cfg),
             }
             for a in raw_albs
             if isinstance(a, dict)
@@ -523,11 +825,12 @@ def browse_nas_library(
     albums = [
         {
             "id": str(a.get("id") or ""),
+            "server_id": str(cfg.get("id") or ""),
             "name": str(a.get("name") or a.get("title") or "Album")[:140],
             "artist": str(a.get("artist") or "")[:120],
             "year": str(a.get("year") or "")[:4],
             "song_count": int(a.get("songCount") or 0),
-            "cover_url": f"/api/player/nas/cover/{urllib.parse.quote(str(a.get('coverArt') or a.get('id') or ''))}",
+            "cover_url": _nas_cover_url(str(a.get("coverArt") or a.get("id") or ""), cfg),
         }
         for a in raw_albs
         if isinstance(a, dict)
@@ -708,51 +1011,379 @@ def build_normalized_smb_config(existing: dict[str, Any], cfg_in: dict[str, Any]
     return stored, mount_payload
 
 
-def load_music_smb_config(conn: Any) -> dict[str, Any]:
-    with conn.cursor() as cur:
-        cur.execute("SELECT value_json FROM app_settings WHERE key = 'music_smb_config' LIMIT 1")
-        row = cur.fetchone()
-    raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
-    if not isinstance(raw, dict):
-        raw = {}
+MAX_SMB_CONNECTIONS = 12
+_SMB_SLOT_ID_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
+
+
+def _normalize_single_smb_entry(raw: dict[str, Any], fallback_id: str) -> dict[str, Any]:
+    raw_id = str(raw.get("id") or raw.get("slot_id") or "").strip().lower()
+    slot_id = raw_id if _SMB_SLOT_ID_RE.match(raw_id) else fallback_id
     uname = str(raw.get("username") or "").strip()[:96]
     mode = str(raw.get("auth_mode") or ("credentials" if uname else "anonymous")).strip().lower()
     if mode not in {"anonymous", "credentials"}:
         mode = "credentials" if uname else "anonymous"
+    proto = str(raw.get("protocol") or "smb").strip().lower()
+    if proto not in {"smb", "nfs"}:
+        proto = "smb"
+    host = str(raw.get("host") or "").strip()[:120]
+    share = str(raw.get("share") or "").strip()[:180]
+    subdir = str(raw.get("subdir") or "").strip()[:180]
+    raw_lbl = str(raw.get("label") or "").strip()[:64]
+    vers = str(raw.get("smb_version") or "auto").strip().lower()
+    if vers not in _ALLOWED_SMB_VERSIONS:
+        vers = "auto"
     return {
+        "id": slot_id,
+        "label": raw_lbl,
         "enabled": bool(raw.get("enabled", False)),
-        "protocol": str(raw.get("protocol") or "smb").strip().lower(),
+        "protocol": proto,
         "auth_mode": mode,
-        "host": str(raw.get("host") or "").strip(),
-        "share": str(raw.get("share") or "").strip(),
-        "subdir": str(raw.get("subdir") or "").strip(),
+        "host": host,
+        "share": share,
+        "subdir": subdir,
         "username": uname,
         "domain": str(raw.get("domain") or "").strip()[:64],
-        "smb_version": str(raw.get("smb_version") or "auto").strip().lower(),
+        "smb_version": vers,
         "password_enc": str(raw.get("password_enc") or ""),
     }
 
 
-def public_music_smb_view(cfg: dict[str, Any]) -> dict[str, Any]:
-    uname = str(cfg.get("username") or "")
-    mode = str(cfg.get("auth_mode") or ("credentials" if uname else "anonymous"))
+def normalize_smb_connections_store(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    connections: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    if isinstance(raw.get("connections"), list):
+        for idx, item in enumerate(raw["connections"][:MAX_SMB_CONNECTIONS], start=1):
+            if not isinstance(item, dict):
+                continue
+            cand = _normalize_single_smb_entry(item, f"nas_{idx}")
+            if not cand["host"] and not cand["share"]:
+                continue
+            while cand["id"] in seen_ids:
+                cand["id"] = f"nas_{len(seen_ids) + 1}"
+            seen_ids.add(cand["id"])
+            connections.append(cand)
+    elif raw.get("host") or raw.get("share"):
+        connections.append(_normalize_single_smb_entry(raw, "nas_1"))
+
+    primary: dict[str, Any] | None = None
+    for c in connections:
+        if c.get("enabled"):
+            primary = c
+            break
+    if primary is None and connections:
+        primary = connections[0]
+
+    if primary is None:
+        empty = _normalize_single_smb_entry(raw, "nas_1")
+        empty.pop("id", None)
+        return {
+            **empty,
+            "enabled": False,
+            "connections": [],
+        }
+
+    base_fields = {k: v for k, v in primary.items() if k != "id"}
     return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "protocol": str(cfg.get("protocol") or "smb"),
-        "auth_mode": mode if mode in {"anonymous", "credentials"} else "anonymous",
-        "host": str(cfg.get("host") or ""),
-        "share": str(cfg.get("share") or ""),
-        "subdir": str(cfg.get("subdir") or ""),
-        "username": uname,
-        "domain": str(cfg.get("domain") or ""),
-        "smb_version": str(cfg.get("smb_version") or "auto"),
-        "has_password": bool(cfg.get("password_enc")),
+        **base_fields,
+        "enabled": any(bool(c.get("enabled")) for c in connections),
+        "connections": connections,
     }
+
+
+def public_smb_connections_view(cfg: dict[str, Any], mount_status: dict[str, Any] | None = None) -> dict[str, Any]:
+    norm = normalize_smb_connections_store(cfg)
+    mounts_map = (mount_status.get("mounts") if isinstance(mount_status, dict) and isinstance(mount_status.get("mounts"), dict) else {}) or {}
+    legacy_mount = mounts_map.get("legacy") if isinstance(mounts_map.get("legacy"), dict) else None
+    top_mounted = bool(mount_status.get("mounted")) if isinstance(mount_status, dict) else None
+
+    pub_conns: list[dict[str, Any]] = []
+    conns = norm.get("connections") or []
+    for idx, c in enumerate(conns):
+        cid = str(c.get("id") or f"nas_{idx + 1}")
+        slot_m = mounts_map.get(cid)
+        if slot_m is None and idx == 0 and legacy_mount is not None:
+            slot_m = legacy_mount
+        is_mounted = bool(slot_m.get("mounted")) if isinstance(slot_m, dict) else (bool(top_mounted and c.get("enabled")) if (len(conns) == 1 and top_mounted is not None) else False)
+        uname = str(c.get("username") or "")
+        mode = str(c.get("auth_mode") or ("credentials" if uname else "anonymous"))
+        pub_conns.append(
+            {
+                "id": cid,
+                "label": str(c.get("label") or ""),
+                "enabled": bool(c.get("enabled", False)),
+                "mounted": is_mounted,
+                "protocol": str(c.get("protocol") or "smb"),
+                "auth_mode": mode if mode in {"anonymous", "credentials"} else "anonymous",
+                "host": str(c.get("host") or ""),
+                "share": str(c.get("share") or ""),
+                "subdir": str(c.get("subdir") or ""),
+                "username": uname,
+                "domain": str(c.get("domain") or ""),
+                "smb_version": str(c.get("smb_version") or "auto"),
+                "has_password": bool(c.get("password_enc")),
+            }
+        )
+
+    uname_top = str(norm.get("username") or "")
+    mode_top = str(norm.get("auth_mode") or ("credentials" if uname_top else "anonymous"))
+    return {
+        "enabled": bool(norm.get("enabled", False)),
+        "protocol": str(norm.get("protocol") or "smb"),
+        "auth_mode": mode_top if mode_top in {"anonymous", "credentials"} else "anonymous",
+        "host": str(norm.get("host") or ""),
+        "share": str(norm.get("share") or ""),
+        "subdir": str(norm.get("subdir") or ""),
+        "username": uname_top,
+        "domain": str(norm.get("domain") or ""),
+        "smb_version": str(norm.get("smb_version") or "auto"),
+        "has_password": bool(norm.get("password_enc")),
+        "connections": pub_conns,
+    }
+
+
+def build_smb_boot_mount_payloads(stored_cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    norm = normalize_smb_connections_store(stored_cfg)
+    out: list[dict[str, Any]] = []
+    for c in norm.get("connections") or []:
+        if not c.get("enabled") or not c.get("host") or not c.get("share"):
+            continue
+        pw_enc = str(c.get("password_enc") or "")
+        out.append(
+            {
+                "slot_id": c["id"],
+                "id": c["id"],
+                "label": str(c.get("label") or ""),
+                "enabled": True,
+                "protocol": c["protocol"],
+                "auth_mode": c["auth_mode"],
+                "host": c["host"],
+                "share": c["share"],
+                "subdir": c["subdir"],
+                "username": c["username"],
+                "password": decrypt_nas_secret(pw_enc) if pw_enc else "",
+                "domain": c["domain"],
+                "smb_version": c["smb_version"],
+            }
+        )
+    return out
+
+
+def _allocate_next_smb_slot_id(connections: list[dict[str, Any]]) -> str:
+    used = {str(c.get("id") or "") for c in connections}
+    for n in range(1, MAX_SMB_CONNECTIONS + 2):
+        cand = f"nas_{n}"
+        if cand not in used:
+            return cand
+    return f"nas_{secrets.token_hex(4)}"
+
+
+def mutate_smb_connections_store(existing_raw: dict[str, Any], cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    norm = normalize_smb_connections_store(existing_raw)
+    conns: list[dict[str, Any]] = [dict(c) for c in (norm.get("connections") or [])]
+    action = str(cfg_in.get("action") or "upsert").strip().lower()
+    req_id = str(cfg_in.get("id") or cfg_in.get("slot_id") or "").strip().lower()
+
+    # 1. Full liste-synkronisering (f.eks. fra «Del i flåte»)
+    if isinstance(cfg_in.get("connections"), list):
+        by_id_prev = {c["id"]: c for c in conns}
+        by_loc_prev = {f"{c['protocol']}::{c['host']}::{c['share'].lower()}::{c['subdir'].lower()}": c for c in conns}
+        synced_list: list[dict[str, Any]] = []
+        for idx, item in enumerate(cfg_in["connections"][:MAX_SMB_CONNECTIONS], start=1):
+            if not isinstance(item, dict):
+                continue
+            cand_id = str(item.get("id") or item.get("slot_id") or "").strip().lower()
+            if not _SMB_SLOT_ID_RE.match(cand_id):
+                cand_id = f"nas_{idx}"
+            h_tmp, s_tmp, sub_tmp = parse_unc_or_smb_fields(
+                str(item.get("host") or ""),
+                str(item.get("share") or ""),
+                str(item.get("subdir") or ""),
+            )
+            p_tmp = str(item.get("protocol") or "smb").strip().lower()
+            prev_match = by_id_prev.get(cand_id) or by_loc_prev.get(f"{p_tmp}::{h_tmp}::{s_tmp.lower()}::{sub_tmp.lower()}") or {}
+            st_item, _mp_item = build_normalized_smb_config(prev_match, item)
+            if not st_item["host"] or not st_item["share"]:
+                continue
+            synced_list.append(
+                {
+                    "id": cand_id,
+                    "label": str(item.get("label") or prev_match.get("label") or "").strip()[:64],
+                    **st_item,
+                }
+            )
+        final_store = normalize_smb_connections_store({"connections": synced_list})
+        boot_list = build_smb_boot_mount_payloads(final_store)
+        primary_mp = boot_list[0] if boot_list else {"enabled": False, "slot_id": ""}
+        return final_store, {**primary_mp, "op": "sync_all", "boot_connections": boot_list}
+
+    # 2. Slett én tilkobling permanent
+    if action == "delete" and req_id:
+        conns = [c for c in conns if c["id"] != req_id]
+        final_store = normalize_smb_connections_store({"connections": conns})
+        boot_list = build_smb_boot_mount_payloads(final_store)
+        return final_store, {
+            "op": "unmount_slot",
+            "enabled": False,
+            "slot_id": req_id,
+            "id": req_id,
+            "boot_connections": boot_list,
+        }
+
+    # 3. Koble til en allerede lagret tilkobling via ID
+    if action == "connect" and req_id:
+        target_conn: dict[str, Any] | None = None
+        for c in conns:
+            if c["id"] == req_id:
+                c["enabled"] = True
+                target_conn = c
+                break
+        if target_conn is None:
+            raise ValidationError("Fant ikke valgt NAS-tilkobling.")
+        final_store = normalize_smb_connections_store({"connections": conns})
+        boot_list = build_smb_boot_mount_payloads(final_store)
+        pw_enc = str(target_conn.get("password_enc") or "")
+        mp = {
+            "op": "mount",
+            "slot_id": target_conn["id"],
+            "id": target_conn["id"],
+            "label": str(target_conn.get("label") or ""),
+            "enabled": True,
+            "protocol": target_conn["protocol"],
+            "auth_mode": target_conn["auth_mode"],
+            "host": target_conn["host"],
+            "share": target_conn["share"],
+            "subdir": target_conn["subdir"],
+            "username": target_conn["username"],
+            "password": decrypt_nas_secret(pw_enc) if pw_enc else "",
+            "domain": target_conn["domain"],
+            "smb_version": target_conn["smb_version"],
+            "boot_connections": boot_list,
+        }
+        return final_store, mp
+
+    # 4. Koble fra én tilkobling (med ID) eller alle (uten ID)
+    if action == "disconnect" or (cfg_in.get("enabled") is False and action != "add"):
+        if req_id and req_id != "new":
+            for c in conns:
+                if c["id"] == req_id:
+                    c["enabled"] = False
+            final_store = normalize_smb_connections_store({"connections": conns})
+            boot_list = build_smb_boot_mount_payloads(final_store)
+            return final_store, {
+                "op": "unmount_slot",
+                "enabled": False,
+                "slot_id": req_id,
+                "id": req_id,
+                "boot_connections": boot_list,
+            }
+        # Legacy frakobling uten ID: oppdater ev. medsendte felter på primær og sett alle til enabled=False
+        if conns:
+            for c in conns:
+                c["enabled"] = False
+            if len(conns) == 1 and any(k in cfg_in for k in ("host", "share", "subdir", "protocol", "auth_mode")):
+                st0, _ = build_normalized_smb_config(conns[0], {**cfg_in, "enabled": False})
+                conns[0] = {"id": conns[0]["id"], "label": conns[0].get("label", ""), **st0}
+        final_store = normalize_smb_connections_store({"connections": conns})
+        return final_store, {
+            "op": "unmount_all",
+            "enabled": False,
+            "slot_id": "",
+            "id": "",
+            "boot_connections": [],
+        }
+
+    # 5. Legg til ny tilkobling (action='add' / id='new') eller oppdater eksisterende
+    is_new_add = action == "add" or req_id == "new"
+    target_existing: dict[str, Any] | None = None
+    if req_id and req_id != "new":
+        for c in conns:
+            if c["id"] == req_id:
+                target_existing = c
+                break
+    elif not is_new_add and len(conns) == 1:
+        target_existing = conns[0]
+    elif not is_new_add and len(conns) > 1 and ("host" in cfg_in or "share" in cfg_in):
+        h_probe, s_probe, sub_probe = parse_unc_or_smb_fields(
+            str(cfg_in.get("host") or ""),
+            str(cfg_in.get("share") or ""),
+            str(cfg_in.get("subdir") or ""),
+        )
+        for c in conns:
+            if c["host"] == h_probe and c["share"].lower() == s_probe.lower() and c["subdir"].lower() == sub_probe.lower():
+                target_existing = c
+                break
+        if target_existing is None:
+            target_existing = conns[0]
+
+    base_ref = target_existing or {}
+    st_single, mp_single = build_normalized_smb_config(base_ref, {**cfg_in, "enabled": bool(cfg_in.get("enabled", True))})
+
+    # Unngå duplikat av identisk (protocol, host, share, subdir) ved 'add'
+    if target_existing is None:
+        for c in conns:
+            if (
+                c["protocol"] == st_single["protocol"]
+                and c["host"] == st_single["host"]
+                and c["share"].lower() == st_single["share"].lower()
+                and c["subdir"].lower() == st_single["subdir"].lower()
+            ):
+                target_existing = c
+                if not cfg_in.get("password") and not cfg_in.get("clear_password") and st_single["auth_mode"] == "credentials" and not st_single["password_enc"]:
+                    prev_enc = str(c.get("password_enc") or "")
+                    st_single["password_enc"] = prev_enc
+                    mp_single["password"] = decrypt_nas_secret(prev_enc) if prev_enc else ""
+                break
+
+    if target_existing is None and len(conns) >= MAX_SMB_CONNECTIONS:
+        raise ValidationError(f"Maks {MAX_SMB_CONNECTIONS} SMB/NAS-tilkoblinger per kategori er støttet.")
+
+    slot_id = target_existing["id"] if target_existing else _allocate_next_smb_slot_id(conns)
+    label = str(cfg_in.get("label") if "label" in cfg_in else (target_existing.get("label") if target_existing else "") or "").strip()[:64]
+    new_entry = {
+        "id": slot_id,
+        "label": label,
+        **st_single,
+    }
+    if target_existing is not None:
+        conns = [new_entry if c["id"] == slot_id else c for c in conns]
+    else:
+        conns.append(new_entry)
+
+    final_store = normalize_smb_connections_store({"connections": conns})
+    boot_list = build_smb_boot_mount_payloads(final_store)
+    return final_store, {
+        **mp_single,
+        "op": "mount" if st_single["enabled"] else "unmount_slot",
+        "slot_id": slot_id,
+        "id": slot_id,
+        "label": label,
+        "boot_connections": boot_list,
+    }
+
+
+def load_music_smb_config(conn: Any) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT value_json FROM app_settings WHERE key = 'music_smb_config' LIMIT 1")
+        row = cur.fetchone()
+    raw = (row.get("value_json") if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return normalize_smb_connections_store(raw)
+
+
+def public_music_smb_view(cfg: dict[str, Any], mount_status: dict[str, Any] | None = None) -> dict[str, Any]:
+    return public_smb_connections_view(cfg, mount_status=mount_status)
 
 
 def validate_and_save_music_smb_config(conn: Any, cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     existing = load_music_smb_config(conn)
-    stored, mount_payload = build_normalized_smb_config(existing, cfg_in)
+    stored, mount_payload = mutate_smb_connections_store(existing, cfg_in)
     with conn.cursor() as cur:
         cur.execute(
             """

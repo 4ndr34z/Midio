@@ -103,19 +103,30 @@ def _detect_own_lan_host_and_name() -> tuple[str, str]:
     return primary_host, disp_name
 
 
-def _serialize_smb_or_nfs_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+def _serialize_single_smb_entry(c: dict[str, Any]) -> dict[str, Any]:
     return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
-        "auth_mode": str(cfg.get("auth_mode") or "anonymous").strip().lower(),
-        "host": str(cfg.get("host") or "").strip(),
-        "share": str(cfg.get("share") or "").strip(),
-        "subdir": str(cfg.get("subdir") or "").strip(),
-        "username": str(cfg.get("username") or "").strip(),
-        "password": decrypt_nas_secret(str(cfg.get("password_enc") or "")),
-        "domain": str(cfg.get("domain") or "").strip(),
-        "smb_version": str(cfg.get("smb_version") or "auto").strip().lower(),
+        "id": str(c.get("id") or "").strip(),
+        "label": str(c.get("label") or "").strip(),
+        "enabled": bool(c.get("enabled", False)),
+        "protocol": str(c.get("protocol") or "smb").strip().lower(),
+        "auth_mode": str(c.get("auth_mode") or "anonymous").strip().lower(),
+        "host": str(c.get("host") or "").strip(),
+        "share": str(c.get("share") or "").strip(),
+        "subdir": str(c.get("subdir") or "").strip(),
+        "username": str(c.get("username") or "").strip(),
+        "password": decrypt_nas_secret(str(c.get("password_enc") or "")),
+        "domain": str(c.get("domain") or "").strip(),
+        "smb_version": str(c.get("smb_version") or "auto").strip().lower(),
     }
+
+
+def _serialize_smb_or_nfs_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    raw_conns = cfg.get("connections") if isinstance(cfg.get("connections"), list) else []
+    conns = [_serialize_single_smb_entry(c) for c in raw_conns if isinstance(c, dict)]
+    base = _serialize_single_smb_entry(cfg)
+    base.pop("id", None)
+    base["connections"] = conns
+    return base
 
 
 def build_local_fleet_sync_payload(
@@ -145,6 +156,20 @@ def build_local_fleet_sync_payload(
 
     if "nas_music" in clean_secs:
         nm = load_nas_config(conn)
+        srvs = [
+            {
+                "id": str(s.get("id") or ""),
+                "enabled": bool(s.get("enabled", False)),
+                "provider": str(s.get("provider") or "subsonic").strip().lower(),
+                "server_label": str(s.get("server_label") or "NAS Musikk").strip()[:64],
+                "base_url": str(s.get("base_url") or "").strip(),
+                "username": str(s.get("username") or "").strip()[:120],
+                "password": decrypt_nas_secret(str(s.get("secret_enc") or "")),
+                "verify_tls": bool(s.get("verify_tls", False)),
+            }
+            for s in (nm.get("servers") or [])
+            if isinstance(s, dict)
+        ]
         payload["nas_music"] = {
             "enabled": bool(nm.get("enabled", False)),
             "provider": str(nm.get("provider") or "subsonic").strip().lower(),
@@ -153,6 +178,8 @@ def build_local_fleet_sync_payload(
             "username": str(nm.get("username") or "").strip()[:120],
             "password": decrypt_nas_secret(str(nm.get("secret_enc") or "")),
             "verify_tls": bool(nm.get("verify_tls", False)),
+            "active_server_id": str(nm.get("active_server_id") or ""),
+            "servers": srvs,
         }
 
     if "nfs_peer_share" in clean_secs and isinstance(nfs_peer_share, dict):
@@ -220,61 +247,51 @@ def apply_incoming_fleet_config_sync(
     raw_secs = payload.get("sections") if isinstance(payload.get("sections"), list) else []
     secs = [str(s).strip().lower() for s in raw_secs if str(s).strip().lower() in VALID_SYNC_SECTIONS]
 
+    def _apply_synced_mounts(mount_cmd: str, unmount_cmd: str, mp: dict[str, Any], label_nb: str, timeout_s: float) -> None:
+        op = str(mp.get("op") or "")
+        boot_list = mp.get("boot_connections") if isinstance(mp.get("boot_connections"), list) else None
+        if op == "sync_all" and boot_list is not None:
+            hostd_rpc({"cmd": unmount_cmd, "boot_connections": boot_list}, timeout=12.0)
+            for item in boot_list:
+                m_res = hostd_rpc({"cmd": mount_cmd, "config": item, "boot_connections": boot_list}, timeout=timeout_s)
+                if not m_res.get("ok"):
+                    warnings.append(f"{label_nb} lagret, men montering feilet: {m_res.get('error', '')}")
+        elif mp.get("enabled") and mp.get("host") and mp.get("share"):
+            m_res = hostd_rpc({"cmd": mount_cmd, "config": mp, "boot_connections": boot_list}, timeout=timeout_s)
+            if not m_res.get("ok"):
+                warnings.append(f"{label_nb} lagret, men montering feilet: {m_res.get('error', '')}")
+        else:
+            hostd_rpc({"cmd": unmount_cmd, "slot_id": mp.get("slot_id", ""), "boot_connections": boot_list}, timeout=10.0)
+
     if "music_smb" in secs and isinstance(payload.get("music_smb"), dict):
         cfg_in = payload["music_smb"]
-        stored, mount_payload = validate_and_save_music_smb_config(conn, cfg_in)
-        if stored["enabled"] and stored["host"] and stored["share"]:
-            m_res = hostd_rpc({"cmd": "music_smb_mount", "config": mount_payload}, timeout=22.0)
-            if not m_res.get("ok"):
-                warnings.append(f"Musikk-NAS lagret, men montering feilet: {m_res.get('error', '')}")
-        else:
-            hostd_rpc({"cmd": "music_smb_unmount"}, timeout=10.0)
+        _stored, mount_payload = validate_and_save_music_smb_config(conn, cfg_in)
+        _apply_synced_mounts("music_smb_mount", "music_smb_unmount", mount_payload, "Musikk-NAS", 22.0)
         applied["music_smb"] = True
 
     if "audiobook_nas" in secs and isinstance(payload.get("audiobook_nas"), dict):
         cfg_in = payload["audiobook_nas"]
-        stored, mount_payload = validate_and_save_audiobook_nas_config(conn, cfg_in)
-        if stored["enabled"] and stored["host"] and stored["share"]:
-            m_res = hostd_rpc({"cmd": "audiobook_nas_mount", "config": mount_payload}, timeout=20.0)
-            if not m_res.get("ok"):
-                warnings.append(f"Lydbok-NAS lagret, men montering feilet: {m_res.get('error', '')}")
-        else:
-            hostd_rpc({"cmd": "audiobook_nas_unmount"}, timeout=10.0)
+        _stored, mount_payload = validate_and_save_audiobook_nas_config(conn, cfg_in)
+        _apply_synced_mounts("audiobook_nas_mount", "audiobook_nas_unmount", mount_payload, "Lydbok-NAS", 20.0)
         applied["audiobook_nas"] = True
 
     if "movie_nas" in secs and isinstance(payload.get("movie_nas"), dict):
         cfg_in = payload["movie_nas"]
-        if bool(cfg_in.get("enabled")) and str(cfg_in.get("host") or "").strip() and str(cfg_in.get("share") or "").strip():
+        has_conns = isinstance(cfg_in.get("connections"), list)
+        if has_conns or (bool(cfg_in.get("enabled")) and str(cfg_in.get("host") or "").strip() and str(cfg_in.get("share") or "").strip()):
             _stored, mount_payload = save_movie_nas_config(conn, cfg_in)
-            m_res = hostd_rpc({"cmd": "movie_nas_mount", "config": mount_payload}, timeout=26.0)
-            if not m_res.get("ok"):
-                warnings.append(f"Film-NAS lagret, men montering feilet: {m_res.get('error', '')}")
+            _apply_synced_mounts("movie_nas_mount", "movie_nas_unmount", mount_payload, "Film-NAS", 26.0)
         else:
             clear_movie_nas_enabled(conn)
             hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=12.0)
         applied["movie_nas"] = True
 
     if "nas_music" in secs and isinstance(payload.get("nas_music"), dict):
+        from app.services.nas_music import mutate_nas_music_store
+
         nm_in = payload["nas_music"]
         existing = load_nas_config(conn)
-        provider = str(nm_in.get("provider") or "subsonic").strip().lower()
-        if provider not in {"subsonic", "jellyfin"}:
-            provider = "subsonic"
-        raw_base = str(nm_in.get("base_url") or "").strip()
-        clean_base = validate_nas_base_url(raw_base) if raw_base else ""
-        pw_plain = str(nm_in.get("password") or "")
-        sec_enc = encrypt_nas_secret(pw_plain) if pw_plain else existing.get("secret_enc", "")
-        new_nm = {
-            "enabled": bool(nm_in.get("enabled", False)) and bool(clean_base),
-            "provider": provider,
-            "server_label": str(nm_in.get("server_label") or "NAS Musikk").strip()[:64],
-            "base_url": clean_base,
-            "username": str(nm_in.get("username") or "").strip()[:120],
-            "secret_enc": sec_enc,
-            "verify_tls": bool(nm_in.get("verify_tls", False)),
-            "jellyfin_user_id": "",
-            "jellyfin_token_enc": "",
-        }
+        new_nm, _ = mutate_nas_music_store(existing, nm_in, test_now=False)
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -294,7 +311,20 @@ def apply_incoming_fleet_config_sync(
         exp_clean = str(nps.get("export_path") or "").strip().lstrip("/")
         en_flag = bool(nps.get("enabled", True))
         if tgt in {"music", "audiobooks", "movies"} and peer_ip and exp_clean:
-            nfs_cfg = {
+            existing_map = {
+                "music": load_music_smb_config,
+                "audiobooks": load_audiobook_nas_config,
+                "movies": load_movie_nas_config,
+            }
+            cur_store = existing_map[tgt](conn)
+            match_id = ""
+            for c in cur_store.get("connections") or []:
+                if c.get("protocol") == "nfs" and c.get("host") == peer_ip and c.get("share") == exp_clean:
+                    match_id = str(c.get("id") or "")
+                    break
+            nfs_cfg: dict[str, Any] = {
+                "action": ("upsert" if match_id else "add") if en_flag else ("disconnect" if match_id else "disconnect"),
+                "id": match_id,
                 "enabled": en_flag,
                 "protocol": "nfs",
                 "auth_mode": "anonymous",
@@ -303,24 +333,20 @@ def apply_incoming_fleet_config_sync(
                 "subdir": "",
             }
             if tgt == "music":
-                stored, mp = validate_and_save_music_smb_config(conn, nfs_cfg)
-                if stored["enabled"]:
-                    hostd_rpc({"cmd": "music_smb_mount", "config": mp}, timeout=20.0)
-                else:
-                    hostd_rpc({"cmd": "music_smb_unmount"}, timeout=10.0)
+                if en_flag or match_id:
+                    _st, mp = validate_and_save_music_smb_config(conn, nfs_cfg)
+                    _apply_synced_mounts("music_smb_mount", "music_smb_unmount", mp, "Musikk-NFS", 20.0)
             elif tgt == "audiobooks":
-                stored, mp = validate_and_save_audiobook_nas_config(conn, nfs_cfg)
-                if stored["enabled"]:
-                    hostd_rpc({"cmd": "audiobook_nas_mount", "config": mp}, timeout=20.0)
-                else:
-                    hostd_rpc({"cmd": "audiobook_nas_unmount"}, timeout=10.0)
+                if en_flag or match_id:
+                    _st, mp = validate_and_save_audiobook_nas_config(conn, nfs_cfg)
+                    _apply_synced_mounts("audiobook_nas_mount", "audiobook_nas_unmount", mp, "Lydbok-NFS", 20.0)
             elif tgt == "movies":
                 if en_flag:
                     _st, mp = save_movie_nas_config(conn, nfs_cfg)
-                    hostd_rpc({"cmd": "movie_nas_mount", "config": mp}, timeout=24.0)
-                else:
-                    clear_movie_nas_enabled(conn)
-                    hostd_rpc({"cmd": "movie_nas_unmount"}, timeout=12.0)
+                    _apply_synced_mounts("movie_nas_mount", "movie_nas_unmount", mp, "Film-NFS", 24.0)
+                elif match_id:
+                    mp = clear_movie_nas_enabled(conn, slot_id=match_id)
+                    _apply_synced_mounts("movie_nas_mount", "movie_nas_unmount", mp, "Film-NFS", 14.0)
             applied["nfs_peer_share"] = tgt
 
     if "usbip" in secs and isinstance(payload.get("usbip_items"), list):

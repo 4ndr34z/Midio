@@ -181,6 +181,11 @@ _NAT_SPLIT_RE = re.compile(r"(\d+)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _UNSAFE_FS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _COVER_ID_RE = re.compile(r"^ab_[a-f0-9]{20}$")
+_NAS_SLOT_DIR_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
+
+
+def _is_nas_virtual_root(d: Path, root: Path) -> bool:
+    return d == root or (d.parent == root and bool(_NAS_SLOT_DIR_RE.match(d.name)))
 
 
 def _nfc(text: str) -> str:
@@ -477,6 +482,8 @@ def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str,
         return "", "", ""
 
     rel_parts = [p for p in book_dir.relative_to(root).parts if p]
+    if rel_parts and _NAS_SLOT_DIR_RE.match(rel_parts[0]):
+        rel_parts.pop(0)
     # Skrell bort tekniske undermapper nederst (CD1, MP3, Audio osv.) og generiske kategorimapper øverst (Lydbøker, Norsk, Krim)
     while rel_parts and _DISC_DIR_RE.match(rel_parts[-1]):
         rel_parts.pop()
@@ -854,49 +861,125 @@ class AudiobookEngine:
 
     def get_nas_mount_status(self) -> dict[str, Any]:
         if self.is_simulator:
+            sim_mounts: dict[str, dict[str, Any]] = dict(getattr(self, "_sim_nas_mounts", None) or {})
             has_files = self.nas_root.is_dir() and any(self.nas_root.iterdir())
-            mounted = bool(getattr(self, "_sim_nas_mounted", False) or has_files)
+            legacy_mounted = bool(getattr(self, "_sim_nas_mounted", False) or (has_files and not sim_mounts))
+            if legacy_mounted and not sim_mounts:
+                src0 = getattr(self, "_sim_nas_source", "simulator://nas/audiobooks")
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "source": src0,
+                        "target": str(self.nas_root),
+                        "fstype": "sim",
+                    }
+                }
+            mounted = len(sim_mounts) > 0
+            sources = [m["source"] for m in sim_mounts.values() if m.get("source")]
             return {
                 "ok": True,
                 "mounted": mounted,
+                "mounted_count": len(sim_mounts),
                 "target": str(self.nas_root),
-                "source": getattr(self, "_sim_nas_source", "simulator://nas/audiobooks") if mounted else "",
+                "source": sources[0] if sources else "",
+                "sources": sources,
                 "fstype": "sim" if mounted else "",
+                "mounts": sim_mounts,
             }
         target = str(self.nas_root)
+        prefix = target + "/"
+        mounts: dict[str, dict[str, Any]] = {}
         try:
             for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
                 parts = ln.split()
-                if len(parts) >= 3 and parts[1].replace("\\040", " ") == target:
-                    return {
-                        "ok": True,
-                        "mounted": True,
-                        "source": parts[0].replace("\\040", " "),
-                        "target": target,
-                        "fstype": parts[2],
-                    }
+                if len(parts) < 3:
+                    continue
+                mp = parts[1].replace("\\040", " ")
+                slot_key = ""
+                if mp == target:
+                    slot_key = "legacy"
+                elif mp.startswith(prefix):
+                    rel = mp[len(prefix) :]
+                    if "/" not in rel and _NAS_SLOT_DIR_RE.match(rel):
+                        slot_key = rel
+                if not slot_key:
+                    continue
+                mounts[slot_key] = {
+                    "mounted": True,
+                    "slot_id": "" if slot_key == "legacy" else slot_key,
+                    "source": parts[0].replace("\\040", " "),
+                    "target": mp,
+                    "fstype": parts[2],
+                }
         except OSError:
             pass
-        return {"ok": True, "mounted": False, "target": target, "source": "", "fstype": ""}
-
-    def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        if self.is_simulator:
-            self.nas_root.mkdir(parents=True, exist_ok=True)
-            sub = str(cfg.get("subdir") or "").strip("/")
-            share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
-            self._sim_nas_mounted = True
-            self._sim_nas_source = f"//{cfg.get('host', '')}/{share_disp}"
+        if mounts:
+            ordered = list(mounts.values())
+            sources = [m["source"] for m in ordered if m.get("source")]
             return {
                 "ok": True,
                 "mounted": True,
-                "target": str(self.nas_root),
-                "source": self._sim_nas_source,
+                "mounted_count": len(ordered),
+                "source": sources[0] if sources else "",
+                "sources": sources,
+                "target": target,
+                "fstype": ordered[0].get("fstype", ""),
+                "mounts": mounts,
+            }
+        return {"ok": True, "mounted": False, "mounted_count": 0, "target": target, "source": "", "sources": [], "fstype": "", "mounts": {}}
+
+    def mount_nas_share(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        raw_slot = str(cfg.get("slot_id") or cfg.get("id") or "").strip().lower()
+        slot_id = raw_slot if _NAS_SLOT_DIR_RE.match(raw_slot) else ""
+        if self.is_simulator:
+            self.nas_root.mkdir(parents=True, exist_ok=True)
+            target_dir = (self.nas_root / slot_id) if slot_id else self.nas_root
+            target_dir.mkdir(parents=True, exist_ok=True)
+            sub = str(cfg.get("subdir") or "").strip("/")
+            share_disp = f"{cfg.get('share', '')}/{sub}".strip("/")
+            src_str = f"//{cfg.get('host', '')}/{share_disp}"
+            auth_m = str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials"))
+            sim_mounts = dict(getattr(self, "_sim_nas_mounts", None) or {})
+            if slot_id:
+                sim_mounts.pop("legacy", None)
+                sim_mounts[slot_id] = {
+                    "mounted": True,
+                    "slot_id": slot_id,
+                    "source": src_str,
+                    "target": str(target_dir),
+                    "fstype": "sim",
+                    "auth_mode": auth_m,
+                }
+            else:
+                sim_mounts = {
+                    "legacy": {
+                        "mounted": True,
+                        "slot_id": "",
+                        "source": src_str,
+                        "target": str(self.nas_root),
+                        "fstype": "sim",
+                        "auth_mode": auth_m,
+                    }
+                }
+            self._sim_nas_mounts = sim_mounts
+            self._sim_nas_mounted = True
+            self._sim_nas_source = src_str
+            return {
+                "ok": True,
+                "mounted": True,
+                "slot_id": slot_id,
+                "mounted_count": len(sim_mounts),
+                "target": str(target_dir),
+                "source": src_str,
                 "fstype": "sim",
-                "auth_mode": str(cfg.get("auth_mode") or ("anonymous" if not cfg.get("username") else "credentials")),
+                "auth_mode": auth_m,
+                "mounts": sim_mounts,
             }
         hook = self._hook_path()
         payload = {
             "target": "audiobooks",
+            "slot_id": slot_id,
             "protocol": str(cfg.get("protocol") or "smb").strip().lower(),
             "auth_mode": str(cfg.get("auth_mode") or "").strip().lower(),
             "host": str(cfg.get("host") or "").strip(),
@@ -928,32 +1011,66 @@ class AudiobookEngine:
             return {"ok": False, "error": f"Kunne ikke montere NAS-mappe: {exc}"}
         return {"ok": False, "error": "Ukjent feil ved NAS-montering."}
 
-    def unmount_nas_share(self) -> dict[str, Any]:
+    def unmount_nas_share(self, slot_id: str = "") -> dict[str, Any]:
+        clean_slot = str(slot_id or "").strip().lower()
+        if clean_slot and not _NAS_SLOT_DIR_RE.match(clean_slot):
+            return {"ok": False, "error": "Ugyldig tilkoblings-ID."}
         if self.is_simulator:
-            self._sim_nas_mounted = False
-            self._sim_nas_source = ""
-            return {"ok": True, "mounted": False, "target": str(self.nas_root)}
+            sim_mounts = dict(getattr(self, "_sim_nas_mounts", None) or {})
+            if clean_slot:
+                sim_mounts.pop(clean_slot, None)
+                slot_dir = self.nas_root / clean_slot
+                if slot_dir.is_dir() and not any(slot_dir.iterdir()):
+                    slot_dir.rmdir()
+            else:
+                sim_mounts.clear()
+            self._sim_nas_mounts = sim_mounts
+            self._sim_nas_mounted = len(sim_mounts) > 0
+            if not self._sim_nas_mounted:
+                self._sim_nas_source = ""
+            return self.get_nas_mount_status()
         hook = self._hook_path()
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "audiobooks"],
-                capture_output=True,
-                text=True,
-                timeout=10.0,
-                check=False,
-            )
+            if clean_slot:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "mount"],
+                    input=json.dumps({"action": "unmount_slot", "target": "audiobooks", "slot_id": clean_slot}, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=12.0,
+                    check=False,
+                )
+            else:
+                res = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/python3", str(hook), "unmount", "--target", "audiobooks"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                    check=False,
+                )
             data = json.loads((res.stdout or "{}").strip() or "{}")
             with self._lock:
-                self._books_by_uid = {
-                    uid: b for uid, b in self._books_by_uid.items() if b.get("source_kind") != "nas"
-                }
+                if clean_slot:
+                    slot_prefix = f"{clean_slot}/"
+                    self._books_by_uid = {
+                        uid: b
+                        for uid, b in self._books_by_uid.items()
+                        if not (
+                            b.get("source_kind") == "nas"
+                            and (str(b.get("rel_path") or "") == clean_slot or str(b.get("rel_path") or "").startswith(slot_prefix))
+                        )
+                    }
+                else:
+                    self._books_by_uid = {
+                        uid: b for uid, b in self._books_by_uid.items() if b.get("source_kind") != "nas"
+                    }
                 self._scan_status["books_count"] = len(self._books_by_uid)
             self.start_background_scan(force=True, reason="nas_unmount")
             if isinstance(data, dict):
                 return data
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return {"ok": False, "error": f"Kunne ikke avmontere NAS: {exc}"}
-        return {"ok": True, "mounted": False}
+        return self.get_nas_mount_status()
 
     # -------------------------------------------------------------------------
     # Metadata, Kapittel- og Omslagsskanning
@@ -1554,11 +1671,11 @@ class AudiobookEngine:
         grouped_dirs: dict[Path, list[Path]] = {}
         for folder, files in sorted(dir_audio_map.items(), key=lambda kv: _natural_key(str(kv[0]))):
             target_dir = folder
-            while target_dir != root and target_dir.parent != root and _DISC_DIR_RE.match(target_dir.name):
+            while not _is_nas_virtual_root(target_dir, root) and not _is_nas_virtual_root(target_dir.parent, root) and _DISC_DIR_RE.match(target_dir.name):
                 target_dir = target_dir.parent
-            # Sjekk om en forfedremappe (!= root) har bok-sidecar (.opf / metadata.json) som samler alle undermapper til én bok
+            # Sjekk om en forfedremappe (!= root / slot-root) har bok-sidecar (.opf / metadata.json) som samler alle undermapper til én bok
             anc = target_dir.parent
-            while anc != root and anc.is_relative_to(root):
+            while not _is_nas_virtual_root(anc, root) and anc.is_relative_to(root):
                 if self._has_book_defining_sidecar(anc):
                     target_dir = anc
                     break
@@ -1569,7 +1686,7 @@ class AudiobookEngine:
         #    (f.eks. Bok/Del 1 - Høst/ og Bok/Del 2 - Vinter/ der begge har album="Snømannen")
         by_parent: dict[Path, list[Path]] = {}
         for bdir in list(grouped_dirs.keys()):
-            if bdir != root and bdir.parent != root:
+            if not _is_nas_virtual_root(bdir, root) and not _is_nas_virtual_root(bdir.parent, root):
                 by_parent.setdefault(bdir.parent, []).append(bdir)
         for parent_dir, child_dirs in by_parent.items():
             if len(child_dirs) < 2:
@@ -1595,15 +1712,16 @@ class AudiobookEngine:
         parent_container_dirs: set[Path] = set()
         for bdir in grouped_dirs:
             cur_anc = bdir.parent
-            while cur_anc != root and cur_anc.is_relative_to(root):
+            while not _is_nas_virtual_root(cur_anc, root) and cur_anc.is_relative_to(root):
                 parent_container_dirs.add(cur_anc)
                 cur_anc = cur_anc.parent
 
-        # 3. Intelligent metadata-basert gruppering og splitting av filer innenfor hver mappe (inkl. root!)
+        # 3. Intelligent metadata-basert gruppering og splitting av filer innenfor hver mappe (inkl. root / slot-root!)
         books: list[dict[str, Any]] = []
         for book_dir, raw_files in sorted(grouped_dirs.items(), key=lambda kv: _natural_key(str(kv[0]))):
             files = sorted(raw_files, key=lambda p: _natural_key(str(p.relative_to(book_dir))))
-            is_container_dir = (book_dir == root) or (book_dir in parent_container_dirs)
+            is_vroot = _is_nas_virtual_root(book_dir, root)
+            is_container_dir = is_vroot or (book_dir in parent_container_dirs)
             if len(files) == 1:
                 sf = files[0]
                 rk = str(sf.relative_to(root)) if is_container_dir else str(book_dir.relative_to(root))
@@ -1620,7 +1738,7 @@ class AudiobookEngine:
                 continue
 
             # Mappe med >1 lydfil: bruk innebygd metadata til å skille flere ulike bøker vs. kapittelfiler i samme bok!
-            folder_has_sidecar = (book_dir != root) and self._has_book_defining_sidecar(book_dir)
+            folder_has_sidecar = (not is_vroot) and self._has_book_defining_sidecar(book_dir)
             if folder_has_sidecar:
                 built = self._build_book_record(
                     root=root,
@@ -1999,7 +2117,7 @@ class AudiobookEngine:
 
         override = self._load_override_meta(book_uid)
         dir_title, dir_author, dir_series = _humanize_directory_structure(book_dir, root)
-        if book_dir_is_container and book_dir != root:
+        if book_dir_is_container and not _is_nas_virtual_root(book_dir, root):
             # Mappen er en forfatter-/seriemappe som også har undermapper med andre bøker:
             # bruk mappenavnet som forfatter-hint, ikke som boktittel!
             if not dir_author and dir_title:

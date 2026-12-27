@@ -40,6 +40,7 @@ _HOST_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,118}[a-zA-Z0-9])?$")
 _SHARE_RE = re.compile(r"^[a-zA-Z0-9._ /+()&'ÆØÅæøåÄÖÜäöüß$-]{1,220}$")
 _SAFE_USER_RE = re.compile(r"^[a-zA-Z0-9._@$-]{1,96}$")
 _SAFE_DOMAIN_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+_SLOT_ID_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
 _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 _SMB_VERSIONS = ("3.1.1", "3.0", "2.1", "2.0")
 
@@ -55,6 +56,18 @@ def _resolve_target_point(raw_target: str | None) -> tuple[str, Path]:
     if key not in MOUNT_TARGETS:
         _emit({"ok": False, "error": "Ugyldig monteringsmål."}, 1)
     return key, MOUNT_TARGETS[key]
+
+
+def _resolve_slot_mount_point(base_mp: Path, raw_slot_id: str | None) -> tuple[str, Path]:
+    slot = str(raw_slot_id or "").strip().lower()
+    if not slot:
+        return "", base_mp
+    if not _SLOT_ID_RE.match(slot):
+        _emit({"ok": False, "error": "Ugyldig tilkoblings-ID (slot_id)."}, 1)
+    cand = base_mp / slot
+    if cand.is_symlink():
+        _emit({"ok": False, "error": "Symlink i monteringssti ble avvist."}, 1)
+    return slot, cand
 
 
 def _is_allowed_nas_ip(ip_str: str) -> bool:
@@ -187,6 +200,74 @@ def _read_mount_status(mount_point: Path) -> dict[str, Any]:
     return {"mounted": False, "writable": False, "source": "", "target": target, "fstype": ""}
 
 
+def _read_target_mounts_summary(base_mp: Path) -> dict[str, Any]:
+    base_str = str(base_mp)
+    prefix = base_str + "/"
+    try:
+        proc_mounts = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        proc_mounts = []
+
+    mounts: dict[str, dict[str, Any]] = {}
+    for line in proc_mounts:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mp = parts[1].replace("\\040", " ")
+        slot_key = ""
+        if mp == base_str:
+            slot_key = "legacy"
+        elif mp.startswith(prefix):
+            rel = mp[len(prefix) :]
+            if "/" not in rel and _SLOT_ID_RE.match(rel):
+                slot_key = rel
+        if not slot_key:
+            continue
+        opts_list = parts[3].split(",") if len(parts) >= 4 else []
+        mounts[slot_key] = {
+            "mounted": True,
+            "slot_id": "" if slot_key == "legacy" else slot_key,
+            "writable": "rw" in opts_list,
+            "source": parts[0].replace("\\040", " "),
+            "target": mp,
+            "fstype": parts[2],
+        }
+
+    if not mounts:
+        return {
+            "mounted": False,
+            "mounted_count": 0,
+            "writable": False,
+            "source": "",
+            "sources": [],
+            "target": base_str,
+            "fstype": "",
+            "mounts": {},
+        }
+
+    ordered = list(mounts.values())
+    sources = [m["source"] for m in ordered if m.get("source")]
+    return {
+        "mounted": True,
+        "mounted_count": len(ordered),
+        "writable": any(bool(m.get("writable")) for m in ordered),
+        "source": sources[0] if sources else "",
+        "sources": sources,
+        "target": base_str,
+        "fstype": ordered[0].get("fstype", ""),
+        "mounts": mounts,
+    }
+
+
+def _cleanup_empty_slot_dir(slot_mp: Path, base_mp: Path) -> None:
+    try:
+        if slot_mp != base_mp and slot_mp.parent == base_mp and slot_mp.is_dir() and not slot_mp.is_symlink():
+            if not _read_mount_status(slot_mp)["mounted"] and not any(slot_mp.iterdir()):
+                slot_mp.rmdir()
+    except OSError:
+        pass
+
+
 def _unmount_if_mounted(mount_point: Path) -> tuple[bool, str]:
     st = _read_mount_status(mount_point)
     if not st["mounted"]:
@@ -211,6 +292,29 @@ def _unmount_if_mounted(mount_point: Path) -> tuple[bool, str]:
     if lazy.returncode == 0 or not _read_mount_status(mount_point)["mounted"]:
         return True, ""
     return False, (res.stderr or lazy.stderr or "Kunne ikke koble fra nettverksmappen.").strip()[:200]
+
+
+def _unmount_all_under_base(base_mp: Path) -> tuple[bool, str]:
+    summary = _read_target_mounts_summary(base_mp)
+    for slot_key, info in list((summary.get("mounts") or {}).items()):
+        if slot_key == "legacy":
+            continue
+        mp_path = Path(info["target"])
+        ok, err = _unmount_if_mounted(mp_path)
+        if not ok:
+            return False, err
+        _cleanup_empty_slot_dir(mp_path, base_mp)
+    ok_base, err_base = _unmount_if_mounted(base_mp)
+    if not ok_base:
+        return False, err_base
+    if base_mp.is_dir():
+        try:
+            for child in list(base_mp.iterdir()):
+                if _SLOT_ID_RE.match(child.name):
+                    _cleanup_empty_slot_dir(child, base_mp)
+        except OSError:
+            pass
+    return True, ""
 
 
 def _verify_live_mount_directory(mount_point: Path) -> tuple[bool, str]:
@@ -278,7 +382,21 @@ def _handle_mount() -> None:
     except ValueError:
         _emit({"ok": False, "error": "Ugyldig JSON-konfigurasjon."}, 1)
 
-    target_key, mount_point = _resolve_target_point(cfg.get("target"))
+    target_key, base_mp = _resolve_target_point(cfg.get("target"))
+    slot_id, mount_point = _resolve_slot_mount_point(base_mp, cfg.get("slot_id"))
+
+    sub_action = str(cfg.get("action") or "mount").strip().lower()
+    if sub_action == "unmount_slot" or bool(cfg.get("unmount")):
+        if slot_id:
+            ok_s, err_s = _unmount_if_mounted(mount_point)
+            if not ok_s:
+                _emit({"ok": False, "error": err_s}, 1)
+            _cleanup_empty_slot_dir(mount_point, base_mp)
+        else:
+            ok_a, err_a = _unmount_all_under_base(base_mp)
+            if not ok_a:
+                _emit({"ok": False, "error": err_a}, 1)
+        _emit({"ok": True, "target_kind": target_key, "slot_id": slot_id, **_read_target_mounts_summary(base_mp)})
 
     proto = str(cfg.get("protocol") or "smb").strip().lower()
     if proto not in {"smb", "nfs"}:
@@ -314,7 +432,15 @@ def _handle_mount() -> None:
     gid = max(0, min(65534, int(cfg.get("gid") or 1000)))
 
     if target_key == "music":
-        mount_point.parent.mkdir(parents=True, exist_ok=True)
+        base_mp.parent.mkdir(parents=True, exist_ok=True)
+    base_mp.mkdir(parents=True, exist_ok=True)
+
+    # Hvis vi monterer i et flertilkoblings-spor (<base_mp>/<slot_id>), avmonter eventuell gammel direkte-mount på <base_mp> først
+    if slot_id and _read_mount_status(base_mp)["mounted"]:
+        ok_leg, err_leg = _unmount_if_mounted(base_mp)
+        if not ok_leg:
+            _emit({"ok": False, "error": err_leg}, 1)
+
     mount_point.mkdir(parents=True, exist_ok=True)
 
     ok_u, err_u = _unmount_if_mounted(mount_point)
@@ -327,6 +453,7 @@ def _handle_mount() -> None:
 
     if proto == "nfs":
         if not (Path("/sbin/mount.nfs").is_file() or Path("/usr/sbin/mount.nfs").is_file()):
+            _cleanup_empty_slot_dir(mount_point, base_mp)
             _emit(
                 {
                     "ok": False,
@@ -349,13 +476,27 @@ def _handle_mount() -> None:
             if res.returncode == 0 and _read_mount_status(mount_point)["mounted"]:
                 ok_live, live_err = _verify_live_mount_directory(mount_point)
                 if not ok_live:
+                    _cleanup_empty_slot_dir(mount_point, base_mp)
                     _emit({"ok": False, "error": live_err}, 1)
-                _emit({"ok": True, "target_kind": target_key, **_read_mount_status(mount_point)})
+                slot_st = _read_mount_status(mount_point)
+                summary_st = _read_target_mounts_summary(base_mp)
+                _emit(
+                    {
+                        "ok": True,
+                        "target_kind": target_key,
+                        "slot_id": slot_id,
+                        **summary_st,
+                        "source": slot_st["source"],
+                        "slot_mount": slot_st,
+                    }
+                )
             last_nfs_err = (res.stderr or res.stdout or "NFS-montering feilet.").strip()[:220]
+        _cleanup_empty_slot_dir(mount_point, base_mp)
         _emit({"ok": False, "error": f"NFS-montering feilet: {last_nfs_err}"}, 1)
 
     # SMB / CIFS
     if not (Path("/sbin/mount.cifs").is_file() or Path("/usr/sbin/mount.cifs").is_file()):
+        _cleanup_empty_slot_dir(mount_point, base_mp)
         _emit(
             {
                 "ok": False,
@@ -376,19 +517,22 @@ def _handle_mount() -> None:
     elif raw_auth_mode == "credentials":
         is_anonymous = False
         if not username:
+            _cleanup_empty_slot_dir(mount_point, base_mp)
             _emit({"ok": False, "error": "Skriv inn SMB-brukernavn, eller velg «Anonym / Gjest»."}, 1)
     else:
         is_anonymous = not bool(username)
 
     if username and not _SAFE_USER_RE.match(username):
+        _cleanup_empty_slot_dir(mount_point, base_mp)
         _emit({"ok": False, "error": "Ugyldige tegn i SMB-brukernavn."}, 1)
     if domain and not _SAFE_DOMAIN_RE.match(domain):
+        _cleanup_empty_slot_dir(mount_point, base_mp)
         _emit({"ok": False, "error": "Ugyldige tegn i SMB-domene / workgroup."}, 1)
 
     versions_to_try = _ordered_smb_versions(str(cfg.get("smb_version") or "auto"))
     run_dir = Path("/run/midio")
     run_dir.mkdir(parents=True, exist_ok=True)
-    cred_path = run_dir / f".cifs_cred_{target_key}_{os.getpid()}"
+    cred_path = run_dir / f".cifs_cred_{target_key}_{slot_id or 'root'}_{os.getpid()}"
     src = f"//{nas_ip}/{combined_share}"
     rw_opts = (
         f"rw,nosuid,nodev,noexec,iocharset=utf8,uid={uid},gid={gid},"
@@ -428,14 +572,20 @@ def _handle_mount() -> None:
                     if res.returncode == 0 and _read_mount_status(mount_point)["mounted"]:
                         ok_live, live_err = _verify_live_mount_directory(mount_point)
                         if not ok_live:
+                            _cleanup_empty_slot_dir(mount_point, base_mp)
                             _emit({"ok": False, "error": live_err}, 1)
+                        slot_st = _read_mount_status(mount_point)
+                        summary_st = _read_target_mounts_summary(base_mp)
                         _emit(
                             {
                                 "ok": True,
                                 "target_kind": target_key,
+                                "slot_id": slot_id,
                                 "smb_version": smb_ver,
                                 "auth_mode": "anonymous" if is_anonymous else "credentials",
-                                **_read_mount_status(mount_point),
+                                **summary_st,
+                                "source": slot_st["source"],
+                                "slot_mount": slot_st,
                             }
                         )
                     err_txt = (res.stderr or res.stdout or "").strip()[:220]
@@ -456,6 +606,7 @@ def _handle_mount() -> None:
         except OSError:
             pass
 
+    _cleanup_empty_slot_dir(mount_point, base_mp)
     _emit(
         {
             "ok": False,
@@ -475,13 +626,13 @@ def main() -> None:
     action = sys.argv[1].strip().lower() if len(sys.argv) > 1 else "status"
     if action == "status":
         target_key, mp = _resolve_target_point(_parse_cli_target(sys.argv))
-        _emit({"ok": True, "target_kind": target_key, **_read_mount_status(mp)})
+        _emit({"ok": True, "target_kind": target_key, **_read_target_mounts_summary(mp)})
     elif action == "unmount":
         target_key, mp = _resolve_target_point(_parse_cli_target(sys.argv))
-        ok, err = _unmount_if_mounted(mp)
+        ok, err = _unmount_all_under_base(mp)
         if not ok:
             _emit({"ok": False, "error": err}, 1)
-        _emit({"ok": True, "target_kind": target_key, **_read_mount_status(mp)})
+        _emit({"ok": True, "target_kind": target_key, **_read_target_mounts_summary(mp)})
     elif action == "mount":
         _handle_mount()
     else:

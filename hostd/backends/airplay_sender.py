@@ -23,6 +23,7 @@ SPEAKER_ID_RE = re.compile(r"^[0-9a-zA-Z_.:-]{1,80}$")
 PIN_CODE_RE = re.compile(r"^[0-9]{4}$")
 SAFE_OWNTONE_DEV_RE = re.compile(r'^[^"\r\n{}\x00\\]{1,80}$')
 BRIDGE_FIFO_NAME = "midio_live_bridge"
+_NAS_SLOT_DIR_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
 SYNC_OUT_FIFO_CONTAINER_PATH = "/var/cache/owntone/midio_sync_out"
 SYNC_OUT_FIFO_HOST_DEFAULT = "/var/lib/midio/owntone-cache/midio_sync_out"
 
@@ -1120,6 +1121,8 @@ class OwnToneMultiroomController:
                         f_parts = [p for p in rel_folder.split("/") if p]
                         is_smb_t = bool(f_parts and f_parts[0] == "SMB")
                         meta_parts = f_parts[1:] if is_smb_t else f_parts
+                        if is_smb_t and meta_parts and _NAS_SLOT_DIR_RE.match(meta_parts[0]):
+                            meta_parts = meta_parts[1:]
                         stem = os.path.splitext(fname)[0]
                         clean_t = re.sub(r"^\s*\d{1,3}\s*[-._)]\s*", "", stem).strip() or stem
                         demo_tracks.append({
@@ -1199,6 +1202,8 @@ class OwnToneMultiroomController:
                 folder_parts = [p for p in rel_folder.split("/") if p]
                 is_smb_track = bool(folder_parts and folder_parts[0] == "SMB")
                 meta_parts = folder_parts[1:] if is_smb_track else folder_parts
+                if is_smb_track and meta_parts and _NAS_SLOT_DIR_RE.match(meta_parts[0]):
+                    meta_parts = meta_parts[1:]
                 raw_artist = str(tr.get("artist") or "").strip()
                 if not raw_artist or raw_artist == "Unknown artist":
                     raw_artist = meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_track else "Lokalt Bibliotek")
@@ -1261,6 +1266,8 @@ class OwnToneMultiroomController:
                     folder_parts = [p for p in rel_folder.split("/") if p]
                     is_smb_track = bool(folder_parts and folder_parts[0] == "SMB")
                     meta_parts = folder_parts[1:] if is_smb_track else folder_parts
+                    if is_smb_track and meta_parts and _NAS_SLOT_DIR_RE.match(meta_parts[0]):
+                        meta_parts = meta_parts[1:]
                     inferred_artist = meta_parts[0] if len(meta_parts) >= 2 else ("SMB Musikk" if is_smb_track else "Lokalt Bibliotek")
                     inferred_album = meta_parts[-1] if meta_parts else ("SMB" if is_smb_track else "")
                     if q_tokens:

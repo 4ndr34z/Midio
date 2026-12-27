@@ -481,52 +481,26 @@ def sanitize_audiobook_upload_path(raw_rel_path: str, raw_subfolder: str = "") -
 # 4. SMB/NFS NAS-oppsett for Lydbok-arkivet
 # -----------------------------------------------------------------------------
 def load_audiobook_nas_config(conn: Any) -> dict[str, Any]:
+    from app.services.nas_music import normalize_smb_connections_store
+
     with conn.cursor() as cur:
         cur.execute("SELECT value_json FROM app_settings WHERE key = 'audiobook_nas_config' LIMIT 1")
         row = cur.fetchone()
-    raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
-    if not isinstance(raw, dict):
-        raw = {}
-    uname = str(raw.get("username") or "").strip()[:96]
-    mode = str(raw.get("auth_mode") or ("credentials" if uname else "anonymous")).strip().lower()
-    if mode not in {"anonymous", "credentials"}:
-        mode = "credentials" if uname else "anonymous"
-    return {
-        "enabled": bool(raw.get("enabled", False)),
-        "protocol": str(raw.get("protocol") or "smb").strip().lower(),
-        "auth_mode": mode,
-        "host": str(raw.get("host") or "").strip(),
-        "share": str(raw.get("share") or "").strip(),
-        "subdir": str(raw.get("subdir") or "").strip(),
-        "username": uname,
-        "domain": str(raw.get("domain") or "").strip()[:64],
-        "smb_version": str(raw.get("smb_version") or "auto").strip().lower(),
-        "password_enc": str(raw.get("password_enc") or ""),
-    }
+    raw = (row.get("value_json") if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return normalize_smb_connections_store(raw)
 
 
-def public_audiobook_nas_view(cfg: dict[str, Any]) -> dict[str, Any]:
-    uname = str(cfg.get("username") or "")
-    mode = str(cfg.get("auth_mode") or ("credentials" if uname else "anonymous"))
-    return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "protocol": str(cfg.get("protocol") or "smb"),
-        "auth_mode": mode if mode in {"anonymous", "credentials"} else "anonymous",
-        "host": str(cfg.get("host") or ""),
-        "share": str(cfg.get("share") or ""),
-        "subdir": str(cfg.get("subdir") or ""),
-        "username": uname,
-        "domain": str(cfg.get("domain") or ""),
-        "smb_version": str(cfg.get("smb_version") or "auto"),
-        "has_password": bool(cfg.get("password_enc")),
-    }
+def public_audiobook_nas_view(cfg: dict[str, Any], mount_status: dict[str, Any] | None = None) -> dict[str, Any]:
+    from app.services.nas_music import public_smb_connections_view
+
+    return public_smb_connections_view(cfg, mount_status=mount_status)
 
 
 def validate_and_save_audiobook_nas_config(conn: Any, cfg_in: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    from app.services.nas_music import build_normalized_smb_config
+    from app.services.nas_music import mutate_smb_connections_store
 
     existing = load_audiobook_nas_config(conn)
-    stored, mount_payload = build_normalized_smb_config(existing, cfg_in)
+    stored, mount_payload = mutate_smb_connections_store(existing, cfg_in)
     with conn.cursor() as cur:
         cur.execute(
             """

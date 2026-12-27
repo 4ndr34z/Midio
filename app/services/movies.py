@@ -180,88 +180,31 @@ def open_hostd_movie_stream(req_payload: dict[str, Any]) -> tuple[dict[str, Any]
 
 
 def load_movie_nas_config(conn: Any) -> dict[str, Any]:
+    from app.services.nas_music import normalize_smb_connections_store
+
     with conn.cursor() as cur:
         cur.execute("SELECT value_json FROM app_settings WHERE key = 'movie_nas_config' LIMIT 1")
         row = cur.fetchone()
-    raw = (row.get("value_json") if isinstance(row, dict) else None) or {}
-    if not isinstance(raw, dict):
-        raw = {}
-    return {
-        "enabled": bool(raw.get("enabled", False)),
-        "protocol": str(raw.get("protocol") or "smb").strip().lower(),
-        "host": str(raw.get("host") or "").strip()[:120],
-        "share": str(raw.get("share") or "").strip()[:180],
-        "subdir": str(raw.get("subdir") or "").strip()[:180],
-        "auth_mode": str(raw.get("auth_mode") or "anonymous").strip().lower(),
-        "username": str(raw.get("username") or "").strip()[:96],
-        "password_enc": str(raw.get("password_enc") or ""),
-        "domain": str(raw.get("domain") or "").strip()[:64],
-        "smb_version": str(raw.get("smb_version") or "auto").strip().lower(),
-    }
+    raw = (row.get("value_json") if isinstance(row, dict) else (row[0] if row else None)) or {}
+    return normalize_smb_connections_store(raw)
 
 
-def public_movie_nas_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "enabled": bool(cfg.get("enabled", False)),
-        "protocol": str(cfg.get("protocol") or "smb"),
-        "host": str(cfg.get("host") or ""),
-        "share": str(cfg.get("share") or ""),
-        "subdir": str(cfg.get("subdir") or ""),
-        "auth_mode": str(cfg.get("auth_mode") or "anonymous"),
-        "username": str(cfg.get("username") or ""),
-        "has_password": bool(cfg.get("password_enc")),
-        "domain": str(cfg.get("domain") or ""),
-        "smb_version": str(cfg.get("smb_version") or "auto"),
-    }
+def public_movie_nas_config(cfg: dict[str, Any], mount_status: dict[str, Any] | None = None) -> dict[str, Any]:
+    from app.services.nas_music import public_smb_connections_view
+
+    return public_smb_connections_view(cfg, mount_status=mount_status)
 
 
 def save_movie_nas_config(conn: Any, payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Lagrer kryptert Film-NAS-konfigurasjon og returnerer (db_cfg, mount_rpc_cfg)."""
+    """Lagrer kryptert Film-NAS-konfigurasjon (støtter flere SMB/NFS-tilkoblinger) og returnerer (db_cfg, mount_rpc_cfg)."""
+    from app.services.nas_music import mutate_smb_connections_store
+
     existing = load_movie_nas_config(conn)
-    proto = str(payload.get("protocol") or existing.get("protocol") or "smb").strip().lower()
-    if proto not in {"smb", "nfs"}:
-        raise ValidationError("Protokoll må være SMB eller NFS.")
-
-    host = str(payload.get("host") or "").strip()[:120]
-    share = str(payload.get("share") or "").strip()[:180]
-    subdir = str(payload.get("subdir") or "").strip()[:180]
-    if not host and not share:
-        raise ValidationError("Skriv inn serveradresse og delt mappe (f.eks. 192.168.16.10 og Filmer).")
-
-    auth_mode = str(payload.get("auth_mode") or existing.get("auth_mode") or "anonymous").strip().lower()
-    if auth_mode not in {"anonymous", "credentials"}:
-        auth_mode = "credentials" if payload.get("username") else "anonymous"
-
-    username = str(payload.get("username") or "").strip()[:96]
-    domain = str(payload.get("domain") or "").strip()[:64]
-    smb_ver = str(payload.get("smb_version") or "auto").strip().lower()
-    if smb_ver not in {"auto", "3.1.1", "3.0", "2.1", "2.0"}:
-        smb_ver = "auto"
-
-    raw_pw = payload.get("password")
-    if auth_mode == "anonymous":
-        plain_pw = ""
-        pw_enc = ""
-        username = ""
-    elif raw_pw is not None and str(raw_pw) != "":
-        plain_pw = str(raw_pw)
-        pw_enc = encrypt_nas_secret(plain_pw)
-    else:
-        pw_enc = str(existing.get("password_enc") or "")
-        plain_pw = decrypt_nas_secret(pw_enc)
-
-    new_cfg = {
-        "enabled": True,
-        "protocol": proto,
-        "host": host,
-        "share": share,
-        "subdir": subdir,
-        "auth_mode": auth_mode,
-        "username": username,
-        "password_enc": pw_enc,
-        "domain": domain,
-        "smb_version": smb_ver,
-    }
+    action = str(payload.get("action") or "upsert").strip().lower()
+    if action in {"upsert", "add"} and payload.get("enabled", True) is not False and not isinstance(payload.get("connections"), list):
+        if not str(payload.get("host") or "").strip() and not str(payload.get("share") or "").strip() and not payload.get("id"):
+            raise ValidationError("Skriv inn serveradresse og delt mappe (f.eks. 192.168.16.10 og Filmer).")
+    new_cfg, mount_cfg = mutate_smb_connections_store(existing, payload)
 
     with conn.cursor() as cur:
         cur.execute(
@@ -275,25 +218,18 @@ def save_movie_nas_config(conn: Any, payload: dict[str, Any]) -> tuple[dict[str,
             (json.dumps(new_cfg, ensure_ascii=False),),
         )
     conn.commit()
-
-    mount_cfg = {
-        "enabled": True,
-        "protocol": proto,
-        "host": host,
-        "share": share,
-        "subdir": subdir,
-        "auth_mode": auth_mode,
-        "username": username,
-        "password": plain_pw,
-        "domain": domain,
-        "smb_version": smb_ver,
-    }
     return new_cfg, mount_cfg
 
 
-def clear_movie_nas_enabled(conn: Any) -> None:
-    cfg = load_movie_nas_config(conn)
-    cfg["enabled"] = False
+def clear_movie_nas_enabled(conn: Any, slot_id: str = "") -> dict[str, Any]:
+    from app.services.nas_music import mutate_smb_connections_store
+
+    existing = load_movie_nas_config(conn)
+    clean_slot = str(slot_id or "").strip().lower()
+    payload: dict[str, Any] = {"action": "disconnect", "enabled": False}
+    if clean_slot:
+        payload["id"] = clean_slot
+    new_cfg, mount_cfg = mutate_smb_connections_store(existing, payload)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -303,6 +239,7 @@ def clear_movie_nas_enabled(conn: Any) -> None:
                 value_json = EXCLUDED.value_json,
                 updated_at = NOW()
             """,
-            (json.dumps(cfg, ensure_ascii=False),),
+            (json.dumps(new_cfg, ensure_ascii=False),),
         )
     conn.commit()
+    return mount_cfg

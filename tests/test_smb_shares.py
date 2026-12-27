@@ -83,14 +83,15 @@ class _FakeCursor:
         return None
 
     def execute(self, sql: str, params: tuple = ()) -> None:
+        key = "audiobook_nas_config"
+        for k in ("music_smb_config", "audiobook_nas_config", "movie_nas_config", "nas_music_config"):
+            if f"'{k}'" in sql:
+                key = k
+                break
         if "SELECT value_json" in sql:
-            if "'music_smb_config'" in sql:
-                val = self._conn.store.get("music_smb_config")
-            else:
-                val = self._conn.store.get("audiobook_nas_config")
+            val = self._conn.store.get(key)
             self._last_row = {"value_json": val} if val is not None else None
         elif "INSERT INTO app_settings" in sql:
-            key = "music_smb_config" if "'music_smb_config'" in sql else "audiobook_nas_config"
             self._conn.store[key] = json.loads(params[0])
 
     def fetchone(self) -> dict | None:
@@ -544,6 +545,134 @@ class SmbShareMusicAndAudiobooksTests(unittest.TestCase):
         )
         self.assertEqual(eng_rebooted.get_scan_status()["books_count"], 1)
         self.assertEqual([b["title"] for b in eng_rebooted.list_books()], ["Snømannen"])
+
+    def test_multiple_smb_and_nfs_connections_and_multiple_media_servers(self) -> None:
+        """Verifiserer registrering, redigering, per-spor frakobling/sletting og skanning av flere SMB/NAS-tilkoblinger."""
+        from app.services.movies import clear_movie_nas_enabled, load_movie_nas_config, public_movie_nas_config, save_movie_nas_config
+        from app.services.nas_music import load_nas_config, mutate_nas_music_store, public_nas_config_view, resolve_nas_server_config
+        from hostd.backends.movie_engine import MovieEngine, parse_movie_filename
+
+        conn = _FakeDbConn()
+
+        # 1. Legg til 2 separate Film-NAS shares (f.eks. //192.168.16.10/Filmer og 192.168.16.20:/mnt/tank/Serier)
+        st1, mp1 = save_movie_nas_config(
+            conn,
+            {
+                "action": "add",
+                "label": "Synology Filmer",
+                "protocol": "smb",
+                "auth_mode": "credentials",
+                "host": "192.168.16.10",
+                "share": "Filmer",
+                "username": "kino",
+                "password": "Secret1!",
+            },
+        )
+        self.assertEqual(mp1["slot_id"], "nas_1")
+        self.assertEqual(len(st1["connections"]), 1)
+
+        st2, mp2 = save_movie_nas_config(
+            conn,
+            {
+                "action": "add",
+                "label": "TrueNAS Serier",
+                "protocol": "nfs",
+                "host": "192.168.16.20",
+                "share": "mnt/tank/Serier",
+            },
+        )
+        self.assertEqual(mp2["slot_id"], "nas_2")
+        self.assertEqual(len(st2["connections"]), 2)
+        self.assertEqual(len(mp2["boot_connections"]), 2)
+
+        # 2. Monter begge i MovieEngine (simulator) og sjekk at frakobling av nas_1 lar nas_2 forbli tilkoblet
+        mv_eng = MovieEngine(
+            run_dir=self.tmp_dir / "mv_run",
+            state_dir=self.tmp_dir / "mv_state",
+            local_root=self.tmp_dir / "mv_local",
+            nas_root=self.tmp_dir / "mv_nas",
+            posters_dir=self.tmp_dir / "mv_posters",
+            is_simulator=True,
+        )
+        mv_eng.mount_nas_share(mp1)
+        mv_eng.mount_nas_share(mp2)
+        m_status = mv_eng.get_nas_mount_status()
+        self.assertTrue(m_status["mounted"])
+        self.assertEqual(m_status["mounted_count"], 2)
+
+        pub_mv = public_movie_nas_config(load_movie_nas_config(conn), mount_status=m_status)
+        self.assertEqual([c["mounted"] for c in pub_mv["connections"]], [True, True])
+
+        # Sjekk at slot-mappenavn (nas_1) aldri lekker inn i filmtittel/mappe-parsing
+        parsed_mov = parse_movie_filename(self.tmp_dir / "mv_nas" / "nas_1" / "Inception.2010.1080p.mkv", self.tmp_dir / "mv_nas")
+        self.assertEqual(parsed_mov["title"], "Inception")
+        self.assertNotIn("nas_1", parsed_mov["title"].lower())
+
+        # Koble fra kun nas_1 -> nas_2 forblir aktiv og montert
+        op_disc1 = clear_movie_nas_enabled(conn, slot_id="nas_1")
+        self.assertEqual(op_disc1["op"], "unmount_slot")
+        self.assertEqual(op_disc1["slot_id"], "nas_1")
+        mv_eng.unmount_nas_share("nas_1")
+        m_status_after = mv_eng.get_nas_mount_status()
+        self.assertTrue(m_status_after["mounted"])
+        self.assertEqual(m_status_after["mounted_count"], 1)
+        self.assertIn("nas_2", m_status_after["mounts"])
+
+        # Slett nas_1 permanent -> kun nas_2 gjenstår
+        st_after_del, _ = save_movie_nas_config(conn, {"action": "delete", "id": "nas_1"})
+        self.assertEqual([c["id"] for c in st_after_del["connections"]], ["nas_2"])
+
+        # 3. Musikk SMB: sjekk at spor under SMB/nas_1/Artist/Album får ren Artist/Album uten "nas_1"
+        media_dir2 = self.tmp_dir / "owntone-multi"
+        (media_dir2 / "SMB" / "nas_1" / "Aurora" / "The Gods We Can Touch").mkdir(parents=True, exist_ok=True)
+        (media_dir2 / "SMB" / "nas_2" / "Röyksopp" / "Melody A.M.").mkdir(parents=True, exist_ok=True)
+        (media_dir2 / "SMB" / "nas_1" / "Aurora" / "The Gods We Can Touch" / "01 - Cure For Me.flac").write_bytes(b"fLaC\x00\x00\x00\x22")
+        (media_dir2 / "SMB" / "nas_2" / "Röyksopp" / "Melody A.M." / "01 - So Easy.flac").write_bytes(b"fLaC\x00\x00\x00\x22")
+        with mock.patch.dict(os.environ, {"MIDIO_OWNTONE_MEDIA_DIR": str(media_dir2)}):
+            ctrl2 = OwnToneMultiroomController(env_mode="dev")
+            m_tracks = [t for t in ctrl2.list_local_library("") if t.get("is_smb")]
+        self.assertEqual(sorted(t["artist"] for t in m_tracks), ["Aurora", "Röyksopp"])
+        self.assertEqual(len(m_tracks), 2)
+
+        # 4. Flere Medieservere (Navidrome + Jellyfin samtidig)
+        with mock.patch("app.services.nas_music.validate_nas_base_url", side_effect=lambda u: u.rstrip("/")):
+            s_store1, _ = mutate_nas_music_store(
+                {},
+                {
+                    "action": "add",
+                    "enabled": True,
+                    "provider": "subsonic",
+                    "server_label": "Navidrome Stue",
+                    "base_url": "http://192.168.16.10:4533",
+                    "username": "andreas",
+                    "password": "pw1",
+                },
+            )
+            s_store2, _ = mutate_nas_music_store(
+                s_store1,
+                {
+                    "action": "add",
+                    "enabled": True,
+                    "provider": "jellyfin",
+                    "server_label": "Jellyfin Loft",
+                    "base_url": "http://192.168.16.30:8096",
+                    "username": "andreas",
+                    "password": "pw2",
+                },
+            )
+        pub_srvs = public_nas_config_view(s_store2)
+        self.assertEqual(len(pub_srvs["servers"]), 2)
+        self.assertEqual(resolve_nas_server_config(s_store2, "srv_1")["server_label"], "Navidrome Stue")
+        self.assertEqual(resolve_nas_server_config(s_store2, "srv_2")["server_label"], "Jellyfin Loft")
+
+        # 5. Hook slot_id sikkerhetsvalidering
+        base_ab = Path("/var/lib/midio/audiobooks-nas")
+        s_ok, p_ok = nas_hook._resolve_slot_mount_point(base_ab, "nas_2")
+        self.assertEqual(s_ok, "nas_2")
+        self.assertEqual(p_ok, Path("/var/lib/midio/audiobooks-nas/nas_2"))
+        with mock.patch("sys.stdout"):
+            with self.assertRaises(SystemExit):
+                nas_hook._resolve_slot_mount_point(base_ab, "../etc")
 
 
 if __name__ == "__main__":
