@@ -117,6 +117,12 @@ services:
                chmod 644 /srv/midio/tls/midio.crt /srv/midio/tls/midio.key 2>/dev/null || true;
              fi &&
              exec gunicorn --bind 0.0.0.0:8000 --workers ${MIDIO_GUNICORN_WORKERS:-2} --threads ${MIDIO_GUNICORN_THREADS:-16} --timeout 180 wsgi:app"
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /healthz HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q '200'"]
+      interval: 20s
+      timeout: 10s
+      start_period: 25s
+      retries: 4
 
   nginx:
     image: nginxinc/nginx-unprivileged:1.27-alpine

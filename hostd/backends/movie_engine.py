@@ -49,10 +49,10 @@ from hostd.backends.dvd_nav_pipe import (
 from hostd.backends.video_player import _lock_optical_dvd_speed
 
 from hostd.backends.scan_governor import (
-    GLOBAL_MEDIA_PROBE_SEM,
     SHARED_PUBLIC_SSL_CTX,
     adaptive_scan_pace_sleep,
     low_priority_subprocess_preexec,
+    throttled_media_probe_slot,
 )
 
 logger = logging.getLogger("midio.movies")
@@ -2084,7 +2084,7 @@ class MovieEngine:
         preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
         for fast_hdr in ((True, False) if not is_dvd_src else (False,)):
             try:
-                with GLOBAL_MEDIA_PROBE_SEM:
+                with throttled_media_probe_slot(is_simulator=self.is_simulator):
                     res = subprocess.run(
                         _build_ffprobe_cmd(fast_hdr),
                         capture_output=True,
@@ -2688,9 +2688,8 @@ class MovieEngine:
                             ]
                         )
                         try:
-                            adaptive_scan_pace_sleep(is_simulator=self.is_simulator)
                             preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
-                            with GLOBAL_MEDIA_PROBE_SEM:
+                            with throttled_media_probe_slot(is_simulator=self.is_simulator):
                                 subprocess.run(cmd, capture_output=True, timeout=10.0, check=False, preexec_fn=preexec)
                             if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
                                 tmp_jpg.replace(poster_file)

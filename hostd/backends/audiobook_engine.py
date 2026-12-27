@@ -28,9 +28,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hostd.backends.scan_governor import (
-    GLOBAL_MEDIA_PROBE_SEM,
-    adaptive_scan_pace_sleep,
     low_priority_subprocess_preexec,
+    throttled_media_probe_slot,
 )
 
 logger = logging.getLogger("midio.audiobooks")
@@ -1123,10 +1122,9 @@ class AudiobookEngine:
             # Rask header-først probing (256 KB) slik at store .m4b/.mp3 over SMB/Wi-Fi aldri leser 5 MB unødvendig eller timer ut.
             # Faller tilbake til dyp 5 MB-analyse kun dersom varighet fortsatt er 0.
             preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
-            adaptive_scan_pace_sleep(is_simulator=self.is_simulator)
             for probesize, analyzedur, tout in (("256k", "500k", 25.0), ("5M", "5M", 35.0)):
                 try:
-                    with GLOBAL_MEDIA_PROBE_SEM:
+                    with throttled_media_probe_slot(is_simulator=self.is_simulator):
                         res = subprocess.run(
                             [
                                 ffprobe_bin,

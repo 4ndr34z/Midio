@@ -50,7 +50,7 @@ USER midio
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
-    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+HEALTHCHECK --interval=20s --timeout=10s --start-period=25s --retries=4 \
+    CMD /bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3 && head -n 1 <&3 | grep -q '200'"
 
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "16", "--timeout", "180", "wsgi:app"]
