@@ -727,7 +727,7 @@
 
   function tryFindNextInUniformGrid(fromEl, dir) {
     if (!fromEl || !fromEl.closest) return null;
-    const grid = fromEl.closest("#movies-catalog-grid, #ab-shelf-grid");
+    const grid = fromEl.closest("#movies-catalog-grid, #ab-shelf-grid, #ab-continue-grid");
     if (!grid || grid.classList.contains("hidden")) return null;
     let cell = fromEl;
     while (cell && cell.parentElement !== grid) {

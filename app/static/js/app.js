@@ -17729,12 +17729,12 @@
     const pr = book.progress || null;
     const isPlayingThis = isBookActiveNow(book.book_uid);
     const isDownloadingNow = Boolean(window.MidioOfflineAb?.isDownloading(book.book_uid) || book.offline_state === "downloading");
-    const card = el(
-      "div",
-      isPlayingThis
-        ? "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 shadow-lg transition sm:p-4"
-        : "glass-inset group relative flex cursor-pointer flex-col justify-between rounded-3xl border border-white/10 p-3.5 transition hover:border-white/25 sm:p-4"
-    );
+    // Ett samlet <button>-kort uten indre knapper: 1 trykk åpner alltid bokinformasjonen først (og gir O(1) 1-steg-per-kort D-pad på TV!)
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = isPlayingThis
+      ? "glass-inset group relative flex w-full cursor-pointer flex-col justify-between rounded-3xl border border-amber-400/55 bg-amber-500/[0.08] p-3.5 text-left shadow-lg transition focus:outline-none sm:p-4"
+      : "glass-inset group relative flex w-full cursor-pointer flex-col justify-between rounded-3xl border border-white/10 p-3.5 text-left transition hover:border-amber-400/45 focus:outline-none sm:p-4";
     card.dataset.bookUid = book.book_uid || "";
     card.dataset.cardSig = precomputedSig || computeAudiobookCardSignature(book, compactContinue);
     card.addEventListener("click", () => openAudiobookDetailModal(book.book_uid));
@@ -17845,38 +17845,22 @@
       footer.appendChild(bar);
     }
 
-    const actions = el("div", "flex items-center justify-between gap-2");
-    const playBtn = el(
-      "button",
+    const actions = el("div", "flex items-center justify-between gap-2 text-xs");
+    const stateSpan = el(
+      "span",
       isPlayingThis
-        ? "inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-4 py-1.5 text-xs font-black text-emerald-100"
-        : "inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 px-4 py-1.5 text-xs font-black text-zinc-950 shadow transition hover:brightness-105 active:scale-95",
+        ? "inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/20 px-3 py-1 font-extrabold text-emerald-100"
+        : "font-extrabold text-amber-300 group-hover:text-amber-200",
       isPlayingThis
-        ? (lastKnownStatus?.paused ? tx("⏸ Pauset", "⏸ Paused") : tx("Spiller nå", "Playing now"))
-        : (pr && pr.book_position_sec > 5 && !pr.completed ? tx("▶ Fortsett", "▶ Resume") : tx("▶ Spill", "▶ Play"))
+        ? (lastKnownStatus?.paused ? tx("Pauset", "Paused") : tx("Spiller nå", "Playing now"))
+        : (pr && pr.book_position_sec > 5 && !pr.completed ? tx("Fortsett lydbok", "Resume audiobook") : tx("Velg lydbok", "Select audiobook"))
     );
-    playBtn.type = "button";
-    playBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      if (isPlayingThis) {
-        document.getElementById("open-fullscreen-player-btn")?.click();
-      } else {
-        playAudiobook(book.book_uid);
-      }
-    });
-    actions.appendChild(playBtn);
-
-    const openHint = el(
-      "button",
-      "inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/15 hover:text-white",
-      tx("Kapitler ›", "Chapters ›")
+    const infoCue = el(
+      "span",
+      "font-semibold text-zinc-400 transition group-hover:text-zinc-200",
+      tx("Om boken & spill ›", "Book info & play ›")
     );
-    openHint.type = "button";
-    openHint.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openAudiobookDetailModal(book.book_uid);
-    });
-    actions.appendChild(openHint);
+    actions.append(stateSpan, infoCue);
 
     footer.appendChild(actions);
     card.appendChild(footer);
@@ -18397,6 +18381,13 @@
     const profPill = document.getElementById("ab-modal-profile-pill");
     if (profPill) profPill.textContent = abState.profile?.display_name || "Felles";
 
+    const seriesBadge = document.getElementById("ab-modal-series-badge");
+    if (seriesBadge) {
+      const sTxt = book.series ? (book.series_part ? `${book.series} #${book.series_part}` : String(book.series)) : "";
+      seriesBadge.textContent = sTxt;
+      seriesBadge.classList.toggle("hidden", !sTxt);
+    }
+
     const cov = document.getElementById("ab-modal-cover");
     if (cov) {
       const nextModalCover = book.cover_url || "/static/icons/icon-512.png?v=7.9";
@@ -18412,6 +18403,17 @@
     const narEl = document.getElementById("ab-modal-narrator");
     if (narEl) {
       narEl.textContent = book.narrator ? `${tx("Lest av", "Narrated by")} ${book.narrator}` : "";
+    }
+
+    const heroDescEl = document.getElementById("ab-modal-hero-desc");
+    if (heroDescEl) {
+      const cleanDesc = String(book.description || "").trim();
+      heroDescEl.textContent =
+        cleanDesc ||
+        tx(
+          "Ingen lagret bokbeskrivelse for denne tittelen ennå. Trykk Spill lydbok under eller velg et kapittel i listen.",
+          "No book description saved for this title yet. Press Play audiobook below or choose a chapter."
+        );
     }
 
     const progLbl = document.getElementById("ab-modal-progress-label");
@@ -18439,7 +18441,14 @@
     if (resLbl) {
       resLbl.textContent = isPlayingThis
         ? tx("Åpne spiller", "Open player")
-        : (livePos > 5 && !pr?.completed ? tx("Fortsett", "Resume") : tx("Spill lydbok", "Play audiobook"));
+        : (livePos > 5 && !pr?.completed ? `${tx("Fortsett lydbok", "Resume audiobook")} (${formatCountdown(livePos)})` : tx("Spill lydbok", "Play audiobook"));
+    }
+
+    const heroRestartBtn = document.getElementById("ab-modal-hero-restart-btn");
+    if (heroRestartBtn) {
+      const showHeroRestart = Boolean(!isPlayingThis && livePos > 15);
+      heroRestartBtn.classList.toggle("hidden", !showHeroRestart);
+      heroRestartBtn.classList.toggle("inline-flex", showHeroRestart);
     }
 
     // Offline nedlastingsknapp, fremdriftslinje og slett-fra-enhet-knapp
@@ -18456,23 +18465,23 @@
       dlBtn.disabled = false;
       if (isDlActive) {
         dlBtn.classList.remove("hidden");
-        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-amber-400/50 bg-amber-500/20 px-4 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/30 active:scale-95";
-        dlBtn.textContent = tx("⏸ Pause", "⏸ Pause");
+        dlBtn.className = "tv-kiosk-hide inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-500/20 px-4 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/30 active:scale-95";
+        dlBtn.textContent = tx("Pause nedl.", "Pause DL");
       } else if (book.is_downloaded) {
         dlBtn.classList.remove("hidden");
         dlBtn.disabled = true;
-        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-100";
+        dlBtn.className = "tv-kiosk-hide inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-100";
         dlBtn.textContent = tx("✓ På enhet", "✓ On device");
       } else if (abState.offlineOnTheGo) {
         dlBtn.classList.add("hidden");
       } else if (book.offline_state === "paused") {
         dlBtn.classList.remove("hidden");
-        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-sky-400/45 bg-sky-500/20 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/30 active:scale-95";
-        dlBtn.textContent = tx("⬇ Fortsett", "⬇ Resume");
+        dlBtn.className = "tv-kiosk-hide inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/45 bg-sky-500/20 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/30 active:scale-95";
+        dlBtn.textContent = tx("Fortsett nedl.", "Resume DL");
       } else {
         dlBtn.classList.remove("hidden");
-        dlBtn.className = "inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95";
-        dlBtn.textContent = tx("⬇ Enhet", "⬇ Device");
+        dlBtn.className = "tv-kiosk-hide inline-flex h-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-100 transition hover:bg-sky-500/25 active:scale-95";
+        dlBtn.textContent = tx("Lagre på enhet", "Save on device");
       }
     }
     if (delOffBtn) {
@@ -18519,11 +18528,11 @@
     const sleepChipLbl = document.getElementById("ab-modal-sleep-chip-label");
     if (sleepChipLbl) {
       if (eocOn) {
-        sleepChipLbl.textContent = tx("🌙 Kap.slutt", "🌙 End ch.");
+        sleepChipLbl.textContent = tx("Sovetimer: Kap.slutt", "Sleep: End ch.");
       } else if (sleepRemSec > 0) {
-        sleepChipLbl.textContent = `🌙 ${Math.max(1, Math.ceil(sleepRemSec / 60))}m`;
+        sleepChipLbl.textContent = `${tx("Sovetimer", "Sleep")}: ${Math.max(1, Math.ceil(sleepRemSec / 60))}m`;
       } else {
-        sleepChipLbl.textContent = tx("🌙 Sovetimer", "🌙 Sleep");
+        sleepChipLbl.textContent = tx("Sovetimer", "Sleep");
       }
     }
     const sleepToggleBtn = document.getElementById("ab-modal-sleep-toggle-btn");
@@ -18717,12 +18726,21 @@
     if (isNewBook) {
       switchAudiobookDetailTab("chapters");
       closeAudiobookDetailDrawers();
+      const cachedBook = abState.books.find((b) => b.book_uid === bookUid) || null;
+      if (cachedBook) {
+        abState.openBook = cachedBook;
+        abState.openBookmarks = [];
+        renderAudiobookDetailModalContent();
+      }
     }
     modal.classList.remove("hidden");
     modal.classList.add("flex");
     document.body.classList.add("overflow-hidden");
     if (isNewBook) {
       modal.querySelector(".ab-detail-scroll")?.scrollTo({ top: 0 });
+    }
+    if (window.MidioTvRemote && typeof window.MidioTvRemote.syncFocus === "function") {
+      window.MidioTvRemote.syncFocus();
     }
     window.requestAnimationFrame(updateAudiobookScrollMoreHint);
     await refreshOfflineMapFromIdb();
@@ -18768,8 +18786,9 @@
 
   function closeAudiobookDetailModal() {
     const modal = document.getElementById("audiobook-detail-modal");
-    modal?.classList.add("hidden");
-    modal?.classList.remove("flex");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
     const fsModal = document.getElementById("fullscreen-player-modal");
     if (!fsModal || fsModal.classList.contains("hidden")) {
       document.body.classList.remove("overflow-hidden");
@@ -18777,6 +18796,9 @@
     closeAudiobookDetailDrawers();
     abState.openBookUid = "";
     updateAudiobookScrollMoreHint();
+    if (window.MidioTvRemote && typeof window.MidioTvRemote.syncFocus === "function") {
+      window.MidioTvRemote.syncFocus();
+    }
   }
 
   function syncAudiobookLiveStatus(status) {
@@ -19279,14 +19301,16 @@
         document.getElementById("close-fullscreen-player-btn")?.click();
       }
     };
-    document.getElementById("ab-modal-close-btn")?.addEventListener("click", closeAudiobookDetailModal);
-    document.getElementById("ab-modal-back-btn")?.addEventListener("click", () => {
+    const handleBackToBookshelf = () => {
       closeAudiobookDetailModal();
       dismissFullscreenIfOpen();
       if (activeMainView !== "audiobooks") {
         switchMainView("audiobooks");
       }
-    });
+    };
+    document.getElementById("ab-modal-close-btn")?.addEventListener("click", closeAudiobookDetailModal);
+    document.getElementById("ab-modal-back-btn")?.addEventListener("click", handleBackToBookshelf);
+    document.getElementById("ab-modal-primary-back-btn")?.addEventListener("click", handleBackToBookshelf);
     document.getElementById("ab-modal-home-btn")?.addEventListener("click", () => {
       closeAudiobookDetailModal();
       dismissFullscreenIfOpen();
@@ -19348,9 +19372,11 @@
         playAudiobook(abState.openBookUid);
       }
     });
-    document.getElementById("ab-modal-restart-btn")?.addEventListener("click", () => {
+    const restartOpenBookFromBeginning = () => {
       if (abState.openBookUid) playAudiobook(abState.openBookUid, { start_sec: 0, smart_rewind: false });
-    });
+    };
+    document.getElementById("ab-modal-restart-btn")?.addEventListener("click", restartOpenBookFromBeginning);
+    document.getElementById("ab-modal-hero-restart-btn")?.addEventListener("click", restartOpenBookFromBeginning);
     document.getElementById("ab-modal-complete-btn")?.addEventListener("click", async () => {
       if (!abState.openBookUid) return;
       if (abState.offlineOnTheGo && window.MidioOfflineAb && abState.openBook) {
