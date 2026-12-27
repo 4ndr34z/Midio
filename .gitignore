@@ -6,8 +6,32 @@ node_modules/
 build/
 *.img
 *.img.xz
+
+# Miljøvariabler, API-nøkler, sertifikater og hemmeligheter
 .env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+wg*.conf
+*credentials*.json
+*secret*.json
+acme_*.json
+
+# Databasedumper og lokal tilstand
 *.dump
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.db
+
 app/static/logos/*.png
 app/static/logos/*.jpg
 app/static/logos/*.webp
