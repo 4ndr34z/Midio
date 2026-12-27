@@ -5362,9 +5362,13 @@ def player_rescan_movies():
     return jsonify(resp if resp.get("ok") else {"ok": False, "error": "Skanning kunne ikke startes."})
 
 
+_FALLBACK_POSTER_SVG_CACHE: dict[str, tuple[float, bytes, str]] = {}
+
+
 @player_api_bp.get("/movies/<movie_uid>/poster")
 @lan_session_required
 def player_movie_poster(movie_uid: str):
+    import hashlib
     from app.services.movies import resolve_web_poster_file
 
     if not _MOVIE_UID_ROUTE_RE.match(movie_uid or ""):
@@ -5386,14 +5390,31 @@ def player_movie_poster(movie_uid: str):
         resp.headers["Cache-Control"] = "private, max-age=3600"
         return resp
 
-    info = hostd_rpc({"cmd": "movies_get_one", "movie_uid": movie_uid}, timeout=3.0)
-    mov = info.get("movie") if info.get("ok") and isinstance(info.get("movie"), dict) else {}
-    svg_bytes = _render_fallback_movie_poster_svg(
-        str(mov.get("clean_name") or mov.get("title") or "Film"),
-        str(mov.get("format_badge") or "FILM"),
-    )
+    now_mono = time.monotonic()
+    cached = _FALLBACK_POSTER_SVG_CACHE.get(movie_uid)
+    if cached is not None and now_mono - cached[0] < 300.0:
+        svg_bytes, etag = cached[1], cached[2]
+    else:
+        info = hostd_rpc({"cmd": "movies_get_one", "movie_uid": movie_uid}, timeout=3.0)
+        mov = info.get("movie") if info.get("ok") and isinstance(info.get("movie"), dict) else {}
+        svg_bytes = _render_fallback_movie_poster_svg(
+            str(mov.get("clean_name") or mov.get("title") or "Film"),
+            str(mov.get("format_badge") or "FILM"),
+        )
+        etag = hashlib.sha1(svg_bytes).hexdigest()[:16]
+        if len(_FALLBACK_POSTER_SVG_CACHE) > 600:
+            _FALLBACK_POSTER_SVG_CACHE.clear()
+        _FALLBACK_POSTER_SVG_CACHE[movie_uid] = (now_mono, svg_bytes, etag)
+
+    if request.if_none_match.contains(etag):
+        resp_304 = Response(status=304)
+        resp_304.set_etag(etag)
+        resp_304.headers["Cache-Control"] = "private, max-age=600"
+        return resp_304
+
     resp = Response(svg_bytes, mimetype="image/svg+xml")
-    resp.headers["Cache-Control"] = "no-cache"
+    resp.set_etag(etag)
+    resp.headers["Cache-Control"] = "private, max-age=600"
     return resp
 
 

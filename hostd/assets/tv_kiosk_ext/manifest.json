@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Midio TV Streaming & DRM Bridge",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Local HDMI-CEC remote navigation, QR Device Login bridge, Widevine desktop User-Agent profile, auto-allowed streaming permissions, and return-to-Midio HUD.",
   "permissions": [
     "debugger",

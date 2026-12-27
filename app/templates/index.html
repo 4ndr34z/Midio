@@ -276,8 +276,8 @@
         <span id="speakers-count-badge" class="pointer-events-none absolute -right-1 -top-1 hidden rounded-full bg-emerald-400 px-1.5 font-mono text-[9px] font-black text-zinc-950 md:hidden">0</span>
       </button>
 
-      <!-- Desktop inline Mastervolum på brede skjermer (2xl+) -->
-      <div class="hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-black/30 px-2.5 py-1 2xl:flex">
+      <!-- Desktop inline Mastervolum på brede skjermer (2xl+, skjules på 10-fots TV-kiosk for ren D-pad-flyt) -->
+      <div class="tv-kiosk-hide hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-black/30 px-2.5 py-1 2xl:flex">
         <button
           type="button"
           id="btn-mute-toggle"
@@ -2681,78 +2681,77 @@
         </section>
       </div>
 
-      <!-- VISNING 4: Kino & TV (3 fokuserte faner: Filmer & DVD | Skjermdeling & Nettvideo | TV-hvileskjerm) -->
-      <div id="view-tv" class="hidden space-y-6">
-        <section class="glass-panel rounded-[2rem] p-4 sm:p-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-lg font-extrabold tracking-tight text-white sm:text-xl" data-i18n="tv_heading">{{ t.tv_heading }}</h2>
-              <p class="mt-0.5 text-xs text-zinc-400" data-i18n="tv_sub">{{ t.tv_sub }}</p>
+      <!-- VISNING 4: Kino & TV (Ren 10-fots Apple TV-opplevelse på TV + underfaner for Cast/Hvileskjerm på mobil/PC) -->
+      <div id="view-tv" class="hidden space-y-5">
+        <section id="tv-main-section" class="glass-panel rounded-[2rem] p-4 sm:p-6">
+          <!-- Kompakt 1-rads topplinje på mobil/nettbrett/PC (skjules på selve TV-skjermen i tv-kiosk-mode så innholdet starter rett under hovedfanene) -->
+          <div id="tv-top-bar" class="tv-kiosk-hide mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-3.5">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <div>
+                <h2 class="text-base font-extrabold tracking-tight text-white sm:text-lg" data-i18n="tv_heading">{{ t.tv_heading }}</h2>
+                <p class="hidden text-xs text-zinc-400 sm:block" data-i18n="tv_sub">{{ t.tv_sub }}</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="tv-hdmi-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">{{ t.tv_checking_hdmi }}</span>
+                <span id="tv-res-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">1080p</span>
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span id="tv-hdmi-badge" class="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-bold text-zinc-300">{{ t.tv_checking_hdmi }}</span>
-              <span id="tv-res-badge" class="rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 font-mono text-[10px] font-extrabold text-amber-300">1080p</span>
-            </div>
-          </div>
 
-          <!-- 3 rene underfaner: 1) Filmer & DVD  2) Skjermdeling & Nettvideo  3) TV-hvileskjerm -->
-          <div class="mt-4 inline-flex flex-wrap gap-1.5 rounded-2xl border border-white/10 bg-black/40 p-1.5" role="tablist">
-            <button
-              type="button"
-              id="tv-subtab-btn-movies"
-              data-tv-subtab="movies"
-              data-i18n="tv_subtab_movies"
-              class="tv-subtab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
-            >{{ t.tv_subtab_movies }}</button>
-            <button
-              type="button"
-              id="tv-subtab-btn-cast"
-              data-tv-subtab="cast"
-              data-i18n="tv_subtab_cast"
-              class="tv-subtab-btn rounded-xl px-4 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white"
-            >{{ t.tv_subtab_cast }}</button>
-            <button
-              type="button"
-              id="tv-subtab-btn-hud"
-              data-tv-subtab="hud"
-              data-i18n="tv_subtab_hud"
-              class="tv-subtab-btn rounded-xl px-4 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white"
-            >{{ t.tv_subtab_hud }}</button>
+            <div class="midio-seg-bar rounded-2xl border border-white/10 bg-black/40 p-1" role="tablist">
+              <button
+                type="button"
+                id="tv-subtab-btn-movies"
+                data-tv-subtab="movies"
+                data-i18n="tv_subtab_movies"
+                class="tv-subtab-btn rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow transition"
+              >{{ t.tv_subtab_movies }}</button>
+              <button
+                type="button"
+                id="tv-subtab-btn-cast"
+                data-tv-subtab="cast"
+                data-i18n="tv_subtab_cast"
+                class="tv-subtab-btn rounded-xl px-3.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+              >{{ t.tv_subtab_cast }}</button>
+              <button
+                type="button"
+                id="tv-subtab-btn-hud"
+                data-tv-subtab="hud"
+                data-i18n="tv_subtab_hud"
+                class="tv-subtab-btn rounded-xl px-3.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+              >{{ t.tv_subtab_hud }}</button>
+            </div>
           </div>
 
           <!-- ==================================================================
                UNDERFANE 1: STRØMMETJENESTER, FILMBIBLIOTEK & FYSISK DVD-ROM
                ================================================================== -->
-          <div id="tv-subpanel-movies" class="mt-4 space-y-4">
-            <!-- Strømmetjenester på HDMI-TV (Widevine DRM + Windows Chrome Desktop-modus) -->
-            <div id="tv-streaming-hub-card" class="glass-inset rounded-2xl border border-white/10 bg-white/[0.025] p-4 sm:p-5">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <span class="text-xs font-extrabold uppercase tracking-wider text-sky-300">Strømmetjenester på TV</span>
-                    <span id="tv-streaming-active-pill" class="hidden items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
-                      <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"></span>
-                      <span id="tv-streaming-active-name">Aktiv</span>
-                    </span>
-                  </div>
-                  <p class="mt-0.5 text-xs text-zinc-400">Åpner direkte på HDMI-TV med Widevine DRM. Styr med TV-fjernkontrollen (Rød tast = Tilbake til Midio) eller styreflaten under.</p>
+          <div id="tv-subpanel-movies" class="space-y-4">
+            <!-- Strømmetjenester – Ren Apple TV / tvOS App-rad -->
+            <div id="tv-streaming-hub-card" class="space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] font-extrabold uppercase tracking-[0.14em] text-zinc-400">Strømmetjenester</span>
+                  <span id="tv-streaming-active-pill" class="hidden items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
+                    <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"></span>
+                    <span id="tv-streaming-active-name">Aktiv</span>
+                  </span>
                 </div>
                 <div class="tv-kiosk-hide flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     id="tv-streaming-toggle-pad-btn"
-                    class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-400/15 px-3.5 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-400/25"
+                    class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-400/15 px-3 py-1 text-xs font-extrabold text-amber-200 transition hover:bg-amber-400/25"
                   >
                     <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
                       <rect x="3" y="4" width="18" height="16" rx="4" />
                       <circle cx="12" cy="12" r="1.25" fill="currentColor" />
                     </svg>
-                    <span>Fullskjerm-styreflate</span>
+                    <span>Styreflate</span>
                   </button>
                   <button
                     type="button"
                     id="tv-streaming-home-top-btn"
-                    class="hidden items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+                    class="hidden items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3 py-1 text-xs font-bold text-zinc-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
                   >
                     <svg class="h-3.5 w-3.5 text-rose-300/90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
@@ -2762,111 +2761,86 @@
                 </div>
               </div>
 
-              <div class="mt-3.5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
                 <!-- NRK TV -->
                 <button
                   type="button"
                   data-tv-streaming-service="nrk_tv"
-                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-sky-400/30 bg-gradient-to-br from-sky-950/90 via-slate-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-sky-300/70 hover:bg-sky-900/40"
+                  class="tv-stream-app-tile group relative flex h-[4.5rem] items-center justify-center gap-3 overflow-hidden rounded-2xl border border-sky-400/25 bg-gradient-to-br from-[#032242] via-[#06182c] to-[#090d14] px-4 text-left transition hover:border-sky-300/70 sm:h-20"
                 >
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#001b36] shadow-inner ring-1 ring-sky-300/40">
-                    <svg viewBox="0 0 64 64" class="h-11 w-11" aria-hidden="true">
-                      <path fill="#ffffff" d="M6 43V21h10.2c3.8 0 6.5 2.7 6.5 6.5V43h-5.4V28c0-1.2-.9-2.1-2.1-2.1H11.4V43H6z" />
-                      <rect x="25.6" y="21" width="5.4" height="22" rx="0.7" fill="#ffffff" />
-                      <circle cx="35.2" cy="24.2" r="3.2" fill="#38bdf8" />
-                      <rect x="40.6" y="21" width="5.4" height="22" rx="0.7" fill="#ffffff" />
-                      <path fill="#ffffff" d="M52.3 21h6.1l-6.4 10.6L58.8 43h-6.2l-6.2-11.2L52.3 21z" />
-                    </svg>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-black text-white">NRK TV</div>
-                    <div class="truncate text-[11px] font-semibold text-sky-200/80">tv.nrk.no • Direkte &amp; arkiv</div>
-                  </div>
+                  <svg viewBox="0 0 64 64" class="h-10 w-10 shrink-0" aria-hidden="true">
+                    <path fill="#ffffff" d="M6 43V21h10.2c3.8 0 6.5 2.7 6.5 6.5V43h-5.4V28c0-1.2-.9-2.1-2.1-2.1H11.4V43H6z" />
+                    <rect x="25.6" y="21" width="5.4" height="22" rx="0.7" fill="#ffffff" />
+                    <circle cx="35.2" cy="24.2" r="3.2" fill="#38bdf8" />
+                    <rect x="40.6" y="21" width="5.4" height="22" rx="0.7" fill="#ffffff" />
+                    <path fill="#ffffff" d="M52.3 21h6.1l-6.4 10.6L58.8 43h-6.2l-6.2-11.2L52.3 21z" />
+                  </svg>
+                  <span class="truncate text-sm font-black tracking-tight text-white">NRK TV</span>
                 </button>
 
                 <!-- Netflix -->
                 <button
                   type="button"
                   data-tv-streaming-service="netflix"
-                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-rose-500/35 bg-gradient-to-br from-rose-950/90 via-zinc-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-rose-400/75 hover:bg-rose-900/40"
+                  class="tv-stream-app-tile group relative flex h-[4.5rem] items-center justify-center gap-3 overflow-hidden rounded-2xl border border-rose-500/25 bg-gradient-to-br from-[#2a070b] via-[#15080b] to-[#09090b] px-4 text-left transition hover:border-rose-400/70 sm:h-20"
                 >
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#0b0b0d] shadow-inner ring-1 ring-red-500/45">
-                    <svg viewBox="0 0 64 64" class="h-10 w-10" aria-hidden="true">
-                      <rect x="16" y="10" width="9.2" height="44" rx="0.8" fill="#B1060F" />
-                      <rect x="38.8" y="10" width="9.2" height="44" rx="0.8" fill="#B1060F" />
-                      <polygon points="16,10 25.4,10 48,54 38.6,54" fill="#E50914" />
-                    </svg>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-black text-white">Netflix</div>
-                    <div class="truncate text-[11px] font-semibold text-rose-200/80">Filmer &amp; serier</div>
-                  </div>
+                  <svg viewBox="0 0 64 64" class="h-9 w-9 shrink-0" aria-hidden="true">
+                    <rect x="16" y="10" width="9.2" height="44" rx="0.8" fill="#B1060F" />
+                    <rect x="38.8" y="10" width="9.2" height="44" rx="0.8" fill="#B1060F" />
+                    <polygon points="16,10 25.4,10 48,54 38.6,54" fill="#E50914" />
+                  </svg>
+                  <span class="truncate text-sm font-black tracking-tight text-white">Netflix</span>
                 </button>
 
                 <!-- Prime Video -->
                 <button
                   type="button"
                   data-tv-streaming-service="prime_video"
-                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-cyan-400/30 bg-gradient-to-br from-cyan-950/90 via-slate-900/95 to-zinc-950 p-3.5 text-left shadow transition hover:border-cyan-300/70 hover:bg-cyan-900/40"
+                  class="tv-stream-app-tile group relative flex h-[4.5rem] items-center justify-center gap-3 overflow-hidden rounded-2xl border border-cyan-400/25 bg-gradient-to-br from-[#06273d] via-[#071927] to-[#090b10] px-4 text-left transition hover:border-cyan-300/70 sm:h-20"
                 >
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-b from-[#07263b] to-[#031320] shadow-inner ring-1 ring-cyan-400/45">
-                    <svg viewBox="0 0 64 64" class="h-11 w-11" aria-hidden="true">
-                      <text x="32" y="31" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" font-weight="900" letter-spacing="-0.4">prime</text>
-                      <path d="M12 39.5c9.2 7.2 26.2 7.4 37.2.6" fill="none" stroke="#00A8E1" stroke-width="3.2" stroke-linecap="round" />
-                      <path d="M44.8 37.2c3.2-.2 6.1.9 6.9 2.2.1 1.6-1.6 4.7-4.1 6.4" fill="none" stroke="#00A8E1" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-black text-white">Prime Video</div>
-                    <div class="truncate text-[11px] font-semibold text-cyan-200/80">primevideo.com</div>
-                  </div>
+                  <svg viewBox="0 0 64 64" class="h-10 w-10 shrink-0" aria-hidden="true">
+                    <text x="32" y="31" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" font-weight="900" letter-spacing="-0.4">prime</text>
+                    <path d="M12 39.5c9.2 7.2 26.2 7.4 37.2.6" fill="none" stroke="#00A8E1" stroke-width="3.2" stroke-linecap="round" />
+                    <path d="M44.8 37.2c3.2-.2 6.1.9 6.9 2.2.1 1.6-1.6 4.7-4.1 6.4" fill="none" stroke="#00A8E1" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span class="truncate text-sm font-black tracking-tight text-white">Prime Video</span>
                 </button>
 
                 <!-- Disney+ -->
                 <button
                   type="button"
                   data-tv-streaming-service="disney_plus"
-                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-indigo-400/35 bg-gradient-to-br from-indigo-950/95 via-blue-950/90 to-zinc-950 p-3.5 text-left shadow transition hover:border-indigo-300/75 hover:bg-indigo-900/40"
+                  class="tv-stream-app-tile group relative flex h-[4.5rem] items-center justify-center gap-3 overflow-hidden rounded-2xl border border-indigo-400/25 bg-gradient-to-br from-[#0a1d56] via-[#081336] to-[#090b12] px-4 text-left transition hover:border-indigo-300/70 sm:h-20"
                 >
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-[#060b26] via-[#0c235a] to-[#0a4b6e] shadow-inner ring-1 ring-sky-300/40">
-                    <svg viewBox="0 0 64 64" class="h-11 w-11" aria-hidden="true">
-                      <path d="M9 30c6-14 31-16 42-2" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round" />
-                      <text x="27" y="42" text-anchor="middle" fill="#ffffff" font-family="Georgia, 'Times New Roman', serif" font-size="14.5" font-weight="700" font-style="italic" letter-spacing="-0.3">Disney</text>
-                      <path d="M52 29.5v8.5M47.8 33.8h8.5" fill="none" stroke="#7dd3fc" stroke-width="2.8" stroke-linecap="round" />
-                    </svg>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-black text-white">Disney+</div>
-                    <div class="truncate text-[11px] font-semibold text-indigo-200/80">disneyplus.com</div>
-                  </div>
+                  <svg viewBox="0 0 64 64" class="h-10 w-10 shrink-0" aria-hidden="true">
+                    <path d="M9 30c6-14 31-16 42-2" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round" />
+                    <text x="27" y="42" text-anchor="middle" fill="#ffffff" font-family="Georgia, 'Times New Roman', serif" font-size="14.5" font-weight="700" font-style="italic" letter-spacing="-0.3">Disney</text>
+                    <path d="M52 29.5v8.5M47.8 33.8h8.5" fill="none" stroke="#7dd3fc" stroke-width="2.8" stroke-linecap="round" />
+                  </svg>
+                  <span class="truncate text-sm font-black tracking-tight text-white">Disney+</span>
                 </button>
 
                 <!-- Apple TV+ -->
                 <button
                   type="button"
                   data-tv-streaming-service="apple_tv"
-                  class="group relative flex items-center gap-3 overflow-hidden rounded-2xl border border-zinc-300/30 bg-gradient-to-br from-zinc-800/95 via-zinc-900/95 to-black p-3.5 text-left shadow transition hover:border-white/70 hover:bg-zinc-800/70"
+                  class="tv-stream-app-tile col-span-2 flex h-[4.5rem] items-center justify-center gap-3 overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#23242b] via-[#14151a] to-[#09090b] px-4 text-left transition hover:border-white/60 sm:col-span-1 sm:h-20"
                 >
-                  <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-b from-[#1f1f24] to-[#09090b] shadow-inner ring-1 ring-white/30">
-                    <svg viewBox="0 0 64 64" class="h-11 w-11" aria-hidden="true">
-                      <g transform="translate(5, 19) scale(0.95)" fill="#ffffff">
-                        <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83z" />
-                        <path d="M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.08-.52 2.72-1.3z" />
-                      </g>
-                      <text x="43.5" y="39.5" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="16.5" font-weight="800" letter-spacing="-0.6">tv+</text>
-                    </svg>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-black text-white">Apple TV+</div>
-                    <div class="truncate text-[11px] font-semibold text-zinc-300/85">tv.apple.com</div>
-                  </div>
+                  <svg viewBox="0 0 64 64" class="h-10 w-10 shrink-0" aria-hidden="true">
+                    <g transform="translate(5, 19) scale(0.95)" fill="#ffffff">
+                      <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83z" />
+                      <path d="M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.08-.52 2.72-1.3z" />
+                    </g>
+                    <text x="43.5" y="39.5" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="16.5" font-weight="800" letter-spacing="-0.6">tv+</text>
+                  </svg>
+                  <span class="truncate text-sm font-black tracking-tight text-white">Apple TV+</span>
                 </button>
               </div>
 
-              <!-- Kompakt hurtigbanner på siden når en strømmetjeneste kjører på TV (åpner låst fullskjerm-styreflate med ett trykk) -->
+              <!-- Kompakt hurtigbanner når en strømmetjeneste kjører på TV -->
               <div
                 id="tv-streaming-open-remote-banner"
-                class="tv-kiosk-hide mt-3.5 hidden items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-[#111216]/90 px-3.5 py-2.5"
+                class="tv-kiosk-hide hidden items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-[#111216]/90 px-3.5 py-2.5"
               >
                 <div class="flex min-w-0 items-center gap-2">
                   <span class="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400"></span>
@@ -2906,18 +2880,18 @@
                     type="button"
                     id="movies-tv-cinema-btn"
                     class="rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
-                  >🕯️ Kinomodus: På</button>
+                  >Kinomodus: På</button>
                   <button
                     type="button"
                     id="movies-tv-fx-btn"
                     title="Fremhev eksplosjoner, drønn, skudd og lyn med smartlys under filmen"
                     class="rounded-xl border border-orange-400/45 bg-orange-500/20 px-3 py-1.5 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
-                  >💥 Eksplosjonslys: På</button>
+                  >Eksplosjonslys: På</button>
                   <button
                     type="button"
                     id="movies-tv-audiomode-btn"
                     class="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
-                  >🔊 AirPlay 2 + TV (Synk)</button>
+                  >AirPlay 2 + TV (Synk)</button>
                   <div
                     id="movies-tv-lipsync-wrap"
                     class="hidden items-center gap-1 rounded-xl border border-sky-400/30 bg-sky-500/10 px-2 py-1 text-[11px] font-bold text-sky-200"
@@ -2931,7 +2905,7 @@
                     type="button"
                     id="movies-tv-stop-btn"
                     class="rounded-xl border border-rose-400/35 bg-rose-500/20 px-3 py-1.5 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/30"
-                  >⏹ Stopp</button>
+                  >Stopp</button>
                 </div>
               </div>
 
@@ -2944,11 +2918,11 @@
 
               <div class="mt-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" id="movies-tv-prev-chap-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10" title="Forrige kapittel">⏮ Kap.</button>
+                  <button type="button" id="movies-tv-prev-chap-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10" title="Forrige kapittel">&laquo; Kap.</button>
                   <button type="button" id="movies-tv-back30-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">&larr; 30s</button>
-                  <button type="button" id="movies-tv-pause-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">⏸ Pause</button>
+                  <button type="button" id="movies-tv-pause-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Pause</button>
                   <button type="button" id="movies-tv-fwd30-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10">30s &rarr;</button>
-                  <button type="button" id="movies-tv-next-chap-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10" title="Neste kapittel">Kap. ⏭</button>
+                  <button type="button" id="movies-tv-next-chap-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-white/10" title="Neste kapittel">Kap. &raquo;</button>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <select id="movies-tv-audio-select" aria-label="Velg lydspor på TV" class="rounded-xl border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 focus:border-amber-400 focus:outline-none"></select>
@@ -2962,7 +2936,12 @@
               <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex min-w-0 items-center gap-3.5">
                   <img id="movies-dvd-poster" src="/api/player/dvd/poster" alt="DVD-cover" class="hidden h-24 w-16 shrink-0 rounded-xl border border-white/15 bg-zinc-900 object-cover shadow-md sm:h-28 sm:w-20" />
-                  <div id="movies-dvd-icon-box" class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/35 bg-sky-500/20 text-2xl">💿</div>
+                  <div id="movies-dvd-icon-box" class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/35 bg-sky-500/20 text-sky-200">
+                    <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" />
+                      <circle cx="12" cy="12" r="2.75" />
+                    </svg>
+                  </div>
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">Fysisk DVD-ROM</span>
@@ -2977,26 +2956,26 @@
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <select id="movies-dvd-title-select" aria-label="Velg DVD-tittel" class="rounded-xl border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-bold text-white focus:border-amber-400 focus:outline-none"></select>
-                  <button type="button" id="movies-dvd-play-tv-btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">📺 Spill på TV</button>
-                  <button type="button" id="movies-dvd-play-web-btn" class="rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/15">📱 Se i nettleser</button>
-                  <button type="button" id="movies-dvd-rip-btn" class="rounded-xl border border-sky-400/40 bg-sky-500/20 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/30">💾 Lagre til .mkv</button>
-                  <button type="button" id="movies-dvd-eject-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-300 hover:bg-white/10">⏏ Løs ut</button>
+                  <button type="button" id="movies-dvd-play-tv-btn" class="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Spill på TV</button>
+                  <button type="button" id="movies-dvd-play-web-btn" class="tv-kiosk-hide rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-white/15">Se i nettleser</button>
+                  <button type="button" id="movies-dvd-rip-btn" class="rounded-xl border border-sky-400/40 bg-sky-500/20 px-3.5 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/30">Lagre til .mkv</button>
+                  <button type="button" id="movies-dvd-eject-btn" class="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-xs font-bold text-zinc-300 hover:bg-white/10">Løs ut</button>
                 </div>
               </div>
 
               <!-- Klikkbar kapittel- og sporliste for DVD -->
               <details id="movies-dvd-chapters-wrap" class="mt-3.5 hidden rounded-xl border border-white/10 bg-black/35 p-3">
                 <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-extrabold text-zinc-200">
-                  <span id="movies-dvd-chapters-heading">🎬 Kapitler &amp; spor på DVD-platen</span>
+                  <span id="movies-dvd-chapters-heading">Kapitler &amp; spor på DVD-platen</span>
                   <span class="text-[11px] font-semibold text-amber-300">Velg kapittel &darr;</span>
                 </summary>
                 <div id="movies-dvd-chapters-list" class="mt-2.5 grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3"></div>
               </details>
 
-              <!-- DVD -> .mkv Valgpanel (Lagringssted Lokal / NAS + Hovedfilm med alle kapitler / Hele platen) -->
+              <!-- DVD -> .mkv Valgpanel -->
               <div id="movies-dvd-rip-options" class="mt-3.5 hidden rounded-xl border border-sky-400/35 bg-zinc-950/85 p-3.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <p class="text-xs font-extrabold text-sky-200">💾 Lagre tapsfri DVD til .mkv (beholder alle kapitler, lydspor og undertekster)</p>
+                  <p class="text-xs font-extrabold text-sky-200">Lagre tapsfri DVD til .mkv (beholder alle kapitler, lydspor og undertekster)</p>
                   <button type="button" id="movies-dvd-rip-opt-close-btn" class="text-xs font-bold text-zinc-400 hover:text-white">&times; Lukk</button>
                 </div>
                 <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -3011,16 +2990,16 @@
                   <label class="flex flex-col gap-1 text-[11px] font-bold text-zinc-300">
                     <span>Lagringsplassering</span>
                     <select id="movies-dvd-rip-storage-select" class="rounded-xl border border-white/12 bg-zinc-900 px-3 py-2 text-xs font-bold text-white focus:border-amber-400 focus:outline-none">
-                      <option value="local">💾 Lokal lagring på Midio</option>
-                      <option value="nas">🌐 NAS – Nettverkslagring</option>
+                      <option value="local">Lokal lagring på Midio</option>
+                      <option value="nas">NAS – Nettverkslagring</option>
                     </select>
                   </label>
                 </div>
                 <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <span id="movies-dvd-rip-nas-hint" class="text-[11px] text-zinc-400">Tapsfri kopi i rolig 1.4× lesefart slik at alle kapitler leses feilfritt.</span>
                   <div class="flex items-center gap-2">
-                    <button type="button" id="movies-dvd-rip-setup-nas-btn" class="hidden rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/12">⚙️ Koble til Film-NAS</button>
-                    <button type="button" id="movies-dvd-rip-confirm-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">▶ Start .mkv-ripping</button>
+                    <button type="button" id="movies-dvd-rip-setup-nas-btn" class="hidden rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 hover:bg-white/12">Koble til Film-NAS</button>
+                    <button type="button" id="movies-dvd-rip-confirm-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Start .mkv-ripping</button>
                   </div>
                 </div>
               </div>
@@ -3038,63 +3017,90 @@
               </div>
             </div>
 
-            <!-- Verktøylinje: Profil («Hvem ser?»), Filter, Søk, Kinomodus & NAS-snarvei -->
-            <div class="glass-inset flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-              <div class="flex flex-wrap items-center gap-2">
-                <label class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-bold text-zinc-300">
-                  <span>👤</span>
+            <!-- Strømlinjeformet 1-rads filter- og søkelinje (sekundære kino-/NAS-valg samlet i én kompakt «Kinovalg»-meny) -->
+            <div class="flex flex-col gap-2.5 rounded-2xl border border-white/[0.07] bg-[#0e1016]/80 p-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <label class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs font-bold text-zinc-300">
+                  <svg class="h-3.5 w-3.5 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                    <circle cx="12" cy="8" r="4" />
+                    <path stroke-linecap="round" d="M5 20c1.6-3.4 4.2-5 7-5s5.4 1.6 7 5" />
+                  </svg>
                   <select id="movies-profile-select" aria-label="Velg seerprofil" class="bg-transparent font-extrabold text-amber-300 focus:outline-none"></select>
                 </label>
 
-                <div class="inline-flex flex-wrap gap-1 rounded-xl border border-white/10 bg-black/35 p-1">
+                <div class="midio-seg-bar rounded-xl border border-white/10 bg-black/40 p-1">
                   <button type="button" data-movie-filter="all" class="movie-filter-btn rounded-lg bg-amber-500 px-3 py-1 text-xs font-extrabold text-zinc-950">Alle</button>
                   <button type="button" data-movie-filter="continue" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Fortsett</button>
                   <button type="button" data-movie-filter="movies" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Filmer</button>
                   <button type="button" data-movie-filter="series" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Serier</button>
-                  <button type="button" data-movie-filter="local" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">💾 Lokal</button>
-                  <button type="button" data-movie-filter="nas" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">🌐 NAS</button>
+                  <button type="button" data-movie-filter="local" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">Lokal</button>
+                  <button type="button" data-movie-filter="nas" class="movie-filter-btn rounded-lg px-3 py-1 text-xs font-bold text-zinc-300 hover:text-white">NAS</button>
                 </div>
               </div>
 
-              <div class="flex flex-1 flex-wrap items-center justify-end gap-2 sm:min-w-[18rem]">
-                <input
-                  id="movies-search-input"
-                  type="search"
-                  maxlength="80"
-                  placeholder="Søk i filmer, serier, MKV, AVI, årstall..."
-                  class="min-w-[12rem] flex-1 rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-2 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none sm:max-w-xs"
-                />
-                <button
-                  type="button"
-                  id="movies-default-cinema-btn"
-                  title="Demp smartlys automatisk i Kinomodus når film spilles på TV"
-                  class="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
-                >🕯️ Kinomodus</button>
-                <button
-                  type="button"
-                  id="movies-default-fx-btn"
-                  title="La smartlys reagere på eksplosjoner, skudd og torden når film spilles"
-                  class="rounded-xl border border-orange-400/40 bg-orange-500/15 px-3 py-2 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/25"
-                >💥 Eksplosjonslys</button>
-                <button
-                  type="button"
-                  id="movies-rescan-btn"
-                  class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
-                >🔄 Skann</button>
-                <button
-                  type="button"
-                  id="movies-open-nas-btn"
-                  class="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
-                >📁 NAS</button>
+              <div class="flex flex-1 items-center justify-end gap-2 sm:max-w-md">
+                <div class="relative min-w-0 flex-1">
+                  <svg class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" />
+                    <path stroke-linecap="round" d="M20 20l-3.8-3.8" />
+                  </svg>
+                  <input
+                    id="movies-search-input"
+                    type="search"
+                    maxlength="80"
+                    placeholder="Søk tittel, skuespiller, år..."
+                    class="w-full rounded-xl border border-white/10 bg-zinc-950/90 py-1.5 pl-8 pr-3 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                <details id="movies-cinema-prefs-menu" class="relative shrink-0">
+                  <summary
+                    id="movies-cinema-prefs-summary"
+                    class="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-white/25 hover:bg-white/[0.1]"
+                  >
+                    <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                      <line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="17" x2="20" y2="17" />
+                      <circle cx="9" cy="7" r="2.2" fill="currentColor" /><circle cx="15" cy="17" r="2.2" fill="currentColor" />
+                    </svg>
+                    <span>Kinovalg</span>
+                  </summary>
+                  <div class="obsidian-remote-deck absolute right-0 top-full z-40 mt-2 w-60 space-y-1.5 rounded-2xl border border-white/15 bg-[#12141b] p-2.5 shadow-2xl">
+                    <div class="px-1.5 pb-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Kinolys &amp; Bibliotek</div>
+                    <button
+                      type="button"
+                      id="movies-default-cinema-btn"
+                      title="Demp smartlys automatisk i Kinomodus når film spilles på TV"
+                      class="w-full rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-left text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+                    >Kinomodus: På</button>
+                    <button
+                      type="button"
+                      id="movies-default-fx-btn"
+                      title="La smartlys reagere på eksplosjoner, skudd og torden når film spilles"
+                      class="w-full rounded-xl border border-orange-400/40 bg-orange-500/15 px-3 py-2 text-left text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/25"
+                    >Eksplosjonslys: På</button>
+                    <div class="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        id="movies-rescan-btn"
+                        class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
+                      >Skann</button>
+                      <button
+                        type="button"
+                        id="movies-open-nas-btn"
+                        class="rounded-xl border border-white/10 bg-white/[0.06] px-2.5 py-2 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
+                      >Film-NAS</button>
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
 
             <!-- Fortsett der du slapp -->
-            <div id="movies-continue-section" class="hidden space-y-2.5">
-              <div class="flex items-center justify-between px-1">
-                <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-300">Fortsett der du slapp</h3>
+            <div id="movies-continue-section" class="hidden space-y-2">
+              <div class="flex items-center justify-between px-0.5">
+                <h3 class="text-[11px] font-extrabold uppercase tracking-[0.14em] text-amber-300">Fortsett der du slapp</h3>
               </div>
-              <div id="movies-continue-grid" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"></div>
+              <div id="movies-continue-grid" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"></div>
             </div>
 
             <!-- Serie-velger (ekspanderer episoder når en TV-serie velges) -->
@@ -3110,21 +3116,48 @@
               <div id="movies-series-episodes-list" class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"></div>
             </div>
 
-            <!-- Hovedrutenett med filmplakater -->
-            <div id="movies-catalog-grid" class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"></div>
+            <!-- Dynamisk Apple TV Spotlight-infobånd (oppdateres på <0,2 ms ved D-pad fokus / peker-hover over plakatveggen) -->
+            <div id="movies-spotlight-bar" class="hidden rounded-2xl border border-white/[0.08] bg-gradient-to-r from-[#12151e] via-[#101219] to-[#0c0e13] px-4 py-3">
+              <div class="flex flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 id="movies-spotlight-title" class="truncate text-sm font-black tracking-tight text-white sm:text-base">Velg en film</h3>
+                    <span id="movies-spotlight-imdb" class="hidden rounded border border-amber-400/40 bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase text-amber-300">IMDb</span>
+                    <span id="movies-spotlight-kicker" class="font-mono text-[11px] font-bold text-sky-300"></span>
+                  </div>
+                  <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+                    <span id="movies-spotlight-meta" class="font-semibold text-zinc-300"></span>
+                    <span id="movies-spotlight-cast" class="hidden truncate font-medium text-amber-200/85"></span>
+                  </div>
+                  <p id="movies-spotlight-desc" class="mt-1 hidden line-clamp-2 max-w-4xl text-xs leading-relaxed text-zinc-400"></p>
+                </div>
+                <div id="movies-spotlight-hint" class="hidden shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] font-bold text-zinc-300 lg:inline-flex">
+                  <span class="inline-block h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                  <span id="movies-spotlight-hint-text">Trykk for detaljer og avspilling</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Ren Apple TV Plakatvegg (7 lette DOM-noder per kort + CSS content-visibility for 60 FPS) -->
+            <div id="movies-catalog-grid" class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"></div>
 
             <!-- Tomt bibliotek-veileder -->
             <div id="movies-empty-state" class="glass-inset hidden rounded-2xl p-6 text-center">
-              <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-2xl">🎬</div>
-              <h3 class="mt-3 text-base font-black text-white"> Klar for filmkveld &amp; DVD</h3>
+              <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-500/10 text-amber-300">
+                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                  <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+                  <path stroke-linecap="round" d="M7 4v16M17 4v16M2.5 9h4.5M17 9h4.5M2.5 15h4.5M17 15h4.5" />
+                </svg>
+              </div>
+              <h3 class="mt-3 text-base font-black text-white">Klar for filmkveld &amp; DVD</h3>
               <p class="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-zinc-400">
                 Koble til en nettverksmappe (SMB/NFS NAS), plugg inn en USB-harddisk eller USB DVD-ROM, eller legg filmer i
                 <code class="rounded bg-black/50 px-1.5 py-0.5 font-mono text-amber-300">/var/lib/midio/movies</code>.
-                Støtter Matroska (<code class="font-mono">.mkv</code>), <code class="font-mono">.avi</code>, <code class="font-mono">.mpeg</code>/<code class="font-mono">.mpg</code>, <code class="font-mono">.mp4</code>, <code class="font-mono">.mov</code>, <code class="font-mono">.wmv</code>, <code class="font-mono">.iso</code> og fysiske DVD-plater – både på HDMI-TV og direkte her på mobilen!
+                Støtter <code class="font-mono">.mkv</code>, <code class="font-mono">.avi</code>, <code class="font-mono">.mpg</code>, <code class="font-mono">.mp4</code>, <code class="font-mono">.mov</code>, <code class="font-mono">.iso</code> og fysiske DVD-plater.
               </p>
               <div class="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                <button type="button" id="movies-empty-nas-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">📁 Koble til Film-NAS (SMB/NFS)</button>
-                <button type="button" id="movies-empty-scan-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-bold text-zinc-200 hover:bg-white/12">🔄 Skann på nytt</button>
+                <button type="button" id="movies-empty-nas-btn" class="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow hover:bg-amber-400">Koble til Film-NAS (SMB/NFS)</button>
+                <button type="button" id="movies-empty-scan-btn" class="rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-bold text-zinc-200 hover:bg-white/12">Skann på nytt</button>
               </div>
             </div>
           </div>
@@ -8646,6 +8679,95 @@
         </svg>
         <span>Åpne TV-styreflate</span>
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- Filmdetalj-modal (Anodized Obsidian Apple TV-ark for rask avspilling på TV / enhet, synops og ryddig filhåndtering) -->
+<div
+  id="movie-detail-modal"
+  class="fixed inset-0 z-[82] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="movie-detail-title"
+>
+  <div class="obsidian-remote-deck relative w-full max-w-2xl overflow-hidden rounded-3xl border border-white/[0.12] bg-[#111217] p-5 text-white shadow-2xl sm:p-6">
+    <div class="flex flex-col gap-5 sm:flex-row">
+      <div class="mx-auto w-36 shrink-0 sm:mx-0 sm:w-44">
+        <div class="relative aspect-[2/3] w-full overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-xl">
+          <img id="movie-detail-poster" src="" alt="Filmplakat" class="h-full w-full object-cover" decoding="async" />
+          <div id="movie-detail-progress-wrap" class="absolute inset-x-0 bottom-0 hidden h-1.5 bg-black/75">
+            <div id="movie-detail-progress-fill" class="h-full bg-amber-400"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex min-w-0 flex-1 flex-col justify-between">
+        <div>
+          <div class="flex items-start justify-between gap-3">
+            <div id="movie-detail-badges" class="flex flex-wrap items-center gap-1.5"></div>
+            <button
+              type="button"
+              id="movie-detail-close-btn"
+              class="obsidian-remote-btn shrink-0 rounded-full border border-white/12 bg-white/[0.06] px-3 py-1 text-xs font-bold text-zinc-200 transition hover:bg-white/15"
+            >Lukk</button>
+          </div>
+
+          <h3 id="movie-detail-title" class="mt-2 text-lg font-black leading-snug tracking-tight text-white sm:text-xl">Filmtittel</h3>
+          <p id="movie-detail-meta" class="mt-1 text-xs font-semibold text-zinc-400"></p>
+          <p id="movie-detail-cast" class="mt-1.5 hidden text-xs font-semibold text-amber-200/90"></p>
+          <p id="movie-detail-desc" class="mt-2.5 max-h-40 overflow-y-auto pr-1 text-xs leading-relaxed text-zinc-300 sm:text-[13px]"></p>
+        </div>
+
+        <div class="mt-5 space-y-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="movie-detail-play-tv-btn"
+              data-tv-autofocus="1"
+              class="obsidian-remote-accent inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-amber-400 px-4 py-3 text-xs font-black text-zinc-950 shadow-lg transition hover:bg-amber-300 sm:text-sm"
+            >
+              <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.67-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z" />
+              </svg>
+              <span id="movie-detail-play-tv-label">Spill på HDMI-TV</span>
+            </button>
+
+            <button
+              type="button"
+              id="movie-detail-play-web-btn"
+              class="tv-kiosk-hide obsidian-remote-btn inline-flex flex-1 items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/[0.07] px-4 py-3 text-xs font-extrabold text-white transition hover:bg-white/[0.13] sm:text-sm"
+            >
+              <svg class="h-4 w-4 shrink-0 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2.5" />
+                <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" />
+              </svg>
+              <span id="movie-detail-play-web-label">Se på denne enheten</span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              id="movie-detail-restart-btn"
+              class="obsidian-remote-btn hidden rounded-xl border border-white/12 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12"
+            >Start fra begynnelsen</button>
+
+            <div id="movie-detail-storage-row" class="tv-kiosk-hide ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                id="movie-detail-move-btn"
+                class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+              >Flytt til NAS</button>
+              <button
+                type="button"
+                id="movie-detail-delete-btn"
+                class="obsidian-remote-btn rounded-xl border border-rose-400/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 transition hover:bg-rose-500/20"
+              >Slett</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </div>

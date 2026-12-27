@@ -574,7 +574,26 @@
     }
   }
 
+  const FAST_AUTH_PROBE_SELECTOR = [
+    "input[type='password']",
+    "input[type='email']",
+    "input[type='tel']",
+    "input[autocomplete*='one-time']",
+    "input[autocomplete*='username']",
+    "input[name*='email' i]",
+    "input[name*='user' i]",
+    "input[id*='email' i]",
+    "input[id*='passkey' i]",
+    "button[id*='passkey' i]",
+    "[data-testid*='passkey' i]",
+    "[data-uia*='login']",
+  ].join(",");
+
   function reportAuthStatusIfChanged() {
+    // 0-CPU hurtigutgang når vi verken er på en innloggings-URL eller har innloggingsfelter i DOM (f.eks. under filmvisning)
+    if (!lastReportedStage && !step2CheckTimer && !isLikelyAuthUrl() && !document.querySelector(FAST_AUTH_PROBE_SELECTOR)) {
+      return;
+    }
     const info = inspectAuthFields();
     if (info.stage !== lastReportedStage) {
       lastReportedStage = info.stage;

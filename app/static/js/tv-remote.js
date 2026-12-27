@@ -295,49 +295,49 @@
     let handledVerticalInner = false;
     let scrollParent = targetBox.parentElement;
     while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
-      const st = window.getComputedStyle(scrollParent);
-      const canScrollX =
-        scrollParent.scrollWidth > scrollParent.clientWidth + 8 &&
-        (st.overflowX === "auto" || st.overflowX === "scroll");
-      const canScrollY =
-        scrollParent.scrollHeight > scrollParent.clientHeight + 8 &&
-        (st.overflowY === "auto" || st.overflowY === "scroll");
+      const overflowXDelta = scrollParent.scrollWidth - scrollParent.clientWidth;
+      const overflowYDelta = scrollParent.scrollHeight - scrollParent.clientHeight;
+      if (overflowXDelta > 8 || overflowYDelta > 8) {
+        const st = window.getComputedStyle(scrollParent);
+        const canScrollX = overflowXDelta > 8 && (st.overflowX === "auto" || st.overflowX === "scroll");
+        const canScrollY = overflowYDelta > 8 && (st.overflowY === "auto" || st.overflowY === "scroll");
 
-      if (canScrollX) {
-        const pRect = scrollParent.getBoundingClientRect();
-        const padX = Math.min(64, pRect.width * 0.14);
-        if (rect.left < pRect.left + padX) {
-          scrollParent.scrollLeft += rect.left - (pRect.left + padX);
-        } else if (rect.right > pRect.right - padX) {
-          scrollParent.scrollLeft += rect.right - (pRect.right - padX);
+        if (canScrollX) {
+          const pRect = scrollParent.getBoundingClientRect();
+          const padX = Math.min(64, pRect.width * 0.14);
+          if (rect.left < pRect.left + padX) {
+            scrollParent.scrollLeft += rect.left - (pRect.left + padX);
+          } else if (rect.right > pRect.right - padX) {
+            scrollParent.scrollLeft += rect.right - (pRect.right - padX);
+          }
+          rect = targetBox.getBoundingClientRect();
         }
-        rect = targetBox.getBoundingClientRect();
-      }
 
-      if (canScrollY && !handledVerticalInner) {
-        const pRect = scrollParent.getBoundingClientRect();
-        const pSafeTop = pRect.top + Math.min(56, pRect.height * 0.18);
-        const pSafeBot = pRect.bottom - Math.min(56, pRect.height * 0.18);
-        if (rect.top < pSafeTop) {
-          scrollParent.scrollTop += rect.top - pSafeTop;
-        } else if (rect.bottom > pSafeBot) {
-          const want = rect.bottom - pSafeBot;
-          const cap = Math.max(0, rect.top - pSafeTop);
-          scrollParent.scrollTop += rect.height > pSafeBot - pSafeTop ? Math.min(want, cap) : want;
+        if (canScrollY && !handledVerticalInner) {
+          const pRect = scrollParent.getBoundingClientRect();
+          const pSafeTop = pRect.top + Math.min(56, pRect.height * 0.18);
+          const pSafeBot = pRect.bottom - Math.min(56, pRect.height * 0.18);
+          if (rect.top < pSafeTop) {
+            scrollParent.scrollTop += rect.top - pSafeTop;
+          } else if (rect.bottom > pSafeBot) {
+            const want = rect.bottom - pSafeBot;
+            const cap = Math.max(0, rect.top - pSafeTop);
+            scrollParent.scrollTop += rect.height > pSafeBot - pSafeTop ? Math.min(want, cap) : want;
+          }
+          handledVerticalInner = true;
         }
-        handledVerticalInner = true;
       }
       scrollParent = scrollParent.parentElement;
     }
 
     if (handledVerticalInner) {
-      return;
+      return 0;
     }
 
     const vh = window.innerHeight;
     const headerBottom = headerEl ? Math.max(76, Math.round(headerEl.getBoundingClientRect().bottom)) : 78;
     const safeTop = headerBottom + 14;
-    const safeBottom = vh - 64;
+    const safeBottom = vh - 54;
     const availH = Math.max(140, safeBottom - safeTop);
 
     // Dersom ytre kort/panel er høyere enn hele den synlige skjermflaten, mål selve den fokuserte knappen
@@ -346,29 +346,32 @@
       rect = el.getBoundingClientRect();
     }
 
+    let dy = 0;
     if (rect.height <= availH * 0.56) {
       // Kompakte rader, knapper og kort: hold rolig innenfor komfortsonen uten brå rykk
       const comfortTop = Math.max(safeTop, Math.round(vh * 0.18));
-      const comfortBottom = Math.min(safeBottom, Math.round(vh * 0.78));
+      const comfortBottom = Math.min(safeBottom, Math.round(vh * 0.80));
       if (rect.top < comfortTop) {
-        window.scrollBy(0, rect.top - comfortTop);
+        dy = rect.top - comfortTop;
       } else if (rect.bottom > comfortBottom) {
-        window.scrollBy(0, rect.bottom - comfortBottom);
+        dy = rect.bottom - comfortBottom;
       }
-      return;
-    }
-
-    // Høye plakat-/lydbokkort: rull kun akkurat nok til at hele kortet + knappen ligger synlig mellom topplinje og bunnlinje
-    if (rect.top < safeTop) {
-      window.scrollBy(0, rect.top - safeTop);
+    } else if (rect.top < safeTop) {
+      dy = rect.top - safeTop;
     } else if (rect.bottom > safeBottom) {
       const wantDown = rect.bottom - safeBottom;
       const maxDownWithoutClippingTop = Math.max(0, rect.top - safeTop);
-      window.scrollBy(0, rect.height <= availH ? Math.min(wantDown, maxDownWithoutClippingTop) : wantDown);
+      dy = rect.height <= availH ? Math.min(wantDown, maxDownWithoutClippingTop) : wantDown;
     }
+
+    if (Math.abs(dy) >= 1) {
+      window.scrollBy(0, dy);
+      return dy;
+    }
+    return 0;
   }
 
-  function rememberFocusPosition(el) {
+  function rememberFocusPosition(el, preRect, scrollDy) {
     if (!el) return;
     const topHeader = document.getElementById("midio-top-header-pill");
     const mainContent = document.querySelector("main");
@@ -378,10 +381,11 @@
     } else if (mainContent && mainContent.contains(el)) {
       zone = "main";
     }
-    const r = getNavigationRect(el);
+    const r = preRect || getNavigationRect(el);
+    const dy = typeof scrollDy === "number" ? scrollDy : 0;
     lastFocusMemory = {
       cx: r.left + r.width / 2,
-      cy: r.top + r.height / 2,
+      cy: r.top - dy + r.height / 2,
       zone,
     };
   }
@@ -396,7 +400,7 @@
     currentEl = el;
     el.classList.add("tv-remote-focused");
     const parentCard = getCardContainer(el);
-    if (parentCard) {
+    if (parentCard && parentCard !== el) {
       parentCard.classList.add("tv-card-focused");
       currentFocusedCard = parentCard;
     }
@@ -420,10 +424,12 @@
         // Ignorer
       }
     }
+    const preRect = el.getBoundingClientRect();
+    let scrollDy = 0;
     if (options.scroll !== false) {
-      scrollFocusedIntoComfortableView(el);
+      scrollDy = scrollFocusedIntoComfortableView(el) || 0;
     }
-    rememberFocusPosition(el);
+    rememberFocusPosition(el, preRect, scrollDy);
     return true;
   }
 
@@ -683,11 +689,85 @@
     return list;
   }
 
+  function resolveUniformGridCellTarget(cell) {
+    if (!cell || cell.classList?.contains("hidden")) return null;
+    if (cell.tagName === "BUTTON" || cell.getAttribute("role") === "button") {
+      return cell;
+    }
+    return cell.querySelector("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore]):not(.tv-kiosk-hide)");
+  }
+
+  function tryFindNextInUniformGrid(fromEl, dir) {
+    if (!fromEl || !fromEl.closest) return null;
+    const grid = fromEl.closest("#movies-catalog-grid, #ab-shelf-grid");
+    if (!grid || grid.classList.contains("hidden")) return null;
+    let cell = fromEl;
+    while (cell && cell.parentElement !== grid) {
+      cell = cell.parentElement;
+    }
+    if (!cell) return null;
+
+    const items = grid.children;
+    const len = items.length;
+    if (len === 0) return null;
+    const idx = Array.prototype.indexOf.call(items, cell);
+    if (idx < 0) return null;
+
+    let cols = 1;
+    const refTop = items[0].getBoundingClientRect().top;
+    const probeLimit = Math.min(len, 10);
+    for (let k = 1; k < probeLimit; k += 1) {
+      if (Math.abs(items[k].getBoundingClientRect().top - refTop) <= 18) {
+        cols += 1;
+      } else {
+        break;
+      }
+    }
+
+    const colIdx = idx % cols;
+    if (dir === "right") {
+      const target = colIdx < cols - 1 && idx + 1 < len ? resolveUniformGridCellTarget(items[idx + 1]) : null;
+      return { handled: true, target };
+    }
+    if (dir === "left") {
+      const target = colIdx > 0 && idx - 1 >= 0 ? resolveUniformGridCellTarget(items[idx - 1]) : null;
+      return { handled: true, target };
+    }
+    if (dir === "down") {
+      if (idx + cols < len) {
+        return { handled: true, target: resolveUniformGridCellTarget(items[idx + cols]) };
+      }
+      const curRow = Math.floor(idx / cols);
+      const lastRow = Math.floor((len - 1) / cols);
+      if (curRow < lastRow) {
+        return { handled: true, target: resolveUniformGridCellTarget(items[len - 1]) };
+      }
+      // På nederste rad i rutenettet – bliv stående rent uten full DOM-skanning
+      return { handled: true, target: null };
+    }
+    if (dir === "up") {
+      if (idx - cols >= 0) {
+        return { handled: true, target: resolveUniformGridCellTarget(items[idx - cols]) };
+      }
+      // Øverste rad i rutenettet: fall tilbake til romlig søk opp til filterraden / strømmeflisene
+      return { handled: false, target: null };
+    }
+    return null;
+  }
+
   function findNextSpatialTarget(fromEl, dir) {
     activeRectCache = new Map();
     activeCardCache = new Map();
     try {
       const layer = getActiveFocusRoot();
+      // O(1) 60 FPS hurtigsti for store plakat- og lydbokrutenett (0 layout-thrashing uansett katalogstørrelse)
+      if (layer.id === "root" && fromEl && fromEl.isConnected) {
+        const fastGrid = tryFindNextInUniformGrid(fromEl, dir);
+        if (fastGrid && fastGrid.handled) {
+          return fastGrid.target;
+        }
+      }
+
       const candidates = getFocusableCandidates(layer.root);
       if (candidates.length === 0) return null;
       if (!fromEl || !isElementVisible(fromEl) || !layer.root.contains(fromEl)) {
@@ -1247,12 +1327,22 @@
       return;
     }
 
+    const openDetails = currentEl?.closest?.("details[open]");
+    if (openDetails) {
+      const sum = openDetails.querySelector(":scope > summary");
+      if (sum && currentEl !== sum && !sum.contains(currentEl)) {
+        openDetails.open = false;
+        setFocusElement(sum, { scroll: false });
+        return;
+      }
+    }
+
     const layer = getActiveFocusRoot();
     if (layer.id !== "root") {
       const closeBtn =
         layer.root.querySelector("[data-close-modal], [data-close-popover]") ||
         layer.root.querySelector(
-          "#close-fullscreen-player-btn, #help-close-btn, #close-theme-modal-btn, #close-customize-home-btn, #ab-modal-close-btn, #movie-modal-close-btn"
+          "#close-fullscreen-player-btn, #help-close-btn, #close-theme-modal-btn, #close-customize-home-btn, #ab-modal-close-btn, #movie-modal-close-btn, #movie-detail-close-btn"
         ) ||
         Array.from(layer.root.querySelectorAll("button")).find((b) => {
           const txt = (b.textContent || "").trim();
@@ -1355,6 +1445,7 @@
       lastHandledSource = source;
       lastHandledTs = now;
     }
+    wakeHintBarBriefly();
 
     if (cmd === "up" || cmd === "down" || cmd === "left" || cmd === "right") {
       if (editingSliderEl && isElementVisible(editingSliderEl)) {
@@ -1622,31 +1713,41 @@
     }
   }
 
+  let hintIdleFadeTimer = null;
+
+  function wakeHintBarBriefly() {
+    if (!hintBarEl) return;
+    hintBarEl.style.opacity = "0.95";
+    if (hintIdleFadeTimer) clearTimeout(hintIdleFadeTimer);
+    hintIdleFadeTimer = setTimeout(() => {
+      if (hintBarEl) hintBarEl.style.opacity = "0.32";
+    }, 5500);
+  }
+
   function ensureHintBar() {
     if (hintBarEl) {
       hintBarEl.classList.remove("hidden");
+      wakeHintBarBriefly();
       return;
     }
     hintBarEl = document.createElement("div");
     hintBarEl.id = "tv-remote-hint-bar";
+    hintBarEl.setAttribute("data-tv-ignore", "1");
     hintBarEl.className =
-      "fixed inset-x-0 bottom-0 z-[90] flex flex-wrap items-center justify-between gap-2 border-t border-white/15 bg-zinc-950 px-4 py-2 text-[11px] font-bold text-zinc-200 shadow-2xl";
-
-    const left = document.createElement("div");
-    left.className = "flex flex-wrap items-center gap-3";
+      "fixed bottom-2.5 left-1/2 z-[90] flex max-w-[94vw] -translate-x-1/2 items-center gap-3 rounded-full border border-white/12 bg-[#0b0d13]/95 px-4 py-1.5 text-[11px] font-bold text-zinc-300 shadow-2xl";
 
     const makeLegend = (dotCls, badgeTxt, labelTxt, onClickFn) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.setAttribute("data-tv-ignore", "1");
-      btn.className = "inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 transition hover:bg-white/10";
+      btn.className = "inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 hover:text-white";
       if (dotCls) {
         const dot = document.createElement("span");
-        dot.className = "inline-block h-2.5 w-2.5 rounded-full " + dotCls;
+        dot.className = "inline-block h-2 w-2 rounded-full " + dotCls;
         btn.appendChild(dot);
       } else if (badgeTxt) {
         const b = document.createElement("span");
-        b.className = "rounded border border-white/20 bg-white/10 px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-amber-300";
+        b.className = "rounded border border-white/15 bg-white/[0.07] px-1.5 py-0.2 font-mono text-[10px] font-extrabold text-amber-300";
         b.textContent = badgeTxt;
         btn.appendChild(b);
       }
@@ -1657,67 +1758,39 @@
       return btn;
     };
 
-    left.appendChild(makeLegend("", "✥ + OK", tx("Velg", "Select"), activateFocusedElement));
-    left.appendChild(makeLegend("", "↩", tx("Tilbake", "Back"), handleBackAction));
+    hintBarEl.appendChild(makeLegend("", "OK", tx("Velg", "Select"), activateFocusedElement));
+    hintBarEl.appendChild(makeLegend("", "↩", tx("Tilbake", "Back"), handleBackAction));
     if (!document.getElementById("lock-app-root")) {
-      left.appendChild(makeLegend("bg-rose-500", "", tx("Spiller nå", "Now Playing"), () => triggerColorShortcut("f_red")));
-      left.appendChild(makeLegend("bg-emerald-500", "", tx("Høyttalere", "Speakers"), () => triggerColorShortcut("f_green")));
-      left.appendChild(makeLegend("bg-amber-400", "", tx("Lyd & EQ", "Sound & EQ"), () => triggerColorShortcut("f_yellow")));
-      left.appendChild(makeLegend("bg-sky-400", "", tx("Søk", "Search"), () => triggerColorShortcut("f_blue")));
+      hintBarEl.appendChild(makeLegend("bg-rose-500", "", tx("Spiller nå", "Now Playing"), () => triggerColorShortcut("f_red")));
+      hintBarEl.appendChild(makeLegend("bg-emerald-500", "", tx("Høyttalere", "Speakers"), () => triggerColorShortcut("f_green")));
+      hintBarEl.appendChild(makeLegend("bg-amber-400", "", tx("Lyd & EQ", "Sound & EQ"), () => triggerColorShortcut("f_yellow")));
+      hintBarEl.appendChild(makeLegend("bg-sky-400", "", tx("Søk", "Search"), () => triggerColorShortcut("f_blue")));
     }
-    hintBarEl.appendChild(left);
 
-    const right = document.createElement("div");
-    right.className = "flex items-center gap-2";
-    if (isTvKiosk) {
-      const zoomWrap = document.createElement("div");
-      zoomWrap.className = "inline-flex items-center gap-1 rounded-xl border border-white/12 bg-white/[0.05] px-1.5 py-0.5";
-      const zOutBtn = document.createElement("button");
-      zOutBtn.type = "button";
-      zOutBtn.className = "rounded-lg px-2 py-0.5 text-xs font-extrabold text-zinc-200 hover:bg-white/15";
-      zOutBtn.textContent = "A−";
-      zOutBtn.addEventListener("click", () => applyStoredTvZoom(-1));
-      const zLbl = document.createElement("span");
-      zLbl.id = "tv-kiosk-zoom-label";
-      zLbl.className = "min-w-[2.8rem] text-center font-mono text-[10px] font-bold text-amber-300";
-      zLbl.textContent = "100%";
-      const zInBtn = document.createElement("button");
-      zInBtn.type = "button";
-      zInBtn.className = "rounded-lg px-2 py-0.5 text-xs font-extrabold text-zinc-200 hover:bg-white/15";
-      zInBtn.textContent = "A+";
-      zInBtn.addEventListener("click", () => applyStoredTvZoom(1));
-      zoomWrap.appendChild(zOutBtn);
-      zoomWrap.appendChild(zLbl);
-      zoomWrap.appendChild(zInBtn);
-      right.appendChild(zoomWrap);
-
-      const classicBtn = document.createElement("button");
-      classicBtn.type = "button";
-      classicBtn.className =
-        "rounded-xl border border-white/15 bg-white/[0.07] px-3 py-1 text-[11px] font-extrabold text-amber-200 transition hover:bg-white/15";
-      classicBtn.textContent = tx("Bytt til klassisk TV-hvileskjerm", "Switch to Classic TV Standby");
-      classicBtn.addEventListener("click", switchBackToClassicHud);
-      right.appendChild(classicBtn);
-    } else {
+    if (!isTvKiosk) {
       const exitTestBtn = document.createElement("button");
       exitTestBtn.type = "button";
+      exitTestBtn.setAttribute("data-tv-ignore", "1");
       exitTestBtn.className =
-        "rounded-xl border border-white/15 bg-white/[0.07] px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:bg-white/15";
-      exitTestBtn.textContent = tx("Avslutt fjernkontroll-modus", "Exit Remote Mode");
+        "ml-1 rounded-full border border-white/15 bg-white/[0.07] px-2.5 py-0.5 text-[10px] font-bold text-zinc-300 hover:bg-white/15";
+      exitTestBtn.textContent = tx("Avslutt", "Exit");
       exitTestBtn.addEventListener("click", () => disableRemoteMode());
-      right.appendChild(exitTestBtn);
+      hintBarEl.appendChild(exitTestBtn);
     }
-    hintBarEl.appendChild(right);
-    document.body.appendChild(hintBarEl);
 
-    // Legg også A− / A+ skalering inn i ☰ Hurtigmenyen øverst til høyre slik at den alltid nås fra toppen med 2 klikk
+    document.body.appendChild(hintBarEl);
+    wakeHintBarBriefly();
+
+    // Legg TV-størrelse (A− / A+) og «Bytt til klassisk TV-hvileskjerm» ryddig inn i ☰ Hurtigmenyen øverst til høyre
     if (isTvKiosk && !document.getElementById("tv-kiosk-quick-zoom-row")) {
       const quickPop = document.getElementById("quick-prefs-popover");
       if (quickPop) {
+        const qBox = document.createElement("div");
+        qBox.id = "tv-kiosk-quick-zoom-row";
+        qBox.className = "mt-2 space-y-1.5 rounded-2xl border border-amber-400/25 bg-amber-500/10 p-2.5";
+
         const qRow = document.createElement("div");
-        qRow.id = "tv-kiosk-quick-zoom-row";
-        qRow.className =
-          "mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/25 bg-amber-500/10 px-3 py-2";
+        qRow.className = "flex items-center justify-between gap-2";
         const qTitle = document.createElement("span");
         qTitle.className = "text-[11px] font-extrabold text-amber-100";
         qTitle.textContent = tx("TV-størrelse", "TV Scale");
@@ -1746,7 +1819,17 @@
         qCtrls.appendChild(qPlus);
         qRow.appendChild(qTitle);
         qRow.appendChild(qCtrls);
-        quickPop.insertBefore(qRow, quickPop.children[1] || null);
+        qBox.appendChild(qRow);
+
+        const classicBtn = document.createElement("button");
+        classicBtn.type = "button";
+        classicBtn.className =
+          "w-full rounded-xl border border-white/15 bg-black/40 px-3 py-1.5 text-center text-[11px] font-extrabold text-amber-200 hover:bg-white/15";
+        classicBtn.textContent = tx("Bytt til klassisk TV-hvileskjerm", "Switch to Classic TV Standby");
+        classicBtn.addEventListener("click", switchBackToClassicHud);
+        qBox.appendChild(classicBtn);
+
+        quickPop.insertBefore(qBox, quickPop.children[1] || null);
       }
     }
   }

@@ -324,10 +324,21 @@ async function dispatchTrustedKey(tabId, keyName) {
   });
 }
 
+let cachedViewport = { tabId: 0, vw: 1920, vh: 1080, ts: 0 };
+
 async function movePointerBy(tabId, dx, dy) {
-  const hudInfo = await sendHudMessage(tabId, { type: "get_viewport" });
-  const vw = (hudInfo && hudInfo.vw) || 1920;
-  const vh = (hudInfo && hudInfo.vh) || 1080;
+  const now = Date.now();
+  if (cachedViewport.tabId !== tabId || now - cachedViewport.ts > 4000) {
+    const hudInfo = await sendHudMessage(tabId, { type: "get_viewport" });
+    cachedViewport = {
+      tabId,
+      vw: (hudInfo && hudInfo.vw) || 1920,
+      vh: (hudInfo && hudInfo.vh) || 1080,
+      ts: now,
+    };
+  }
+  const vw = cachedViewport.vw;
+  const vh = cachedViewport.vh;
 
   let nextX = pointerX + dx;
   let nextY = pointerY + dy;
@@ -341,6 +352,7 @@ async function movePointerBy(tabId, dx, dy) {
   }
   pointerX = Math.max(16, Math.min(vw - 16, Math.round(nextX)));
   pointerY = Math.max(16, Math.min(vh - 16, Math.round(nextY)));
+  pointerParked = false;
 
   await sendCdp(tabId, "Input.dispatchMouseEvent", {
     type: "mouseMoved",
@@ -357,7 +369,7 @@ async function movePointerBy(tabId, dx, dy) {
       deltaY: scrollDy,
     });
   }
-  await sendHudMessage(tabId, {
+  sendHudMessage(tabId, {
     type: "pointer_update",
     x: pointerX,
     y: pointerY,
@@ -437,9 +449,9 @@ async function handleStreamingCecKey(tab, key) {
     return;
   }
 
-  // I TV-Fokus: parker alltid pekeren i hjørnet (2,2) så snart brukeren blar med piltastene
-  if (navMode === "spatial" && (key === "up" || key === "down" || key === "left" || key === "right")) {
-    await parkPointerAway(tabId);
+  // I TV-Fokus: parker pekeren i hjørnet (2,2) asynkront uten å blokkere piltast-responsen
+  if (navMode === "spatial" && !pointerParked && (key === "up" || key === "down" || key === "left" || key === "right")) {
+    void parkPointerAway(tabId);
   }
 
   // Gi HUD (TV-Fokus, skjermtastatur og tjenestevelger) førsterett hvis en modal/meny er åpen,

@@ -197,6 +197,41 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertIn("openFullscreenTvTouchpad", app_js)
         self.assertIn("{ passive: false }", app_js)
 
+    def test_10foot_tv_interface_clean_poster_wall_spotlight_and_60fps_hooks(self) -> None:
+        html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        css = (REPO_ROOT / "app" / "static" / "src" / "input.css").read_text(encoding="utf-8")
+        app_js = (REPO_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        tv_js = (REPO_ROOT / "app" / "static" / "js" / "tv-remote.js").read_text(encoding="utf-8")
+
+        for required_id in (
+            "tv-main-section",
+            "tv-top-bar",
+            "movies-cinema-prefs-menu",
+            "movies-spotlight-bar",
+            "movies-spotlight-title",
+            "movies-catalog-grid",
+            "movie-detail-modal",
+            "movie-detail-play-tv-btn",
+            "movie-detail-play-web-btn",
+        ):
+            self.assertIn(f'id="{required_id}"', html)
+
+        # Sikre at strømmeflisene ikke viser rå domene-URL-er og at filmseksjonen er fri for rotete OS-emojier
+        sub_start = html.index('id="tv-subpanel-movies"')
+        sub_end = html.index('id="tv-subpanel-cast"')
+        movies_sub = html[sub_start:sub_end]
+        for raw_domain in ("tv.nrk.no", "primevideo.com", "disneyplus.com", "tv.apple.com"):
+            self.assertNotIn(raw_domain, movies_sub)
+        for noisy_emoji in ("🕯️", "💥", "💿", "📺", "📱", "💾", "🌐", "🎬", "🔄", "📁"):
+            self.assertNotIn(noisy_emoji, movies_sub)
+
+        self.assertIn("content-visibility: auto", css)
+        self.assertIn("lastRenderedMoviesCatalogSig", app_js)
+        self.assertIn("updateMoviesSpotlight", app_js)
+        self.assertIn("openMovieDetailModal", app_js)
+        self.assertIn("flushCoalescedTvStreamingMove", app_js)
+        self.assertIn("tryFindNextInUniformGrid", tv_js)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2607,7 +2607,17 @@ html.tv-kiosk-mode .tv-kiosk-hide {
   display: none !important;
 }
 
-/* Romslig, oversiktlig høy-oppløst rutenett på widescreen 1080p60 TV */
+/* Romslig, oversiktlig høy-oppløst rutenett på widescreen 1080p60 TV + 60 FPS CSS content-visibility */
+#movies-catalog-grid > .tv-media-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+  contain: layout style paint;
+}
+
+#ab-shelf-grid > [data-book-uid] {
+  contain: layout style paint;
+}
+
 @media (min-width: 1500px) {
   html.tv-kiosk-mode #movies-catalog-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
@@ -2615,6 +2625,25 @@ html.tv-kiosk-mode .tv-kiosk-hide {
   html.tv-kiosk-mode #ab-shelf-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   }
+}
+
+/* Fjern Matryoshka-bokser rundt #view-tv og rydde topplinjen på 10-fots HDMI-TV */
+html.tv-kiosk-mode #tv-main-section {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0.25rem 0 0 !important;
+}
+
+html.tv-kiosk-mode #fleet-switcher-btn,
+html.tv-kiosk-mode #midio-top-header-pill .only-theme-nordic,
+html.tv-kiosk-mode #midio-top-header-pill .only-theme-hifi,
+html.tv-kiosk-mode #midio-top-header-pill .only-theme-bento {
+  display: none !important;
+}
+
+html.tv-kiosk-mode .tv-media-card {
+  box-shadow: none !important;
 }
 
 /* Hold søkevinduet og trefflisten fullt synlig OVER skjermtastaturet på TV */

@@ -112,25 +112,26 @@
 
     .hud-pill {
       position: fixed;
-      top: 14px;
-      right: 18px;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 8px 14px;
+      gap: 11px;
+      padding: 6px 14px;
       border-radius: 9999px;
-      background: rgba(9, 9, 11, 0.92);
-      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      background: rgba(11, 13, 19, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.16);
       color: #f4f4f5;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
-      box-shadow: 0 10px 28px rgba(0,0,0,0.75);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.72);
       pointer-events: auto;
       transition: opacity 0.25s ease;
       z-index: 11;
     }
     .hud-pill.is-faded { opacity: 0; pointer-events: none; }
-    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 9999px; margin-right: 5px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 9999px; margin-right: 5px; }
     .dot-red { background: #f43f5e; }
     .dot-green { background: #10b981; }
     .dot-yellow { background: #fbbf24; }
@@ -138,11 +139,11 @@
     .home-btn {
       cursor: pointer;
       border: none;
-      background: rgba(244, 63, 94, 0.2);
+      background: rgba(244, 63, 94, 0.18);
       color: #ffe4e6;
       border-radius: 9999px;
-      padding: 4px 10px;
-      font-size: 12px;
+      padding: 3px 10px;
+      font-size: 11.5px;
       font-weight: 800;
     }
 
@@ -153,7 +154,7 @@
       display: flex;
       justify-content: center;
       padding: 18px;
-      background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.82) 28%);
+      background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.84) 28%);
       pointer-events: auto;
       z-index: 12;
     }
@@ -161,12 +162,12 @@
     .panel {
       width: 100%;
       max-width: 980px;
-      background: rgba(9, 9, 11, 0.97);
-      border: 2px solid rgba(56, 189, 248, 0.55);
+      background: rgba(14, 15, 20, 0.97);
+      border: 1.5px solid rgba(255, 255, 255, 0.15);
       border-radius: 24px;
       padding: 16px 18px;
       color: #ffffff;
-      box-shadow: 0 20px 50px rgba(0,0,0,0.9);
+      box-shadow: 0 24px 56px rgba(0,0,0,0.92);
     }
     .kbd-split {
       display: grid;
@@ -345,14 +346,14 @@
   const homeBtn = document.createElement("button");
   homeBtn.type = "button";
   homeBtn.className = "home-btn";
-  homeBtn.appendChild(makeHudItem("dot-red", "Tilbake til Midio"));
+  homeBtn.appendChild(makeHudItem("dot-red", "Midio"));
   homeBtn.addEventListener("click", () => {
     chrome.runtime.sendMessage({ type: "hud_go_home" });
   });
   const kbdBtn = document.createElement("button");
   kbdBtn.type = "button";
   kbdBtn.className = "pill-btn";
-  kbdBtn.appendChild(makeHudItem("dot-green", "Mobil-innlogging / Tastatur"));
+  kbdBtn.appendChild(makeHudItem("dot-green", "Innlogging & Tastatur"));
   kbdBtn.addEventListener("click", () => {
     if (overlayState === "kbd") closeOverlay();
     else openKeyboard();
@@ -361,7 +362,7 @@
   const audioBtn = document.createElement("button");
   audioBtn.type = "button";
   audioBtn.className = "pill-btn";
-  const modeSpan = makeHudItem("dot-yellow", "Lyd, Stemning & Rom");
+  const modeSpan = makeHudItem("dot-yellow", "Lyd & Lys");
   audioBtn.appendChild(modeSpan);
   audioBtn.addEventListener("click", () => {
     if (overlayState === "audio") closeOverlay();
@@ -371,7 +372,7 @@
   const svcBtn = document.createElement("button");
   svcBtn.type = "button";
   svcBtn.className = "pill-btn";
-  svcBtn.appendChild(makeHudItem("dot-blue", "Tjeneste / Modus"));
+  svcBtn.appendChild(makeHudItem("dot-blue", "Tjenester"));
   svcBtn.addEventListener("click", () => {
     if (overlayState === "switcher") closeOverlay();
     else openSwitcher();
@@ -534,7 +535,7 @@
     if (hudTimer) clearTimeout(hudTimer);
     hudTimer = setTimeout(() => {
       if (overlayState === "none") hudPill.classList.add("is-faded");
-    }, 4200);
+    }, 2800);
 
     if (showCursor) {
       cursorEl.classList.remove("is-hidden");
@@ -1680,11 +1681,22 @@
     hudPill.classList.remove("is-faded");
   }
 
-  // Auto-marker første profilkort/filmkort (og «Spill av» så snart en filmdetalj-modal åpnes eller lukkes!)
+  // Auto-marker første profilkort/filmkort (og «Spill av» ved filmdetalj-modal), uten å skanne hele DOM-treet i bakgrunnen når fokus allerede er gyldig!
   let lastSeenModalEl = null;
+  let lastAutoFocusHref = "";
   function syncAutoSpatialFocus() {
     if (currentMode !== "spatial" || overlayState !== "none" || isActiveFullscreenOrLargeVideo()) return;
-    const modalNow = findActiveModalScope();
+    const hrefNow = window.location.href;
+    const hasConnectedFocus = Boolean(focusedEl && document.contains(focusedEl));
+    const quickModalProbe = document.querySelector(
+      "[aria-modal='true'], [role='dialog'], .previewModal--container, .previewModal--wrapper, [data-uia='preview-modal-container']"
+    );
+    // 0-CPU hurtigutgang når verken URL, modal-tilstand eller gyldig fokus har endret seg
+    if (hasConnectedFocus && hrefNow === lastAutoFocusHref && Boolean(quickModalProbe) === Boolean(lastSeenModalEl)) {
+      return;
+    }
+    lastAutoFocusHref = hrefNow;
+    const modalNow = quickModalProbe ? findActiveModalScope() : null;
     if (modalNow && modalNow !== lastSeenModalEl) {
       lastSeenModalEl = modalNow;
       const playOrFirst = pickInitialCandidate(collectSpatialCandidates(), false);
@@ -1694,13 +1706,13 @@
     if (!modalNow && lastSeenModalEl) {
       lastSeenModalEl = null;
     }
-    if (!focusedEl || !document.contains(focusedEl)) {
+    if (!hasConnectedFocus) {
       const first = pickInitialCandidate(collectSpatialCandidates(), false);
       if (first) applySpatialFocus(first);
     }
   }
-  setTimeout(syncAutoSpatialFocus, 650);
-  setInterval(syncAutoSpatialFocus, 650);
+  setTimeout(syncAutoSpatialFocus, 600);
+  setInterval(syncAutoSpatialFocus, 1200);
 
   wakeHud(false);
 

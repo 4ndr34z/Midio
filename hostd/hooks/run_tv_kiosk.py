@@ -399,6 +399,8 @@ def _build_chromium_argv(
         "--enable-features=UseOzonePlatform,CanvasOopRasterization",
         "--ignore-gpu-blocklist",
         "--enable-gpu-rasterization",
+        "--enable-oop-rasterization",
+        "--num-raster-threads=2",
         "--enable-zero-copy",
         "--disable-smooth-scrolling",
         f"--force-device-scale-factor={scale_factor}",
