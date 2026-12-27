@@ -20349,8 +20349,6 @@
   function syncTvStreamRemoteViewportClass() {
     const remoteCard = document.getElementById("tv-streaming-remote-card");
     const isOpen = Boolean(
-      activeMainView === "tv" &&
-      (movieState?.subtab || "movies") === "movies" &&
       remoteCard &&
       !remoteCard.classList.contains("hidden") &&
       !document.documentElement.classList.contains("tv-kiosk-mode")
@@ -20362,6 +20360,8 @@
     const activePill = document.getElementById("tv-streaming-active-pill");
     const activeName = document.getElementById("tv-streaming-active-name");
     const homeTopBtn = document.getElementById("tv-streaming-home-top-btn");
+    const openBanner = document.getElementById("tv-streaming-open-remote-banner");
+    const bannerLabel = document.getElementById("tv-streaming-banner-label");
     const remoteCard = document.getElementById("tv-streaming-remote-card");
     const remoteHeading = document.getElementById("tv-stream-remote-heading");
     const svcId = tvStream && tvStream.service ? String(tvStream.service) : "";
@@ -20392,15 +20392,24 @@
       homeTopBtn.classList.toggle("hidden", !svcId);
       homeTopBtn.classList.toggle("inline-flex", Boolean(svcId));
     }
+    if (openBanner) {
+      openBanner.classList.toggle("hidden", !svcId);
+      openBanner.classList.toggle("flex", Boolean(svcId));
+    }
+    if (bannerLabel) {
+      bannerLabel.textContent = svcName
+        ? tx(`${svcName} er aktiv på TV-en`, `${svcName} is active on TV`)
+        : tx("Aktiv på TV", "Active on TV");
+    }
     if (remoteHeading) {
       remoteHeading.textContent = svcName
         ? tx(`${svcName} • På TV`, `${svcName} • On TV`)
         : tx("TV-Fjernkontroll", "TV Remote");
     }
     if (remoteCard) {
-      const autoShow = Boolean(svcId) && tvStreamingPadUserClosedForService !== svcId;
-      const showCard = !document.documentElement.classList.contains("tv-kiosk-mode") && (tvStreamingPadForceOpen || autoShow);
-      remoteCard.classList.toggle("hidden", !showCard);
+      const showModal = !document.documentElement.classList.contains("tv-kiosk-mode") && Boolean(tvStreamingPadForceOpen);
+      remoteCard.classList.toggle("hidden", !showModal);
+      remoteCard.classList.toggle("flex", showModal);
     }
     syncTvStreamRemoteViewportClass();
 
@@ -22308,20 +22317,34 @@
         if (svc) openTvStreamingService(svc);
       });
     });
-    document.getElementById("tv-streaming-toggle-pad-btn")?.addEventListener("click", () => {
-      const card = document.getElementById("tv-streaming-remote-card");
-      const nowHidden = card ? card.classList.contains("hidden") : true;
-      tvStreamingPadForceOpen = nowHidden;
-      if (!nowHidden) {
-        tvStreamingPadUserClosedForService = String(lastKnownStatus?.tv_streaming?.service || "manual");
-      }
+    const openFullscreenTvTouchpad = () => {
+      tvStreamingPadUserClosedForService = "";
+      tvStreamingPadForceOpen = true;
       renderTvStreamingState(lastKnownStatus?.tv_streaming || null);
-    });
-    document.getElementById("tv-stream-close-pad-btn")?.addEventListener("click", () => {
+    };
+    const closeFullscreenTvTouchpad = () => {
       tvStreamingPadForceOpen = false;
       tvStreamingPadUserClosedForService = String(lastKnownStatus?.tv_streaming?.service || "manual");
       renderTvStreamingState(lastKnownStatus?.tv_streaming || null);
+    };
+    document.getElementById("tv-streaming-toggle-pad-btn")?.addEventListener("click", openFullscreenTvTouchpad);
+    document.getElementById("tv-streaming-open-modal-btn")?.addEventListener("click", openFullscreenTvTouchpad);
+    document.getElementById("tv-stream-close-pad-btn")?.addEventListener("click", closeFullscreenTvTouchpad);
+    const remoteModalBackdrop = document.getElementById("tv-streaming-remote-card");
+    remoteModalBackdrop?.addEventListener("click", (ev) => {
+      if (ev.target === remoteModalBackdrop) closeFullscreenTvTouchpad();
     });
+    // Lås fullskjerm-modalen 100 % mot iOS Safari / Android viewport-sveip og rubber-banding
+    remoteModalBackdrop?.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("#tv-stream-drawer-av, input, textarea")) {
+          return;
+        }
+        if (ev.cancelable) ev.preventDefault();
+      },
+      { passive: false }
+    );
     document.getElementById("tv-streaming-home-top-btn")?.addEventListener("click", () => closeTvStreamingToHome());
     document.getElementById("tv-stream-home-btn")?.addEventListener("click", () => closeTvStreamingToHome());
 
@@ -22529,8 +22552,12 @@
       btn.addEventListener("click", () => {
         const mode = btn.getAttribute("data-tv-pad-mode") === "dpad" ? "dpad" : "touchpad";
         pulseHaptic(6);
-        document.getElementById("tv-pad-pane-touchpad")?.classList.toggle("hidden", mode !== "touchpad");
-        document.getElementById("tv-pad-pane-dpad")?.classList.toggle("hidden", mode !== "dpad");
+        const tpPane = document.getElementById("tv-pad-pane-touchpad");
+        const dpPane = document.getElementById("tv-pad-pane-dpad");
+        tpPane?.classList.toggle("hidden", mode !== "touchpad");
+        tpPane?.classList.toggle("grid", mode === "touchpad");
+        dpPane?.classList.toggle("hidden", mode !== "dpad");
+        dpPane?.classList.toggle("flex", mode === "dpad");
         document.querySelectorAll("[data-tv-pad-mode]").forEach((b) => {
           const act = b.getAttribute("data-tv-pad-mode") === mode;
           b.className = act
@@ -22574,6 +22601,73 @@
       const willOpen = Boolean(avDrawer?.classList.contains("hidden"));
       syncRemoteDrawersUi(willOpen ? "av" : "");
     });
+    document.querySelectorAll("[data-tv-close-drawer]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        pulseHaptic(6);
+        syncRemoteDrawersUi("");
+      });
+    });
+
+    // Kontinuerlig dra-rulling på høyre rullesøyle (i tillegg til trykk oppe/nede)
+    const scrollStrip = document.getElementById("tv-stream-scroll-strip");
+    let stripSuppressNextClick = false;
+    if (scrollStrip) {
+      let stripActive = false;
+      let stripLastY = 0;
+      let stripMoved = 0;
+      let stripAccumDy = 0;
+      let stripTimer = null;
+
+      const flushStripScroll = () => {
+        stripTimer = null;
+        if (Math.abs(stripAccumDy) < 6) return;
+        const sendDy = Math.round(stripAccumDy);
+        stripAccumDy = 0;
+        sendTvStreamingInput({ kind: "scroll", dy: sendDy });
+      };
+
+      scrollStrip.addEventListener(
+        "touchmove",
+        (ev) => {
+          if (ev.cancelable) ev.preventDefault();
+        },
+        { passive: false }
+      );
+      scrollStrip.addEventListener("pointerdown", (ev) => {
+        stripActive = true;
+        stripLastY = ev.clientY;
+        stripMoved = 0;
+        stripAccumDy = 0;
+      });
+      scrollStrip.addEventListener("pointermove", (ev) => {
+        if (!stripActive) return;
+        const dy = ev.clientY - stripLastY;
+        stripLastY = ev.clientY;
+        stripMoved += Math.abs(dy);
+        if (stripMoved > 10) {
+          stripSuppressNextClick = true;
+          stripAccumDy += dy * 3.2;
+          if (!stripTimer) {
+            stripTimer = setTimeout(flushStripScroll, 45);
+          }
+        }
+      });
+      const endStrip = () => {
+        if (!stripActive) return;
+        stripActive = false;
+        if (stripTimer) {
+          clearTimeout(stripTimer);
+          flushStripScroll();
+        }
+        if (stripSuppressNextClick) {
+          setTimeout(() => {
+            stripSuppressNextClick = false;
+          }, 80);
+        }
+      };
+      scrollStrip.addEventListener("pointerup", endStrip);
+      scrollStrip.addEventListener("pointercancel", endStrip);
+    }
 
     document.querySelectorAll("[data-tv-stream-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -22586,6 +22680,7 @@
     });
     document.querySelectorAll("[data-tv-stream-scroll]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (stripSuppressNextClick) return;
         const dy = Number(btn.getAttribute("data-tv-stream-scroll") || 0);
         if (dy) {
           pulseHaptic(6);
@@ -22648,7 +22743,7 @@
         const rect = touchpad.getBoundingClientRect();
         const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
         const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
-        touchCursor.style.transform = `translate3d(${x - 18}px, ${y - 18}px, 0)`;
+        touchCursor.style.transform = `translate3d(${x - 20}px, ${y - 20}px, 0)`;
         touchCursor.style.opacity = "1";
       };
 
@@ -22662,7 +22757,19 @@
         sendTvStreamingInput({ kind: "move", dx: sendDx, dy: sendDy });
       };
 
+      touchpad.addEventListener(
+        "touchmove",
+        (ev) => {
+          if (ev.cancelable) ev.preventDefault();
+        },
+        { passive: false }
+      );
+
       touchpad.addEventListener("pointerdown", (ev) => {
+        // Lukk eventuell åpen overleggs-skuff når brukeren berører styreflaten
+        if ((kbdDrawer && !kbdDrawer.classList.contains("hidden")) || (avDrawer && !avDrawer.classList.contains("hidden"))) {
+          syncRemoteDrawersUi("");
+        }
         padActive = true;
         startX = ev.clientX;
         startY = ev.clientY;

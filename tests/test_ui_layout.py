@@ -163,9 +163,13 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
 
         for required_id in (
             "tv-streaming-remote-card",
+            "tv-streaming-remote-deck",
+            "tv-streaming-open-remote-banner",
+            "tv-streaming-open-modal-btn",
             "tv-pad-pane-touchpad",
             "tv-pad-pane-dpad",
             "tv-stream-touchpad",
+            "tv-stream-scroll-strip",
             "tv-stream-touch-cursor",
             "tv-stream-toggle-kbd-btn",
             "tv-stream-toggle-av-btn",
@@ -176,17 +180,22 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{required_id}"', html)
 
-        # Sikre at fjernkontroll-kortet og innloggingsmodalen bruker monokrome SVG-er uten OS-emojier eller stiplet ramme
+        # Sikre at fjernkontrollen er en låst fullskjerm-modal utenfor <main> uten OS-emojier eller stiplet ramme
+        main_end = html.index("</main>")
         remote_start = html.index('id="tv-streaming-remote-card"')
-        remote_end = html.index('id="movies-tv-remote-card"')
+        remote_end = html.index('id="tv-device-login-modal"')
+        self.assertGreater(remote_start, main_end)
         remote_block = html[remote_start:remote_end]
+        self.assertIn("fixed inset-0", remote_block)
+        self.assertIn("h-[100dvh]", remote_block)
         self.assertNotIn("border-dashed", remote_block)
         for noisy_emoji in ("⬆️", "⬇️", "↩️", "⏯", "🖱️", "📱", "🏠", "👁️", "🕯️", "💥", "⚖️"):
             self.assertNotIn(noisy_emoji, remote_block)
 
         self.assertIn("tv-stream-remote-open", css)
-        self.assertIn("is-idle-miniplayer", css)
-        self.assertIn("syncTvStreamRemoteViewportClass", app_js)
+        self.assertIn("overscroll-behavior: none", css)
+        self.assertIn("openFullscreenTvTouchpad", app_js)
+        self.assertIn("{ passive: false }", app_js)
 
 
 if __name__ == "__main__":

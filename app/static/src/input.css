@@ -2757,14 +2757,23 @@ html[data-theme="roon"] .tv-remote-focused {
   box-shadow: 0 0 0 7px #10b981, 0 0 22px rgba(16, 185, 129, 0.85) !important;
 }
 
-/* --- ANODIZED OBSIDIAN TV-FJERNKONTROLL & TOMMELSONE-OPTIMALISERING --- */
-html.tv-stream-remote-open #spatial-floating-miniplayer.is-idle-miniplayer {
-  display: none !important;
+/* --- ANODIZED OBSIDIAN FULLSKJERM TV-FJERNKONTROLL (100% LÅST MOT SVEIP-SCROLL) --- */
+html.tv-stream-remote-open,
+html.tv-stream-remote-open body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
 }
 
-html[data-theme="spatial"].tv-stream-remote-open #midio-page-shell,
-html:not([data-theme]).tv-stream-remote-open #midio-page-shell {
-  padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px));
+#tv-streaming-remote-deck {
+  padding-top: max(env(safe-area-inset-top, 0px), 0.75rem);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.85rem);
+}
+
+@media (min-width: 640px) {
+  #tv-streaming-remote-deck {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+  }
 }
 
 /* Bevar autentisk mørk anodisert maskinvare-finish i alle 5 temaer (inkludert Roon Editorial) */

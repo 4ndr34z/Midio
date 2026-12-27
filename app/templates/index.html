@@ -2741,14 +2741,13 @@
                   <button
                     type="button"
                     id="tv-streaming-toggle-pad-btn"
-                    class="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-xs font-bold text-zinc-100 transition hover:border-amber-400/40 hover:bg-white/10"
+                    class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-400/15 px-3.5 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-400/25"
                   >
                     <svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                      <rect x="6" y="2" width="12" height="20" rx="3" />
-                      <circle cx="12" cy="8" r="2" />
-                      <path stroke-linecap="round" d="M10 15h4M12 13v4" />
+                      <rect x="3" y="4" width="18" height="16" rx="4" />
+                      <circle cx="12" cy="12" r="1.25" fill="currentColor" />
                     </svg>
-                    <span>Fjernkontroll</span>
+                    <span>Fullskjerm-styreflate</span>
                   </button>
                   <button
                     type="button"
@@ -2863,390 +2862,27 @@
                   </div>
                 </button>
               </div>
-            </div>
 
-            <!-- Mobil / Nettbrett Fjernkontroll for TV-strømmetjenester (Anodized Obsidian Deck, skjules på selve TV-skjermen) -->
-            <div
-              id="tv-streaming-remote-card"
-              class="obsidian-remote-deck tv-kiosk-hide mx-auto hidden w-full max-w-md rounded-[1.75rem] border border-white/[0.09] bg-[#111216]/95 p-3.5 text-zinc-100 shadow-[0_24px_60px_rgba(0,0,0,0.78)] backdrop-blur-xl sm:p-4"
-            >
-              <!-- 1. Slank topplinje: Aktiv tjeneste + Avslutt / Skjul -->
-              <div class="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-2.5">
-                <div class="flex min-w-0 items-center gap-2 pl-1">
-                  <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"></span>
-                  <span id="tv-stream-remote-heading" class="truncate text-[11px] font-black uppercase tracking-[0.14em] text-zinc-100">TV-Fjernkontroll</span>
+              <!-- Kompakt hurtigbanner på siden når en strømmetjeneste kjører på TV (åpner låst fullskjerm-styreflate med ett trykk) -->
+              <div
+                id="tv-streaming-open-remote-banner"
+                class="tv-kiosk-hide mt-3.5 hidden items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-[#111216]/90 px-3.5 py-2.5"
+              >
+                <div class="flex min-w-0 items-center gap-2">
+                  <span class="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400"></span>
+                  <span id="tv-streaming-banner-label" class="truncate text-xs font-extrabold text-zinc-100">Aktiv på TV</span>
                 </div>
-                <div class="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    id="tv-stream-home-btn"
-                    title="Avslutt strømmetjeneste og gå tilbake til Midio på TV"
-                    class="obsidian-remote-btn inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 text-[11px] font-bold text-zinc-200 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200 active:scale-95"
-                  >
-                    <svg class="h-3.5 w-3.5 text-rose-300/90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-                    </svg>
-                    <span>Avslutt</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="tv-stream-close-pad-btn"
-                    aria-label="Skjul fjernkontroll"
-                    title="Skjul fjernkontroll"
-                    class="obsidian-remote-btn flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-zinc-400 transition hover:bg-white/12 hover:text-white active:scale-95"
-                  >
-                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
-              <!-- 2. Modusveksler: Styreflate <-> Piltaster (D-Pad) -->
-              <div class="mt-3 grid grid-cols-2 gap-1 rounded-full border border-white/[0.07] bg-[#090a0d] p-1" role="tablist">
                 <button
                   type="button"
-                  data-tv-pad-mode="touchpad"
-                  class="obsidian-remote-btn tv-pad-mode-btn is-active inline-flex items-center justify-center gap-1.5 rounded-full bg-white/[0.13] py-1.5 text-[11px] font-extrabold text-white shadow-sm transition"
+                  id="tv-streaming-open-modal-btn"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-black text-zinc-950 shadow transition hover:bg-amber-300 active:scale-95"
                 >
-                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <rect x="3" y="4" width="18" height="16" rx="4" />
                     <circle cx="12" cy="12" r="1.25" fill="currentColor" />
                   </svg>
-                  <span>Styreflate</span>
+                  <span>Åpne styreflate</span>
                 </button>
-                <button
-                  type="button"
-                  data-tv-pad-mode="dpad"
-                  class="obsidian-remote-btn tv-pad-mode-btn inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-bold text-zinc-400 transition hover:text-zinc-200"
-                >
-                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l3 3H9l3-3zm0 18l-3-3h6l-3 3zM3 12l3-3v6l-3-3zm18 0l-3 3V9l3 3z" />
-                  </svg>
-                  <span>Piltaster</span>
-                </button>
-              </div>
-
-              <!-- 3A. Taktil Styreflate + Integrert vertikal rullesøyle langs høyre kant -->
-              <div id="tv-pad-pane-touchpad" class="mt-2.5 grid grid-cols-[1fr_3.1rem] gap-2">
-                <div
-                  id="tv-stream-touchpad"
-                  style="touch-action: none; overscroll-behavior: contain;"
-                  class="group relative flex h-48 select-none flex-col items-center justify-center overflow-hidden rounded-[1.45rem] border border-white/[0.08] bg-gradient-to-b from-[#1a1c23] to-[#0c0d12] p-4 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.08),inset_0_-14px_28px_rgba(0,0,0,0.68)] transition active:border-amber-400/40 sm:h-52"
-                >
-                  <!-- Diskret mikrotekstur / sentermarkør som på fysisk Apple TV Remote -->
-                  <span class="pointer-events-none h-1.5 w-1.5 rounded-full bg-white/20 transition duration-150 group-active:scale-150 group-active:bg-amber-400/80" aria-hidden="true"></span>
-                  <span
-                    id="tv-stream-touch-cursor"
-                    class="pointer-events-none absolute left-0 top-0 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400/20 opacity-0 ring-1 ring-amber-300/50 transition-opacity duration-150"
-                    aria-hidden="true"
-                  ></span>
-                  <span class="pointer-events-none absolute inset-x-4 bottom-3 text-[10px] font-semibold tracking-wide text-zinc-500">
-                    Sveip for peker • Trykk for klikk
-                  </span>
-                </div>
-
-                <!-- Taktil vertikal rullesøyle for høyre tommel -->
-                <div class="flex h-48 flex-col overflow-hidden rounded-[1.35rem] border border-white/[0.08] bg-[#15171e] shadow-inner sm:h-52">
-                  <button
-                    type="button"
-                    data-tv-stream-scroll="-320"
-                    aria-label="Rull opp"
-                    title="Rull opp"
-                    class="obsidian-remote-btn flex flex-1 items-center justify-center text-zinc-300 transition hover:bg-white/[0.07] hover:text-white active:bg-white/15"
-                  >
-                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M18 15l-6-6-6 6" />
-                    </svg>
-                  </button>
-                  <div class="mx-2 select-none border-y border-white/[0.06] py-1 text-center font-mono text-[8px] font-bold uppercase tracking-widest text-zinc-500">
-                    Rull
-                  </div>
-                  <button
-                    type="button"
-                    data-tv-stream-scroll="320"
-                    aria-label="Rull ned"
-                    title="Rull ned"
-                    class="obsidian-remote-btn flex flex-1 items-center justify-center text-zinc-300 transition hover:bg-white/[0.07] hover:text-white active:bg-white/15"
-                  >
-                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
-              <!-- 3B. Fysisk 5-veis D-Pad for TV-rutenett og menyer -->
-              <div id="tv-pad-pane-dpad" class="mt-2.5 hidden">
-                <div class="mx-auto grid h-48 max-w-[15rem] grid-cols-3 grid-rows-3 gap-2 rounded-[1.6rem] border border-white/[0.08] bg-[#14161c] p-3 shadow-inner sm:h-52">
-                  <div></div>
-                  <button
-                    type="button"
-                    data-tv-stream-key="ArrowUp"
-                    aria-label="Opp"
-                    class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
-                  >
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M18 15l-6-6-6 6" /></svg>
-                  </button>
-                  <div></div>
-
-                  <button
-                    type="button"
-                    data-tv-stream-key="ArrowLeft"
-                    aria-label="Venstre"
-                    class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
-                  >
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 18l-6-6 6-6" /></svg>
-                  </button>
-                  <button
-                    type="button"
-                    data-tv-stream-key="Enter"
-                    aria-label="OK / Velg"
-                    class="obsidian-remote-accent flex items-center justify-center rounded-full bg-amber-400 text-xs font-black tracking-wider text-zinc-950 shadow-[0_6px_18px_rgba(245,158,11,0.3)] transition hover:bg-amber-300 active:scale-95"
-                  >
-                    OK
-                  </button>
-                  <button
-                    type="button"
-                    data-tv-stream-key="ArrowRight"
-                    aria-label="Høyre"
-                    class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
-                  >
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18l6-6-6-6" /></svg>
-                  </button>
-
-                  <div></div>
-                  <button
-                    type="button"
-                    data-tv-stream-key="ArrowDown"
-                    aria-label="Ned"
-                    class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
-                  >
-                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" /></svg>
-                  </button>
-                  <div></div>
-                </div>
-              </div>
-
-              <!-- 4. Primære medietaster i tommelsonen: Tilbake • Spill / Pause • Fullskjerm -->
-              <div class="mt-2.5 grid grid-cols-[1fr_1.35fr_1fr] gap-2">
-                <button
-                  type="button"
-                  data-tv-stream-key="BrowserBack"
-                  class="obsidian-remote-btn inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-white/[0.08] bg-[#181b22] px-3 text-xs font-bold text-zinc-100 transition hover:bg-white/10 active:scale-95"
-                >
-                  <svg class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 14L4 9l5-5" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-                  </svg>
-                  <span>Tilbake</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-tv-stream-key="Space"
-                  class="obsidian-remote-accent inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-amber-400 px-4 text-xs font-black text-zinc-950 shadow-[0_8px_22px_rgba(245,158,11,0.26)] transition hover:bg-amber-300 active:scale-95"
-                >
-                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M5.5 5.2v13.6a.8.8 0 0 0 1.22.68l9.1-6.8a.8.8 0 0 0 0-1.36l-9.1-6.8a.8.8 0 0 0-1.22.68zM17.5 5h2.2v14h-2.2V5z" />
-                  </svg>
-                  <span>Spill / Pause</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-tv-stream-key="KeyF"
-                  class="obsidian-remote-btn inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-white/[0.08] bg-[#181b22] px-3 text-xs font-bold text-zinc-100 transition hover:bg-white/10 active:scale-95"
-                >
-                  <svg class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
-                  </svg>
-                  <span>Fullskjerm</span>
-                </button>
-              </div>
-
-              <!-- 5. Kompakt spole- og Lukk/Esc-rad -->
-              <div class="mt-2 grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  data-tv-stream-key="ArrowLeft"
-                  class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
-                >
-                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11 17l-5-5 5-5M18 17l-5-5 5-5" /></svg>
-                  <span>10s</span>
-                </button>
-                <button
-                  type="button"
-                  data-tv-stream-key="Escape"
-                  class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
-                >
-                  <span>Lukk / Esc</span>
-                </button>
-                <button
-                  type="button"
-                  data-tv-stream-key="ArrowRight"
-                  class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
-                >
-                  <span>10s</span>
-                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 17l5-5-5-5M6 17l5-5-5-5" /></svg>
-                </button>
-              </div>
-
-              <!-- 6. Sammenleggbar Verktøydokk: Tastatur • Logg inn • Lyd & Lys -->
-              <div class="mt-3 grid grid-cols-3 gap-1.5 border-t border-white/[0.07] pt-2.5">
-                <button
-                  type="button"
-                  id="tv-stream-toggle-kbd-btn"
-                  aria-expanded="false"
-                  class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
-                >
-                  <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                    <rect x="2" y="5" width="20" height="14" rx="2.5" />
-                    <path stroke-linecap="round" d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 15h8" />
-                  </svg>
-                  <span>Tastatur</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="tv-stream-open-device-login-btn"
-                  class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
-                >
-                  <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                    <rect x="4" y="11" width="16" height="10" rx="2" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 1 1 8 0v4" />
-                  </svg>
-                  <span>Logg inn</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="tv-stream-toggle-av-btn"
-                  aria-expanded="false"
-                  class="obsidian-remote-btn relative inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
-                >
-                  <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
-                    <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
-                    <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
-                    <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
-                    <line x1="2" y1="14" x2="6" y2="14" /><line x1="10" y1="8" x2="14" y2="8" /><line x1="18" y1="16" x2="22" y2="16" />
-                  </svg>
-                  <span>Lyd &amp; Lys</span>
-                  <span id="tv-stream-av-active-dot" class="hidden h-1.5 w-1.5 rounded-full bg-amber-400"></span>
-                </button>
-              </div>
-
-              <!-- Skuff A: Hurtig-tekstfelt for søk og skjemafelt på TV (lagres aldri i Midio) -->
-              <div id="tv-stream-drawer-kbd" class="mt-2.5 hidden rounded-2xl border border-white/[0.08] bg-[#0a0b0e] p-3">
-                <div class="flex items-center gap-1.5">
-                  <div class="relative flex flex-1 items-center">
-                    <input
-                      type="text"
-                      id="tv-stream-text-input"
-                      autocomplete="off"
-                      autocapitalize="none"
-                      spellcheck="false"
-                      placeholder="Søk eller skriv til TV-felt..."
-                      class="obsidian-remote-input w-full rounded-xl border border-white/12 bg-[#14161c] py-2 pl-3 pr-9 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      id="tv-stream-mask-btn"
-                      title="Skjul/vis passord mens du skriver"
-                      aria-label="Skjul eller vis passord"
-                      class="obsidian-remote-btn absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/10 hover:text-white"
-                    >
-                      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                      <span data-btn-label class="sr-only">Passord</span>
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    id="tv-stream-send-enter-btn"
-                    class="obsidian-remote-accent shrink-0 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-black text-zinc-950 shadow hover:bg-amber-300"
-                  >Send ↵</button>
-                </div>
-
-                <div class="mt-2 grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    id="tv-stream-send-text-btn"
-                    class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
-                  >Lim inn</button>
-                  <button
-                    type="button"
-                    data-tv-stream-key="Tab"
-                    class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
-                  >Neste felt ⇥</button>
-                  <button
-                    type="button"
-                    data-tv-stream-key="Backspace"
-                    class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
-                  >Slett ⌫</button>
-                </div>
-              </div>
-
-              <!-- Skuff B: Lydmodus (DSP), Stemningslys & Synkrone AirPlay 2 / Bluetooth-høyttalere -->
-              <div id="tv-stream-drawer-av" class="mt-2.5 hidden space-y-3 rounded-2xl border border-white/[0.08] bg-[#0a0b0e] p-3.5">
-                <div class="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    id="tv-stream-cinema-lights-btn"
-                    class="obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10"
-                  >
-                    <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" /></svg>
-                    <span data-btn-label>Kinolys: Av</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="tv-stream-cinema-fx-btn"
-                    class="obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10"
-                  >
-                    <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>
-                    <span data-btn-label>Effektlys: Av</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="tv-stream-audiomode-btn"
-                    class="obsidian-remote-btn col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"
-                  >
-                    <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2.5" /><path stroke-linecap="round" d="M8 21h8M12 17v4" /></svg>
-                    <span data-btn-label>Kun TV / Bluetooth (0 ms)</span>
-                  </button>
-                </div>
-
-                <!-- Hurtigvalg av Kino-EQ / Lydprofil -->
-                <div>
-                  <div class="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Lydprofil</div>
-                  <div class="grid grid-cols-3 gap-1.5" id="tv-stream-dsp-bar">
-                    <button type="button" data-tv-stream-dsp="flat" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Nøytral</button>
-                    <button type="button" data-tv-stream-dsp="voice" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Dialog</button>
-                    <button type="button" data-tv-stream-dsp="action" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Action</button>
-                    <button type="button" data-tv-stream-dsp="night" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Natt</button>
-                    <button type="button" data-tv-stream-dsp="warm" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Varm</button>
-                    <button type="button" data-tv-stream-dsp="bass" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Dyp bass</button>
-                  </div>
-                </div>
-
-                <!-- Høyttalere (AirPlay 2, Bluetooth & HDMI TV) -->
-                <div>
-                  <div class="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Synkrone høyttalere</div>
-                  <div id="tv-stream-speakers-list" class="flex flex-wrap gap-1.5"></div>
-                </div>
-
-                <!-- Finjustering av Bilde-synk (Leppesynk) og TV↔AirPlay Rom-synk under Multi-rom -->
-                <div id="tv-stream-sync-bar" class="hidden flex-col gap-1.5 border-t border-white/10 pt-2.5">
-                  <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Synk-finjustering</span>
-                  <div class="grid grid-cols-2 gap-1.5">
-                    <button type="button" id="tv-stream-lipsync-minus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12">Bilde −0,1 s</button>
-                    <button type="button" id="tv-stream-lipsync-plus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"><span data-btn-label>Bilde +0,1 s (2,2 s)</span></button>
-                    <button type="button" id="tv-stream-roomsync-minus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12">AirPlay −25 ms</button>
-                    <button type="button" id="tv-stream-roomsync-plus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"><span data-btn-label>AirPlay +25 ms</span></button>
-                  </div>
-                </div>
               </div>
             </div>
 
@@ -8467,10 +8103,424 @@
   </div>
 </div>
 
+<!-- Låst Fullskjerm Styreflate & Fjernkontroll-Modal for TV-strømmetjenester (rører seg 0 px ved sveip på iOS/Android) -->
+<div
+  id="tv-streaming-remote-card"
+  style="touch-action: none; overscroll-behavior: none;"
+  class="tv-kiosk-hide fixed inset-0 z-[78] hidden h-[100dvh] w-screen select-none overflow-hidden bg-[#0b0c10] sm:items-center sm:justify-center sm:bg-black/85 sm:p-5 sm:backdrop-blur-xl"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="tv-stream-remote-heading"
+>
+  <div
+    id="tv-streaming-remote-deck"
+    class="obsidian-remote-deck flex h-full w-full flex-col justify-between bg-[#101116] px-3.5 text-zinc-100 sm:h-[min(44rem,calc(100dvh-2.5rem))] sm:max-w-md sm:rounded-[2rem] sm:border sm:border-white/[0.11] sm:p-4 sm:shadow-[0_28px_80px_rgba(0,0,0,0.88)]"
+  >
+    <!-- 1. Slank topplinje: Aktiv tjeneste + Avslutt / Lukk fullskjerm -->
+    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] pb-2.5">
+      <div class="flex min-w-0 items-center gap-2 pl-1">
+        <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]"></span>
+        <span id="tv-stream-remote-heading" class="truncate text-[11px] font-black uppercase tracking-[0.14em] text-zinc-100">TV-Fjernkontroll</span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          id="tv-stream-home-btn"
+          title="Avslutt strømmetjeneste og gå tilbake til Midio på TV"
+          class="obsidian-remote-btn inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 text-[11px] font-bold text-zinc-200 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200 active:scale-95"
+        >
+          <svg class="h-3.5 w-3.5 text-rose-300/90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+          </svg>
+          <span>Avslutt</span>
+        </button>
+        <button
+          type="button"
+          id="tv-stream-close-pad-btn"
+          aria-label="Lukk fullskjerm-styreflate"
+          title="Lukk fullskjerm-styreflate"
+          class="obsidian-remote-btn inline-flex h-8 items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/15 hover:text-white active:scale-95"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+          <span>Lukk</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. Modusveksler: Styreflate <-> Piltaster (D-Pad) -->
+    <div class="mt-2.5 grid shrink-0 grid-cols-2 gap-1 rounded-full border border-white/[0.07] bg-[#08090c] p-1" role="tablist">
+      <button
+        type="button"
+        data-tv-pad-mode="touchpad"
+        class="obsidian-remote-btn tv-pad-mode-btn is-active inline-flex items-center justify-center gap-1.5 rounded-full bg-white/[0.13] py-1.5 text-[11px] font-extrabold text-white shadow-sm transition"
+      >
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="4" />
+          <circle cx="12" cy="12" r="1.25" fill="currentColor" />
+        </svg>
+        <span>Styreflate</span>
+      </button>
+      <button
+        type="button"
+        data-tv-pad-mode="dpad"
+        class="obsidian-remote-btn tv-pad-mode-btn inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-bold text-zinc-400 transition hover:text-zinc-200"
+      >
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l3 3H9l3-3zm0 18l-3-3h6l-3 3zM3 12l3-3v6l-3-3zm18 0l-3 3V9l3 3z" />
+        </svg>
+        <span>Piltaster</span>
+      </button>
+    </div>
+
+    <!-- 3. Fleksibel kjerneflate som fyller hele ledige skjermhøyden (med overleggs-skuffer så modalen aldri scroller) -->
+    <div class="relative my-2.5 flex min-h-0 flex-1 flex-col">
+      <!-- 3A. Stor, urokkelig Styreflate + Vertikal sveip- og trykk-rullesøyle -->
+      <div id="tv-pad-pane-touchpad" class="grid min-h-0 flex-1 grid-cols-[1fr_3.25rem] gap-2">
+        <div
+          id="tv-stream-touchpad"
+          style="touch-action: none; overscroll-behavior: none;"
+          class="group relative flex h-full min-h-[12rem] select-none flex-col items-center justify-center overflow-hidden rounded-[1.6rem] border border-white/[0.09] bg-gradient-to-b from-[#1a1c24] to-[#0c0d12] p-4 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.09),inset_0_-16px_32px_rgba(0,0,0,0.72)] transition active:border-amber-400/45"
+        >
+          <span class="pointer-events-none h-2 w-2 rounded-full bg-white/20 transition duration-150 group-active:scale-150 group-active:bg-amber-400/85" aria-hidden="true"></span>
+          <span
+            id="tv-stream-touch-cursor"
+            class="pointer-events-none absolute left-0 top-0 h-10 w-10 rounded-full bg-amber-400/20 opacity-0 ring-1 ring-amber-300/55 transition-opacity duration-150"
+            aria-hidden="true"
+          ></span>
+          <span class="pointer-events-none absolute inset-x-4 bottom-3.5 text-[10.5px] font-semibold tracking-wide text-zinc-500">
+            Sveip for peker • Trykk for klikk
+          </span>
+        </div>
+
+        <!-- Taktil vertikal rullesøyle (støtter både dra-rulling og trykk oppe/nede) -->
+        <div
+          id="tv-stream-scroll-strip"
+          style="touch-action: none; overscroll-behavior: none;"
+          class="flex h-full flex-col overflow-hidden rounded-[1.45rem] border border-white/[0.09] bg-[#15171e] shadow-inner"
+        >
+          <button
+            type="button"
+            data-tv-stream-scroll="-320"
+            aria-label="Rull opp"
+            title="Rull opp"
+            class="obsidian-remote-btn flex flex-1 items-center justify-center text-zinc-300 transition hover:bg-white/[0.07] hover:text-white active:bg-white/15"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M18 15l-6-6-6 6" />
+            </svg>
+          </button>
+          <div class="mx-1.5 select-none border-y border-white/[0.06] py-1.5 text-center font-mono text-[8px] font-bold uppercase tracking-widest text-zinc-500">
+            Rull
+          </div>
+          <button
+            type="button"
+            data-tv-stream-scroll="320"
+            aria-label="Rull ned"
+            title="Rull ned"
+            class="obsidian-remote-btn flex flex-1 items-center justify-center text-zinc-300 transition hover:bg-white/[0.07] hover:text-white active:bg-white/15"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 3B. Fysisk 5-veis D-Pad for TV-rutenett og menyer -->
+      <div id="tv-pad-pane-dpad" class="hidden min-h-0 flex-1 items-center justify-center">
+        <div class="mx-auto grid aspect-square h-full max-h-[17.5rem] w-full max-w-[17.5rem] grid-cols-3 grid-rows-3 gap-2.5 rounded-[2rem] border border-white/[0.09] bg-[#14161c] p-3.5 shadow-inner">
+          <div></div>
+          <button
+            type="button"
+            data-tv-stream-key="ArrowUp"
+            aria-label="Opp"
+            class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
+          >
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M18 15l-6-6-6 6" /></svg>
+          </button>
+          <div></div>
+
+          <button
+            type="button"
+            data-tv-stream-key="ArrowLeft"
+            aria-label="Venstre"
+            class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
+          >
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 18l-6-6 6-6" /></svg>
+          </button>
+          <button
+            type="button"
+            data-tv-stream-key="Enter"
+            aria-label="OK / Velg"
+            class="obsidian-remote-accent flex items-center justify-center rounded-full bg-amber-400 text-sm font-black tracking-wider text-zinc-950 shadow-[0_6px_18px_rgba(245,158,11,0.3)] transition hover:bg-amber-300 active:scale-95"
+          >
+            OK
+          </button>
+          <button
+            type="button"
+            data-tv-stream-key="ArrowRight"
+            aria-label="Høyre"
+            class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
+          >
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18l6-6-6-6" /></svg>
+          </button>
+
+          <div></div>
+          <button
+            type="button"
+            data-tv-stream-key="ArrowDown"
+            aria-label="Ned"
+            class="obsidian-remote-btn flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#1c1f27] text-zinc-200 transition hover:bg-white/12 active:scale-95"
+          >
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" /></svg>
+          </button>
+          <div></div>
+        </div>
+      </div>
+
+      <!-- Overleggs-skuff A: Hurtigtastatur (glir opp over bunnen av styreflaten uten å flytte på modalen) -->
+      <div
+        id="tv-stream-drawer-kbd"
+        class="absolute inset-x-0 bottom-0 z-20 hidden rounded-2xl border border-white/[0.12] bg-[#0d0e13]/98 p-3 shadow-[0_-16px_40px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+      >
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Tastatur til TV</span>
+          <button type="button" data-tv-close-drawer class="obsidian-remote-btn rounded-lg px-2 py-0.5 text-[11px] font-bold text-zinc-400 hover:text-white">Ferdig</button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <div class="relative flex flex-1 items-center">
+            <input
+              type="text"
+              id="tv-stream-text-input"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="Søk eller skriv til TV-felt..."
+              class="obsidian-remote-input w-full rounded-xl border border-white/12 bg-[#161820] py-2.5 pl-3 pr-9 text-xs font-semibold text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              id="tv-stream-mask-btn"
+              title="Skjul/vis passord mens du skriver"
+              aria-label="Skjul eller vis passord"
+              class="obsidian-remote-btn absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/10 hover:text-white"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              <span data-btn-label class="sr-only">Passord</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            id="tv-stream-send-enter-btn"
+            class="obsidian-remote-accent shrink-0 rounded-xl bg-amber-400 px-3.5 py-2.5 text-xs font-black text-zinc-950 shadow hover:bg-amber-300"
+          >Send ↵</button>
+        </div>
+
+        <div class="mt-2 grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            id="tv-stream-send-text-btn"
+            class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
+          >Lim inn</button>
+          <button
+            type="button"
+            data-tv-stream-key="Tab"
+            class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
+          >Neste felt ⇥</button>
+          <button
+            type="button"
+            data-tv-stream-key="Backspace"
+            class="obsidian-remote-btn rounded-lg border border-white/[0.08] bg-white/[0.05] py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
+          >Slett ⌫</button>
+        </div>
+      </div>
+
+      <!-- Overleggs-skuff B: Lydmodus (DSP), Stemningslys & Multi-rom -->
+      <div
+        id="tv-stream-drawer-av"
+        style="touch-action: pan-y; overscroll-behavior: contain;"
+        class="midio-scroll absolute inset-x-0 bottom-0 z-20 hidden max-h-full space-y-3 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d0e13]/98 p-3.5 shadow-[0_-16px_40px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+      >
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Lyd, Lys &amp; Multi-rom</span>
+          <button type="button" data-tv-close-drawer class="obsidian-remote-btn rounded-lg px-2 py-0.5 text-[11px] font-bold text-zinc-400 hover:text-white">Ferdig</button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            id="tv-stream-cinema-lights-btn"
+            class="obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" /></svg>
+            <span data-btn-label>Kinolys: Av</span>
+          </button>
+          <button
+            type="button"
+            id="tv-stream-cinema-fx-btn"
+            class="obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>
+            <span data-btn-label>Effektlys: Av</span>
+          </button>
+          <button
+            type="button"
+            id="tv-stream-audiomode-btn"
+            class="obsidian-remote-btn col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2.5" /><path stroke-linecap="round" d="M8 21h8M12 17v4" /></svg>
+            <span data-btn-label>Kun TV / Bluetooth (0 ms)</span>
+          </button>
+        </div>
+
+        <div>
+          <div class="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Lydprofil</div>
+          <div class="grid grid-cols-3 gap-1.5" id="tv-stream-dsp-bar">
+            <button type="button" data-tv-stream-dsp="flat" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Nøytral</button>
+            <button type="button" data-tv-stream-dsp="voice" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Dialog</button>
+            <button type="button" data-tv-stream-dsp="action" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Action</button>
+            <button type="button" data-tv-stream-dsp="night" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Natt</button>
+            <button type="button" data-tv-stream-dsp="warm" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Varm</button>
+            <button type="button" data-tv-stream-dsp="bass" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12">Dyp bass</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Synkrone høyttalere</div>
+          <div id="tv-stream-speakers-list" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <div id="tv-stream-sync-bar" class="hidden flex-col gap-1.5 border-t border-white/10 pt-2.5">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Synk-finjustering</span>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" id="tv-stream-lipsync-minus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12">Bilde −0,1 s</button>
+            <button type="button" id="tv-stream-lipsync-plus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"><span data-btn-label>Bilde +0,1 s (2,2 s)</span></button>
+            <button type="button" id="tv-stream-roomsync-minus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12">AirPlay −25 ms</button>
+            <button type="button" id="tv-stream-roomsync-plus-btn" class="obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12"><span data-btn-label>AirPlay +25 ms</span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Fast bunnseksjon (Medietaster + Spolerad + Verktøydokk) -->
+    <div class="shrink-0 space-y-2">
+      <div class="grid grid-cols-[1fr_1.35fr_1fr] gap-2">
+        <button
+          type="button"
+          data-tv-stream-key="BrowserBack"
+          class="obsidian-remote-btn inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-white/[0.08] bg-[#181b22] px-3 text-xs font-bold text-zinc-100 transition hover:bg-white/10 active:scale-95"
+        >
+          <svg class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 14L4 9l5-5" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+          </svg>
+          <span>Tilbake</span>
+        </button>
+
+        <button
+          type="button"
+          data-tv-stream-key="Space"
+          class="obsidian-remote-accent inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-amber-400 px-4 text-xs font-black text-zinc-950 shadow-[0_8px_22px_rgba(245,158,11,0.26)] transition hover:bg-amber-300 active:scale-95"
+        >
+          <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M5.5 5.2v13.6a.8.8 0 0 0 1.22.68l9.1-6.8a.8.8 0 0 0 0-1.36l-9.1-6.8a.8.8 0 0 0-1.22.68zM17.5 5h2.2v14h-2.2V5z" />
+          </svg>
+          <span>Spill / Pause</span>
+        </button>
+
+        <button
+          type="button"
+          data-tv-stream-key="KeyF"
+          class="obsidian-remote-btn inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-white/[0.08] bg-[#181b22] px-3 text-xs font-bold text-zinc-100 transition hover:bg-white/10 active:scale-95"
+        >
+          <svg class="h-4 w-4 text-zinc-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+          </svg>
+          <span>Fullskjerm</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          data-tv-stream-key="ArrowLeft"
+          class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M11 17l-5-5 5-5M18 17l-5-5 5-5" /></svg>
+          <span>10s</span>
+        </button>
+        <button
+          type="button"
+          data-tv-stream-key="Escape"
+          class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
+        >
+          <span>Lukk / Esc</span>
+        </button>
+        <button
+          type="button"
+          data-tv-stream-key="ArrowRight"
+          class="obsidian-remote-btn inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.035] text-[11px] font-bold text-zinc-300 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
+        >
+          <span>10s</span>
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 17l5-5-5-5M6 17l5-5-5-5" /></svg>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-1.5 border-t border-white/[0.07] pt-2.5">
+        <button
+          type="button"
+          id="tv-stream-toggle-kbd-btn"
+          aria-expanded="false"
+          class="obsidian-remote-btn inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2.5" />
+            <path stroke-linecap="round" d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 15h8" />
+          </svg>
+          <span>Tastatur</span>
+        </button>
+
+        <button
+          type="button"
+          id="tv-stream-open-device-login-btn"
+          class="obsidian-remote-btn inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 1 1 8 0v4" />
+          </svg>
+          <span>Logg inn</span>
+        </button>
+
+        <button
+          type="button"
+          id="tv-stream-toggle-av-btn"
+          aria-expanded="false"
+          class="obsidian-remote-btn relative inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/[0.09]"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="2" y1="14" x2="6" y2="14" /><line x1="10" y1="8" x2="14" y2="8" /><line x1="18" y1="16" x2="22" y2="16" />
+          </svg>
+          <span>Lyd &amp; Lys</span>
+          <span id="tv-stream-av-active-dot" class="hidden h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Enhetsinnlogging for TV-strømmetjenester (åpnes automatisk ved skanning av QR-kode på TV eller fra TV-fjernkontrollen på mobil) -->
 <div
   id="tv-device-login-modal"
-  class="tv-kiosk-hide fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+  class="tv-kiosk-hide fixed inset-0 z-[88] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
   role="dialog"
   aria-modal="true"
   aria-labelledby="tv-device-login-title"
