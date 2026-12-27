@@ -720,14 +720,76 @@
   function resolveUniformGridCellTarget(cell) {
     if (!cell || cell.classList?.contains("hidden")) return null;
     if (cell.tagName === "BUTTON" || cell.getAttribute("role") === "button") {
-      return cell;
+      return isElementVisible(cell) ? cell : null;
     }
-    return cell.querySelector("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore]):not(.tv-kiosk-hide)");
+    const btn = cell.querySelector("button:not([disabled]):not([data-tv-secondary]):not([data-tv-ignore]):not(.tv-kiosk-hide)");
+    return btn && isElementVisible(btn) ? btn : null;
+  }
+
+  function countUniformGridCols(items) {
+    const len = items ? items.length : 0;
+    if (len <= 1) return 1;
+    let cols = 1;
+    const refTop = items[0].getBoundingClientRect().top;
+    const probeLimit = Math.min(len, 10);
+    for (let k = 1; k < probeLimit; k += 1) {
+      if (Math.abs(items[k].getBoundingClientRect().top - refTop) <= 18) {
+        cols += 1;
+      } else {
+        break;
+      }
+    }
+    return cols;
+  }
+
+  function pickAlignedTargetInUniformGridEdge(targetGrid, fromEl, edge) {
+    if (!targetGrid || !isElementVisible(targetGrid)) return null;
+    const tItems = targetGrid.children;
+    const tLen = tItems ? tItems.length : 0;
+    if (tLen === 0) return null;
+
+    const tCols = countUniformGridCols(tItems);
+    const r0 = fromEl.getBoundingClientRect();
+    const cx0 = r0.left + r0.width / 2;
+
+    const candidateIndices = [];
+    if (edge === "bottom") {
+      const lastRowStart = Math.floor((tLen - 1) / tCols) * tCols;
+      const colLimit = Math.min(tLen, tCols);
+      for (let c = 0; c < colLimit; c += 1) {
+        const idxInCol = lastRowStart + c < tLen ? lastRowStart + c : lastRowStart + c - tCols;
+        if (idxInCol >= 0 && idxInCol < tLen) {
+          candidateIndices.push(idxInCol);
+        }
+      }
+    } else {
+      const topLimit = Math.min(tLen, tCols);
+      for (let c = 0; c < topLimit; c += 1) {
+        candidateIndices.push(c);
+      }
+    }
+
+    let bestTarget = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < candidateIndices.length; i += 1) {
+      const cell = tItems[candidateIndices[i]];
+      const target = resolveUniformGridCellTarget(cell);
+      if (!target) continue;
+      const r1 = target.getBoundingClientRect();
+      const cx1 = r1.left + r1.width / 2;
+      const hOverlap = Math.max(0, Math.min(r0.right, r1.right) - Math.max(r0.left, r1.left));
+      const score = Math.abs(cx1 - cx0) - hOverlap * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestTarget = target;
+      }
+    }
+    return bestTarget;
   }
 
   function tryFindNextInUniformGrid(fromEl, dir) {
     if (!fromEl || !fromEl.closest) return null;
-    const grid = fromEl.closest("#movies-catalog-grid, #ab-shelf-grid, #ab-continue-grid");
+    const grid = fromEl.closest("#movies-continue-grid, #movies-catalog-grid, #ab-continue-grid, #ab-shelf-grid");
     if (!grid || grid.classList.contains("hidden")) return null;
     let cell = fromEl;
     while (cell && cell.parentElement !== grid) {
@@ -741,18 +803,10 @@
     const idx = Array.prototype.indexOf.call(items, cell);
     if (idx < 0) return null;
 
-    let cols = 1;
-    const refTop = items[0].getBoundingClientRect().top;
-    const probeLimit = Math.min(len, 10);
-    for (let k = 1; k < probeLimit; k += 1) {
-      if (Math.abs(items[k].getBoundingClientRect().top - refTop) <= 18) {
-        cols += 1;
-      } else {
-        break;
-      }
-    }
-
+    const cols = countUniformGridCols(items);
     const colIdx = idx % cols;
+    const gridId = grid.id;
+
     if (dir === "right") {
       const target = colIdx < cols - 1 && idx + 1 < len ? resolveUniformGridCellTarget(items[idx + 1]) : null;
       return { handled: true, target };
@@ -765,19 +819,52 @@
       if (idx + cols < len) {
         return { handled: true, target: resolveUniformGridCellTarget(items[idx + cols]) };
       }
+      // «Fortsett der du slapp» -> sømløs O(1) kolonnejustert overgang rett ned til «Bokhylle» / plakatvegg
+      if (gridId === "ab-continue-grid") {
+        const shelfTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("ab-shelf-grid"), fromEl, "top");
+        if (shelfTarget) {
+          return { handled: true, target: shelfTarget };
+        }
+        return { handled: false, target: null };
+      }
+      if (gridId === "movies-continue-grid") {
+        const seriesDrawer = document.getElementById("movies-series-drawer");
+        if (!seriesDrawer || !isElementVisible(seriesDrawer)) {
+          const catalogTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-catalog-grid"), fromEl, "top");
+          if (catalogTarget) {
+            return { handled: true, target: catalogTarget };
+          }
+        }
+        return { handled: false, target: null };
+      }
       const curRow = Math.floor(idx / cols);
       const lastRow = Math.floor((len - 1) / cols);
       if (curRow < lastRow) {
         return { handled: true, target: resolveUniformGridCellTarget(items[len - 1]) };
       }
-      // På nederste rad i rutenettet – bliv stående rent uten full DOM-skanning
+      // På nederste rad i hovedkatalogen (#ab-shelf-grid / #movies-catalog-grid) – bliv stående rent uten full DOM-skanning
       return { handled: true, target: null };
     }
     if (dir === "up") {
       if (idx - cols >= 0) {
         return { handled: true, target: resolveUniformGridCellTarget(items[idx - cols]) };
       }
-      // Øverste rad i rutenettet: fall tilbake til romlig søk opp til filterraden / strømmeflisene
+      // Øverste rad i «Bokhylle» / plakatvegg -> hopp O(1) opp til tilsvarende kolonne i «Fortsett der du slapp» dersom synlig
+      if (gridId === "ab-shelf-grid") {
+        const contTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("ab-continue-grid"), fromEl, "bottom");
+        if (contTarget) {
+          return { handled: true, target: contTarget };
+        }
+      } else if (gridId === "movies-catalog-grid") {
+        const seriesDrawer = document.getElementById("movies-series-drawer");
+        if (!seriesDrawer || !isElementVisible(seriesDrawer)) {
+          const contTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-continue-grid"), fromEl, "bottom");
+          if (contTarget) {
+            return { handled: true, target: contTarget };
+          }
+        }
+      }
+      // Øverste rad uten «Fortsett der du slapp» over: fall tilbake til romlig søk opp til filterraden / strømmeflisene
       return { handled: false, target: null };
     }
     return null;

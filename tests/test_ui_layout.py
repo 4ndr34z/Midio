@@ -239,6 +239,9 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertIn("openMovieDetailModal", app_js)
         self.assertIn("flushCoalescedTvStreamingMove", app_js)
         self.assertIn("tryFindNextInUniformGrid", tv_js)
+        self.assertIn("pickAlignedTargetInUniformGridEdge", tv_js)
+        self.assertIn('gridId === "ab-continue-grid"', tv_js)
+        self.assertIn('gridId === "movies-continue-grid"', tv_js)
 
 
 if __name__ == "__main__":
