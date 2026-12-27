@@ -806,6 +806,42 @@ class SmbShareMusicAndAudiobooksTests(unittest.TestCase):
                 ab_titles = [b["title"] for b in engine.audiobooks.list_books(force_rescan=True)]
                 self.assertTrue(any("Snømannen" in t for t in ab_titles))
                 self.assertFalse(any("Avatar" in t or "Filmer" in t or "Serier" in t for t in ab_titles))
+
+                # 7. Verifiser selvheling av pre-migrerte NAS-bokstier (rot -> nas_1) før bakgrunnsskanning er ferdig
+                from app.services.audiobooks import resolve_audiobook_download_path
+
+                (ab_nas / "nas_1").mkdir(parents=True, exist_ok=True)
+                migrated_m4b = ab_nas / "nas_1" / "01 3. Artemis Fowl - Evighetskoden.m4b"
+                migrated_m4b.write_bytes(b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 64)
+                stale_book = {
+                    "book_uid": "ab_nas_0b1e7390dbf51d75d223",
+                    "title": "Artemis Fowl - Evighetskoden",
+                    "source_kind": "nas",
+                    "duration_sec": 31605,
+                    "chapters": [{"index": 0, "title": "Kapittel 1", "start_sec": 0, "end_sec": 31605}],
+                    "files": [
+                        {
+                            "file_index": 0,
+                            "file_rel_path": "01 3. Artemis Fowl - Evighetskoden.m4b",
+                            "abs_path": str(ab_nas / "01 3. Artemis Fowl - Evighetskoden.m4b"),
+                            "start_sec": 0,
+                            "end_sec": 31605,
+                            "duration_sec": 31605,
+                            "mime_type": "audio/mp4",
+                        }
+                    ],
+                }
+                with mock.patch("app.services.audiobooks.get_audiobooks_nas_root", return_value=ab_nas):
+                    dl_path, dl_mime = resolve_audiobook_download_path(stale_book, 0)
+                self.assertEqual(dl_path, migrated_m4b.resolve())
+                self.assertEqual(dl_mime, "audio/mp4")
+
+                with engine.audiobooks._lock:
+                    engine.audiobooks._books_by_uid["ab_nas_0b1e7390dbf51d75d223"] = stale_book
+                healed_pub = engine.audiobooks.get_book("ab_nas_0b1e7390dbf51d75d223")
+                self.assertEqual(healed_pub["files"][0]["file_rel_path"], "nas_1/01 3. Artemis Fowl - Evighetskoden.m4b")
+                pb_target = engine.audiobooks.resolve_playback_target("ab_nas_0b1e7390dbf51d75d223", 8686)
+                self.assertEqual(Path(pb_target["abs_path"]).resolve(), migrated_m4b.resolve())
             finally:
                 engine.shutdown()
 

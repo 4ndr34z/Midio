@@ -633,11 +633,18 @@
     return { file: chosen, offsetSec };
   }
 
-  function buildMediaUrl(bookUid, fileIdx, useOffline) {
+  function buildMediaUrl(bookUid, fileObjOrIdx, useOffline, forceAac = false) {
+    const fileIdx = typeof fileObjOrIdx === "object" && fileObjOrIdx !== null
+      ? Number(fileObjOrIdx.file_index || 0)
+      : Number(fileObjOrIdx || 0);
     if (useOffline) {
       return `/offline-media/audiobooks/${encodeURIComponent(bookUid)}/${fileIdx}`;
     }
-    return `/api/player/audiobooks/${encodeURIComponent(bookUid)}/file/${fileIdx}`;
+    const wantAac = Boolean(
+      forceAac ||
+      (typeof fileObjOrIdx === "object" && fileObjOrIdx !== null && fileObjOrIdx.needs_ios_aac && !canPlayOpusNatively())
+    );
+    return `/api/player/audiobooks/${encodeURIComponent(bookUid)}/file/${fileIdx}${wantAac ? "?transcode=aac" : ""}`;
   }
 
   function applyAudioSpeed(audioEl, spd) {
@@ -705,33 +712,57 @@
     emitChange("progress", { book_uid: player.book.book_uid, position_sec: Math.round(player.bookPositionSec) });
   }
 
-  async function loadFileAndSeek(fileObj, offsetSec, autoPlay = true) {
+  async function loadFileAndSeek(fileObj, offsetSec, autoPlay = true, forceAacFallback = false) {
     const audioEl = getAudioEl();
     if (!audioEl || !player.book) return;
     const nextFileIdx = Number(fileObj.file_index || 0);
-    const nextSrc = buildMediaUrl(player.book.book_uid, nextFileIdx, player.usingOfflineMedia);
+    const nextSrc = buildMediaUrl(player.book.book_uid, fileObj, player.usingOfflineMedia, forceAacFallback);
     player.fileIndex = nextFileIdx;
 
     const currentPath = audioEl.getAttribute("data-midio-src") || "";
+    let mediaLoadFailed = false;
     if (currentPath !== nextSrc) {
       audioEl.setAttribute("data-midio-src", nextSrc);
       audioEl.src = nextSrc;
       audioEl.load();
       await new Promise((resolve) => {
         let done = false;
-        const finish = () => {
+        const onLoaded = () => finish(false);
+        const onError = () => finish(true);
+        const finish = (errored) => {
           if (done) return;
           done = true;
-          audioEl.removeEventListener("loadedmetadata", finish);
-          audioEl.removeEventListener("canplay", finish);
-          audioEl.removeEventListener("error", finish);
+          mediaLoadFailed = Boolean(errored || audioEl.error);
+          audioEl.removeEventListener("loadedmetadata", onLoaded);
+          audioEl.removeEventListener("canplay", onLoaded);
+          audioEl.removeEventListener("error", onError);
           resolve();
         };
-        audioEl.addEventListener("loadedmetadata", finish);
-        audioEl.addEventListener("canplay", finish);
-        audioEl.addEventListener("error", finish);
-        setTimeout(finish, 2500);
+        audioEl.addEventListener("loadedmetadata", onLoaded);
+        audioEl.addEventListener("canplay", onLoaded);
+        audioEl.addEventListener("error", onError);
+        setTimeout(() => finish(false), 3500);
       });
+    }
+
+    if (mediaLoadFailed || audioEl.error) {
+      audioEl.removeAttribute("data-midio-src");
+      if (!player.usingOfflineMedia && !forceAacFallback && !nextSrc.includes("transcode=aac")) {
+        // Sjekk om serveren returnerte feilmelding (f.eks. 404), ellers prøv automatisk AAC-konvertering for Safari/iOS
+        try {
+          const probeResp = await fetch(nextSrc, { method: "GET", headers: { Range: "bytes=0-15" }, credentials: "same-origin" });
+          if (!probeResp.ok) {
+            const errJson = await probeResp.json().catch(() => null);
+            throw new Error((errJson && errJson.error) || `Lydfilen kunne ikke hentes (HTTP ${probeResp.status}).`);
+          }
+        } catch (probeErr) {
+          if (probeErr && probeErr.message && !probeErr.message.includes("Failed to fetch")) {
+            throw probeErr;
+          }
+        }
+        return loadFileAndSeek(fileObj, offsetSec, autoPlay, true);
+      }
+      throw new Error("Kunne ikke spille av lydfilen direkte i nettleseren på denne enheten.");
     }
 
     try {
@@ -742,7 +773,21 @@
     audioEl.volume = Math.max(0, Math.min(1, player.volume / 100));
 
     if (autoPlay) {
-      await audioEl.play();
+      try {
+        await audioEl.play();
+      } catch (playErr) {
+        if (
+          !player.usingOfflineMedia &&
+          !forceAacFallback &&
+          !nextSrc.includes("transcode=aac") &&
+          playErr &&
+          (playErr.name === "NotSupportedError" || String(playErr.message || "").toLowerCase().includes("not supported"))
+        ) {
+          audioEl.removeAttribute("data-midio-src");
+          return loadFileAndSeek(fileObj, offsetSec, autoPlay, true);
+        }
+        throw playErr;
+      }
       player.playing = true;
     }
     syncLocalMediaSession();

@@ -2618,6 +2618,46 @@ class AudiobookEngine:
             or q in (b.get("description") or "").lower()
         ]
 
+    def _heal_book_slot_file_paths(self, book: dict[str, Any]) -> None:
+        """Selvheler filstier dersom en NAS-mappe er migrert fra direkte rotmontering til nas_1..nas_12-spor før ny skanning er ferdig."""
+        if not isinstance(book, dict) or book.get("source_kind") != "nas":
+            return
+        files = book.get("files")
+        if not isinstance(files, list) or not files or not self.nas_root.is_dir():
+            return
+        slot_dirs: list[Path] | None = None
+        for fe in files:
+            if not isinstance(fe, dict):
+                continue
+            cur_abs = Path(str(fe.get("abs_path") or ""))
+            if cur_abs.is_file():
+                continue
+            rel_raw = str(fe.get("file_rel_path") or "").replace("\\", "/").strip("/")
+            if not rel_raw:
+                continue
+            segs = [p for p in rel_raw.split("/") if p and p not in {".", ".."}]
+            if not segs:
+                continue
+            stripped = segs[1:] if (len(segs) > 1 and _NAS_SLOT_DIR_RE.match(segs[0].lower())) else segs
+            if slot_dirs is None:
+                try:
+                    slot_dirs = [
+                        d
+                        for d in sorted(self.nas_root.iterdir(), key=lambda p: p.name)
+                        if _NAS_SLOT_DIR_RE.match(d.name.lower()) and not d.is_symlink() and d.is_dir()
+                    ]
+                except OSError:
+                    slot_dirs = []
+            candidates = [*(sd.joinpath(*stripped) for sd in slot_dirs), self.nas_root.joinpath(*stripped)]
+            for cand in candidates:
+                try:
+                    if cand.is_file():
+                        fe["abs_path"] = str(cand)
+                        fe["file_rel_path"] = str(cand.relative_to(self.nas_root)).replace("\\", "/")
+                        break
+                except (OSError, ValueError):
+                    continue
+
     def get_book(self, book_uid: str) -> dict[str, Any] | None:
         with self._lock:
             b = self._books_by_uid.get(book_uid)
@@ -2630,17 +2670,21 @@ class AudiobookEngine:
                 self.start_background_scan(force=True, reason="lookup")
         if b is None:
             return None
+        self._heal_book_slot_file_paths(b)
         # Returner offentlig kopi uten interne abs_path i files
         copy_b = dict(b)
+        copy_b["files"] = [{k: v for k, v in dict(fe).items() if k != "abs_path"} for fe in (b.get("files") or [])]
         copy_b["chapters"] = [dict(c) for c in b.get("chapters", [])]
         return copy_b
 
     def ensure_aac_compat_file(self, book_uid: str, file_index: int) -> dict[str, Any]:
         """Konverterer .opus/.ogg lydbokfil til kapittelbevarende AAC .m4a i /run/midio/ab_aac_cache for eldre iOS-enheter."""
-        b = self.get_book(book_uid)
-        if not b:
+        with self._lock:
+            raw_b = self._books_by_uid.get(book_uid)
+        if not raw_b:
             return {"ok": False, "error": "Fant ikke lydboken."}
-        files = b.get("files") or []
+        self._heal_book_slot_file_paths(raw_b)
+        files = raw_b.get("files") or []
         if file_index < 0 or file_index >= len(files):
             return {"ok": False, "error": "Ugyldig filindeks."}
         fe = files[file_index]
@@ -2707,6 +2751,7 @@ class AudiobookEngine:
                 b = self._books_by_uid.get(book_uid)
         if b is None:
             return None
+        self._heal_book_slot_file_paths(b)
 
         files = b.get("files") or []
         chapters = b.get("chapters") or []

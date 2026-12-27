@@ -3178,10 +3178,44 @@ class MovieEngine:
             if last_scan_ts > 0:
                 self._last_scan_ts = last_scan_ts
 
+    def _heal_movie_slot_path(self, entry: dict[str, Any]) -> None:
+        """Selvheler NAS-filsti dersom en delt mappe ble migrert fra direkte rotmontering til nas_1..nas_12 før ny skanning er ferdig."""
+        if not isinstance(entry, dict) or entry.get("source_kind") != "nas" or not self.nas_root.is_dir():
+            return
+        cur_p = Path(str(entry.get("path") or ""))
+        if cur_p.exists():
+            return
+        try:
+            rel = cur_p.relative_to(self.nas_root)
+        except ValueError:
+            return
+        segs = [s for s in rel.parts if s not in {".", ".."}]
+        if not segs:
+            return
+        stripped = segs[1:] if (len(segs) > 1 and _NAS_SLOT_DIR_RE.match(segs[0].lower())) else segs
+        try:
+            slot_dirs = [
+                d
+                for d in sorted(self.nas_root.iterdir(), key=lambda p: p.name)
+                if _NAS_SLOT_DIR_RE.match(d.name.lower()) and not d.is_symlink() and d.is_dir()
+            ]
+        except OSError:
+            slot_dirs = []
+        for cand in (*(sd.joinpath(*stripped) for sd in slot_dirs), self.nas_root.joinpath(*stripped)):
+            try:
+                if cand.exists():
+                    entry["path"] = str(cand)
+                    break
+            except OSError:
+                continue
+
     def get_movie(self, movie_uid: str) -> dict[str, Any] | None:
         with self._lock:
             m = self._movies_by_uid.get((movie_uid or "").strip())
-            return dict(m) if m else None
+        if not m:
+            return None
+        self._heal_movie_slot_path(m)
+        return dict(m)
 
     def get_poster_path(self, movie_uid: str) -> Path | None:
         uid = (movie_uid or "").strip()

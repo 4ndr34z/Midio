@@ -19285,7 +19285,9 @@
         pct.textContent = total > 0 ? `${Math.min(99, Math.round((proc / total) * 100))}%` : "";
       }
       if (abState.scanPollTimer) clearTimeout(abState.scanPollTimer);
-      const pollDelayMs = isSilentAutoCheck ? 6000 : 2800;
+      const adminOpen = !document.getElementById("admin-modal")?.classList.contains("hidden");
+      const watchingAbScan = activeMainView === "audiobooks" || adminOpen;
+      const pollDelayMs = isSilentAutoCheck || !watchingAbScan ? 12000 : 4500;
       const scheduleScanPoll = () => {
         abState.scanPollTimer = setTimeout(() => {
           abState.scanPollTimer = null;

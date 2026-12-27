@@ -620,8 +620,11 @@ def sanitize_public_book_files(book: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+_NAS_SLOT_SEG_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
+
+
 def resolve_audiobook_download_path(book: dict[str, Any], file_index: int) -> tuple[Path, str]:
-    """Validerer og finner eksakt filsti for nedlasting av en lydbokfil innenfor lokal- eller NAS-rot (støtter undermapper, blokkerer traversal/symlinker)."""
+    """Validerer og finner eksakt filsti for nedlasting av en lydbokfil innenfor lokal- eller NAS-rot (støtter nas_*-spor, blokkerer traversal/symlinker)."""
     raw_files = book.get("files") or []
     if file_index < 0 or file_index >= len(raw_files):
         raise ValidationError("Ugyldig filindeks i lydboken.")
@@ -634,25 +637,48 @@ def resolve_audiobook_download_path(book: dict[str, Any], file_index: int) -> tu
     if not parts or any(p in {".", ".."} for p in parts):
         raise ValidationError("Ugyldig filsti i lydboken.")
 
-    base_root = get_audiobooks_nas_root() if book.get("source_kind") == "nas" else get_audiobooks_root()
+    is_nas = book.get("source_kind") == "nas"
+    base_root = get_audiobooks_nas_root() if is_nas else get_audiobooks_root()
     if not base_root.is_dir():
         raise ValidationError("Lydbok-lagringskatalogen er ikke tilgjengelig.")
     resolved_root = base_root.resolve()
 
-    cur = resolved_root
-    for seg in parts:
-        cur = cur / seg
-        if cur.is_symlink():
+    candidate_part_lists: list[list[str]] = [parts]
+    if is_nas:
+        stripped = parts[1:] if (len(parts) > 1 and _NAS_SLOT_SEG_RE.match(parts[0].lower())) else parts
+        if stripped != parts:
+            candidate_part_lists.append(stripped)
+        try:
+            for child in sorted(resolved_root.iterdir(), key=lambda p: p.name):
+                if _NAS_SLOT_SEG_RE.match(child.name.lower()) and not child.is_symlink() and child.is_dir():
+                    cand_parts = [child.name, *stripped]
+                    if cand_parts not in candidate_part_lists:
+                        candidate_part_lists.append(cand_parts)
+        except OSError:
+            pass
+
+    safe_path: Path | None = None
+    for cand_parts in candidate_part_lists:
+        cur = resolved_root
+        has_symlink = False
+        for seg in cand_parts:
+            cur = cur / seg
+            if cur.is_symlink():
+                has_symlink = True
+                break
+        if has_symlink:
             raise ValidationError("Symlinker er ikke tillatt ved nedlasting fra lydbok-arkivet.")
+        try:
+            cand_resolved = cur.resolve(strict=True)
+        except OSError:
+            continue
+        if not cand_resolved.is_relative_to(resolved_root) or cand_resolved == resolved_root:
+            raise ValidationError("Tilgang utenfor tillatt lydbok-katalog ble avvist.")
+        if cand_resolved.is_file():
+            safe_path = cand_resolved
+            break
 
-    try:
-        safe_path = cur.resolve(strict=True)
-    except OSError as exc:
-        raise ValidationError("Lydbokfilen er ikke tilgjengelig på lagringsmediet.") from exc
-
-    if not safe_path.is_relative_to(resolved_root) or safe_path == resolved_root:
-        raise ValidationError("Tilgang utenfor tillatt lydbok-katalog ble avvist.")
-    if not safe_path.is_file():
+    if safe_path is None:
         raise ValidationError("Lydbokfilen er ikke tilgjengelig på lagringsmediet.")
     ext = safe_path.suffix.lower()
     if ext not in ALLOWED_AUDIOBOOK_AUDIO_EXTS:
