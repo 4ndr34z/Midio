@@ -14345,13 +14345,9 @@
               thumbUrl: mov.uid ? `/api/player/movies/${encodeURIComponent(mov.uid)}/poster` : "",
               onPick: () => {
                 closeGlobalSearch();
-                if (document.documentElement.classList.contains("tv-kiosk-mode")) {
-                  playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
-                } else {
-                  switchMainView("tv");
-                  switchTvSubtab("movies");
-                  openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
-                }
+                switchMainView("tv");
+                switchTvSubtab("movies");
+                openMovieDetailModal(mov);
               },
             });
           }
@@ -20856,10 +20852,21 @@
     }
     if (hintTxtEl) {
       hintTxtEl.textContent = isKiosk
-        ? (pos > 30 ? tx("Trykk OK for å fortsette eller starte forfra", "Press OK to resume or restart") : tx("Trykk OK for å spille på TV", "Press OK to play on TV"))
-        : tx("Trykk på kortet for detaljer og avspilling", "Click card for details and playback");
+        ? tx("Trykk OK for filminformasjon og avspilling", "Press OK for movie info & playback")
+        : tx("Velg film for informasjon og avspilling", "Select movie for info & playback");
     }
     bar.classList.remove("hidden");
+  }
+
+  function formatMovieHumanRuntime(durSec) {
+    const mins = Math.round(Number(durSec || 0) / 60);
+    if (mins <= 0) return "";
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `${h} t ${m} min` : `${h} t`;
+    }
+    return `${mins} min`;
   }
 
   function openMovieDetailModal(mov) {
@@ -20882,6 +20889,20 @@
     if (pWrap && pFill) {
       pWrap.classList.toggle("hidden", pct <= 0);
       pFill.style.width = `${pct}%`;
+    }
+
+    const techEl = document.getElementById("movie-detail-tech-line");
+    if (techEl) {
+      const tParts = [];
+      if (mov.quality_badge) tParts.push(mov.quality_badge);
+      if (mov.format_badge) tParts.push(mov.format_badge);
+      if (mov.video_codec) tParts.push(String(mov.video_codec).toUpperCase());
+      if (Number(mov.size_bytes) > 0) {
+        const gb = Number(mov.size_bytes) / (1024 ** 3);
+        tParts.push(gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(Number(mov.size_bytes) / (1024 ** 2))} MB`);
+      }
+      techEl.textContent = tParts.join(" · ");
+      techEl.classList.toggle("hidden", tParts.length === 0);
     }
 
     const badgesEl = document.getElementById("movie-detail-badges");
@@ -20912,7 +20933,11 @@
         imdb.title = mov.imdb_id;
         badgesEl.appendChild(imdb);
       }
-      if (prog?.completed) {
+      if (pct > 0) {
+        badgesEl.appendChild(
+          el("span", "rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200", `${pct} % ${tx("sett", "watched")}`)
+        );
+      } else if (prog?.completed) {
         badgesEl.appendChild(
           el("span", "rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300", tx("Sett", "Watched"))
         );
@@ -20922,27 +20947,90 @@
     const titleEl = document.getElementById("movie-detail-title");
     if (titleEl) titleEl.textContent = mov.title || "Film";
 
+    const origTitleEl = document.getElementById("movie-detail-orig-title");
+    if (origTitleEl) {
+      const offT = String(mov.official_title || "").trim();
+      const showOrig = Boolean(offT && offT.toLowerCase() !== String(mov.title || "").trim().toLowerCase());
+      origTitleEl.textContent = showOrig ? `${tx("Originaltittel", "Original title")}: ${offT}` : "";
+      origTitleEl.classList.toggle("hidden", !showOrig);
+    }
+
     const metaParts = [];
     if (mov.year) metaParts.push(String(mov.year));
-    if (dur >= 60) metaParts.push(`${Math.round(dur / 60)} min`);
+    const humanDur = formatMovieHumanRuntime(dur);
+    if (humanDur) metaParts.push(humanDur);
     if (mov.genre) metaParts.push(String(mov.genre));
-    if (Array.isArray(mov.subtitle_tracks) && mov.subtitle_tracks.length) {
-      metaParts.push(`${mov.subtitle_tracks.length} ${tx("undertekster", "subtitles")}`);
-    }
     const metaEl = document.getElementById("movie-detail-meta");
-    if (metaEl) metaEl.textContent = metaParts.join(" • ");
+    if (metaEl) metaEl.textContent = metaParts.join("  •  ");
+
+    const dirEl = document.getElementById("movie-detail-director");
+    if (dirEl) {
+      const dir = String(mov.director || "").trim();
+      dirEl.textContent = dir ? `${tx("Regi", "Director")}: ${dir}` : "";
+      dirEl.classList.toggle("hidden", !dir);
+    }
 
     const castEl = document.getElementById("movie-detail-cast");
     if (castEl) {
       const cast = String(mov.starring || "").trim();
-      castEl.textContent = cast ? `${tx("Medvirkende", "Cast")}: ${cast}` : "";
+      castEl.textContent = cast ? `${tx("Medvirkende", "Starring")}: ${cast}` : "";
       castEl.classList.toggle("hidden", !cast);
     }
 
     const descEl = document.getElementById("movie-detail-desc");
     if (descEl) {
       const desc = String(mov.description || "").trim();
-      descEl.textContent = desc || tx("Klar til direkte avspilling.", "Ready for playback.");
+      descEl.textContent =
+        desc ||
+        tx(
+          "Ingen lagret filmbeskrivelse for denne tittelen ennå. Velg lydspor og undertekst under og trykk Spill av.",
+          "No synopsis saved for this title yet. Choose audio and subtitles below and press Play."
+        );
+    }
+
+    // Fyll inn lydspor og undertekster så brukeren kan lese og velge før avspilling
+    const aSel = document.getElementById("movie-detail-audio-select");
+    if (aSel) {
+      clearChildren(aSel);
+      const aTracks = Array.isArray(mov.audio_tracks) && mov.audio_tracks.length
+        ? mov.audio_tracks
+        : [{ idx: 0, label: tx("Standard lydspor", "Default audio track") }];
+      aTracks.forEach((t, idx) => {
+        const val = String(t.idx !== undefined ? t.idx : idx);
+        const opt = el("option", "", t.label || `${tx("Lydspor", "Audio")} ${idx + 1}`);
+        opt.value = val;
+        aSel.appendChild(opt);
+      });
+      const savedAudio = String(prog?.audio_idx ?? 0);
+      if (Array.from(aSel.options).some((o) => o.value === savedAudio)) {
+        aSel.value = savedAudio;
+      }
+    }
+
+    const sSel = document.getElementById("movie-detail-sub-select");
+    if (sSel) {
+      clearChildren(sSel);
+      const offOpt = el("option", "", tx("Ingen undertekst", "Subtitles: Off"));
+      offOpt.value = "";
+      sSel.appendChild(offOpt);
+      const sTracks = Array.isArray(mov.subtitle_tracks) ? mov.subtitle_tracks : [];
+      let preferredSub = prog?.sub_key !== undefined ? String(prog.sub_key) : null;
+      sTracks.forEach((s) => {
+        const key = String(s.key || "");
+        if (!key) return;
+        const lbl = s.label || key;
+        const opt = el("option", "", lbl);
+        opt.value = key;
+        sSel.appendChild(opt);
+        if (preferredSub === null && /norsk|norwegian|nob|nno|\bno\b|\bnor\b/i.test(`${lbl} ${s.lang || ""}`)) {
+          preferredSub = key;
+        }
+      });
+      if (preferredSub && Array.from(sSel.options).some((o) => o.value === preferredSub)) {
+        sSel.value = preferredSub;
+      } else {
+        sSel.value = "";
+      }
     }
 
     const tvLbl = document.getElementById("movie-detail-play-tv-label");
@@ -20961,6 +21049,7 @@
     const restartBtn = document.getElementById("movie-detail-restart-btn");
     if (restartBtn) {
       restartBtn.classList.toggle("hidden", pos <= 15);
+      restartBtn.classList.toggle("inline-flex", pos > 15);
     }
 
     const stRow = document.getElementById("movie-detail-storage-row");
@@ -20977,14 +21066,20 @@
 
     modal.classList.remove("hidden");
     modal.classList.add("flex");
+    if (window.MidioTvRemote && typeof window.MidioTvRemote.syncFocus === "function") {
+      window.MidioTvRemote.syncFocus();
+    }
   }
 
   function closeMovieDetailModal() {
     const modal = document.getElementById("movie-detail-modal");
-    if (!modal) return;
+    if (!modal || modal.classList.contains("hidden")) return;
     modal.classList.add("hidden");
     modal.classList.remove("flex");
     activeDetailMovieUid = "";
+    if (window.MidioTvRemote && typeof window.MidioTvRemote.syncFocus === "function") {
+      window.MidioTvRemote.syncFocus();
+    }
   }
 
   function createMovieCardElement(mov, { compactContinue = false } = {}) {
@@ -20994,10 +21089,10 @@
     const pct = dur > 0 && pos > 0 ? Math.min(99, Math.max(3, Math.round((pos / dur) * 100))) : 0;
 
     if (compactContinue) {
-      const row = el(
-        "div",
-        "tv-media-card group flex cursor-pointer items-center gap-3 rounded-2xl border border-white/10 bg-[#12141c] p-2.5 transition hover:border-amber-400/45"
-      );
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className =
+        "tv-media-card group flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-white/10 bg-[#12141c] p-2.5 text-left transition hover:border-amber-400/45 focus:outline-none";
       const img = el("img", "h-20 w-14 shrink-0 rounded-xl bg-zinc-900 object-cover");
       img.loading = "lazy";
       img.decoding = "async";
@@ -21013,44 +21108,16 @@
         "mt-0.5 font-mono text-[11px] font-semibold text-amber-300",
         `${fmtMovieClock(pos)}${dur > 0 ? ` / ${fmtMovieClock(dur)}` : ""}`
       );
-      const barWrap = el("div", "mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10");
+      const barWrap = el("div", "mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10");
       const barFill = el("div", "h-full rounded-full bg-amber-400");
       barFill.style.width = `${pct || 15}%`;
       barWrap.appendChild(barFill);
+      const subHint = el("p", "mt-1.5 text-[11px] font-semibold text-zinc-400", tx("Vis filminfo & fortsett", "View info & resume"));
 
-      const btnRow = el("div", "mt-2 flex items-center gap-1.5");
-      const webBtn = el(
-        "button",
-        "tv-kiosk-hide rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400",
-        tx("Fortsett her", "Resume here")
-      );
-      webBtn.type = "button";
-      webBtn.setAttribute("data-tv-secondary", "1");
-      webBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos });
-      });
-
-      const tvBtn = el(
-        "button",
-        "rounded-lg border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[11px] font-bold text-zinc-100 hover:bg-white/15",
-        tx("På TV", "On TV")
-      );
-      tvBtn.type = "button";
-      tvBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
-      });
-
-      btnRow.append(webBtn, tvBtn);
-      info.append(title, meta, barWrap, btnRow);
+      info.append(title, meta, barWrap, subHint);
       row.append(img, info);
       row.addEventListener("click", () => {
-        if (document.documentElement.classList.contains("tv-kiosk-mode")) {
-          playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos });
-        } else {
-          openMovieDetailModal(mov);
-        }
+        openMovieDetailModal(mov);
       });
       return row;
     }
@@ -22062,7 +22129,7 @@
     }
   }
 
-  function openBrowserCinemaModal({ kind = "movie", movie = null, dvdTitle = 1, startSec = 0 }) {
+  function openBrowserCinemaModal({ kind = "movie", movie = null, dvdTitle = 1, startSec = 0, audioIdx = null, subKey = null }) {
     const modal = document.getElementById("movie-cinema-modal");
     if (!modal) return;
 
@@ -22096,13 +22163,12 @@
 
     const disc = movieState.dvd?.disc || null;
     const prog = movie?.progress || null;
-    movieState.audioIdx = Number(prog?.audio_idx || 0);
-    movieState.subKey = String(prog?.sub_key || "");
+    movieState.audioIdx = audioIdx !== null ? Number(audioIdx) : Number(prog?.audio_idx || 0);
+    movieState.subKey = subKey !== null ? String(subKey) : String(prog?.sub_key || "");
 
-    // Automatisk velg første norske tekstbaserte WebVTT-undertekst hvis ingen er valgt fra før.
-    // (DVD/Blu-ray bitmap-undertekster forblir valgfrie i 💬-menyen så RPi 4 starter DVD-strøm raskere med lavere CPU-last.)
+    // Automatisk velg første norske tekstbaserte WebVTT-undertekst hvis ingen er valgt fra før (og brukeren ikke aktivt valgte «Ingen undertekst»).
     const availSubs = kind === "dvd" ? (disc?.subtitle_tracks || []) : (movie?.subtitle_tracks || []);
-    if (!movieState.subKey && availSubs.length) {
+    if (subKey === null && !movieState.subKey && availSubs.length) {
       const norSub = availSubs.find((s) => !s.is_bitmap && /^(no|nor|nb|nob|nn|nno)$/i.test(String(s.lang || "")));
       if (norSub) movieState.subKey = norSub.key;
     }
@@ -22377,12 +22443,8 @@
         const mov = movieState.movies.find((m) => m.uid === uid) || movieState.continueWatching.find((m) => m.uid === uid);
         if (!mov) return;
         updateMoviesSpotlight(mov, "movie");
-        const pos = Number(mov.progress?.position_sec || 0);
-        if (document.documentElement.classList.contains("tv-kiosk-mode") && pos <= 30) {
-          playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: 0 });
-        } else {
-          openMovieDetailModal(mov);
-        }
+        // 2-stegs Apple TV-flyt: vis alltid full filminformasjon først (med Spill av og Tilbake til hovedvisningen)
+        openMovieDetailModal(mov);
       });
     }
 
@@ -22394,7 +22456,16 @@
           null
         : null;
 
+    const getDetailSelectedTracks = () => {
+      const aEl = document.getElementById("movie-detail-audio-select");
+      const sEl = document.getElementById("movie-detail-sub-select");
+      const audioIdx = aEl && aEl.value !== "" ? Number(aEl.value) : null;
+      const subKey = sEl ? String(sEl.value || "") : null;
+      return { audioIdx, subKey };
+    };
+
     document.getElementById("movie-detail-close-btn")?.addEventListener("click", closeMovieDetailModal);
+    document.getElementById("movie-detail-back-btn")?.addEventListener("click", closeMovieDetailModal);
     document.getElementById("movie-detail-modal")?.addEventListener("click", (ev) => {
       if (ev.target && ev.target.id === "movie-detail-modal") closeMovieDetailModal();
     });
@@ -22421,24 +22492,29 @@
       const mov = getDetailMovie();
       if (!mov) return;
       const pos = Number(mov.progress?.position_sec || 0);
+      const { audioIdx, subKey } = getDetailSelectedTracks();
       closeMovieDetailModal();
-      playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0 });
+      playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0, audioIdx, subKey });
     });
     document.getElementById("movie-detail-play-web-btn")?.addEventListener("click", () => {
       const mov = getDetailMovie();
       if (!mov) return;
       const pos = Number(mov.progress?.position_sec || 0);
+      const { audioIdx, subKey } = getDetailSelectedTracks();
+      if (audioIdx !== null) movieState.audioIdx = audioIdx;
+      if (subKey !== null) movieState.subKey = subKey;
       closeMovieDetailModal();
-      openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0 });
+      openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0, audioIdx, subKey });
     });
     document.getElementById("movie-detail-restart-btn")?.addEventListener("click", () => {
       const mov = getDetailMovie();
       if (!mov) return;
+      const { audioIdx, subKey } = getDetailSelectedTracks();
       closeMovieDetailModal();
       if (document.documentElement.classList.contains("tv-kiosk-mode")) {
-        playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: 0 });
+        playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: 0, audioIdx, subKey });
       } else {
-        openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: 0 });
+        openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: 0, audioIdx, subKey });
       }
     });
     document.getElementById("movie-detail-move-btn")?.addEventListener("click", () => {

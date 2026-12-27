@@ -211,8 +211,12 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
             "movies-spotlight-title",
             "movies-catalog-grid",
             "movie-detail-modal",
+            "movie-detail-director",
+            "movie-detail-audio-select",
+            "movie-detail-sub-select",
             "movie-detail-play-tv-btn",
             "movie-detail-play-web-btn",
+            "movie-detail-back-btn",
         ):
             self.assertIn(f'id="{required_id}"', html)
 

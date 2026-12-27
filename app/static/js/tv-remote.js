@@ -450,21 +450,49 @@
     return best;
   }
 
+  function getLayerPriorityDepth(layerId) {
+    if (layerId === "root") return 999;
+    const idx = LAYER_PRIORITY_IDS.indexOf(layerId);
+    return idx >= 0 ? idx : 500;
+  }
+
   function ensureValidFocus() {
     const layer = getActiveFocusRoot();
     if (layer.id !== lastActiveLayerId) {
-      if (lastActiveLayerId === "root" && layer.id !== "root" && currentEl) {
-        returnFocusStack.push(currentEl);
-      }
+      const prevDepth = getLayerPriorityDepth(lastActiveLayerId);
+      const nextDepth = getLayerPriorityDepth(layer.id);
       lastActiveLayerId = layer.id;
-      const layerCandidates = getFocusableCandidates(layer.root);
-      if (layerCandidates.length > 0) {
-        const preferred =
-          layer.root.querySelector("[data-tv-autofocus]") ||
-          layerCandidates.find((c) => c.tagName === "INPUT" || c.tagName === "BUTTON") ||
-          layerCandidates[0];
-        setFocusElement(preferred);
-        return currentEl;
+
+      // Åpner ny modal/skuff over nåværende visning: lagre kortet/knappen brukeren kom fra på fokusstakken
+      if (nextDepth < prevDepth) {
+        if (currentEl && returnFocusStack[returnFocusStack.length - 1] !== currentEl) {
+          returnFocusStack.push(currentEl);
+        }
+        const layerCandidates = getFocusableCandidates(layer.root);
+        if (layerCandidates.length > 0) {
+          const preferred =
+            layer.root.querySelector("[data-tv-autofocus]") ||
+            layerCandidates.find((c) => c.tagName === "INPUT" || c.tagName === "BUTTON") ||
+            layerCandidates[0];
+          setFocusElement(preferred);
+          return currentEl;
+        }
+      } else {
+        // Lukker modal/skuff og går tilbake til hovedvisningen (eller underliggende modal):
+        // gjenopprett fokus direkte på kortet brukeren valgte uten å scrolle tilbake til toppen!
+        while (returnFocusStack.length > 0) {
+          const topSaved = returnFocusStack[returnFocusStack.length - 1];
+          if (!topSaved || !topSaved.isConnected || !isElementVisible(topSaved)) {
+            returnFocusStack.pop();
+            continue;
+          }
+          if (layer.root.contains(topSaved)) {
+            returnFocusStack.pop();
+            setFocusElement(topSaved, { scroll: false });
+            return currentEl;
+          }
+          break;
+        }
       }
     }
 
@@ -1903,6 +1931,7 @@
     disable: disableRemoteMode,
     toggle: () => (enabled ? disableRemoteMode() : enableRemoteMode()),
     dispatch: (cmd) => dispatchRemoteCommand(cmd, "api"),
+    syncFocus: () => (enabled ? ensureValidFocus() : null),
   };
 
   if (wantInitialRemote) {
