@@ -156,6 +156,38 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{required_id}"', html)
 
+    def test_obsidian_tv_streaming_remote_has_clean_svg_ui_and_drawers(self) -> None:
+        html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        css = (REPO_ROOT / "app" / "static" / "src" / "input.css").read_text(encoding="utf-8")
+        app_js = (REPO_ROOT / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+        for required_id in (
+            "tv-streaming-remote-card",
+            "tv-pad-pane-touchpad",
+            "tv-pad-pane-dpad",
+            "tv-stream-touchpad",
+            "tv-stream-touch-cursor",
+            "tv-stream-toggle-kbd-btn",
+            "tv-stream-toggle-av-btn",
+            "tv-stream-drawer-kbd",
+            "tv-stream-drawer-av",
+            "tv-stream-open-device-login-btn",
+            "tv-device-login-modal",
+        ):
+            self.assertIn(f'id="{required_id}"', html)
+
+        # Sikre at fjernkontroll-kortet og innloggingsmodalen bruker monokrome SVG-er uten OS-emojier eller stiplet ramme
+        remote_start = html.index('id="tv-streaming-remote-card"')
+        remote_end = html.index('id="movies-tv-remote-card"')
+        remote_block = html[remote_start:remote_end]
+        self.assertNotIn("border-dashed", remote_block)
+        for noisy_emoji in ("⬆️", "⬇️", "↩️", "⏯", "🖱️", "📱", "🏠", "👁️", "🕯️", "💥", "⚖️"):
+            self.assertNotIn(noisy_emoji, remote_block)
+
+        self.assertIn("tv-stream-remote-open", css)
+        self.assertIn("is-idle-miniplayer", css)
+        self.assertIn("syncTvStreamRemoteViewportClass", app_js)
+
 
 if __name__ == "__main__":
     unittest.main()

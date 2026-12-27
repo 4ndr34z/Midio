@@ -3686,6 +3686,7 @@
     document.getElementById("view-audiobooks")?.classList.toggle("hidden", viewName !== "audiobooks");
     document.getElementById("view-library")?.classList.toggle("hidden", viewName !== "library");
     document.getElementById("view-tv")?.classList.toggle("hidden", viewName !== "tv");
+    syncTvStreamRemoteViewportClass();
 
     if (lastKnownStatus && (prevView === "listen") !== (viewName === "listen")) {
       renderStatus(lastKnownStatus);
@@ -15458,6 +15459,7 @@
     }
     document.getElementById("spatial-mini-play-icon")?.classList.toggle("hidden", anyAudio);
     document.getElementById("spatial-mini-pause-icon")?.classList.toggle("hidden", !anyAudio);
+    document.getElementById("spatial-floating-miniplayer")?.classList.toggle("is-idle-miniplayer", !anyAudio);
 
     // 0. Spatial Glass valgfri «Spiller nå & Volum/Rom»-cockpit
     const spTitle = document.getElementById("spatial-hero-title");
@@ -19841,6 +19843,7 @@
         ? "tv-subtab-btn rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-zinc-950 shadow transition"
         : "tv-subtab-btn rounded-xl px-4 py-2 text-xs font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
     });
+    syncTvStreamRemoteViewportClass();
     if (clean === "hud") {
       fetchFamilyHubWidgetsIfNeeded(false);
     }
@@ -20343,6 +20346,18 @@
   let tvStreamingPadForceOpen = false;
   let tvStreamingPadUserClosedForService = "";
 
+  function syncTvStreamRemoteViewportClass() {
+    const remoteCard = document.getElementById("tv-streaming-remote-card");
+    const isOpen = Boolean(
+      activeMainView === "tv" &&
+      (movieState?.subtab || "movies") === "movies" &&
+      remoteCard &&
+      !remoteCard.classList.contains("hidden") &&
+      !document.documentElement.classList.contains("tv-kiosk-mode")
+    );
+    document.documentElement.classList.toggle("tv-stream-remote-open", isOpen);
+  }
+
   function renderTvStreamingState(tvStream) {
     const activePill = document.getElementById("tv-streaming-active-pill");
     const activeName = document.getElementById("tv-streaming-active-name");
@@ -20351,6 +20366,12 @@
     const remoteHeading = document.getElementById("tv-stream-remote-heading");
     const svcId = tvStream && tvStream.service ? String(tvStream.service) : "";
     const svcName = tvStream && tvStream.name ? String(tvStream.name) : "";
+    const setBtnLabel = (btn, txt) => {
+      if (!btn) return;
+      const sp = btn.querySelector("[data-btn-label]");
+      if (sp) sp.textContent = txt;
+      else btn.textContent = txt;
+    };
 
     if (!svcId) {
       tvStreamingPadUserClosedForService = "";
@@ -20359,67 +20380,81 @@
     document.querySelectorAll("[data-tv-streaming-service]").forEach((btn) => {
       const isCur = Boolean(svcId && btn.getAttribute("data-tv-streaming-service") === svcId);
       btn.classList.toggle("ring-2", isCur);
-      btn.classList.toggle("ring-emerald-400", isCur);
+      btn.classList.toggle("ring-amber-400", isCur);
     });
 
     if (activePill && activeName) {
-      activeName.textContent = svcName ? `${svcName} på TV` : "";
+      activeName.textContent = svcName ? tx(`${svcName} på TV`, `${svcName} on TV`) : "";
       activePill.classList.toggle("hidden", !svcId);
       activePill.classList.toggle("inline-flex", Boolean(svcId));
     }
     if (homeTopBtn) {
       homeTopBtn.classList.toggle("hidden", !svcId);
+      homeTopBtn.classList.toggle("inline-flex", Boolean(svcId));
     }
     if (remoteHeading) {
       remoteHeading.textContent = svcName
-        ? tx(`TV-Strømmefjernkontroll • ${svcName}`, `TV Streaming Remote • ${svcName}`)
-        : tx("TV-Strømmefjernkontroll", "TV Streaming Remote");
+        ? tx(`${svcName} • På TV`, `${svcName} • On TV`)
+        : tx("TV-Fjernkontroll", "TV Remote");
     }
     if (remoteCard) {
       const autoShow = Boolean(svcId) && tvStreamingPadUserClosedForService !== svcId;
       const showCard = !document.documentElement.classList.contains("tv-kiosk-mode") && (tvStreamingPadForceOpen || autoShow);
       remoteCard.classList.toggle("hidden", !showCard);
     }
+    syncTvStreamRemoteViewportClass();
 
-    // Oppdater Lydeffekter (DSP), Kinolys, Eksplosjonsmodus og Synkrone AirPlay 2 / Bluetooth-høyttalere
+    // Oppdater Lydeffekter (DSP), Kinolys, Effektlys og Synkrone AirPlay 2 / Bluetooth-høyttalere
     const curDsp = String(lastKnownStatus?.dsp?.profile || "flat").toLowerCase();
     document.querySelectorAll("[data-tv-stream-dsp]").forEach((btn) => {
       const p = btn.getAttribute("data-tv-stream-dsp");
       const isAct = p === curDsp;
       btn.className = isAct
-        ? "rounded-xl border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-1.5 text-xs font-extrabold text-emerald-200 shadow"
-        : "rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12";
+        ? "obsidian-remote-btn obsidian-btn-active rounded-xl border border-amber-400/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 shadow-sm transition"
+        : "obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12";
     });
 
     const cLights = Boolean(tvStream ? tvStream.cinema_lights : movieState?.config?.cinema_lights_enabled);
     const cLightsBtn = document.getElementById("tv-stream-cinema-lights-btn");
     if (cLightsBtn) {
-      cLightsBtn.textContent = cLights ? "🕯️ Kinolys: På" : "🕯️ Kinolys: Av";
+      setBtnLabel(cLightsBtn, cLights ? tx("Kinolys: På", "Cinema lights: On") : tx("Kinolys: Av", "Cinema lights: Off"));
       cLightsBtn.dataset.active = cLights ? "1" : "0";
       cLightsBtn.className = cLights
-        ? "rounded-xl border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
-        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+        ? "obsidian-remote-btn obsidian-btn-active inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 px-2.5 py-2 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-400/25"
+        : "obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
     }
 
     const cFx = Boolean(tvStream ? tvStream.cinema_fx : movieState?.config?.cinema_fx_enabled);
     const cFxBtn = document.getElementById("tv-stream-cinema-fx-btn");
     if (cFxBtn) {
-      cFxBtn.textContent = cFx ? "💥 Eksplosjonslys: På" : "💥 Eksplosjonslys: Av";
+      setBtnLabel(cFxBtn, cFx ? tx("Effektlys: På", "Action FX: On") : tx("Effektlys: Av", "Action FX: Off"));
       cFxBtn.dataset.active = cFx ? "1" : "0";
       cFxBtn.className = cFx
-        ? "rounded-xl border border-orange-400/50 bg-orange-500/20 px-3 py-1.5 text-xs font-extrabold text-orange-200 transition hover:bg-orange-500/30"
-        : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-400 transition hover:text-white";
+        ? "obsidian-remote-btn obsidian-btn-active inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 px-2.5 py-2 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-400/25"
+        : "obsidian-remote-btn inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-white/10 hover:text-white";
     }
 
     const aMode = String(tvStream?.tv_audio_mode || "hdmi");
     const isMr = aMode === "multiroom";
     const aModeBtn = document.getElementById("tv-stream-audiomode-btn");
     if (aModeBtn) {
-      aModeBtn.textContent = isMr ? "📡 Synkron Multi-rom (AirPlay 2 + BT + TV)" : "📺 Kun TV / Bluetooth (0 ms)";
+      setBtnLabel(
+        aModeBtn,
+        isMr
+          ? tx("Synkron Multi-rom (AirPlay 2 + TV)", "Synced Multi-room (AirPlay 2 + TV)")
+          : tx("Kun TV / Bluetooth (0 ms)", "TV / Bluetooth only (0 ms)")
+      );
       aModeBtn.dataset.mode = aMode;
       aModeBtn.className = isMr
-        ? "rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
-        : "rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:bg-white/12";
+        ? "obsidian-remote-btn obsidian-btn-active col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 py-2 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-400/25"
+        : "obsidian-remote-btn col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-[11px] font-bold text-zinc-200 transition hover:bg-white/12";
+    }
+
+    const avDot = document.getElementById("tv-stream-av-active-dot");
+    if (avDot) {
+      const avCustom = Boolean(cLights || cFx || isMr || (curDsp && curDsp !== "flat"));
+      avDot.classList.toggle("hidden", !avCustom);
+      avDot.classList.toggle("inline-block", avCustom);
     }
 
     const syncBar = document.getElementById("tv-stream-sync-bar");
@@ -20436,11 +20471,11 @@
           : Number(lastKnownStatus?.audio_sync?.airplay_trim_ms ?? 0);
       const lipPlusBtn = document.getElementById("tv-stream-lipsync-plus-btn");
       if (lipPlusBtn) {
-        lipPlusBtn.textContent = `🎬 Bilde-synk +0,1 s (${lipSec.toFixed(1).replace(".", ",")} s)`;
+        setBtnLabel(lipPlusBtn, `${tx("Bilde", "Video")} +0,1 s (${lipSec.toFixed(1).replace(".", ",")} s)`);
       }
       const roomPlusBtn = document.getElementById("tv-stream-roomsync-plus-btn");
       if (roomPlusBtn) {
-        roomPlusBtn.textContent = `📡 TV↔AirPlay +25 ms (${trimMs >= 0 ? "+" : ""}${trimMs} ms)`;
+        setBtnLabel(roomPlusBtn, `AirPlay +25 ms (${trimMs >= 0 ? "+" : ""}${trimMs} ms)`);
       }
     }
 
@@ -20454,8 +20489,8 @@
         const b = el(
           "button",
           sel
-            ? "rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/30"
-            : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 transition hover:bg-white/12",
+            ? "obsidian-remote-btn obsidian-btn-active rounded-xl border border-amber-400/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-400/25"
+            : "obsidian-remote-btn rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-bold text-zinc-300 transition hover:bg-white/12",
           `${sel ? "✓ " : ""}${sp.name || "Høyttaler"} · ${tag}`
         );
         b.type = "button";
@@ -22483,16 +22518,79 @@
       sendTvStreamingMediaAction({ sub_action: "adjust_room_sync", delta_ms: 25 });
     });
 
+    const pulseHaptic = (ms = 8) => {
+      try {
+        navigator.vibrate?.(ms);
+      } catch (_e) {}
+    };
+
+    // Modusveksler: Styreflate <-> Piltaster (D-Pad)
+    document.querySelectorAll("[data-tv-pad-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-tv-pad-mode") === "dpad" ? "dpad" : "touchpad";
+        pulseHaptic(6);
+        document.getElementById("tv-pad-pane-touchpad")?.classList.toggle("hidden", mode !== "touchpad");
+        document.getElementById("tv-pad-pane-dpad")?.classList.toggle("hidden", mode !== "dpad");
+        document.querySelectorAll("[data-tv-pad-mode]").forEach((b) => {
+          const act = b.getAttribute("data-tv-pad-mode") === mode;
+          b.className = act
+            ? "obsidian-remote-btn tv-pad-mode-btn is-active inline-flex items-center justify-center gap-1.5 rounded-full bg-white/[0.13] py-1.5 text-[11px] font-extrabold text-white shadow-sm transition"
+            : "obsidian-remote-btn tv-pad-mode-btn inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-bold text-zinc-400 transition hover:text-zinc-200";
+        });
+      });
+    });
+
+    // Sammenleggbare verktøyskuffer: Tastatur & Lyd/Lys (trekkspill slik at kortet holder seg kompakt på mobil)
+    const kbdDrawer = document.getElementById("tv-stream-drawer-kbd");
+    const avDrawer = document.getElementById("tv-stream-drawer-av");
+    const toggleKbdBtn = document.getElementById("tv-stream-toggle-kbd-btn");
+    const toggleAvBtn = document.getElementById("tv-stream-toggle-av-btn");
+    const syncRemoteDrawersUi = (openName) => {
+      const kbdOpen = openName === "kbd";
+      const avOpen = openName === "av";
+      kbdDrawer?.classList.toggle("hidden", !kbdOpen);
+      avDrawer?.classList.toggle("hidden", !avOpen);
+      toggleKbdBtn?.setAttribute("aria-expanded", kbdOpen ? "true" : "false");
+      toggleAvBtn?.setAttribute("aria-expanded", avOpen ? "true" : "false");
+      toggleKbdBtn?.classList.toggle("obsidian-btn-active", kbdOpen);
+      toggleKbdBtn?.classList.toggle("border-amber-400/50", kbdOpen);
+      toggleKbdBtn?.classList.toggle("bg-amber-400/15", kbdOpen);
+      toggleKbdBtn?.classList.toggle("text-amber-200", kbdOpen);
+      toggleAvBtn?.classList.toggle("obsidian-btn-active", avOpen);
+      toggleAvBtn?.classList.toggle("border-amber-400/50", avOpen);
+      toggleAvBtn?.classList.toggle("bg-amber-400/15", avOpen);
+      toggleAvBtn?.classList.toggle("text-amber-200", avOpen);
+      if (kbdOpen) {
+        setTimeout(() => document.getElementById("tv-stream-text-input")?.focus(), 40);
+      }
+    };
+    toggleKbdBtn?.addEventListener("click", () => {
+      pulseHaptic(6);
+      const willOpen = Boolean(kbdDrawer?.classList.contains("hidden"));
+      syncRemoteDrawersUi(willOpen ? "kbd" : "");
+    });
+    toggleAvBtn?.addEventListener("click", () => {
+      pulseHaptic(6);
+      const willOpen = Boolean(avDrawer?.classList.contains("hidden"));
+      syncRemoteDrawersUi(willOpen ? "av" : "");
+    });
+
     document.querySelectorAll("[data-tv-stream-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const k = btn.getAttribute("data-tv-stream-key");
-        if (k) sendTvStreamingInput({ kind: "key", key: k });
+        if (k) {
+          pulseHaptic(8);
+          sendTvStreamingInput({ kind: "key", key: k });
+        }
       });
     });
     document.querySelectorAll("[data-tv-stream-scroll]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const dy = Number(btn.getAttribute("data-tv-stream-scroll") || 0);
-        if (dy) sendTvStreamingInput({ kind: "scroll", dy });
+        if (dy) {
+          pulseHaptic(6);
+          sendTvStreamingInput({ kind: "scroll", dy });
+        }
       });
     });
 
@@ -22502,7 +22600,11 @@
       if (!streamTextInp) return;
       const toPw = streamTextInp.type !== "password";
       streamTextInp.type = toPw ? "password" : "text";
-      streamMaskBtn.textContent = toPw ? "🙈 Skjult" : "👁️ Passord";
+      streamMaskBtn.classList.toggle("obsidian-btn-active", toPw);
+      streamMaskBtn.classList.toggle("bg-amber-400/20", toPw);
+      streamMaskBtn.classList.toggle("text-amber-300", toPw);
+      const lbl = streamMaskBtn.querySelector("[data-btn-label]");
+      if (lbl) lbl.textContent = toPw ? tx("Passord skjult", "Password hidden") : tx("Passord", "Password");
     });
     const submitStreamText = async (withEnter) => {
       if (!streamTextInp) return;
@@ -22525,6 +22627,7 @@
     });
 
     const touchpad = document.getElementById("tv-stream-touchpad");
+    const touchCursor = document.getElementById("tv-stream-touch-cursor");
     if (touchpad) {
       let padActive = false;
       let startX = 0;
@@ -22535,6 +22638,19 @@
       let accumDy = 0;
       let movedDist = 0;
       let flushTimer = null;
+
+      const updateTouchGlow = (clientX, clientY, visible) => {
+        if (!touchCursor) return;
+        if (!visible) {
+          touchCursor.style.opacity = "0";
+          return;
+        }
+        const rect = touchpad.getBoundingClientRect();
+        const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+        const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+        touchCursor.style.transform = `translate3d(${x - 18}px, ${y - 18}px, 0)`;
+        touchCursor.style.opacity = "1";
+      };
 
       const flushMove = () => {
         flushTimer = null;
@@ -22553,6 +22669,7 @@
         lastX = ev.clientX;
         lastY = ev.clientY;
         movedDist = 0;
+        updateTouchGlow(ev.clientX, ev.clientY, true);
         try {
           touchpad.setPointerCapture(ev.pointerId);
         } catch (_e) {}
@@ -22564,6 +22681,7 @@
         lastX = ev.clientX;
         lastY = ev.clientY;
         movedDist += Math.hypot(dx, dy);
+        updateTouchGlow(ev.clientX, ev.clientY, true);
         // 2.2x følsomhet så en tommelbevegelse dekker hele 1080p TV-flaten uanstrengt
         accumDx += dx * 2.2;
         accumDy += dy * 2.2;
@@ -22574,6 +22692,7 @@
       const finishPad = (ev) => {
         if (!padActive) return;
         padActive = false;
+        updateTouchGlow(ev.clientX, ev.clientY, false);
         try {
           touchpad.releasePointerCapture(ev.pointerId);
         } catch (_e) {}
@@ -22582,12 +22701,14 @@
           flushMove();
         }
         if (movedDist < 9 && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 9) {
+          pulseHaptic(10);
           sendTvStreamingInput({ kind: "click" });
         }
       };
       touchpad.addEventListener("pointerup", finishPad);
       touchpad.addEventListener("pointercancel", () => {
         padActive = false;
+        updateTouchGlow(0, 0, false);
       });
     }
 

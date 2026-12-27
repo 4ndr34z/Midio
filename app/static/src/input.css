@@ -52,7 +52,18 @@
   }
 
   #spatial-bottom-chrome {
-    padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem);
+    padding-top: 1.15rem;
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+    background: linear-gradient(
+      to top,
+      rgba(9, 8, 11, 0.97) 0%,
+      rgba(9, 8, 11, 0.88) 54%,
+      rgba(9, 8, 11, 0) 100%
+    );
+  }
+
+  #midio-page-shell {
+    padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
   }
 
   .main-view-tab {
@@ -2219,7 +2230,7 @@ html[data-theme="bento"] .only-theme-bento {
 /* --- TEMA 2: SPATIAL GLASS & COVER GLOW (Apple Music / Sonos) --- */
 html[data-theme="spatial"] #midio-page-shell,
 html:not([data-theme]) #midio-page-shell {
-  padding-bottom: 10.25rem;
+  padding-bottom: calc(11.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 html[data-theme="spatial"] #midio-top-header-pill,
@@ -2370,6 +2381,7 @@ html[data-theme="nordic"] #midio-top-header-pill {
     inset: 0 auto 0 0 !important;
     width: 4.4rem !important;
     padding: 0 !important;
+    background: none !important;
   }
 
   html[data-theme="nordic"] #spatial-bottom-chrome > nav.spatial-dock {
@@ -2744,4 +2756,62 @@ html[data-theme="roon"] .tv-remote-focused {
   outline-offset: 3px !important;
   box-shadow: 0 0 0 7px #10b981, 0 0 22px rgba(16, 185, 129, 0.85) !important;
 }
+
+/* --- ANODIZED OBSIDIAN TV-FJERNKONTROLL & TOMMELSONE-OPTIMALISERING --- */
+html.tv-stream-remote-open #spatial-floating-miniplayer.is-idle-miniplayer {
+  display: none !important;
+}
+
+html[data-theme="spatial"].tv-stream-remote-open #midio-page-shell,
+html:not([data-theme]).tv-stream-remote-open #midio-page-shell {
+  padding-bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Bevar autentisk mørk anodisert maskinvare-finish i alle 5 temaer (inkludert Roon Editorial) */
+html[data-theme="roon"] .obsidian-remote-deck {
+  background-color: #111216 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck h3,
+html[data-theme="roon"] .obsidian-remote-deck #tv-stream-remote-heading,
+html[data-theme="roon"] .obsidian-remote-deck .text-white,
+html[data-theme="roon"] .obsidian-remote-deck .text-zinc-100,
+html[data-theme="roon"] .obsidian-remote-deck .text-zinc-200 {
+  color: #f4f4f5 !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck .text-zinc-300,
+html[data-theme="roon"] .obsidian-remote-deck .text-zinc-400,
+html[data-theme="roon"] .obsidian-remote-deck .text-zinc-500 {
+  color: #a1a1aa !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck button.obsidian-remote-btn {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  color: #e4e4e7 !important;
+  box-shadow: none !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck button.obsidian-remote-btn.is-active,
+html[data-theme="roon"] .obsidian-remote-deck button.obsidian-btn-active {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+  border: 1px solid rgba(251, 191, 36, 0.50) !important;
+  color: #fde68a !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck button.obsidian-remote-accent {
+  background-color: #fbbf24 !important;
+  border: 1px solid #fbbf24 !important;
+  color: #09090b !important;
+}
+
+html[data-theme="roon"] .obsidian-remote-deck input.obsidian-remote-input {
+  background-color: #14161c !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+}
+
 
