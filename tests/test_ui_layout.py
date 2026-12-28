@@ -213,9 +213,14 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
             "tv-main-section",
             "tv-top-bar",
             "movies-cinema-prefs-menu",
+            "movies-genre-bar-wrap",
+            "movies-genre-bar",
             "movies-spotlight-bar",
             "movies-spotlight-title",
             "movies-catalog-grid",
+            "movies-series-drawer",
+            "movies-series-episodes-list",
+            "movies-series-drawer-back-btn",
             "movie-detail-modal",
             "movie-detail-director",
             "movie-detail-audio-select",
@@ -243,6 +248,11 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         self.assertIn("lastRenderedMoviesCatalogSig", app_js)
         self.assertIn("updateMoviesSpotlight", app_js)
         self.assertIn("openMovieDetailModal", app_js)
+        self.assertIn("openCollectionDrawer", app_js)
+        self.assertIn("closeSeriesOrCollectionDrawer", app_js)
+        self.assertIn("extractCanonicalMovieGenres", app_js)
+        self.assertIn("renderMoviesGenreBar", app_js)
+        self.assertIn('"movies-series-drawer"', tv_js)
         self.assertIn("flushCoalescedTvStreamingMove", app_js)
         self.assertIn("tryFindNextInUniformGrid", tv_js)
         self.assertIn("pickAlignedTargetInUniformGridEdge", tv_js)

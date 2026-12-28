@@ -21191,9 +21191,41 @@
   // ===========================================================================
   // TV & FILM — Filmbibliotek (.mkv, .avi, .mpeg, .mp4, .iso m.m.), DVD-ROM & Kinomodus
   // ===========================================================================
+  const CANONICAL_MOVIE_GENRES = [
+    { key: "action", nb: "Action", en: "Action", re: /\b(action\w*|kampkunst|martial\s*arts|spion\w*|spy|superhelt\w*|superhero\w*)\b/i },
+    { key: "comedy", nb: "Komedie", en: "Comedy", re: /\b(komedie\w*|comed\w*|dramakomedie|skrekk-komedie|krimkomedie|satire|slapstick|parodi\w*|kompis\w*|humor\w*)\b/i },
+    { key: "drama", nb: "Drama", en: "Drama", re: /\b(drama\w*|melodrama\w*|oppvekst\w*)\b/i },
+    { key: "thriller", nb: "Thriller", en: "Thriller", re: /\b(thriller\w*|actionthriller|krimthriller|spenning\w*|suspense)\b/i },
+    { key: "adventure", nb: "Eventyr", en: "Adventure", re: /\b(eventyr\w*|adventur\w*)\b/i },
+    { key: "fantasy", nb: "Fantasy", en: "Fantasy", re: /\b(fantasy\w*|fantasi\w*)\b/i },
+    { key: "scifi", nb: "Sci-Fi", en: "Sci-Fi", re: /\b(science\s*fiction|sci[\s-]*fi|cyberpunk|postapokalyp\w*|dystop\w*|romfart\w*)\b/i },
+    { key: "crime", nb: "Krim", en: "Crime", re: /\b(krim\w*|crime|ransfilm|heist|mysteri\w*|mystery|detektiv\w*|noir|gangster\w*|mafia\w*)\b/i },
+    { key: "horror", nb: "Skrekk", en: "Horror", re: /\b(skrekk\w*|horror|grøsser\w*|grosser\w*|slasher|zombie\w*|vampyr\w*)\b/i },
+    { key: "family", nb: "Familie & Animasjon", en: "Family & Animation", re: /\b(familie\w*|family|animasjon\w*|animation|animated|tegnefilm\w*|barne\w*|children|kids|anime)\b/i },
+    { key: "romance", nb: "Romantikk", en: "Romance", re: /\b(romant\w*|romance|kjærlighet\w*)\b/i },
+    { key: "war_history", nb: "Krig & Historie", en: "War & History", re: /\b(krig\w*|war|histori\w*|history)\b/i },
+    { key: "doc_bio", nb: "Dokumentar & Biografi", en: "Doc & Biography", re: /\b(dokumentar\w*|documentar\w*|biograf\w*)\b/i },
+    { key: "musical", nb: "Musikal", en: "Musical", re: /\b(musikal\w*|musical|musikkfilm|konsert\w*)\b/i },
+    { key: "western", nb: "Western", en: "Western", re: /\b(western\w*)\b/i },
+  ];
+
+  function extractCanonicalMovieGenres(rawGenreStr) {
+    const s = String(rawGenreStr || "").trim();
+    if (!s) return [];
+    const matched = [];
+    for (let i = 0; i < CANONICAL_MOVIE_GENRES.length; i += 1) {
+      const g = CANONICAL_MOVIE_GENRES[i];
+      if (g.re.test(s)) {
+        matched.push(g.key);
+      }
+    }
+    return matched;
+  }
+
   const movieState = {
     subtab: "movies", // "movies" | "cast"
     filter: "all", // "all" | "continue" | "movies" | "collections" | "series" | "local" | "nas"
+    genre: "", // "" | canonical genre key ("action", "comedy", ...)
     searchQuery: "",
     profileSlug: localStorage.getItem("midio_ab_profile") || "felles",
     profiles: [],
@@ -22643,6 +22675,7 @@
             const audioIdx = aEl && aEl.value !== "" ? Number(aEl.value) : null;
             const subKey = sEl ? String(sEl.value || "") : null;
             closeMovieDetailModal();
+            closeSeriesOrCollectionDrawer();
             playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: partStartSec, audioIdx, subKey });
           });
           btnWrap.appendChild(pBtn);
@@ -22837,11 +22870,11 @@
         if (movieState.openDrawerKind === "collection" && movieState.openCollectionKey) {
           const stillCol = (movieState.collections || []).some((c) => c.collection_key === movieState.openCollectionKey);
           if (stillCol) openCollectionDrawer(movieState.openCollectionKey);
-          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+          else closeSeriesOrCollectionDrawer();
         } else if (movieState.openSeriesKey) {
           const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
           if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
-          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+          else closeSeriesOrCollectionDrawer();
         }
       }
     }
@@ -22876,11 +22909,11 @@
         if (movieState.openDrawerKind === "collection" && movieState.openCollectionKey) {
           const stillCol = (movieState.collections || []).some((c) => c.collection_key === movieState.openCollectionKey);
           if (stillCol) openCollectionDrawer(movieState.openCollectionKey);
-          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+          else closeSeriesOrCollectionDrawer();
         } else if (movieState.openSeriesKey) {
           const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
           if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
-          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+          else closeSeriesOrCollectionDrawer();
         }
       }
     }
@@ -22983,6 +23016,19 @@
     return card;
   }
 
+  function closeSeriesOrCollectionDrawer() {
+    const drawer = document.getElementById("movies-series-drawer");
+    if (!drawer || drawer.classList.contains("hidden")) return;
+    drawer.classList.add("hidden");
+    drawer.classList.remove("flex");
+    movieState.openDrawerKind = "";
+    movieState.openCollectionKey = "";
+    movieState.openSeriesKey = "";
+    if (window.MidioTvRemote && typeof window.MidioTvRemote.syncFocus === "function") {
+      window.MidioTvRemote.syncFocus();
+    }
+  }
+
   function openCollectionDrawer(collectionKey) {
     const col = (movieState.collections || []).find((c) => c.collection_key === collectionKey);
     const drawer = document.getElementById("movies-series-drawer");
@@ -23007,7 +23053,13 @@
         : "";
     const metaEl = document.getElementById("movies-series-drawer-meta");
     if (metaEl) {
-      const mTxt = [`${colMovies.length} ${tx("filmer samlet", "movies grouped")}`, yrSpan].filter(Boolean).join("  •  ");
+      const mParts = [`${colMovies.length} ${tx("filmer i samlingen", "movies in collection")}`];
+      if (yrSpan) mParts.push(yrSpan);
+      if (col.genre) {
+        const gShort = String(col.genre).split(",").slice(0, 3).map((x) => x.trim()).filter(Boolean).join(", ");
+        if (gShort) mParts.push(gShort);
+      }
+      const mTxt = mParts.join("  •  ");
       metaEl.textContent = mTxt;
       metaEl.classList.toggle("hidden", !mTxt);
     }
@@ -23016,6 +23068,13 @@
       descEl.textContent = "";
       descEl.classList.add("hidden");
     }
+    const hintEl = document.getElementById("movies-series-drawer-hint");
+    if (hintEl) {
+      hintEl.textContent = tx(
+        "Bla med piltaster eller trykk på en film for omtale, lyd/tekst og avspilling",
+        "Browse and select a movie for synopsis, audio/subtitles, and playback"
+      );
+    }
 
     const sBar = document.getElementById("movies-series-seasons-bar");
     if (sBar) {
@@ -23023,68 +23082,44 @@
       sBar.classList.add("hidden");
     }
 
+    const scrollBody = document.getElementById("movies-series-scroll-body");
+    if (scrollBody) scrollBody.scrollTop = 0;
+
+    let firstColCard = null;
     const epList = document.getElementById("movies-series-episodes-list");
     if (epList) {
       clearChildren(epList);
+      epList.className = "grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4";
       const fullByUid = new Map(movieState.movies.map((m) => [m.uid, m]));
-      colMovies.forEach((cm) => {
+      colMovies.forEach((cm, idx) => {
         const fullMov = fullByUid.get(cm.uid) || cm;
-        const pos = Number(fullMov.progress?.position_sec || 0);
-        const dur = Math.max(Number(fullMov.duration_sec || 0), Number(fullMov.progress?.duration_sec || 0));
-        const row = el(
-          "div",
-          "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/40 p-2.5 transition hover:border-amber-400/45"
-        );
-        const leftBtn = document.createElement("button");
-        leftBtn.type = "button";
-        leftBtn.className = "flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none";
-        const thumb = el("img", "h-14 w-10 shrink-0 rounded-lg bg-zinc-900 object-cover");
-        thumb.loading = "lazy";
-        thumb.decoding = "async";
-        thumb.src = `/api/player/movies/${encodeURIComponent(fullMov.uid)}/poster`;
-        thumb.alt = fullMov.title || "Film";
-        const leftTxt = el("div", "min-w-0 flex-1");
-        const subItems = [];
-        if (fullMov.year) subItems.push(String(fullMov.year));
-        if (dur >= 60) subItems.push(`${Math.round(dur / 60)} min`);
-        if (Number(fullMov.part_count || 1) > 1) subItems.push(`${fullMov.part_count} ${tx("deler", "parts")}`);
-        if (fullMov.imdb_id) subItems.push("IMDb");
-        if (pos > 15) subItems.push(`${tx("Fortsett", "Resume")} ${fmtMovieClock(pos)}`);
-        leftTxt.append(
-          el("p", "truncate text-xs font-extrabold text-white", fullMov.title || "Film"),
-          el("p", "mt-0.5 truncate text-[11px] text-zinc-400", subItems.join(" • ") || (fullMov.format_badge || "FILM"))
-        );
-        leftBtn.append(thumb, leftTxt);
-        leftBtn.addEventListener("click", () => openMovieDetailModal(fullMov));
-
-        const btns = el("div", "flex shrink-0 items-center gap-1.5");
-        const infoB = el(
-          "button",
-          "rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/15",
-          tx("Info", "Info")
-        );
-        infoB.type = "button";
-        infoB.addEventListener("click", () => openMovieDetailModal(fullMov));
-        const tB = el(
-          "button",
-          "rounded-lg border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-100 hover:bg-amber-500/30",
-          tx("Spill på TV", "Play on TV")
-        );
-        tB.type = "button";
-        tB.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos > 15 ? pos : 0 }));
-        btns.append(infoB, tB);
-        row.append(leftBtn, btns);
-        epList.appendChild(row);
+        const card = createMovieCardElement(fullMov);
+        if (idx === 0) {
+          card.setAttribute("data-tv-autofocus", "1");
+          firstColCard = card;
+        }
+        card.addEventListener("click", () => {
+          openMovieDetailModal(fullMov);
+        });
+        epList.appendChild(card);
       });
     }
     drawer.classList.remove("hidden");
+    drawer.classList.add("flex");
+    if (window.MidioTvRemote) {
+      const cur = typeof window.MidioTvRemote.syncFocus === "function" ? window.MidioTvRemote.syncFocus() : null;
+      if (firstColCard && (!cur || !drawer.contains(cur)) && typeof window.MidioTvRemote.focusElement === "function") {
+        window.MidioTvRemote.focusElement(firstColCard);
+      }
+    }
   }
 
-  function openSeriesDrawer(seriesKey) {
+  function openSeriesDrawer(seriesKey, { focusSeasonNum = null } = {}) {
     const grp = movieState.series.find((s) => s.series_key === seriesKey);
     const drawer = document.getElementById("movies-series-drawer");
     if (!grp || !drawer) return;
 
+    const wasAlreadyOpen = !drawer.classList.contains("hidden") && movieState.openDrawerKind === "series" && movieState.openSeriesKey === seriesKey;
     movieState.openDrawerKind = "series";
     movieState.openSeriesKey = seriesKey;
     movieState.openCollectionKey = "";
@@ -23118,99 +23153,246 @@
       descEl.textContent = dTxt;
       descEl.classList.toggle("hidden", !dTxt);
     }
+    const hintEl = document.getElementById("movies-series-drawer-hint");
+    if (hintEl) {
+      hintEl.textContent = tx(
+        "Velg en episode for informasjon, lyd/undertekst og avspilling",
+        "Select an episode for info, audio/subtitles, and playback"
+      );
+    }
 
+    let focusedSeasonBtn = null;
     const sBar = document.getElementById("movies-series-seasons-bar");
     if (sBar) {
       clearChildren(sBar);
-      sBar.classList.remove("hidden");
+      sBar.classList.toggle("hidden", seasons.length <= 1);
       seasons.forEach((sNum) => {
         const act = sNum === movieState.openSeriesSeason;
         const b = el(
           "button",
           act
-            ? "rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-zinc-950"
-            : "rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white",
-          `Sesong ${sNum}`
+            ? "obsidian-remote-btn rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-zinc-950 shadow"
+            : "obsidian-remote-btn rounded-xl border border-white/12 bg-white/[0.05] px-3.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white",
+          `${tx("Sesong", "Season")} ${sNum}`
         );
         b.type = "button";
+        b.setAttribute("data-season-num", String(sNum));
+        if (focusSeasonNum !== null && sNum === focusSeasonNum) {
+          focusedSeasonBtn = b;
+        }
         b.addEventListener("click", () => {
           movieState.openSeriesSeason = sNum;
-          openSeriesDrawer(seriesKey);
+          openSeriesDrawer(seriesKey, { focusSeasonNum: sNum });
         });
         sBar.appendChild(b);
       });
     }
 
+    const scrollBody = document.getElementById("movies-series-scroll-body");
+    if (scrollBody && !wasAlreadyOpen) scrollBody.scrollTop = 0;
+
     const epList = document.getElementById("movies-series-episodes-list");
     if (epList) {
       clearChildren(epList);
+      epList.className = "grid grid-cols-1 gap-2.5 sm:grid-cols-2";
       const fullByUid = new Map(movieState.movies.map((m) => [m.uid, m]));
-      eps
-        .filter((e) => Number(e.season_num || 1) === movieState.openSeriesSeason)
-        .forEach((ep) => {
-          const fullMov = fullByUid.get(ep.uid) || ep;
-          const pos = Number(fullMov.progress?.position_sec || 0);
-          const row = el(
-            "div",
-            "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/40 p-3 hover:border-amber-400/40"
+      const seasonEps = eps.filter((e) => Number(e.season_num || 1) === movieState.openSeriesSeason);
+      // Autofokuser påbegynt episode i valgt sesong (eller første episode)
+      let autoFocusIdx = seasonEps.findIndex((e) => {
+        const fm = fullByUid.get(e.uid) || e;
+        return Number(fm.progress?.position_sec || 0) > 15 && !fm.progress?.completed;
+      });
+      if (autoFocusIdx < 0) autoFocusIdx = 0;
+
+      seasonEps.forEach((ep, idx) => {
+        const fullMov = fullByUid.get(ep.uid) || ep;
+        const pos = Number(fullMov.progress?.position_sec || 0);
+        const row = el(
+          "div",
+          "tv-media-card flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#141722] p-3 transition hover:border-amber-400/45"
+        );
+        const left = document.createElement("button");
+        left.type = "button";
+        left.className = "min-w-0 flex-1 text-left focus:outline-none";
+        if (idx === autoFocusIdx && focusSeasonNum === null) {
+          left.setAttribute("data-tv-autofocus", "1");
+        }
+        const code = `S${String(ep.season_num || 1).padStart(2, "0")}E${String(ep.episode_num || 1).padStart(2, "0")}`;
+        left.append(
+          el("p", "truncate text-xs font-extrabold text-white sm:text-[13px]", `${code} · ${ep.episode_title || ep.title}`),
+          el(
+            "p",
+            "mt-0.5 text-[11px] text-zinc-400",
+            `${ep.format_badge || "VIDEO"}${ep.duration_sec ? ` • ${Math.max(1, Math.round(ep.duration_sec / 60))} min` : ""}${pos > 15 ? ` • ${tx("Fortsett", "Resume")} ${fmtMovieClock(pos)}` : fullMov.progress?.completed ? ` • ${tx("Sett", "Watched")}` : ""}`
+          )
+        );
+        left.addEventListener("click", () => openMovieDetailModal(fullMov));
+
+        const btns = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
+        const epKind = fullMov.source_kind || ep.source_kind || "local";
+        btns.appendChild(
+          el(
+            "span",
+            epKind === "nas"
+              ? "rounded-md border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-200"
+              : "rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200",
+            epKind === "nas" ? "NAS" : tx("Lokal", "Local")
+          )
+        );
+        if (epKind === "local" || epKind === "nas") {
+          const mvEpBtn = el(
+            "button",
+            "tv-kiosk-hide rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20",
+            epKind === "nas" ? "Til lokal" : "Til NAS"
           );
-          const left = document.createElement("button");
-          left.type = "button";
-          left.className = "min-w-0 flex-1 text-left focus:outline-none";
-          const code = `S${String(ep.season_num || 1).padStart(2, "0")}E${String(ep.episode_num || 1).padStart(2, "0")}`;
-          left.append(
-            el("p", "truncate text-xs font-extrabold text-white", `${code} · ${ep.episode_title || ep.title}`),
-            el(
-              "p",
-              "mt-0.5 text-[11px] text-zinc-400",
-              `${ep.format_badge || "VIDEO"}${ep.duration_sec ? ` • ${Math.max(1, Math.round(ep.duration_sec / 60))} min` : ""}${pos > 15 ? ` • Fortsett ${fmtMovieClock(pos)}` : ""}`
-            )
+          mvEpBtn.type = "button";
+          mvEpBtn.setAttribute("data-tv-secondary", "1");
+          mvEpBtn.addEventListener("click", () => moveMovieBetweenStorages(fullMov, epKind === "nas" ? "local" : "nas"));
+          const delEpBtn = el(
+            "button",
+            "tv-kiosk-hide rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
+            tx("Slett", "Delete")
           );
-          left.addEventListener("click", () => openMovieDetailModal(fullMov));
-          const btns = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
-          const epKind = fullMov.source_kind || ep.source_kind || "local";
-          btns.appendChild(
-            el(
-              "span",
-              epKind === "nas"
-                ? "rounded-md border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-200"
-                : "rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200",
-              epKind === "nas" ? "NAS" : "Lokal"
-            )
-          );
-          if (epKind === "local" || epKind === "nas") {
-            const mvEpBtn = el(
-              "button",
-              "tv-kiosk-hide rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20",
-              epKind === "nas" ? "Til lokal" : "Til NAS"
-            );
-            mvEpBtn.type = "button";
-            mvEpBtn.setAttribute("data-tv-secondary", "1");
-            mvEpBtn.addEventListener("click", () => moveMovieBetweenStorages(fullMov, epKind === "nas" ? "local" : "nas"));
-            const delEpBtn = el(
-              "button",
-              "tv-kiosk-hide rounded-lg border border-rose-400/30 bg-rose-500/10 px-2 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20",
-              tx("Slett", "Delete")
-            );
-            delEpBtn.type = "button";
-            delEpBtn.setAttribute("data-tv-secondary", "1");
-            delEpBtn.title = tx("Slett episoden", "Delete episode");
-            delEpBtn.addEventListener("click", () => deleteMovieFromLibrary(fullMov));
-            btns.append(mvEpBtn, delEpBtn);
-          }
-          const wB = el("button", "tv-kiosk-hide rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", tx("Se her", "Watch here"));
-          wB.type = "button";
-          wB.setAttribute("data-tv-secondary", "1");
-          wB.addEventListener("click", () => openBrowserCinemaModal({ kind: "movie", movie: fullMov, startSec: pos }));
-          const tB = el("button", "rounded-lg border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-[11px] font-extrabold text-sky-100 hover:bg-sky-500/30", tx("Spill på TV", "Play on TV"));
-          tB.type = "button";
-          tB.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos }));
-          btns.append(wB, tB);
-          row.append(left, btns);
-          epList.appendChild(row);
+          delEpBtn.type = "button";
+          delEpBtn.setAttribute("data-tv-secondary", "1");
+          delEpBtn.title = tx("Slett episoden", "Delete episode");
+          delEpBtn.addEventListener("click", () => deleteMovieFromLibrary(fullMov));
+          btns.append(mvEpBtn, delEpBtn);
+        }
+        const wB = el("button", "tv-kiosk-hide rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-extrabold text-zinc-950 hover:bg-amber-400", tx("Se her", "Watch here"));
+        wB.type = "button";
+        wB.setAttribute("data-tv-secondary", "1");
+        wB.addEventListener("click", () => {
+          closeSeriesOrCollectionDrawer();
+          openBrowserCinemaModal({ kind: "movie", movie: fullMov, startSec: pos });
         });
+        const tB = el("button", "tv-kiosk-hide rounded-lg border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-[11px] font-extrabold text-sky-100 hover:bg-sky-500/30", tx("Spill på TV", "Play on TV"));
+        tB.type = "button";
+        tB.setAttribute("data-tv-secondary", "1");
+        tB.addEventListener("click", () => {
+          closeSeriesOrCollectionDrawer();
+          playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos });
+        });
+        btns.append(wB, tB);
+        row.append(left, btns);
+        epList.appendChild(row);
+      });
     }
     drawer.classList.remove("hidden");
+    drawer.classList.add("flex");
+    if (window.MidioTvRemote) {
+      if (focusedSeasonBtn && typeof window.MidioTvRemote.focusElement === "function") {
+        window.MidioTvRemote.focusElement(focusedSeasonBtn);
+      } else if (typeof window.MidioTvRemote.syncFocus === "function") {
+        if (focusedSeasonBtn) {
+          focusedSeasonBtn.focus();
+        }
+        window.MidioTvRemote.syncFocus();
+      }
+    }
+  }
+
+  let lastRenderedGenreBarSig = "";
+
+  function collectCollectionGenreKeys(col, fullByUid) {
+    const keys = new Set(extractCanonicalMovieGenres(col?.genre || ""));
+    const mems = Array.isArray(col?.movies) ? col.movies : [];
+    for (let i = 0; i < mems.length; i += 1) {
+      const fm = (fullByUid && fullByUid.get(mems[i].uid)) || mems[i];
+      const mKeys = extractCanonicalMovieGenres(fm?.genre || "");
+      for (let j = 0; j < mKeys.length; j += 1) {
+        keys.add(mKeys[j]);
+      }
+    }
+    return keys;
+  }
+
+  function itemMatchesMovieGenre(item, kind, genreKey, fullByUid) {
+    if (!genreKey) return true;
+    if (kind === "collection") {
+      return collectCollectionGenreKeys(item, fullByUid).has(genreKey);
+    }
+    return extractCanonicalMovieGenres(item?.genre || "").includes(genreKey);
+  }
+
+  function renderMoviesGenreBar(fullByUid) {
+    const wrap = document.getElementById("movies-genre-bar-wrap");
+    const bar = document.getElementById("movies-genre-bar");
+    if (!wrap || !bar) return;
+
+    const counts = new Map();
+    const bumpKeys = (arr) => {
+      const uniq = new Set(arr);
+      uniq.forEach((k) => counts.set(k, (counts.get(k) || 0) + 1));
+    };
+
+    const collections = Array.isArray(movieState.collections) ? movieState.collections.filter((c) => (c.movies?.length || 0) >= 2) : [];
+    if (movieState.filter === "series") {
+      movieState.series.forEach((s) => bumpKeys(extractCanonicalMovieGenres(s.genre || "")));
+    } else if (movieState.filter === "collections") {
+      collections.forEach((c) => bumpKeys(Array.from(collectCollectionGenreKeys(c, fullByUid))));
+    } else if (movieState.filter === "continue") {
+      movieState.continueWatching.forEach((m) => bumpKeys(extractCanonicalMovieGenres(m.genre || "")));
+    } else if (movieState.filter === "local" || movieState.filter === "nas") {
+      movieState.movies
+        .filter((m) => !m.is_series && m.source_kind === movieState.filter)
+        .forEach((m) => bumpKeys(extractCanonicalMovieGenres(m.genre || "")));
+    } else if (movieState.filter === "movies") {
+      movieState.movies.filter((m) => !m.is_series).forEach((m) => bumpKeys(extractCanonicalMovieGenres(m.genre || "")));
+    } else {
+      const colMemberUids = new Set();
+      collections.forEach((c) => {
+        (c.movies || []).forEach((cm) => {
+          if (cm?.uid) colMemberUids.add(cm.uid);
+        });
+        bumpKeys(Array.from(collectCollectionGenreKeys(c, fullByUid)));
+      });
+      movieState.movies.forEach((m) => {
+        if (!m.is_series && !colMemberUids.has(m.uid)) {
+          bumpKeys(extractCanonicalMovieGenres(m.genre || ""));
+        }
+      });
+      movieState.series.forEach((s) => bumpKeys(extractCanonicalMovieGenres(s.genre || "")));
+    }
+
+    const activeGenres = CANONICAL_MOVIE_GENRES.filter((g) => (counts.get(g.key) || 0) > 0 || g.key === movieState.genre);
+    activeGenres.sort((a, b) => (counts.get(b.key) || 0) - (counts.get(a.key) || 0));
+
+    if (activeGenres.length === 0) {
+      wrap.classList.add("hidden");
+      lastRenderedGenreBarSig = "";
+      return;
+    }
+    wrap.classList.remove("hidden");
+
+    const langKey = window.MidioI18n && window.MidioI18n.isEn() ? "en" : "nb";
+    const structSig = `${langKey}|` + activeGenres.map((g) => `${g.key}:${counts.get(g.key) || 0}`).join(",");
+    if (structSig !== lastRenderedGenreBarSig) {
+      lastRenderedGenreBarSig = structSig;
+      clearChildren(bar);
+
+      const allBtn = el("button", "", tx("Alle sjangere", "All genres"));
+      allBtn.type = "button";
+      allBtn.setAttribute("data-movie-genre", "");
+      bar.appendChild(allBtn);
+
+      activeGenres.forEach((g) => {
+        const cnt = counts.get(g.key) || 0;
+        const lbl = langKey === "en" ? g.en : g.nb;
+        const btn = el("button", "", cnt > 0 ? `${lbl} · ${cnt}` : lbl);
+        btn.type = "button";
+        btn.setAttribute("data-movie-genre", g.key);
+        bar.appendChild(btn);
+      });
+    }
+
+    bar.querySelectorAll("button[data-movie-genre]").forEach((btn) => {
+      const gk = btn.getAttribute("data-movie-genre") || "";
+      const isAct = gk === (movieState.genre || "");
+      btn.className = isAct
+        ? "movie-genre-btn shrink-0 rounded-lg bg-amber-500/95 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950 shadow transition"
+        : "movie-genre-btn shrink-0 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] font-bold text-zinc-300 transition hover:border-amber-400/40 hover:text-white";
+    });
   }
 
   function renderMoviesCatalog({ force = false } = {}) {
@@ -23221,7 +23403,11 @@
     const spotlightBar = document.getElementById("movies-spotlight-bar");
     if (!grid) return;
 
+    const fullByUid = new Map(movieState.movies.map((m) => [m.uid, m]));
+    renderMoviesGenreBar(fullByUid);
+
     const q = (movieState.searchQuery || "").trim();
+    const gFilter = movieState.genre || "";
     const contSig = movieState.continueWatching
       .slice(0, 6)
       .map((m) => `${m.uid}:${Math.round(Number(m.progress?.position_sec || 0))}`)
@@ -23229,14 +23415,17 @@
     const firstM = movieState.movies[0];
     const lastM = movieState.movies[movieState.movies.length - 1];
     const progCount = movieState.movies.reduce((acc, m) => acc + (m.progress?.completed ? 2 : m.progress?.position_sec ? 1 : 0), 0);
+    const genreRichCount = movieState.movies.reduce((acc, m) => acc + (m.genre ? 1 : 0), 0);
     const catalogSig = [
       movieState.profileSlug || "felles",
       movieState.filter || "all",
+      gFilter,
       q,
       movieState.movies.length,
       movieState.series.length,
       (movieState.collections || []).length,
       progCount,
+      genreRichCount,
       firstM ? firstM.uid : "",
       lastM ? lastM.uid : "",
       contSig,
@@ -23257,10 +23446,10 @@
         q
       );
 
-    // Fortsett der du slapp-rad øverst
+    // Fortsett der du slapp-rad øverst (skjules når brukeren søker eller filtrerer på sjanger)
     if (contSec && contGrid) {
       clearChildren(contGrid);
-      const showCont = !q && movieState.filter === "all" && movieState.continueWatching.length > 0;
+      const showCont = !q && !gFilter && movieState.filter === "all" && movieState.continueWatching.length > 0;
       contSec.classList.toggle("hidden", !showCont);
       if (showCont) {
         const contFrag = document.createDocumentFragment();
@@ -23281,16 +23470,17 @@
     });
 
     const filterAndSortMovies = (list) => {
+      const genreFiltered = gFilter ? list.filter((m) => itemMatchesMovieGenre(m, "movie", gFilter, fullByUid)) : list;
       if (!q) {
-        for (let i = 0; i < list.length; i += 1) {
-          entries.push({ kind: "movie", data: list[i] });
+        for (let i = 0; i < genreFiltered.length; i += 1) {
+          entries.push({ kind: "movie", data: genreFiltered[i] });
         }
         return;
       }
       const scored = [];
-      for (let i = 0; i < list.length; i += 1) {
-        const rk = computeRank(list[i]);
-        if (rk >= 0) scored.push({ m: list[i], rk });
+      for (let i = 0; i < genreFiltered.length; i += 1) {
+        const rk = computeRank(genreFiltered[i]);
+        if (rk >= 0) scored.push({ m: genreFiltered[i], rk });
       }
       scored.sort((a, b) => a.rk - b.rk || (Number(a.m.year) || 9999) - (Number(b.m.year) || 9999));
       for (let i = 0; i < scored.length; i += 1) {
@@ -23303,12 +23493,13 @@
     } else if (movieState.filter === "collections") {
       const matchedCols = [];
       collections.forEach((c) => {
+        if (gFilter && !itemMatchesMovieGenre(c, "collection", gFilter, fullByUid)) return;
         if (!q) {
           matchedCols.push({ c, rk: 0 });
         } else {
           const rk = scoreSmartSearch(
             c.title || "",
-            "samling filmsamling trilogi",
+            `samling filmsamling trilogi ${c.genre || ""}`,
             (c.movies || []).map((cm) => `${cm.title || ""} ${cm.year || ""}`).join(" "),
             q
           );
@@ -23320,6 +23511,7 @@
     } else if (movieState.filter === "series") {
       const matchedSer = [];
       movieState.series.forEach((s) => {
+        if (gFilter && !itemMatchesMovieGenre(s, "series", gFilter, fullByUid)) return;
         if (!q) {
           matchedSer.push({ s, rk: 0 });
         } else {
@@ -23345,6 +23537,7 @@
       const matchedSeriesKeys = new Set();
 
       movieState.series.forEach((s) => {
+        if (gFilter && !itemMatchesMovieGenre(s, "series", gFilter, fullByUid)) return;
         const rk = scoreSmartSearch(
           `${s.title || ""} ${s.official_title || ""}`,
           `${s.starring || ""} ${s.year || ""} serie tv-serie`,
@@ -23358,9 +23551,10 @@
       });
 
       collections.forEach((c) => {
+        if (gFilter && !itemMatchesMovieGenre(c, "collection", gFilter, fullByUid)) return;
         const rk = scoreSmartSearch(
           c.title || "",
-          "samling filmsamling trilogi",
+          `samling filmsamling trilogi ${c.genre || ""}`,
           (c.movies || []).map((cm) => `${cm.title || ""} ${cm.year || ""}`).join(" "),
           q
         );
@@ -23370,6 +23564,7 @@
       });
 
       movieState.movies.forEach((m) => {
+        if (gFilter && !itemMatchesMovieGenre(m, "movie", gFilter, fullByUid)) return;
         if (m.is_series && m.series_key && matchedSeriesKeys.has(m.series_key) && !queryTargetsSpecificEpisode) {
           const epOnlyTitle = String(m.episode_title || "").trim();
           const epSpecificMatch =
@@ -23394,19 +23589,23 @@
       scoredMixed.forEach((item) => entries.push({ kind: item.kind, data: item.data }));
     } else {
       // «Alle»-oversikt: grupper samlinger (Olsenbanden, Rocky, Ringenes Herre osv.) og TV-serier som samlekort,
-      // mens enkeltstående filmer vises direkte — sortert alfabetisk slik at beslektede objekter står ryddig samlet!
+      // mens enkeltstående filmer vises direkte — filtrert på eventuell valgt sjanger!
       const combined = [];
       for (let i = 0; i < movieState.movies.length; i += 1) {
         const m = movieState.movies[i];
-        if (!m.is_series && !collectionMemberUids.has(m.uid)) {
+        if (!m.is_series && !collectionMemberUids.has(m.uid) && itemMatchesMovieGenre(m, "movie", gFilter, fullByUid)) {
           combined.push({ kind: "movie", data: m, sortTitle: m.title || "" });
         }
       }
       for (let i = 0; i < collections.length; i += 1) {
-        combined.push({ kind: "collection", data: collections[i], sortTitle: collections[i].title || "" });
+        if (itemMatchesMovieGenre(collections[i], "collection", gFilter, fullByUid)) {
+          combined.push({ kind: "collection", data: collections[i], sortTitle: collections[i].title || "" });
+        }
       }
       for (let i = 0; i < movieState.series.length; i += 1) {
-        combined.push({ kind: "series", data: movieState.series[i], sortTitle: movieState.series[i].title || "" });
+        if (itemMatchesMovieGenre(movieState.series[i], "series", gFilter, fullByUid)) {
+          combined.push({ kind: "series", data: movieState.series[i], sortTitle: movieState.series[i].title || "" });
+        }
       }
       combined.sort((a, b) => String(a.sortTitle).localeCompare(String(b.sortTitle), "nb"));
       for (let i = 0; i < combined.length; i += 1) {
@@ -24392,10 +24591,22 @@
 
     document.querySelectorAll(".movie-filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        movieState.filter = btn.getAttribute("data-movie-filter") || "all";
+        const nextF = btn.getAttribute("data-movie-filter") || "all";
+        if (nextF === "all" && movieState.filter === "all") {
+          movieState.genre = "";
+        }
+        movieState.filter = nextF;
         renderMoviesToolbarState();
         renderMoviesCatalog();
       });
+    });
+
+    document.getElementById("movies-genre-bar")?.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("button[data-movie-genre]");
+      if (!btn) return;
+      const picked = btn.getAttribute("data-movie-genre") || "";
+      movieState.genre = picked && movieState.genre === picked ? "" : picked;
+      renderMoviesCatalog();
     });
 
     let movieSearchDebounceTimer = null;
@@ -24440,13 +24651,11 @@
         const sKey = card.getAttribute("data-series-key");
         if (sKey) {
           openSeriesDrawer(sKey);
-          document.getElementById("movies-series-drawer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
           return;
         }
         const cKey = card.getAttribute("data-collection-key");
         if (cKey) {
           openCollectionDrawer(cKey);
-          document.getElementById("movies-series-drawer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
           return;
         }
         const uid = card.getAttribute("data-movie-uid");
@@ -24483,8 +24692,11 @@
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         const detModal = document.getElementById("movie-detail-modal");
+        const grpDrawer = document.getElementById("movies-series-drawer");
         if (detModal && !detModal.classList.contains("hidden")) {
           closeMovieDetailModal();
+        } else if (grpDrawer && !grpDrawer.classList.contains("hidden")) {
+          closeSeriesOrCollectionDrawer();
         }
         const prefsMenu = document.getElementById("movies-cinema-prefs-menu");
         if (prefsMenu && prefsMenu.open) {
@@ -24505,6 +24717,7 @@
       const pos = Number(mov.progress?.position_sec || 0);
       const { audioIdx, subKey } = getDetailSelectedTracks();
       closeMovieDetailModal();
+      closeSeriesOrCollectionDrawer();
       playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0, audioIdx, subKey });
     });
     document.getElementById("movie-detail-play-web-btn")?.addEventListener("click", () => {
@@ -24515,6 +24728,7 @@
       if (audioIdx !== null) movieState.audioIdx = audioIdx;
       if (subKey !== null) movieState.subKey = subKey;
       closeMovieDetailModal();
+      closeSeriesOrCollectionDrawer();
       openBrowserCinemaModal({ kind: "movie", movie: mov, startSec: pos > 15 ? pos : 0, audioIdx, subKey });
     });
     document.getElementById("movie-detail-restart-btn")?.addEventListener("click", () => {
@@ -24522,6 +24736,7 @@
       if (!mov) return;
       const { audioIdx, subKey } = getDetailSelectedTracks();
       closeMovieDetailModal();
+      closeSeriesOrCollectionDrawer();
       if (document.documentElement.classList.contains("tv-kiosk-mode")) {
         playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: 0, audioIdx, subKey });
       } else {
@@ -24596,8 +24811,10 @@
     document.getElementById("movies-open-nas-btn")?.addEventListener("click", openMovieNasAdminSetup);
     document.getElementById("movies-empty-nas-btn")?.addEventListener("click", openMovieNasAdminSetup);
 
-    document.getElementById("movies-series-drawer-close")?.addEventListener("click", () => {
-      document.getElementById("movies-series-drawer")?.classList.add("hidden");
+    document.getElementById("movies-series-drawer-close")?.addEventListener("click", closeSeriesOrCollectionDrawer);
+    document.getElementById("movies-series-drawer-back-btn")?.addEventListener("click", closeSeriesOrCollectionDrawer);
+    document.getElementById("movies-series-drawer")?.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.id === "movies-series-drawer") closeSeriesOrCollectionDrawer();
     });
 
     // Fysisk DVD-ROM knapper

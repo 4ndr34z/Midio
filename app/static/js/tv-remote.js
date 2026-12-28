@@ -36,6 +36,7 @@
     "mic-sync-modal",
     "audiobook-detail-modal",
     "movie-detail-modal",
+    "movies-series-drawer",
     "admin-modal",
     "fullscreen-player-modal",
     "speakers-popover",
@@ -790,7 +791,7 @@
 
   function tryFindNextInUniformGrid(fromEl, dir) {
     if (!fromEl || !fromEl.closest) return null;
-    const grid = fromEl.closest("#movies-continue-grid, #movies-catalog-grid, #ab-continue-grid, #ab-shelf-grid");
+    const grid = fromEl.closest("#movies-continue-grid, #movies-catalog-grid, #movies-series-episodes-list, #ab-continue-grid, #ab-shelf-grid");
     if (!grid || grid.classList.contains("hidden")) return null;
     let cell = fromEl;
     while (cell && cell.parentElement !== grid) {
@@ -829,12 +830,9 @@
         return { handled: false, target: null };
       }
       if (gridId === "movies-continue-grid") {
-        const seriesDrawer = document.getElementById("movies-series-drawer");
-        if (!seriesDrawer || !isElementVisible(seriesDrawer)) {
-          const catalogTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-catalog-grid"), fromEl, "top");
-          if (catalogTarget) {
-            return { handled: true, target: catalogTarget };
-          }
+        const catalogTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-catalog-grid"), fromEl, "top");
+        if (catalogTarget) {
+          return { handled: true, target: catalogTarget };
         }
         return { handled: false, target: null };
       }
@@ -842,6 +840,10 @@
       const lastRow = Math.floor((len - 1) / cols);
       if (curRow < lastRow) {
         return { handled: true, target: resolveUniformGridCellTarget(items[len - 1]) };
+      }
+      // I samlings-/seriemodalen lar vi Pil Ned på nederste rad falle videre til «Tilbake til oversikten»-knappen
+      if (gridId === "movies-series-episodes-list") {
+        return { handled: false, target: null };
       }
       // På nederste rad i hovedkatalogen (#ab-shelf-grid / #movies-catalog-grid) – bliv stående rent uten full DOM-skanning
       return { handled: true, target: null };
@@ -857,15 +859,12 @@
           return { handled: true, target: contTarget };
         }
       } else if (gridId === "movies-catalog-grid") {
-        const seriesDrawer = document.getElementById("movies-series-drawer");
-        if (!seriesDrawer || !isElementVisible(seriesDrawer)) {
-          const contTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-continue-grid"), fromEl, "bottom");
-          if (contTarget) {
-            return { handled: true, target: contTarget };
-          }
+        const contTarget = pickAlignedTargetInUniformGridEdge(document.getElementById("movies-continue-grid"), fromEl, "bottom");
+        if (contTarget) {
+          return { handled: true, target: contTarget };
         }
       }
-      // Øverste rad uten «Fortsett der du slapp» over: fall tilbake til romlig søk opp til filterraden / strømmeflisene
+      // Øverste rad: fall tilbake til romlig søk opp til sesongknapper / Lukk / filterrad
       return { handled: false, target: null };
     }
     return null;
@@ -876,8 +875,8 @@
     activeCardCache = new Map();
     try {
       const layer = getActiveFocusRoot();
-      // O(1) 60 FPS hurtigsti for store plakat- og lydbokrutenett (0 layout-thrashing uansett katalogstørrelse)
-      if (layer.id === "root" && fromEl && fromEl.isConnected) {
+      // O(1) 60 FPS hurtigsti for store plakat-, samlings-, serie- og lydbokrutenett (0 layout-thrashing)
+      if ((layer.id === "root" || layer.id === "movies-series-drawer") && fromEl && fromEl.isConnected) {
         const fastGrid = tryFindNextInUniformGrid(fromEl, dir);
         if (fastGrid && fastGrid.handled) {
           return fastGrid.target;
@@ -1458,7 +1457,7 @@
       const closeBtn =
         layer.root.querySelector("[data-close-modal], [data-close-popover]") ||
         layer.root.querySelector(
-          "#close-fullscreen-player-btn, #help-close-btn, #close-theme-modal-btn, #close-customize-home-btn, #ab-modal-close-btn, #movie-modal-close-btn, #movie-detail-close-btn"
+          "#close-fullscreen-player-btn, #help-close-btn, #close-theme-modal-btn, #close-customize-home-btn, #ab-modal-close-btn, #movie-modal-close-btn, #movie-detail-close-btn, #movies-series-drawer-close"
         ) ||
         Array.from(layer.root.querySelectorAll("button")).find((b) => {
           const txt = (b.textContent || "").trim();
@@ -2020,6 +2019,12 @@
     toggle: () => (enabled ? disableRemoteMode() : enableRemoteMode()),
     dispatch: (cmd) => dispatchRemoteCommand(cmd, "api"),
     syncFocus: () => (enabled ? ensureValidFocus() : null),
+    focusElement: (el, opts) => {
+      if (!enabled || !el || !isElementVisible(el)) return null;
+      ensureValidFocus();
+      setFocusElement(el, opts || {});
+      return currentEl;
+    },
   };
 
   if (wantInitialRemote) {

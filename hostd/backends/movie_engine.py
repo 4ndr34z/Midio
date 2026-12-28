@@ -4385,7 +4385,7 @@ class MovieEngine:
                     "year_span": year_span,
                     "year_min": min(years) if years else None,
                     "year_max": max(years) if years else None,
-                    "genre": ", ".join(genres_seen[:3]),
+                    "genre": ", ".join(genres_seen[:8]),
                     "poster_uid": poster_uid,
                     "movie_count": len(mems),
                     "movies": [

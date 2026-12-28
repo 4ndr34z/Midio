@@ -3109,6 +3109,11 @@
               </div>
             </div>
 
+            <!-- Sjangerfilter-rad (dynamisk populert med faktiske sjangere i biblioteket, 100 % D-pad- og berøringsvennlig) -->
+            <div id="movies-genre-bar-wrap" class="hidden rounded-2xl border border-white/[0.06] bg-[#0c0e14]/80 px-2.5 py-1.5">
+              <div id="movies-genre-bar" class="flex items-center gap-1.5 overflow-x-auto py-0.5" role="toolbar" aria-label="Filtrer på sjanger"></div>
+            </div>
+
             <!-- Sanntidsbanner mens filmer, serier og NAS-undermapper skannes i bakgrunnen -->
             <div id="movies-scan-banner" class="hidden items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-4 py-2.5">
               <div class="flex min-w-0 items-center gap-2.5">
@@ -3124,21 +3129,6 @@
                 <h3 class="text-[11px] font-extrabold uppercase tracking-[0.14em] text-amber-300">Fortsett der du slapp</h3>
               </div>
               <div id="movies-continue-grid" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"></div>
-            </div>
-
-            <!-- Serie- og samlingsvelger (ekspanderer episoder eller filmsamlinger) -->
-            <div id="movies-series-drawer" class="glass-inset hidden rounded-2xl border border-amber-400/30 p-4">
-              <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0 flex-1">
-                  <p id="movies-series-drawer-kicker" class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">TV-Serie</p>
-                  <h3 id="movies-series-drawer-title" class="text-base font-black text-white">Serie</h3>
-                  <p id="movies-series-drawer-meta" class="mt-0.5 hidden text-xs font-semibold text-zinc-300"></p>
-                  <p id="movies-series-drawer-desc" class="mt-1.5 hidden max-w-4xl text-xs leading-relaxed text-zinc-400"></p>
-                </div>
-                <button type="button" id="movies-series-drawer-close" class="shrink-0 rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:bg-white/15">Lukk &times;</button>
-              </div>
-              <div id="movies-series-seasons-bar" class="mt-3 flex flex-wrap gap-1.5"></div>
-              <div id="movies-series-episodes-list" class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"></div>
             </div>
 
             <!-- Dynamisk Apple TV Spotlight-infobånd (oppdateres på <0,2 ms ved D-pad fokus / peker-hover over plakatveggen) -->
@@ -8804,6 +8794,52 @@
           <circle cx="12" cy="12" r="1.25" fill="currentColor" />
         </svg>
         <span>Åpne TV-styreflate</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Filmsamling- & TV-Serie-modal (sentrert 10-fots Apple TV-visning med full D-pad-/berøringsnavigasjon, sesongvalg og direkte valg av film/episode) -->
+<div
+  id="movies-series-drawer"
+  class="fixed inset-0 z-[80] hidden items-center justify-center bg-black/85 p-3 backdrop-blur-sm sm:p-6"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="movies-series-drawer-title"
+>
+  <div class="obsidian-remote-deck relative flex max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-white/[0.13] bg-[#101218] p-4 text-white shadow-2xl sm:p-6">
+    <div class="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+      <div class="min-w-0 flex-1">
+        <p id="movies-series-drawer-kicker" class="text-[11px] font-extrabold uppercase tracking-[0.14em] text-amber-300">Filmsamling</p>
+        <h3 id="movies-series-drawer-title" class="mt-0.5 truncate text-lg font-black tracking-tight text-white sm:text-2xl">Samling</h3>
+        <p id="movies-series-drawer-meta" class="mt-1 hidden text-xs font-semibold text-amber-100/90 sm:text-sm"></p>
+        <p id="movies-series-drawer-desc" class="mt-1.5 hidden line-clamp-2 max-w-3xl text-xs leading-relaxed text-zinc-400"></p>
+      </div>
+      <button
+        type="button"
+        id="movies-series-drawer-close"
+        data-close-modal="1"
+        class="obsidian-remote-btn shrink-0 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-xs font-extrabold text-zinc-200 transition hover:bg-white/15 hover:text-white"
+      >&times; Lukk</button>
+    </div>
+
+    <div id="movies-series-seasons-bar" class="mt-3 flex shrink-0 flex-wrap gap-1.5"></div>
+
+    <div id="movies-series-scroll-body" class="mt-3.5 min-h-0 flex-1 overflow-y-auto pr-1">
+      <div id="movies-series-episodes-list" class="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4"></div>
+    </div>
+
+    <div class="mt-4 flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.08] pt-3">
+      <p id="movies-series-drawer-hint" class="truncate text-xs font-medium text-zinc-400">Velg en tittel for informasjon og avspilling</p>
+      <button
+        type="button"
+        id="movies-series-drawer-back-btn"
+        class="obsidian-remote-btn inline-flex shrink-0 items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-extrabold text-zinc-200 transition hover:bg-white/[0.14] hover:text-white"
+      >
+        <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 12H5M11 18l-6-6 6-6" />
+        </svg>
+        <span>Tilbake til oversikten</span>
       </button>
     </div>
   </div>
