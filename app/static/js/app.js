@@ -12132,6 +12132,8 @@
     return Boolean(vuMod && !vuMod.classList.contains("hidden"));
   }
 
+  let lastIdleVuPaintedSig = "";
+
   function renderFsVizFrame() {
     const modal = document.getElementById("fullscreen-player-modal");
     const cv = document.getElementById("fs-viz-canvas");
@@ -12139,14 +12141,33 @@
       modal && !modal.classList.contains("hidden") && cv && (fsVizMode === "vu" || fsVizMode === "spectrum" || fsVizMode === "spectrum3d")
     );
     const hifiRackActive = isHomeVuModuleVisible();
+    const isPlayingAudio = Boolean(lastKnownStatus && lastKnownStatus.playing && !lastKnownStatus.paused);
 
-    if (fsActive || hifiRackActive) {
-      fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
-      fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
+    if (!fsActive && !hifiRackActive) {
+      setTimeout(() => requestAnimationFrame(renderFsVizFrame), 380);
+      return;
     }
+
+    const vuDelta = Math.abs(fsVizTargetVuL - fsVizAnimVuL) + Math.abs(fsVizTargetVuR - fsVizAnimVuR);
+    const themeKey = document.documentElement.dataset.theme || "obsidian";
+    const idleSig = `${themeKey}:${window.innerWidth}`;
+
+    // Spar ~60 % CPU/GPU på Raspberry Pi TV-kiosk i hvile: ikke tegn VU-lerretet 60 ganger/sek når nålene står helt stille på -42 dB!
+    if (!fsActive && !isPlayingAudio && vuDelta < 0.04 && lastIdleVuPaintedSig === idleSig) {
+      setTimeout(() => requestAnimationFrame(renderFsVizFrame), 320);
+      return;
+    }
+
+    fsVizAnimVuL += (fsVizTargetVuL - fsVizAnimVuL) * 0.28;
+    fsVizAnimVuR += (fsVizTargetVuR - fsVizAnimVuR) * 0.28;
 
     if (hifiRackActive) {
       drawHifiRackVuMeters();
+      if (!isPlayingAudio && Math.abs(fsVizTargetVuL - fsVizAnimVuL) + Math.abs(fsVizTargetVuR - fsVizAnimVuR) < 0.04) {
+        lastIdleVuPaintedSig = idleSig;
+      } else {
+        lastIdleVuPaintedSig = "";
+      }
     }
 
     if (fsActive) {

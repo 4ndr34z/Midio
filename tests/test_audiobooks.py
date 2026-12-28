@@ -845,6 +845,14 @@ async function idbGet(_db, store, key) {{ return fakeStores[store].get(key); }}
                 meta=["album=Alex Rider - Stormbreaker (1)", "artist=Anthony Horowitz"],
             )
 
+        # 5. Søsken-CD-mapper med kortere stamme enn foreldremappen + søsken-CD-mapper rett i felles "Lydbøker"-mappe (uten ValueError på relative_to)
+        kn_parent = self.nas_ab_dir / "nas_2" / "Lydbøker" / "Anne-Cath. Vestly - Lillebror og Knerten - Knerten gifter seg #3 - Norsk lydbok"
+        make_mp3(kn_parent / "Knerten gifter seg CD1" / "01 Kap 1.mp3", meta=["artist=Anne-Cath. Vestly", "album=Knerten gifter seg CD1"])
+        make_mp3(kn_parent / "Knerten gifter seg CD2" / "01 Kap 4.mp3", meta=["artist=Anne-Cath. Vestly", "album=Knerten gifter seg CD2"])
+
+        make_mp3(self.nas_ab_dir / "nas_2" / "Lydbøker" / "Mysteriet CD1" / "01 Del 1.mp3", meta=["artist=Knut Faldbakken", "album=Mysteriet CD1"])
+        make_mp3(self.nas_ab_dir / "nas_2" / "Lydbøker" / "Mysteriet CD2" / "01 Del 2.mp3", meta=["artist=Knut Faldbakken", "album=Mysteriet CD2"])
+
         engine = AudiobookEngine(
             run_dir=self.run_dir,
             state_dir=self.state_dir,
@@ -876,6 +884,11 @@ async function idbGet(_db, store, key) {{ return fakeStores[store].get(key); }}
         q_hits = engine.list_books(query="lonneberget")
         self.assertEqual(len(q_hits), 1)
         self.assertEqual(q_hits[0]["title"], "Emil fra Lønneberget")
+
+        kn_hits = [b for b in books if "knerten" in b["title"].lower()]
+        self.assertEqual(len(kn_hits), 1)
+        myst_hits = [b for b in books if "mysteriet" in b["title"].lower()]
+        self.assertEqual(len(myst_hits), 1)
 
 
 if __name__ == "__main__":

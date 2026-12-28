@@ -4655,10 +4655,20 @@ class MovieEngine:
 
     def _dvd_poll_loop(self) -> None:
         last_sig = ""
-        while not self._stop_ev.wait(1.8):
+        while True:
+            # Når en plate allerede er ferdig gjenkjent (eller skuffen er tom), poller vi sjeldnere og kun med ikke-blokkerende skuff-ioctl
+            with self._dvd_lock:
+                has_recognized_dvd = self._dvd_disc is not None
+                rip_done_ts = float(self._rip_state.get("completed_at") or 0.0)
+            wait_s = 4.0 if has_recognized_dvd else 2.2
+            if self._stop_ev.wait(wait_s):
+                break
             if self.is_dvd_drive_busy():
                 continue
             if self._is_cd_busy_cb and self._is_cd_busy_cb():
+                continue
+            # Gi USB DVD-drevet 8 sekunders hvile etter ferdig DVD-ripping så laseren og spindelmotoren får kjølt seg ned og parkert
+            if rip_done_ts > 0.0 and (time.time() - rip_done_ts) < 8.0:
                 continue
 
             dev_path = Path(self.dvd_device)
@@ -4680,7 +4690,7 @@ class MovieEngine:
                 continue
 
             self._dvd_missing_ticks = 0
-            drive_st, disc_st = self._query_optical_ioctl(dev_path)
+            drive_st, disc_st = self._query_optical_ioctl(dev_path, need_disc_type=not has_recognized_dvd)
             drv_changed = False
             with self._dvd_lock:
                 if not self._dvd_drive_present:
@@ -4711,6 +4721,14 @@ class MovieEngine:
                 continue
 
             self._dvd_empty_ticks = 0
+            # VIKTIG: Så lenge skuffen aldri har vært åpnet (_CDS_DISC_OK) og platen allerede er gjenkjent,
+            # skal vi ALDRI lese sektorer (_read_iso_volume_label) eller sende SET CD SPEED til /dev/sr0!
+            # Da får USB DVD-motoren spinne helt ned i hvile uten å utløse xhci_hcd USB-resets etter lang ripping.
+            if has_recognized_dvd:
+                if drv_changed:
+                    self._notify_state_changed()
+                continue
+
             # Lyd-CD og Mixed-CD eies 100 % av UsbCdController
             if disc_st in {_CDS_AUDIO, _CDS_MIXED}:
                 cleared = False
@@ -4752,13 +4770,13 @@ class MovieEngine:
                     self._dvd_disc = probed
             self._notify_state_changed()
 
-    def _query_optical_ioctl(self, dev_path: Path) -> tuple[int, int]:
+    def _query_optical_ioctl(self, dev_path: Path, *, need_disc_type: bool = True) -> tuple[int, int]:
         with self._optical_io_lock:
             fd = -1
             try:
                 fd = os.open(str(dev_path), os.O_RDONLY | os.O_NONBLOCK)
                 drive_st = fcntl.ioctl(fd, _CDROM_DRIVE_STATUS, 0)
-                if drive_st != _CDS_DISC_OK:
+                if drive_st != _CDS_DISC_OK or not need_disc_type:
                     return drive_st, 0
                 disc_st = fcntl.ioctl(fd, _CDROM_DISC_STATUS, 0)
                 return drive_st, disc_st

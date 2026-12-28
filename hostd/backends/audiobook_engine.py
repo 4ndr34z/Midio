@@ -1850,10 +1850,19 @@ class AudiobookEngine:
                     stem_k = _fold_ab_search_key(m_tr.group(1))
                     if stem_k:
                         cd_stem_clusters.setdefault(stem_k, []).append(cd)
-            if len(cd_stem_clusters) == 1 and len(next(iter(cd_stem_clusters.values()))) == len(child_dirs) and not _is_nas_virtual_root(parent_dir, root):
+            if (
+                len(cd_stem_clusters) == 1
+                and len(next(iter(cd_stem_clusters.values()))) == len(child_dirs)
+                and not _is_nas_virtual_root(parent_dir, root)
+                and parent_dir.name.strip().lower() not in _GENERIC_CONTAINER_DIRS
+            ):
                 p_fold = _fold_ab_search_key(parent_dir.name)
                 only_stem_k = next(iter(cd_stem_clusters.keys()))
-                if p_fold and (only_stem_k == p_fold or only_stem_k.endswith(" " + p_fold)):
+                if p_fold and only_stem_k and (
+                    only_stem_k == p_fold
+                    or only_stem_k in p_fold
+                    or p_fold in only_stem_k
+                ):
                     merged_files_cd: list[Path] = []
                     for cd in sorted(child_dirs, key=lambda p: _natural_key(str(p))):
                         merged_files_cd.extend(grouped_dirs.pop(cd, []))
@@ -1897,7 +1906,14 @@ class AudiobookEngine:
         # 3. Intelligent metadata-basert gruppering og splitting av filer innenfor hver mappe (inkl. root / slot-root!)
         books: list[dict[str, Any]] = []
         for book_dir, raw_files in sorted(grouped_dirs.items(), key=lambda kv: _natural_key(str(kv[0]))):
-            files = sorted(raw_files, key=lambda p: _natural_key(str(p.relative_to(book_dir))))
+            files = sorted(
+                raw_files,
+                key=lambda p: _natural_key(
+                    str(p.relative_to(book_dir))
+                    if p.is_relative_to(book_dir)
+                    else (str(p.relative_to(root)) if p.is_relative_to(root) else p.name)
+                ),
+            )
             is_vroot = _is_nas_virtual_root(book_dir, root)
             is_container_dir = is_vroot or (book_dir in parent_container_dirs)
             if len(files) == 1:
