@@ -20,6 +20,7 @@ Funksjoner:
 from __future__ import annotations
 
 import concurrent.futures
+import difflib
 import errno
 import fcntl
 import hashlib
@@ -35,8 +36,10 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -151,13 +154,17 @@ _GENERIC_MOVIE_DIRS = {
     "krim",
     "scifi",
     "sci-fi",
+    "sifi",
     "fantasy",
     "adventure",
     "eventyr",
     "animation",
     "animasjon",
+    "tegnefilm",
+    "tegnefilmer",
     "documentary",
     "dokumentar",
+    "dokumentarer",
     "western",
     "war",
     "krig",
@@ -168,6 +175,11 @@ _GENERIC_MOVIE_DIRS = {
     "sport",
     "mystery",
     "mystikk",
+    "standup",
+    "xvid",
+    "divx",
+    "bluray",
+    "blu-ray",
 }
 
 # Linux cdrom.h ioctl-konstanter (deler /dev/sr0 høflig med UsbCdController)
@@ -342,12 +354,41 @@ def is_optical_disc_image(p: Path) -> bool:
         return False
 
 
+_INDEX_SCHEMA_VERSION = 3
+_META_SCHEMA_VERSION = 2
+
 _SERIES_SXXEYY_RE = re.compile(
-    r"(?:^|[\s._\-(\[])[Ss](\d{1,2})[\s._\-]?[Ee](\d{1,3})(?:[\s._\-]?[Ee]\d{1,3})?(?=$|[\s._\-)\]])"
+    r"(?:(?:^|[\s._\-(\[])|(?<=[A-Za-z0-9æøåÆØÅ]))[Ss](\d{1,2})[\s._\-]?[Ee](\d{1,3})(?:[\s._\-]?[Ee]?\d{1,3})?(?=$|[\s._\-)\]]|[A-Za-z]{2,5}$)"
+)
+_SERIES_VERBOSE_SE_RE = re.compile(
+    r"(?:^|[\s._\-(\[])(?:season|sesong|s)\s*0*(\d{1,2})[\s._\-,:]*(?:episode|ep|avsnitt|del|part|e)\s*0*(\d{1,3})(?=$|[\s._\-)\]])",
+    re.IGNORECASE,
 )
 _SERIES_X_RE = re.compile(r"(?:^|[\s._\-(\[])(\d{1,2})x(\d{2,3})(?=$|[\s._\-)\]])", re.IGNORECASE)
-_SEASON_DIR_RE = re.compile(r"^(?:season|sesong|s)\s*0*(\d{1,2})$", re.IGNORECASE)
+_SERIES_EP_PREFIX_RE = re.compile(
+    r"^(?:ep|episode|avsnitt|e)\.?\s*0*(\d{1,3})\s*[-–—._:]+\s*(.+)$",
+    re.IGNORECASE,
+)
+_SERIES_EP_INFIX_RE = re.compile(
+    r"(?:^|[\s._\-(\[])(?:(?:ep|episode|avsnitt)\.?\s*0*(\d{1,3})|[Ee]0(\d{1,2}))(?=$|[\s._\-)\]])",
+    re.IGNORECASE,
+)
+_SERIES_SHORT_E_END_RE = re.compile(
+    r"^(.{3,}?)[\s._\-]+[Ee]([1-9])(?=$|[\s._\-])"
+)
+_SERIES_COMPACT_NUM_RE = re.compile(
+    r"(?:^|[\s._\-])0?([1-9]|1[0-8])(0[1-9]|[12]\d|3[0-9])(?=$|[\s._\-])"
+)
+_TV_BROADCAST_HINT_RE = re.compile(r"\b(?:hdtv|pdtv|dsr|tvrip|dvb|hjemmekino)\b", re.IGNORECASE)
+_SEASON_DIR_RE = re.compile(
+    r"^(?:.+?[\s._\-]+)?(?:season|sesong|s)\s*0*(\d{1,2})$",
+    re.IGNORECASE,
+)
+_PURE_SEASON_DIR_RE = re.compile(r"^(?:season|sesong|s)\s*0*(\d{1,2})$", re.IGNORECASE)
 _EPISODE_ONLY_RE = re.compile(r"^(?:episode|ep|avsnitt|e)?\s*0*(\d{1,3})(?:[\s._\-]+(.+))?$", re.IGNORECASE)
+_LEADING_EP_NUM_RE = re.compile(r"^0*(\d{1,2})\.\s+([A-Za-zÆØÅæøå0-9].+)$")
+_TRAILING_EP_NUM_RE = re.compile(r"^(.+?)[._\s]+0*(\d{1,2})$")
+_TRAILING_D_NUM_RE = re.compile(r"^(.+?)[._\s\-]+d0*([1-9])$", re.IGNORECASE)
 _YEAR_TOKEN_RE = re.compile(
     r"(?:(?:^|[\s._\-(\[])|(?<=[A-Za-zæøåÆØÅ]{3}))((?:19[2-9]\d|20[0-3]\d))(?=$|[\s._\-)\]])"
 )
@@ -357,7 +398,12 @@ _COLLECTION_DIR_RE = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_DISC_PART_RE = re.compile(
-    r"(?:^|[\s._\-(\[])(cd|disc|disk)\s*0*([1-9])(?=$|[\s._\-)\]])",
+    r"(?:^|[\s._\-(\[])(cd|disc|disk|dvd)\s*0*([1-9])(?=$|[\s._\-)\]]|\s+\d+$)",
+    re.IGNORECASE,
+)
+_DUP_MOVIE_COPY_RE = re.compile(
+    r"^(.*?\b(?:cd|disc|disk|dvd)\s*0*[1-9])(?:\s+[1-9]|\s*\([1-9]\))$"
+    r"|^(.*?)(?:\s*\([12]\)|\s+-\s*copy)$",
     re.IGNORECASE,
 )
 _RAR_PART_NUM_RE = re.compile(r"\.part0*(\d+)\.rar$", re.IGNORECASE)
@@ -368,8 +414,8 @@ _QUALITY_NOISE_RE = re.compile(
     r"bluray|blu-ray|bdrip|brrip|dvdrip|dvdscr|dvd-r|dvdr|dvd5|dvd9|web-dl|webdl|webrip|hdtv|pdtv|hdrip|remux|r5|hdts|"
     r"x264|x265|h\.?264|h\.?265|hevc|avc|xvid|divx|mpeg2|vc-1|vp9|av1|10bit|8bit|"
     r"aac|ac3|eac3|dd5\.?1|dts|dts-hd|truehd|atmos|flac|mp3|5\.1|7\.1|2\.0|"
-    r"proper|repack|extended|unrated|directors\.?cut|remastered|internal|custom|pal|ntsc|"
-    r"multi|multisubs?|nordic|swesubs?|swedish|norwegian|norsubs?|dansubs?|finsubs?|korsubs?|subs?|subbed|"
+    r"proper|repack|extended(?:\s+edition|\s+cut)?|unrated|directors\.?cut|remastered|internal|custom|pal|ntsc|"
+    r"multi|multisubs?|nordic|swesubs?|swesu|swedish|norwegian|norsk|norsubs?|dansubs?|finsubs?|korsubs?|subs?|subbed|"
     r"yify|yts|rarbg|etrg|evo|ntb|amzn|nf|dsnp|hmax|atvp"
     r")\b.*$",
     re.IGNORECASE,
@@ -394,22 +440,120 @@ _HLS_SEG_SAFE_RE = re.compile(r"^seg_(\d{5})\.ts$")
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _IMDB_ID_RE = re.compile(r"^tt\d{6,10}$")
 _DISC_PART_SUFFIX_RE = re.compile(
-    r"(?:\s*[-–—._(\[]*\b(?:cd|disc|disk|dvd|part|pt|del)\s*[1-9]\b[\])]*)+$",
+    r"(?:\s*[-–—._(\[]*\b(?:cd|disc|disk|dvd|part|pt|del)\s*0*[1-9]\b(?:\s+[1-9])?[\])]*)+$",
     re.IGNORECASE,
 )
+_D_PART_ONLY_SUFFIX_RE = re.compile(r"\s*[-–—._(\[]+\bd0*([1-4])\b[\])]*$", re.IGNORECASE)
+_CIFS_PUA_RE = re.compile(r"[\uf000-\uf8ff]+")
+_REDUNDANT_VIDEO_EXT_RE = re.compile(
+    r"(?:\.(?:mkv|avi|divx|mp4|m4v|mpg|mpeg|mov|wmv|iso|img))+$",
+    re.IGNORECASE,
+)
+_GLUED_SE_EXT_RE = re.compile(r"([Ss]\d{1,2}[Ee]\d{1,3})(?:mkv|avi|mp4|m4v|mpg)$", re.IGNORECASE)
+_INVERTED_ARTICLE_RE = re.compile(r"^(.+?),\s*(The|A|An|Den|Det|De|En|Et)$", re.IGNORECASE)
 _SPAM_CONTAINER_COMMENT_RE = re.compile(
     r"(?:\brarbg\b|\byts\b|\byify\b|\betrg\b|\btorrent\b|https?://|www\.|encoded\s+by|ripped\s+by|mkvmerge|handbrake)",
     re.IGNORECASE,
 )
 _WIKIMEDIA_UA = (
-    "MidioHomeCinema/2.3 (https://github.com/midio-audio/midio; local-home-cinema) Python-urllib/3"
+    "MidioHomeCinema/2.4 (https://github.com/midio-audio/midio; local-home-cinema) Python-urllib/3"
 )
+
+_ROMAN_TO_INT_MAP = {
+    "i": "1",
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+}
+_PRESERVE_UPPER_WORDS = {"II", "III", "IV", "VI", "VII", "VIII", "IX", "TV", "UK", "US", "FBI", "CIA", "CSI", "NCIS", "NY", "LA", "SG-1"}
+_SMALL_TITLE_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with", "og", "i", "på", "av", "til", "for", "om", "med", "mot"}
+
+
+def _sanitize_cifs_label(raw: str) -> str:
+    s = unicodedata.normalize("NFC", raw or "")
+    s = _CIFS_PUA_RE.sub(" - ", s)
+    s = _REDUNDANT_VIDEO_EXT_RE.sub("", s)
+    s = _GLUED_SE_EXT_RE.sub(r"\1", s)
+    return s.strip()
+
+
+def _uninvert_article(title: str) -> str:
+    m = _INVERTED_ARTICLE_RE.match((title or "").strip())
+    if m:
+        art = m.group(2).strip()
+        art_cap = art[:1].upper() + art[1:].lower()
+        return f"{art_cap} {m.group(1).strip()}"
+    return (title or "").strip()
+
+
+def _smart_display_case(text: str) -> str:
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    if not s:
+        return ""
+    alpha = [ch for ch in s if ch.isalpha()]
+    if not alpha:
+        return s
+    # Kun rett opp strenger som er 100 % STORE BOKSTAVER (len >= 3) eller 100 % små bokstaver
+    is_all_upper = len(alpha) >= 3 and all(ch.isupper() for ch in alpha)
+    is_all_lower = all(ch.islower() for ch in alpha)
+    if not (is_all_upper or is_all_lower):
+        return s
+    words = s.split(" ")
+    out: list[str] = []
+    for idx, w in enumerate(words):
+        up = w.upper()
+        if up in _PRESERVE_UPPER_WORDS:
+            out.append(up)
+            continue
+        low = w.lower()
+        if idx > 0 and idx + 1 < len(words) and low in _SMALL_TITLE_WORDS:
+            out.append(low)
+        else:
+            out.append(low[:1].upper() + low[1:])
+    return " ".join(out)
+
+
+def _fold_title_for_matching(text: str, *, fold_roman: bool = True) -> str:
+    """Fold tittel til sammenlignbar nøkkel (diakritikk, æ/ø/å, tegnsetting, &/and/og og romertall)."""
+    s = unicodedata.normalize("NFKD", (text or "").lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = (
+        s.replace("ø", "o")
+        .replace("œ", "oe")
+        .replace("æ", "a")
+        .replace("ß", "ss")
+        .replace("ð", "d")
+        .replace("þ", "th")
+        .replace("&", " and ")
+    )
+    # Nordiske digrafer i eldre ASCII-filnavn ("taarn" -> "tarn", "fraatseri" -> "fratseri")
+    s = re.sub(r"aa", "a", s)
+    s = re.sub(r"['’`´]", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    tokens: list[str] = []
+    for tok in s.split():
+        if tok in {"and", "og", "och"}:
+            continue
+        if fold_roman and len(tokens) >= 1 and tok in _ROMAN_TO_INT_MAP:
+            # Ikke konverter enkeltbokstaven "v" når den er hele tittelen
+            tokens.append(_ROMAN_TO_INT_MAP[tok])
+        else:
+            tokens.append(tok)
+    return " ".join(tokens).strip()
 
 
 def _normalize_movie_lookup_title(title: str) -> str:
-    """Fjerner CD1/CD2/Disc 1/Part 1-endelser ved oppslag mot IMDb slik at flerdelte filmer får treff."""
-    cleaned = re.sub(r"\s+", " ", (title or "").replace("_", " ").strip())
-    stripped = _DISC_PART_SUFFIX_RE.sub("", cleaned).strip(" -–—._([")
+    """Fjerner CD1/CD01/Disc 1/d1-endelser ved oppslag mot IMDb slik at flerdelte filmer får treff."""
+    cleaned = re.sub(r"\s+", " ", _sanitize_cifs_label(title).replace("_", " ").strip())
+    cleaned = _uninvert_article(cleaned)
+    # Behold "Part 2" dersom det ikke er CD/Disc, men fjern alltid CD01/CD1/Disc 1/d1
+    stripped = _DISC_PART_SUFFIX_RE.sub("", cleaned)
+    stripped = _D_PART_ONLY_SUFFIX_RE.sub("", stripped).strip(" -–—._([")
     return stripped if len(stripped) >= 2 else cleaned
 
 
@@ -528,14 +672,61 @@ def _is_public_https_url(url: str) -> bool:
         return False
 
 
+def _canonicalize_series_title(raw_series: str, parent_hint: str = "", grandparent_hint: str = "") -> tuple[str, int | None]:
+    """Renser og samler serie-navnevarianter ('Heroes S01\uf026Heroes', 'FAMILY GUY FAMILY GUY', 'V 2009', 'Julekalender, The')."""
+    s = _sanitize_cifs_label(raw_series)
+    s = _BRACKET_NOISE_RE.sub(" ", s)
+    s = s.replace(".", " ").replace("_", " ")
+    yr_found: int | None = None
+    for m_yr in _YEAR_TOKEN_RE.finditer(s):
+        if m_yr.start(1) >= 1:
+            yr_found = int(m_yr.group(1))
+            s = s[: m_yr.start()].strip()
+            break
+    s = _QUALITY_NOISE_RE.sub("", s)
+    # Fjern påhengte sesongmarkører i serienavn ("Heroes S01", "True Blood Season 2", "Tangerudbakken Sesong 1")
+    for _ in range(3):
+        ns = re.sub(
+            r"(?:[\s\-–—:/]+(?:season|sesong|s)\s*0*\d{1,2})+$",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip(" -–—._([:")
+        if ns == s or not ns:
+            break
+        s = ns
+    # Fjern scene-gruppeprefiks ("fargetv-de syv dodssynder") når foreldremappen bekrefter serienavnet etter bindestrek
+    m_sc = re.match(r"^[a-z0-9]{3,10}-([a-zæøå].{4,})$", s, flags=re.IGNORECASE)
+    if m_sc:
+        after_sc = m_sc.group(1).strip()
+        p_fold = _fold_title_for_matching(parent_hint or grandparent_hint).replace(" ", "")
+        a_fold = _fold_title_for_matching(after_sc).replace(" ", "")
+        if len(after_sc.split()) >= 2 or (p_fold and a_fold and (p_fold[:5] in a_fold or a_fold[:5] in p_fold)):
+            s = after_sc
+    # Fjern duplisert serienavn ("FAMILY GUY FAMILY GUY" eller "Heroes - Heroes" eller "Heroes S01 - Heroes")
+    parts_dash = [p.strip() for p in re.split(r"\s+[-–—:]+\s+", s) if p.strip()]
+    if len(parts_dash) >= 2:
+        p0_clean = re.sub(r"\s+(?:season|sesong|s)\s*0*\d{1,2}$", "", parts_dash[0], flags=re.IGNORECASE).strip()
+        if _fold_title_for_matching(p0_clean) == _fold_title_for_matching(parts_dash[-1]):
+            s = parts_dash[-1]
+    words = s.split()
+    if len(words) >= 2 and len(words) % 2 == 0:
+        half = len(words) // 2
+        if _fold_title_for_matching(" ".join(words[:half])) == _fold_title_for_matching(" ".join(words[half:])):
+            s = " ".join(words[:half])
+    s = _uninvert_article(re.sub(r"\s+", " ", s).strip(" -–—._([:"))
+    s = _smart_display_case(s)
+    return s, yr_found
+
+
 def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict[str, Any]:
-    """Rydder filnavn og mappenavn til lesbar tittel, årstall, oppløsning og ev. TV-serie (S01E02)."""
+    """Rydder filnavn og mappenavn til lesbar tittel, årstall, oppløsning og ev. TV-serie (S01E02 / 1x02 / Ep03 / 207)."""
     is_dvd_folder = _safe_is_dir(file_path)
     if is_dvd_folder:
-        raw_stem = file_path.parent.name if file_path.name.upper() == "VIDEO_TS" else file_path.name
+        raw_stem = _sanitize_cifs_label(file_path.parent.name if file_path.name.upper() == "VIDEO_TS" else file_path.name)
         ext_badge = "DVD"
     else:
-        raw_stem = file_path.stem
+        raw_stem = _sanitize_cifs_label(file_path.stem)
         ext_low = file_path.suffix.lower().lstrip(".")
         ext_map = {
             "mkv": "MKV",
@@ -567,13 +758,13 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
         if parts and _NAS_SLOT_DIR_RE.match(parts[0]):
             parts = parts[1:]
         if len(parts) >= 2:
-            p_cand = parts[-2]
+            p_cand = _sanitize_cifs_label(parts[-2])
             if p_cand.upper() == "VIDEO_TS" and len(parts) >= 3:
-                p_cand = parts[-3]
+                p_cand = _sanitize_cifs_label(parts[-3])
             if p_cand.lower() not in _GENERIC_MOVIE_DIRS:
                 parent_name = p_cand
         if len(parts) >= 3:
-            gp_cand = parts[-3]
+            gp_cand = _sanitize_cifs_label(parts[-3])
             if gp_cand.lower() not in _GENERIC_MOVIE_DIRS:
                 grandparent_name = gp_cand
     except ValueError:
@@ -591,41 +782,17 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
     elif "dvd" in low_check or is_dvd_folder or ext_badge.startswith("DVD"):
         quality_badge = "DVD"
 
-    # 1. Sjekk om dette er en TV-serie (S01E02 / 1x02 / Sesong-mappe)
-    season_num: int | None = None
-    episode_num: int | None = None
-    series_raw = ""
-    ep_title_raw = ""
-
-    m_se = _SERIES_SXXEYY_RE.search(raw_stem) or _SERIES_X_RE.search(raw_stem)
-    if m_se:
-        season_num = int(m_se.group(1))
-        episode_num = int(m_se.group(2))
-        series_raw = raw_stem[: m_se.start()].strip(" ._-([")
-        ep_title_raw = raw_stem[m_se.end() :].strip(" ._-)]")
-        if not series_raw and parent_name:
-            if _SEASON_DIR_RE.match(parent_name) and grandparent_name:
-                series_raw = grandparent_name
-            else:
-                series_raw = parent_name
-    elif parent_name:
-        m_sdir = _SEASON_DIR_RE.match(parent_name.replace("_", " ").strip())
-        if m_sdir and grandparent_name:
-            m_ep = _EPISODE_ONLY_RE.match(raw_stem)
-            if m_ep:
-                season_num = int(m_sdir.group(1))
-                episode_num = int(m_ep.group(1))
-                series_raw = grandparent_name
-                ep_title_raw = (m_ep.group(2) or "").strip()
-
     def _clean_text(raw: str) -> tuple[str, int | None]:
-        txt = _BRACKET_NOISE_RE.sub(" ", raw or "")
+        txt = _sanitize_cifs_label(raw or "")
+        txt = _BRACKET_NOISE_RE.sub(" ", txt)
         txt = txt.replace(".", " ").replace("_", " ")
+        # Fjern ledende liste-/katalogindeks med null ("03 Hemmelighetene i B-by") uten å røre "007" eller årstall
+        txt = re.sub(r"^0[1-9][\s._\-]+(?=[A-Za-zÆØÅæøå]{2})", "", txt.strip())
         year_found: int | None = None
         for m_yr in _YEAR_TOKEN_RE.finditer(txt):
             yr = int(m_yr.group(1))
-            # Hvis årstallet ikke står aller først i tittelen (f.eks. "2001 A Space Odyssey")
-            if m_yr.start() > 1:
+            # Hvis selve 4-sifrede årstallet ikke står aller først i tittelen (bevarer "2001 A Space Odyssey", men stripper år i "V 2009")
+            if m_yr.start(1) >= 2 or (m_yr.start(1) == 1 and txt[:1].isalpha()):
                 year_found = yr
                 txt = txt[: m_yr.start()]
                 break
@@ -634,13 +801,111 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
         txt = re.sub(r"\s+", " ", txt).strip(" -–—._([")
         return txt, year_found
 
-    if season_num is not None and episode_num is not None and series_raw:
-        clean_series, yr = _clean_text(series_raw)
+    def _resolve_series_from_folders() -> str:
+        if parent_name:
+            p_norm = parent_name.replace("_", " ").replace(".", " ").strip()
+            if _PURE_SEASON_DIR_RE.match(p_norm) and grandparent_name:
+                return grandparent_name
+            m_sd = _SEASON_DIR_RE.match(p_norm)
+            if m_sd and grandparent_name:
+                return grandparent_name
+            return parent_name
+        return grandparent_name
+
+    # 1. Sjekk om dette er en TV-serie (S01E02 / Family GuyS01E01 / Sesong 1 Episode 7 / 1x02 / Ep03 / 207)
+    season_num: int | None = None
+    episode_num: int | None = None
+    series_raw = ""
+    ep_title_raw = ""
+
+    m_se = _SERIES_SXXEYY_RE.search(raw_stem) or _SERIES_VERBOSE_SE_RE.search(raw_stem) or _SERIES_X_RE.search(raw_stem)
+    if m_se:
+        season_num = int(m_se.group(1))
+        episode_num = int(m_se.group(2))
+        series_raw = raw_stem[: m_se.start()].strip(" ._-([")
+        ep_title_raw = raw_stem[m_se.end() :].strip(" ._-)]")
+        if not series_raw:
+            series_raw = _resolve_series_from_folders()
+    else:
+        # 1B. Frittstående episode-kode (f.eks. "E02 - Fallen", "The.Triangle.2005.E01", "de.syv.dodssyndene.ep03.misunnelse", "BlackBeard.E1")
+        m_ep_pre = _SERIES_EP_PREFIX_RE.match(raw_stem)
+        m_ep_inf = None if m_ep_pre else _SERIES_EP_INFIX_RE.search(raw_stem)
+        m_ep_short = None if (m_ep_pre or m_ep_inf) else _SERIES_SHORT_E_END_RE.match(raw_stem)
+        if m_ep_pre:
+            season_num = 1
+            episode_num = int(m_ep_pre.group(1))
+            tail_txt = m_ep_pre.group(2).strip(" ._-)]")
+            folder_ser = _resolve_series_from_folders()
+            if folder_ser:
+                series_raw = folder_ser
+                if _fold_title_for_matching(tail_txt) != _fold_title_for_matching(folder_ser):
+                    ep_title_raw = tail_txt
+            else:
+                series_raw = tail_txt
+        elif m_ep_inf:
+            season_num = 1
+            episode_num = int(m_ep_inf.group(1) or m_ep_inf.group(2))
+            series_raw = raw_stem[: m_ep_inf.start()].strip(" ._-([") or _resolve_series_from_folders()
+            ep_title_raw = raw_stem[m_ep_inf.end() :].strip(" ._-)]")
+        elif m_ep_short and parent_name:
+            cand_pre = m_ep_short.group(1).strip(" ._-([")
+            if _fold_title_for_matching(cand_pre) == _fold_title_for_matching(parent_name):
+                season_num = 1
+                episode_num = int(m_ep_short.group(2))
+                series_raw = parent_name
+        elif parent_name:
+            p_norm = parent_name.replace("_", " ").replace(".", " ").strip()
+            m_sdir = _SEASON_DIR_RE.match(p_norm)
+            if m_sdir:
+                s_dir_num = int(m_sdir.group(1))
+                m_ep = _EPISODE_ONLY_RE.match(raw_stem)
+                if m_ep:
+                    season_num = s_dir_num
+                    episode_num = int(m_ep.group(1))
+                    series_raw = grandparent_name or re.sub(r"[\s._\-]+(?:season|sesong|s)\s*0*\d{1,2}$", "", p_norm, flags=re.I).strip()
+                    ep_title_raw = (m_ep.group(2) or "").strip()
+                else:
+                    # 3-/4-sifret scene-kode inne i sesongmappe ("heroes.207.hdtv-lol", "true.blood.0201.hdtv", "heroes.310")
+                    m_cnum = _SERIES_COMPACT_NUM_RE.search(raw_stem)
+                    if m_cnum and int(m_cnum.group(1)) == s_dir_num:
+                        season_num = s_dir_num
+                        episode_num = int(m_cnum.group(2))
+                        series_raw = grandparent_name or raw_stem[: m_cnum.start()].strip(" ._-([")
+                        ep_title_raw = raw_stem[m_cnum.end() :].strip(" ._-)]")
+        if season_num is None and _TV_BROADCAST_HINT_RE.search(raw_stem):
+            m_cnum2 = _SERIES_COMPACT_NUM_RE.search(raw_stem)
+            if m_cnum2:
+                cand_s = int(m_cnum2.group(1))
+                cand_e = int(m_cnum2.group(2))
+                full_4 = f"{cand_s:02d}{cand_e:02d}"
+                if not (full_4.startswith(("19", "20")) and m_cnum2.group(0).strip(" ._-").startswith(("19", "20"))):
+                    pre_ser = raw_stem[: m_cnum2.start()].strip(" ._-([")
+                    if pre_ser:
+                        season_num = cand_s
+                        episode_num = cand_e
+                        series_raw = pre_ser
+                        ep_title_raw = raw_stem[m_cnum2.end() :].strip(" ._-)]")
+
+    if season_num is not None and episode_num is not None and (series_raw or parent_name):
+        folder_ser_hint = _resolve_series_from_folders()
+        clean_series, yr = _canonicalize_series_title(series_raw or folder_ser_hint, parent_name, grandparent_name)
+        if folder_ser_hint:
+            clean_folder_ser, folder_yr = _canonicalize_series_title(folder_ser_hint, grandparent_name, "")
+            if not yr and folder_yr:
+                yr = folder_yr
+            # Dersom filstammen kun hadde forkortet serienavn ("tangerudbakken"), foretrekk fullt mappenavn ("Tangerudbakken Borettslag")
+            f_fold = _fold_title_for_matching(clean_folder_ser)
+            s_fold = _fold_title_for_matching(clean_series)
+            if f_fold and s_fold and f_fold.startswith(s_fold) and len(f_fold) > len(s_fold) + 3:
+                clean_series = clean_folder_ser
         clean_ep, _ = _clean_text(ep_title_raw)
-        clean_series = clean_series or series_raw.replace(".", " ").replace("_", " ").strip()
+        if _fold_title_for_matching(clean_ep) == _fold_title_for_matching(clean_series):
+            clean_ep = ""
+        clean_series = clean_series or (series_raw or folder_ser_hint).replace(".", " ").replace("_", " ").strip()
         ep_code = f"S{season_num:02d}E{episode_num:02d}"
         disp_title = f"{clean_series} – {ep_code}" + (f" · {clean_ep}" if clean_ep else "")
-        s_key = re.sub(r"[^a-z0-9æøå]+", "-", clean_series.lower()).strip("-") or "serie"
+        s_fold_key = _fold_title_for_matching(clean_series, fold_roman=False)
+        s_key = re.sub(r"[^a-z0-9æøå]+", "-", s_fold_key).strip("-") or "serie"
         return {
             "title": disp_title,
             "clean_name": clean_series,
@@ -653,6 +918,7 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
             "episode_title": clean_ep or f"Episode {episode_num}",
             "format_badge": ext_badge,
             "quality_badge": quality_badge,
+            "collection_hint": "",
         }
 
     # Vanlig spillefilm: bruk mappenavn dersom selve filnavnet er generisk (f.eks. "movie.mkv" eller "VIDEO_TS")
@@ -664,14 +930,18 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
         source_label = parent_name
 
     clean_title, year = _clean_text(source_label)
+    collection_hint = ""
     if parent_name and parent_name != source_label:
         parent_title, parent_year = _clean_text(parent_name)
         is_pack_dir = bool(_COLLECTION_DIR_RE.search(parent_name))
         if parent_title and not is_pack_dir:
-            # Scene-utgivelser har ofte kryptisk kort filnavn uten årstall (f.eks. "vcore-blindfury.iso",
-            # "KraBBa-kickass.mkv", "dogma-innsyn.img", "nscrns-the_baytown_outlaws-720.mkv") inne i en
-            # fullt navngitt utgivelsesmappe ("Blind.Fury.1989...", "Kick-Ass.2.2013...").
-            if parent_year and not year:
+            # Sjekk om foreldremappen starter med katalognummer + franchise ("20.James.Bond.007.Die Another Day 2002")
+            m_num_franchise = re.match(r"^\d{1,2}\s+(.+)$", parent_title)
+            if m_num_franchise and clean_title and parent_title.lower().endswith(clean_title.lower()):
+                rem_prefix = m_num_franchise.group(1)[: -len(clean_title)].strip(" -–—._:")
+                if len(rem_prefix) >= 3:
+                    collection_hint = _smart_display_case(rem_prefix)
+            elif parent_year and not year:
                 clean_title = parent_title
                 year = parent_year
             elif parent_year and year == parent_year:
@@ -682,10 +952,22 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
                     and len(parent_title) > len(clean_title) + 3
                 ):
                     clean_title = parent_title
-        if not year and parent_year:
+        if not year and parent_year and not is_pack_dir:
             year = parent_year
+        if is_pack_dir and parent_title:
+            cleaned_pack = re.sub(
+                r"\b(?:complete|trilogy|quadrilogy|pentology|hexalogy|anthology|collection|boxset|box\s*set|pack|duology|saga)\b.*$",
+                "",
+                parent_title,
+                flags=re.IGNORECASE,
+            ).strip(" -–—._([")
+            if len(cleaned_pack) >= 3:
+                collection_hint = _smart_display_case(cleaned_pack)
+
+    clean_title = _uninvert_article(clean_title)
     if not clean_title:
         clean_title = source_label.replace(".", " ").replace("_", " ").strip() or "Ukjent film"
+    clean_title = _smart_display_case(clean_title)
 
     display_title = clean_title
     m_disc = _TRAILING_DISC_PART_RE.search(raw_stem)
@@ -705,6 +987,7 @@ def parse_movie_filename(file_path: Path, root_path: Path | None = None) -> dict
         "episode_title": "",
         "format_badge": ext_badge,
         "quality_badge": quality_badge,
+        "collection_hint": collection_hint,
     }
 
 
@@ -897,8 +1180,10 @@ class MovieEngine:
         self._probe_cache: dict[str, dict[str, Any]] = {}
         self._meta_cache: dict[str, dict[str, Any]] = {}
         self._movies_by_uid: dict[str, dict[str, Any]] = {}
+        self._raw_scanned_movies: list[dict[str, Any]] = []
         self._catalog_list: list[dict[str, Any]] = []
         self._series_list: list[dict[str, Any]] = []
+        self._collections_list: list[dict[str, Any]] = []
         self._progress_by_profile: dict[str, dict[str, dict[str, Any]]] = {}
         self._sim_nas_mounted = False
 
@@ -1461,10 +1746,23 @@ class MovieEngine:
         try:
             raw = json.loads(self.meta_cache_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
+                cleaned_cache: dict[str, dict[str, Any]] = {}
+                for k, v in raw.items():
+                    if not isinstance(v, dict):
+                        continue
+                    ks = str(k)
+                    # Oppgrader eldre v1-gjetninger: behold 100 % eksakte treff, men la flertydige treff kjøres på nytt med v2-scorer
+                    if int(v.get("schema_ver") or 1) < _META_SCHEMA_VERSION and not ks.startswith(("uid::", "series::")):
+                        off_t = str(v.get("official_title") or "").strip()
+                        if not off_t or off_t.lower().startswith("untitled "):
+                            continue
+                        q_part = ks.split("::", 1)[0].strip()
+                        if _fold_title_for_matching(q_part) != _fold_title_for_matching(off_t):
+                            continue
+                        v = {**v, "schema_ver": _META_SCHEMA_VERSION}
+                    cleaned_cache[ks] = dict(v)
                 with self._lock:
-                    self._meta_cache = {
-                        str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)
-                    }
+                    self._meta_cache = cleaned_cache
         except (OSError, ValueError):
             pass
 
@@ -1479,6 +1777,17 @@ class MovieEngine:
             pass
 
     def _lookup_cached_meta_record(self, entry: dict[str, Any]) -> dict[str, Any] | None:
+        if entry.get("is_series"):
+            s_key = str(entry.get("series_key") or "").strip()
+            s_title = str(entry.get("series_title") or entry.get("clean_name") or "").strip()
+            with self._lock:
+                if s_key and isinstance(self._meta_cache.get(f"series::{s_key}"), dict):
+                    return dict(self._meta_cache[f"series::{s_key}"])
+                if s_title:
+                    sk2 = f"series::{_fold_title_for_matching(s_title)}"
+                    if isinstance(self._meta_cache.get(sk2), dict):
+                        return dict(self._meta_cache[sk2])
+            return None
         base_title = str(entry.get("clean_name") or entry.get("title") or "").strip()
         if not base_title:
             return None
@@ -1519,7 +1828,15 @@ class MovieEngine:
         return changed
 
     def _should_try_online_meta(self, entry: dict[str, Any], *, force_retry: bool = False) -> bool:
-        if entry.get("is_series") or entry.get("description"):
+        if entry.get("is_series"):
+            rec = self._lookup_cached_meta_record(entry)
+            if not rec or force_retry:
+                return True
+            if rec.get("imdb_id") or rec.get("description"):
+                return False
+            checked_at = int(rec.get("checked_at") or 0)
+            return (time.time() - checked_at) > 7 * 86400
+        if entry.get("description") and entry.get("imdb_id"):
             return False
         rec = self._lookup_cached_meta_record(entry)
         if not rec or force_retry:
@@ -1530,23 +1847,74 @@ class MovieEngine:
         # Vent 7 dager før nytt forsøk på ukjente hjemmevideoer som ikke ga treff på IMDb/Wikipedia
         return (time.time() - checked_at) > 7 * 86400
 
-    def _schedule_missing_enrichment(self, *, force_retry: bool = False) -> None:
+    def _collect_enrichment_candidates(self, *, force_retry: bool = False) -> list[dict[str, Any]]:
         online_ok = bool(self.get_config().get("online_posters_enabled"))
         with self._lock:
-            candidates = [
-                dict(m)
-                for m in self._catalog_list
-                if (not m.get("has_poster"))
-                or (online_ok and self._should_try_online_meta(m, force_retry=force_retry))
-            ]
+            out: list[dict[str, Any]] = []
+            seen_series: set[str] = set()
+            for m in self._catalog_list:
+                if m.get("is_series"):
+                    sk = str(m.get("series_key") or "")
+                    if not sk or sk in seen_series:
+                        continue
+                    # Én oppslagsrepresentant per TV-serie (serieplakat + IMDb-serieinfo)
+                    need_s_poster = not m.get("has_poster")
+                    need_s_meta = online_ok and self._should_try_online_meta(m, force_retry=force_retry)
+                    if need_s_poster or need_s_meta:
+                        seen_series.add(sk)
+                        out.append(dict(m))
+                else:
+                    if (not m.get("has_poster")) or (online_ok and self._should_try_online_meta(m, force_retry=force_retry)):
+                        out.append(dict(m))
+            return out
+
+    def _schedule_missing_enrichment(self, *, force_retry: bool = False) -> None:
+        candidates = self._collect_enrichment_candidates(force_retry=force_retry)
         if not candidates or self._enrich_lock.locked():
             return
         threading.Thread(
             target=self._enrich_metadata_and_posters_worker,
-            args=(candidates[:120],),
+            args=(candidates,),
             name="movie-meta-enrich",
             daemon=True,
         ).start()
+
+    def _reparse_legacy_cached_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Oppgraderer tittel-, serie- og samlingsanalyse på eksisterende indeks uten ny ffprobe over SMB."""
+        updated = dict(item)
+        raw_p = str(updated.get("path") or "").strip()
+        rel_p = str(updated.get("rel_path") or "").strip()
+        sk = str(updated.get("source_kind") or "local")
+        root_for_item = self.nas_root if sk == "nas" else self.local_root
+        target_p = Path(raw_p) if raw_p else (root_for_item / rel_p if rel_p else None)
+        if target_p is None:
+            return updated
+        parsed = parse_movie_filename(target_p, root_for_item if raw_p.startswith(str(root_for_item)) else None)
+        was_series = bool(updated.get("is_series"))
+        old_clean = str(updated.get("clean_name") or "")
+        for k_up in (
+            "title",
+            "clean_name",
+            "is_series",
+            "series_key",
+            "series_title",
+            "season_num",
+            "episode_num",
+            "episode_title",
+            "collection_hint",
+        ):
+            updated[k_up] = parsed[k_up]
+        if parsed.get("year"):
+            updated["year"] = parsed["year"]
+        # Dersom elementet ble omklassifisert til serie eller fikk ny grunntittel, fjern gammel feilaktig film-IMDb
+        if (parsed["is_series"] and not was_series) or (
+            _fold_title_for_matching(old_clean) != _fold_title_for_matching(parsed["clean_name"])
+        ):
+            for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                updated[mf] = ""
+            if not parsed.get("year"):
+                updated["year"] = None
+        return updated
 
     def _load_index_cache(self) -> None:
         if not self.index_cache_path.is_file():
@@ -1555,20 +1923,34 @@ class MovieEngine:
             raw = json.loads(self.index_cache_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self._probe_cache = dict(raw.get("probes") or {})
-                items = raw.get("movies") or []
+                schema_ver = int(raw.get("schema_version") or 1)
+                items = raw.get("raw_movies") if isinstance(raw.get("raw_movies"), list) else (raw.get("movies") or [])
                 if isinstance(items, list):
+                    upgraded_items: list[dict[str, Any]] = []
                     for m in items:
-                        if isinstance(m, dict):
-                            self._apply_cached_metadata_to_entry(m)
-                    self._apply_scanned_movies(items, last_scan_ts=float(raw.get("scanned_at") or 0.0))
+                        if not isinstance(m, dict):
+                            continue
+                        cur_m = self._reparse_legacy_cached_item(m) if schema_ver < _INDEX_SCHEMA_VERSION else dict(m)
+                        # Fjern evt. utdatert IMDb-metadata som ble forkastet ved v2-cachevalidering
+                        if schema_ver < _INDEX_SCHEMA_VERSION and cur_m.get("imdb_id"):
+                            if self._lookup_cached_meta_record(cur_m) is None:
+                                for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                                    cur_m[mf] = ""
+                        self._apply_cached_metadata_to_entry(cur_m)
+                        upgraded_items.append(cur_m)
+                    self._apply_scanned_movies(upgraded_items, last_scan_ts=float(raw.get("scanned_at") or 0.0))
+                    if schema_ver < _INDEX_SCHEMA_VERSION:
+                        self._save_index_cache()
         except (OSError, ValueError):
             pass
 
     def _save_index_cache(self) -> None:
         with self._lock:
             payload = {
+                "schema_version": _INDEX_SCHEMA_VERSION,
                 "scanned_at": self._last_scan_ts,
                 "probes": self._probe_cache,
+                "raw_movies": self._raw_scanned_movies,
                 "movies": self._catalog_list,
             }
         try:
@@ -1645,7 +2027,7 @@ class MovieEngine:
             self._scan_status["last_reason"] = reason
             prev_by_path: dict[str, dict[str, Any]] = {
                 str(m.get("path") or ""): dict(m)
-                for m in self._catalog_list
+                for m in (self._raw_scanned_movies or self._catalog_list)
                 if isinstance(m, dict) and m.get("path")
             }
             prev_uids_sig = tuple(
@@ -1794,10 +2176,11 @@ class MovieEngine:
         if new_uids_sig != prev_uids_sig or reason in {"manual", "nas_mount", "follow_up"}:
             self._notify_state_changed()
 
-        if needs_enrichment and not self._enrich_lock.locked():
+        enrich_targets = self._collect_enrichment_candidates(force_retry=force_meta_retry)
+        if enrich_targets and not self._enrich_lock.locked():
             threading.Thread(
                 target=self._enrich_metadata_and_posters_worker,
-                args=(needs_enrichment[:120],),
+                args=(enrich_targets,),
                 name="movie-posters",
                 daemon=True,
             ).start()
@@ -1810,7 +2193,8 @@ class MovieEngine:
                 daemon=True,
             ).start()
 
-        return movies
+        with self._lock:
+            return list(self._catalog_list)
 
     def _walk_movie_tree(
         self,
@@ -1983,6 +2367,7 @@ class MovieEngine:
             "season_num": parsed["season_num"],
             "episode_num": parsed["episode_num"],
             "episode_title": parsed["episode_title"],
+            "collection_hint": parsed.get("collection_hint", ""),
             "format_badge": parsed["format_badge"],
             "quality_badge": q_badge,
             "duration_sec": int(probe.get("duration_sec") or 0),
@@ -2588,36 +2973,80 @@ class MovieEngine:
             ffmpeg_bin = shutil.which("ffmpeg")
             online_ok = bool(self.get_config().get("online_posters_enabled"))
             updated_any = False
+            series_meta_updated = False
 
-            # Steg 1: Hent IMDb-forslag (tt-ID, offisiell tittel, årstall, skuespillere og ev. manglende filmplakat)
+            # Steg 1: Hent IMDb-forslag i rolige bolker (både spillefilmer og unike TV-serier, uten 120-tak!)
             pending_wiki: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            lookup_memo: dict[tuple[str, int | None, bool], dict[str, Any] | None] = {}
 
-            for entry in entries:
+            for idx_e, entry in enumerate(entries):
                 if self._wait_if_playback_busy():
                     break
+                if idx_e > 0 and idx_e % 25 == 0 and not self.is_simulator:
+                    if self._stop_ev.wait(0.25):
+                        break
                 uid = str(entry.get("uid") or "")
                 if not uid:
                     continue
+                is_ser = bool(entry.get("is_series"))
+                s_key = str(entry.get("series_key") or "").strip() if is_ser else ""
                 with self._lock:
                     live_cur = self._movies_by_uid.get(uid)
                     cur_desc = str((live_cur or entry).get("description") or "").strip()
+                    cur_imdb = str((live_cur or entry).get("imdb_id") or "").strip()
                 poster_file = self.posters_dir / f"{uid}.jpg"
                 need_poster = not poster_file.is_file()
-                need_meta = online_ok and not entry.get("is_series") and not cur_desc
+                need_meta = online_ok and (not cur_desc or not cur_imdb)
+                if is_ser and online_ok:
+                    s_cached = self._lookup_cached_meta_record(entry)
+                    if s_cached and (s_cached.get("imdb_id") or s_cached.get("description")):
+                        need_meta = False
+                    elif s_cached and (time.time() - int(s_cached.get("checked_at") or 0)) <= 7 * 86400:
+                        need_meta = False
 
                 if not need_poster and not need_meta:
                     continue
 
-                if online_ok and not entry.get("is_series"):
-                    title = str(entry.get("clean_name") or entry.get("title") or "").strip()
+                if online_ok and (need_meta or need_poster):
+                    title = str(
+                        (entry.get("series_title") if is_ser else None)
+                        or entry.get("clean_name")
+                        or entry.get("title")
+                        or ""
+                    ).strip()
                     year_val = entry.get("year")
                     yr_int = int(year_val) if isinstance(year_val, int) or str(year_val or "").isdigit() else None
-                    imdb_hit = self._lookup_online_movie_metadata(
-                        title,
-                        year=yr_int,
-                        need_image=need_poster,
-                        need_description=False,
-                    )
+                    memo_key = (_normalize_movie_lookup_title(title).lower(), yr_int, is_ser)
+                    if memo_key in lookup_memo and not need_poster:
+                        imdb_hit = lookup_memo[memo_key]
+                    else:
+                        if is_ser:
+                            imdb_hit = self._lookup_online_movie_metadata(
+                                title,
+                                year=yr_int,
+                                need_image=need_poster,
+                                need_description=False,
+                                want_series=True,
+                            )
+                        else:
+                            # Bevar eksakt signatur for eksisterende filmkall og enhetstester
+                            col_hint = str(entry.get("collection_hint") or "").strip()
+                            if col_hint:
+                                imdb_hit = self._lookup_online_movie_metadata(
+                                    title,
+                                    year=yr_int,
+                                    need_image=need_poster,
+                                    need_description=False,
+                                    collection_hint=col_hint,
+                                )
+                            else:
+                                imdb_hit = self._lookup_online_movie_metadata(
+                                    title,
+                                    year=yr_int,
+                                    need_image=need_poster,
+                                    need_description=False,
+                                )
+                        lookup_memo[memo_key] = imdb_hit
                     if imdb_hit:
                         if need_poster and imdb_hit.get("image_bytes"):
                             try:
@@ -2627,14 +3056,18 @@ class MovieEngine:
                                 self._mark_poster_ready(uid)
                                 need_poster = False
                                 updated_any = True
+                                if is_ser:
+                                    series_meta_updated = True
                             except OSError:
                                 pass
                         pending_wiki.append((entry, imdb_hit))
                     elif need_meta:
-                        # Negativ cache slik at vi ikke spør på nytt ved hver oppstart for lokale klipp uten IMDb-treff
-                        neg_rec = {"checked_at": int(time.time())}
+                        neg_rec = {"checked_at": int(time.time()), "schema_ver": _META_SCHEMA_VERSION}
                         with self._lock:
-                            self._meta_cache[_movie_meta_cache_key(title, yr_int)] = neg_rec
+                            if is_ser and s_key:
+                                self._meta_cache[f"series::{s_key}"] = neg_rec
+                            else:
+                                self._meta_cache[_movie_meta_cache_key(title, yr_int)] = neg_rec
 
                 # FFmpeg-bildeutsnitt (~15 % inn i filmen) dersom vi fortsatt mangler plakat
                 if need_poster and ffmpeg_bin:
@@ -2700,7 +3133,7 @@ class MovieEngine:
                         except (OSError, subprocess.SubprocessError):
                             tmp_jpg.unlink(missing_ok=True)
 
-            # Steg 2: Hent filmbeskrivelse (norsk først, engelsk fallback), sjanger og regissør i lynraske batcher á 15 filmer
+            # Steg 2: Hent film-/seriebeskrivelse (norsk først, engelsk fallback), sjanger og regissør i batcher á 15
             batch_size = 15
             for b_start in range(0, len(pending_wiki), batch_size):
                 if self._wait_if_playback_busy():
@@ -2717,9 +3150,12 @@ class MovieEngine:
                 now_int = int(time.time())
                 for entry, hit in chunk:
                     uid = str(entry.get("uid") or "")
+                    is_ser = bool(entry.get("is_series"))
+                    s_key = str(entry.get("series_key") or "").strip() if is_ser else ""
                     tt = str(hit.get("imdb_id") or "").strip()
                     w_info = wiki_by_tt.get(tt) or {}
                     rec = {
+                        "schema_ver": _META_SCHEMA_VERSION,
                         "imdb_id": tt,
                         "official_title": str(hit.get("title") or "").strip()[:160],
                         "year": hit.get("year"),
@@ -2730,24 +3166,47 @@ class MovieEngine:
                         "desc_lang": str(w_info.get("desc_lang") or ""),
                         "checked_at": now_int,
                     }
-                    base_title = str(entry.get("clean_name") or entry.get("title") or "").strip()
+                    base_title = str(
+                        (entry.get("series_title") if is_ser else None)
+                        or entry.get("clean_name")
+                        or entry.get("title")
+                        or ""
+                    ).strip()
                     yr_val = entry.get("year") or rec.get("year")
                     yr_int = int(yr_val) if isinstance(yr_val, int) or str(yr_val or "").isdigit() else None
                     with self._lock:
-                        self._meta_cache[_movie_meta_cache_key(base_title, yr_int)] = rec
-                        self._meta_cache[_movie_meta_cache_key(base_title, None)] = rec
-                        live_mov = self._movies_by_uid.get(uid)
-                        if live_mov is not None:
-                            if self._apply_cached_metadata_to_entry(live_mov):
-                                batch_changed = True
+                        if is_ser and s_key:
+                            self._meta_cache[f"series::{s_key}"] = rec
+                            if base_title:
+                                self._meta_cache[f"series::{_fold_title_for_matching(base_title)}"] = rec
+                            for raw_m in self._raw_scanned_movies:
+                                if raw_m.get("is_series") and str(raw_m.get("series_key") or "") == s_key:
+                                    if self._apply_cached_metadata_to_entry(raw_m):
+                                        batch_changed = True
+                                        series_meta_updated = True
+                        else:
+                            self._meta_cache[_movie_meta_cache_key(base_title, yr_int)] = rec
+                            self._meta_cache[_movie_meta_cache_key(base_title, None)] = rec
+                            live_mov = self._movies_by_uid.get(uid)
+                            if live_mov is not None:
+                                if self._apply_cached_metadata_to_entry(live_mov):
+                                    batch_changed = True
+                            for raw_m in self._raw_scanned_movies:
+                                if str(raw_m.get("uid") or "") == uid:
+                                    self._apply_cached_metadata_to_entry(raw_m)
 
                 self._save_meta_cache()
                 if batch_changed:
                     updated_any = True
+                    if series_meta_updated and self._raw_scanned_movies:
+                        self._apply_scanned_movies(list(self._raw_scanned_movies), last_scan_ts=self._last_scan_ts)
+                        series_meta_updated = False
                     self._save_index_cache()
                     self._notify_state_changed()
 
             if updated_any:
+                if self._raw_scanned_movies:
+                    self._apply_scanned_movies(list(self._raw_scanned_movies), last_scan_ts=self._last_scan_ts)
                 self._save_index_cache()
                 self._notify_state_changed()
         finally:
@@ -2955,6 +3414,199 @@ class MovieEngine:
                 info["description"] = wd_desc
         return out
 
+    @staticmethod
+    def _score_imdb_candidate(
+        item: dict[str, Any],
+        query_title: str,
+        year: int | None,
+        *,
+        want_series: bool = False,
+    ) -> float:
+        """Rangerer et IMDb-forslag med tittel-likhet, utgivelsesår, oppfølgertall, medietype og popularitet."""
+        if not isinstance(item, dict):
+            return -999.0
+        tt = str(item.get("id") or "").strip()
+        if not _IMDB_ID_RE.match(tt):
+            return -999.0
+        cand_title = str(item.get("l") or "").strip()
+        if not cand_title or cand_title.lower().startswith("untitled "):
+            return -999.0
+        qid = str(item.get("qid") or item.get("q") or "").strip().lower()
+        if qid in {"videogame", "podcastseries", "podcastepisode", "musicvideo", "tvepisode"}:
+            return -999.0
+        cand_year = int(item["y"]) if str(item.get("y") or "").isdigit() else None
+        rank = int(item["rank"]) if str(item.get("rank") or "").isdigit() else 999_999
+        if cand_year is None and rank > 25_000:
+            return -999.0
+
+        q_fold = _fold_title_for_matching(query_title, fold_roman=not want_series)
+        c_fold = _fold_title_for_matching(cand_title, fold_roman=not want_series)
+        if not q_fold or not c_fold:
+            return -999.0
+
+        def _strip_art(t: str) -> str:
+            return re.sub(r"^(?:the|a|an|den|det|de)\s+", "", t).strip()
+
+        q_core = _strip_art(q_fold) or q_fold
+        c_core = _strip_art(c_fold) or c_fold
+        q_toks = set(q_core.split())
+        c_toks = set(c_core.split())
+        inter = q_toks & c_toks
+        f1 = (2.0 * len(inter) / (len(q_toks) + len(c_toks))) if (q_toks and c_toks) else 0.0
+        recall = (len(inter) / len(q_toks)) if q_toks else 0.0
+        seq_ratio = difflib.SequenceMatcher(None, q_core, c_core).ratio()
+
+        score = 0.0
+        if q_fold == c_fold:
+            score += 135.0
+        elif q_core == c_core:
+            score += 122.0
+        elif seq_ratio >= 0.92:
+            score += 108.0
+        elif c_core.startswith(q_core + " ") or q_core.startswith(c_core + " "):
+            score += 76.0 + f1 * 28.0
+        else:
+            sim_best = max(f1, seq_ratio * 0.92)
+            if sim_best < 0.44 and not (year and cand_year == year and sim_best >= 0.34):
+                return -999.0
+            if not year and seq_ratio < 0.76 and recall < 0.75:
+                return -999.0
+            score += sim_best * 88.0
+
+        # Oppfølger-vakt: hvis søket har et oppfølgertall (2..9) som mangler i IMDb-tittelen, straff hardt
+        q_nums = {t for t in q_toks if t.isdigit() and 2 <= int(t) <= 15}
+        c_nums = {t for t in c_toks if t.isdigit()}
+        if q_nums and not (q_nums <= c_nums):
+            if not (year and cand_year and abs(cand_year - year) <= 1):
+                score -= 95.0
+
+        if year and cand_year:
+            diff = abs(cand_year - year)
+            if diff == 0:
+                score += 95.0
+            elif diff == 1:
+                score += 55.0
+            elif diff == 2:
+                score += 15.0
+            elif diff >= 4:
+                score -= 135.0
+
+        if want_series:
+            if qid in {"tvseries", "tvminiseries"}:
+                score += 75.0
+            elif qid in {"tvmovie", "tvspecial"}:
+                score += 10.0
+            elif qid in {"movie", "feature"}:
+                score -= 55.0
+        else:
+            if qid in {"movie", "feature"}:
+                score += 42.0
+            elif qid in {"tvmovie", "tvminiseries"}:
+                score += 22.0
+            elif qid == "video":
+                score -= 10.0
+            elif qid in {"short", "tvseries"}:
+                score -= 55.0
+
+        if rank <= 3000:
+            score += 38.0
+        elif rank <= 15000:
+            score += 28.0
+        elif rank <= 60000:
+            score += 16.0
+        elif rank <= 200000:
+            score += 6.0
+        elif rank > 800000:
+            score -= 18.0
+
+        return score
+
+    def _resolve_imdb_id_via_nordic_wikipedia(
+        self,
+        query_title: str,
+        *,
+        year: int | None = None,
+        want_series: bool = False,
+    ) -> str:
+        """Slår opp norske/svenske oversatte titler ('Atter en konge', 'Da Vinci koden') via Wikipedia -> Wikidata P345 (IMDb)."""
+        clean_q = query_title.strip()
+        if len(clean_q) < 3:
+            return ""
+        hosts = ["no.wikipedia.org"]
+        low_q = clean_q.lower()
+        if any(w in low_q for w in (" och ", "ä", "ö", "karleken", "allra", "gillt")):
+            hosts = ["sv.wikipedia.org", "no.wikipedia.org"]
+        kind_kw = "TV-serie" if want_series else "film"
+        qids_found: list[str] = []
+        for host in hosts:
+            try:
+                search_term = f"{clean_q} {year}" if year else f"{clean_q} {kind_kw}"
+                q = urllib.parse.urlencode(
+                    {
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": search_term,
+                        "gsrlimit": "3",
+                        "prop": "pageprops",
+                        "ppprop": "wikibase_item",
+                        "format": "json",
+                    }
+                )
+                url = f"https://{host}/w/api.php?{q}"
+                if not _is_public_https_url(url):
+                    continue
+                req = urllib.request.Request(url, headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
+                    data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+                pages = sorted(
+                    ((data.get("query") or {}).get("pages") or {}).values(),
+                    key=lambda p: int(p.get("index") or 99) if isinstance(p, dict) else 99,
+                )
+                for p in pages:
+                    if not isinstance(p, dict):
+                        continue
+                    p_title = str(p.get("title") or "").strip()
+                    wb_id = str((p.get("pageprops") or {}).get("wikibase_item") or "").strip()
+                    if not re.match(r"^Q\d+$", wb_id):
+                        continue
+                    p_base = re.sub(r"\s*\([^)]*\)\s*$", "", p_title).strip()
+                    pf = _fold_title_for_matching(p_base)
+                    qf = _fold_title_for_matching(clean_q)
+                    if pf and qf and (pf == qf or pf.endswith(" " + qf) or qf.endswith(" " + pf)):
+                        if wb_id not in qids_found:
+                            qids_found.append(wb_id)
+                if qids_found:
+                    break
+            except Exception:
+                continue
+
+        if not qids_found:
+            return ""
+
+        try:
+            wb_url = "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(
+                {
+                    "action": "wbgetentities",
+                    "ids": "|".join(qids_found[:3]),
+                    "props": "claims",
+                    "format": "json",
+                }
+            )
+            if _is_public_https_url(wb_url):
+                req = urllib.request.Request(wb_url, headers={"User-Agent": _WIKIMEDIA_UA, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
+                    wb_data = json.loads(resp.read(131072).decode("utf-8", errors="replace"))
+                entities = wb_data.get("entities") or {}
+                for qid in qids_found[:3]:
+                    claims = ((entities.get(qid) or {}).get("claims") or {}).get("P345") or []
+                    for cl in claims:
+                        val = (((cl.get("mainsnak") or {}).get("datavalue") or {}).get("value")) or ""
+                        if isinstance(val, str) and _IMDB_ID_RE.match(val.strip()):
+                            return val.strip()
+        except Exception:
+            pass
+        return ""
+
     def _lookup_online_movie_metadata(
         self,
         title: str,
@@ -2962,114 +3614,168 @@ class MovieEngine:
         *,
         need_image: bool = True,
         need_description: bool = True,
+        want_series: bool = False,
+        collection_hint: str = "",
     ) -> dict[str, Any] | None:
         """Slår opp IMDb-ID, offisiell tittel, årstall, skuespillere, omtale og plakat via offentlig HTTPS (SSRF-sikret)."""
         clean_t = _normalize_movie_lookup_title(title)
-        if len(clean_t) < 2:
+        if len(clean_t) < 1 or (len(clean_t) < 2 and not want_series):
             return None
 
         def _download_checked_image(img_url: str) -> bytes:
             if not need_image or not img_url or not _is_public_https_url(img_url):
                 return b""
-            req_img = urllib.request.Request(img_url, headers={"User-Agent": "Midio-Cinema/2.3"})
+            req_img = urllib.request.Request(img_url, headers={"User-Agent": "Midio-Cinema/2.4"})
             with urllib.request.urlopen(req_img, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as aresp:
                 raw_b = aresp.read(1_600_000)
             if len(raw_b) > 1500 and (raw_b[:3] == b"\xff\xd8\xff" or raw_b[:4] == b"\x89PNG"):
                 return raw_b
             return b""
 
+        def _query_imdb_suggestion(q_str: str) -> list[dict[str, Any]]:
+            q_low = q_str.strip().lower()[:80]
+            if not q_low:
+                return []
+            first_ch = q_low[0] if (q_low[0].isascii() and q_low[0].isalnum()) else "x"
+            q_slug = urllib.parse.quote(q_low)
+            imdb_url = f"https://v3.sg.media-imdb.com/suggestion/{first_ch}/{q_slug}.json"
+            if not _is_public_https_url(imdb_url):
+                return []
+            req = urllib.request.Request(
+                imdb_url,
+                headers={"User-Agent": "Midio-Cinema/2.4", "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
+                data = json.loads(resp.read(98304).decode("utf-8", errors="replace"))
+            return [d for d in (data.get("d") or []) if isinstance(d, dict)]
+
         result: dict[str, Any] | None = None
 
-        # 1. IMDb offentlig JSON-oppslag (fungerer på både internasjonale og nordiske DVD-/kinotitler uten API-nøkkel)
-        try:
-            q_slug = urllib.parse.quote(clean_t.lower()[:80])
-            imdb_url = f"https://v3.sg.media-imdb.com/suggestion/x/{q_slug}.json"
-            if _is_public_https_url(imdb_url):
-                req = urllib.request.Request(
-                    imdb_url,
-                    headers={"User-Agent": "Midio-Cinema/2.3", "Accept": "application/json"},
-                )
-                with urllib.request.urlopen(req, timeout=3.5, context=SHARED_PUBLIC_SSL_CTX) as resp:
-                    data = json.loads(resp.read(98304).decode("utf-8", errors="replace"))
-                candidates = [
-                    d
-                    for d in (data.get("d") or [])
-                    if isinstance(d, dict)
-                    and _IMDB_ID_RE.match(str(d.get("id") or ""))
-                    and str(d.get("qid") or d.get("q") or "").lower()
-                    in {"movie", "feature", "tvmovie", "tvseries", "tvminiseries", "video", ""}
-                    and str(d.get("qid") or "").lower()
-                    not in {"videogame", "podcastseries", "podcastepisode", "musicvideo"}
-                ]
-                if year:
-                    yr_exact = [d for d in candidates if int(d.get("y") or 0) == int(year)]
-                    yr_near = [d for d in candidates if d.get("y") and abs(int(d.get("y") or 0) - int(year)) <= 1]
-                    if yr_exact:
-                        candidates = yr_exact
-                    elif yr_near:
-                        candidates = yr_near
-                for item in candidates[:4]:
-                    art_raw = str(((item.get("i") or {}).get("imageUrl")) or "").strip()
-                    img_bytes = b""
-                    if need_image and art_raw:
-                        hi_art = re.sub(
-                            r"\._V1_.*?\.(jpg|jpeg|png)$",
-                            r"._V1_QL85_UX600_.\1",
-                            art_raw,
-                            flags=re.IGNORECASE,
-                        )
-                        try:
-                            img_bytes = _download_checked_image(hi_art)
-                        except Exception:
-                            img_bytes = b""
-                    found_title = str(item.get("l") or "").strip() or clean_t
-                    found_year = int(item["y"]) if str(item.get("y") or "").isdigit() else year
-                    starring = str(item.get("s") or "").strip()[:140]
-                    imdb_id = str(item.get("id") or "").strip()
-                    if img_bytes or not need_image:
-                        result = {
-                            "imdb_id": imdb_id,
-                            "title": found_title,
-                            "year": found_year,
-                            "starring": starring,
-                            "image_bytes": img_bytes,
-                            "description": "",
-                            "genre": "",
-                            "director": "",
-                        }
-                        break
-                    if result is None:
-                        result = {
-                            "imdb_id": imdb_id,
-                            "title": found_title,
-                            "year": found_year,
-                            "starring": starring,
-                            "image_bytes": b"",
-                            "description": "",
-                            "genre": "",
-                            "director": "",
-                        }
-        except Exception:
-            pass
+        # Bygg prioriterte søkevarianter (original -> uten "- The Movie"/utgavehale -> nordisk digraf/alfa->alpha -> samlingskontekst)
+        query_variants: list[str] = [clean_t]
+        trimmed_ed = re.sub(
+            r"(?:\s*[-–—:]\s*the\s+movie|\s+dokumentar|\s+documentary|\s+extended(?:\s+edition)?)$",
+            "",
+            clean_t,
+            flags=re.IGNORECASE,
+        ).strip()
+        if trimmed_ed and trimmed_ed.lower() != clean_t.lower():
+            query_variants.append(trimmed_ed)
+        nordic_var = re.sub(r"aa", "å", clean_t, flags=re.IGNORECASE)
+        nordic_var = re.sub(r"\balfa\b", "Alpha", nordic_var, flags=re.IGNORECASE)
+        if nordic_var.lower() not in {q.lower() for q in query_variants}:
+            query_variants.append(nordic_var)
+        if collection_hint and collection_hint.lower() not in clean_t.lower():
+            combo = f"{collection_hint} {clean_t}".strip()
+            if combo.lower() not in {q.lower() for q in query_variants}:
+                query_variants.append(combo)
 
-        # 2. Sekundær fallback for bilde/tittel: Apple iTunes Movie Search
+        best_scored: list[tuple[float, dict[str, Any]]] = []
+        seen_tt: set[str] = set()
+        for q_var in query_variants:
+            try:
+                raw_items = _query_imdb_suggestion(q_var)
+            except Exception:
+                raw_items = []
+            for d in raw_items[:10]:
+                tt_id = str(d.get("id") or "")
+                if not tt_id or tt_id in seen_tt:
+                    continue
+                sc = self._score_imdb_candidate(d, q_var, year, want_series=want_series)
+                if sc >= 55.0:
+                    seen_tt.add(tt_id)
+                    best_scored.append((sc, d))
+            best_scored.sort(key=lambda pair: pair[0], reverse=True)
+            if best_scored and best_scored[0][0] >= 150.0:
+                break
+
+        # Fallback for oversatte norske/svenske titler ('Atter en konge', 'To tårn', 'Da Vinci koden') -> Wikipedia -> Wikidata P345
+        if not best_scored:
+            for q_var in query_variants[:3]:
+                tt_from_wiki = self._resolve_imdb_id_via_nordic_wikipedia(q_var, year=year, want_series=want_series)
+                if tt_from_wiki:
+                    try:
+                        tt_items = _query_imdb_suggestion(tt_from_wiki)
+                    except Exception:
+                        tt_items = []
+                    matched_d = next((x for x in tt_items if str(x.get("id") or "") == tt_from_wiki), None)
+                    if matched_d is not None:
+                        best_scored.append((180.0, matched_d))
+                    else:
+                        best_scored.append((160.0, {"id": tt_from_wiki, "l": clean_t, "y": year}))
+                    break
+
+        for _sc, item in best_scored[:3]:
+            art_raw = str(((item.get("i") or {}).get("imageUrl")) or "").strip()
+            img_bytes = b""
+            if need_image and art_raw:
+                hi_art = re.sub(
+                    r"\._V1_.*?\.(jpg|jpeg|png)$",
+                    r"._V1_QL85_UX600_.\1",
+                    art_raw,
+                    flags=re.IGNORECASE,
+                )
+                try:
+                    img_bytes = _download_checked_image(hi_art)
+                except Exception:
+                    img_bytes = b""
+            found_title = str(item.get("l") or "").strip() or clean_t
+            found_year = int(item["y"]) if str(item.get("y") or "").isdigit() else year
+            starring = str(item.get("s") or "").strip()[:140]
+            imdb_id = str(item.get("id") or "").strip()
+            if img_bytes or not need_image:
+                result = {
+                    "imdb_id": imdb_id,
+                    "title": found_title,
+                    "year": found_year,
+                    "starring": starring,
+                    "image_bytes": img_bytes,
+                    "description": "",
+                    "genre": "",
+                    "director": "",
+                }
+                break
+            if result is None:
+                result = {
+                    "imdb_id": imdb_id,
+                    "title": found_title,
+                    "year": found_year,
+                    "starring": starring,
+                    "image_bytes": b"",
+                    "description": "",
+                    "genre": "",
+                    "director": "",
+                }
+
+        # 2. Sekundær fallback for bilde/tittel: Apple iTunes Search (kun når verifisert tittel-likhet passerer)
         if result is None or (need_image and not result.get("image_bytes")):
             try:
                 term = f"{clean_t} {year}" if year else clean_t
-                q = urllib.parse.urlencode({"term": term, "media": "movie", "entity": "movie", "limit": "3"})
+                entity = "tvSeason" if want_series else "movie"
+                media_kind = "tvShow" if want_series else "movie"
+                q = urllib.parse.urlencode({"term": term, "media": media_kind, "entity": entity, "limit": "4"})
                 api_url = f"https://itunes.apple.com/search?{q}"
                 if _is_public_https_url(api_url):
-                    req = urllib.request.Request(api_url, headers={"User-Agent": "Midio-Cinema/2.3"})
+                    req = urllib.request.Request(api_url, headers={"User-Agent": "Midio-Cinema/2.4"})
                     with urllib.request.urlopen(req, timeout=2.8, context=SHARED_PUBLIC_SSL_CTX) as resp:
                         data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
-                    for res_item in (data.get("results") or [])[:3]:
+                    q_fold = _fold_title_for_matching(clean_t, fold_roman=not want_series)
+                    for res_item in (data.get("results") or [])[:4]:
+                        it_name = str(res_item.get("collectionName") if want_series else res_item.get("trackName") or "").strip()
+                        if want_series and it_name:
+                            it_name = re.sub(r"[,\s\-–—]+(?:season|sesong)\s*\d+.*$", "", it_name, flags=re.I).strip()
+                        c_fold = _fold_title_for_matching(it_name, fold_roman=not want_series)
+                        if q_fold and c_fold and difflib.SequenceMatcher(None, q_fold, c_fold).ratio() < 0.72:
+                            continue
+                        rel_date = str(res_item.get("releaseDate") or "")[:4]
+                        found_yr = int(rel_date) if rel_date.isdigit() else year
+                        if year and found_yr and abs(found_yr - year) > 2:
+                            continue
                         art_url = str(res_item.get("artworkUrl100") or "").strip()
                         img_bytes = b""
                         if need_image and art_url:
                             hi_url = re.sub(r"/\d+x\d+bb\.", "/600x900bb.", art_url)
                             img_bytes = _download_checked_image(hi_url)
-                        rel_date = str(res_item.get("releaseDate") or "")[:4]
-                        found_yr = int(rel_date) if rel_date.isdigit() else year
                         it_desc = _truncate_synopsis_cleanly(
                             str(res_item.get("longDescription") or res_item.get("shortDescription") or ""),
                             max_chars=560,
@@ -3078,7 +3784,7 @@ class MovieEngine:
                         if result is None:
                             result = {
                                 "imdb_id": "",
-                                "title": str(res_item.get("trackName") or clean_t).strip(),
+                                "title": it_name or clean_t,
                                 "year": found_yr,
                                 "starring": str(res_item.get("artistName") or "").strip()[:140],
                                 "image_bytes": img_bytes,
@@ -3132,49 +3838,516 @@ class MovieEngine:
             if mov:
                 mov["has_poster"] = True
 
-    def _apply_scanned_movies(self, movies: list[dict[str, Any]], *, last_scan_ts: float) -> None:
-        by_uid: dict[str, dict[str, Any]] = {}
-        series_groups: dict[str, dict[str, Any]] = {}
+    @staticmethod
+    def _extract_specific_folder_info(entry: dict[str, Any]) -> tuple[str, str]:
+        """Returnerer (fysisk_foreldremappe_nøkkel, spesifikt_ikke_sjanger_mappenavn)."""
+        rel = str(entry.get("rel_path") or "").replace("\\", "/").strip("/")
+        sk = str(entry.get("source_kind") or "local")
+        parts = [p for p in rel.split("/") if p]
+        phys_parent = f"{sk}::{'/'.join(parts[:-1])}" if len(parts) >= 2 else f"{sk}::"
+        logical = parts[1:] if (parts and _NAS_SLOT_DIR_RE.match(parts[0].lower())) else parts
+        if len(logical) < 2:
+            return phys_parent, ""
+        parent_seg = _sanitize_cifs_label(logical[-2])
+        if parent_seg.upper() == "VIDEO_TS" and len(logical) >= 3:
+            parent_seg = _sanitize_cifs_label(logical[-3])
+        if parent_seg.lower() in _GENERIC_MOVIE_DIRS or _NAS_SLOT_DIR_RE.match(parent_seg.lower()):
+            return phys_parent, ""
+        return phys_parent, parent_seg
 
-        for m in movies:
-            uid = str(m.get("uid") or "")
-            if not uid:
+    @staticmethod
+    def _extract_numbered_episode_from_stem(stem_raw: str, folder_title: str) -> tuple[int | None, str, bool]:
+        """Sjekker om et filnavn i en seriemappe bærer sekvensielt episodenummer (1..60) uten SxxExx."""
+        s = _sanitize_cifs_label(stem_raw).strip()
+        m_lead = _LEADING_EP_NUM_RE.match(s)
+        if m_lead:
+            ep_n = int(m_lead.group(1))
+            if 1 <= ep_n <= 60:
+                return ep_n, m_lead.group(2).strip(), False
+        m_d = _TRAILING_D_NUM_RE.match(s)
+        if m_d:
+            ep_n = int(m_d.group(2))
+            pre = m_d.group(1).replace(".", " ").replace("_", " ").strip()
+            if _fold_title_for_matching(pre) == _fold_title_for_matching(folder_title):
+                return ep_n, "", True
+        s_clean = s.replace("_", " ").strip()
+        m_trail = _TRAILING_EP_NUM_RE.match(s_clean)
+        if m_trail:
+            ep_n = int(m_trail.group(2))
+            pre = m_trail.group(1).replace(".", " ").strip(" -–—._")
+            if 1 <= ep_n <= 60 and not (1920 <= ep_n <= 2039):
+                f_fold = _fold_title_for_matching(folder_title)
+                p_fold = _fold_title_for_matching(pre)
+                if f_fold and p_fold and (p_fold == f_fold or f_fold.endswith(p_fold) or p_fold.endswith(f_fold)):
+                    return ep_n, "", False
+        return None, "", False
+
+    def _group_and_normalize_entries(
+        self,
+        raw_movies: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """2-pass gjenkjenning og samling av TV-serier, flerdelte CD1/CD2-filmer, duplikater og filmsamlinger."""
+        working = [dict(m) for m in raw_movies if isinstance(m, dict) and m.get("uid")]
+        by_uid: dict[str, dict[str, Any]] = {str(m["uid"]): m for m in working}
+
+        # --- PASS A: Mappekontekst-basert serie-redning (nummererte episodemappestrukturer som Ben 10 / The Julekalender) ---
+        by_specific_folder: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for m in working:
+            phys_p, spec_name = self._extract_specific_folder_info(m)
+            if spec_name:
+                by_specific_folder[(phys_p, spec_name)].append(m)
+
+        for (_phys_p, spec_name), f_items in by_specific_folder.items():
+            ser_items = [x for x in f_items if x.get("is_series")]
+            non_ser = [x for x in f_items if not x.get("is_series")]
+
+            # A1. Mappe som allerede har >=2 serieepisoder: fang opp søsken med 3-/4-sifret episodekode (f.eks. tangerudbakken.301)
+            if len(ser_items) >= 2 and non_ser:
+                dom_ser = max(
+                    (str(x.get("series_title") or "") for x in ser_items if x.get("series_title")),
+                    key=len,
+                    default="",
+                )
+                dom_key = re.sub(r"[^a-z0-9æøå]+", "-", _fold_title_for_matching(dom_ser, fold_roman=False)).strip("-") or "serie"
+                for ns in non_ser:
+                    stem = _sanitize_cifs_label(Path(str(ns.get("rel_path") or ns.get("path") or "")).stem)
+                    m_cn = _SERIES_COMPACT_NUM_RE.search(stem)
+                    if m_cn:
+                        s_n, e_n = int(m_cn.group(1)), int(m_cn.group(2))
+                        ns["is_series"] = True
+                        ns["series_title"] = dom_ser
+                        ns["series_key"] = dom_key
+                        ns["season_num"] = s_n
+                        ns["episode_num"] = e_n
+                        ns["episode_title"] = f"Episode {e_n}"
+                        ns["clean_name"] = dom_ser
+                        ns["title"] = f"{dom_ser} – S{s_n:02d}E{e_n:02d}"
+                        for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                            ns[mf] = ""
+
+            # A2. Dedikert mappe med >=3 nummererte filer uten sprikende kinoutgivelsesår -> TV-serie (Sesong 1)
+            elif len(non_ser) >= 3 and not ser_items and not _COLLECTION_DIR_RE.search(spec_name):
+                distinct_years = {int(x["year"]) for x in non_ser if str(x.get("year") or "").isdigit()}
+                if len(distinct_years) <= 1:
+                    clean_f_title, f_yr = _canonicalize_series_title(spec_name)
+                    if clean_f_title:
+                        parsed_eps: list[tuple[dict[str, Any], int, str, bool]] = []
+                        d_style_cnt = 0
+                        for ns in non_ser:
+                            stem = Path(str(ns.get("rel_path") or ns.get("path") or "")).stem
+                            ep_n, ep_t, is_d = self._extract_numbered_episode_from_stem(stem, clean_f_title)
+                            if ep_n is not None:
+                                parsed_eps.append((ns, ep_n, ep_t, is_d))
+                                if is_d:
+                                    d_style_cnt += 1
+                        # For ".d1/.d2" kreves >=4 deler (f.eks. Hornblower d1..d7) så 2-/3-disks filmer forblir film
+                        min_needed = max(3, int(len(non_ser) * 0.75))
+                        if len(parsed_eps) >= min_needed and (d_style_cnt == 0 or len(parsed_eps) >= 4):
+                            s_key = re.sub(
+                                r"[^a-z0-9æøå]+",
+                                "-",
+                                _fold_title_for_matching(clean_f_title, fold_roman=False),
+                            ).strip("-") or "serie"
+                            for ns, ep_n, ep_t, _ in parsed_eps:
+                                ep_clean = re.sub(r"\s+", " ", ep_t.replace("_", " ")).strip(" -–—._")
+                                ns["is_series"] = True
+                                ns["series_title"] = clean_f_title
+                                ns["series_key"] = s_key
+                                ns["season_num"] = 1
+                                ns["episode_num"] = ep_n
+                                ns["episode_title"] = ep_clean or f"Episode {ep_n}"
+                                ns["clean_name"] = clean_f_title
+                                ns["year"] = f_yr
+                                ns["title"] = f"{clean_f_title} – S01E{ep_n:02d}" + (f" · {ep_clean}" if ep_clean else "")
+                                for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                                    ns[mf] = ""
+                                self._apply_cached_metadata_to_entry(ns)
+
+        # --- PASS B: Foren seriegrupper på tvers av case, prefiks og IMDb-ID ---
+        series_eps = [m for m in working if m.get("is_series")]
+        standalone_raw = [m for m in working if not m.get("is_series")]
+
+        # B1. Normaliser series_key og samle beste visningstittel per nøkkel
+        key_to_titles: dict[str, list[str]] = defaultdict(list)
+        for ep in series_eps:
+            raw_st = str(ep.get("series_title") or ep.get("clean_name") or "Serie")
+            clean_st, _ = _canonicalize_series_title(raw_st)
+            clean_st = clean_st or raw_st
+            s_fold = _fold_title_for_matching(clean_st, fold_roman=False)
+            s_key = re.sub(r"[^a-z0-9æøå]+", "-", s_fold).strip("-") or "serie"
+            ep["series_key"] = s_key
+            ep["series_title"] = clean_st
+            self._apply_cached_metadata_to_entry(ep)
+            key_to_titles[s_key].append(clean_st)
+
+        # B2. Slå sammen 1-ords kortnøkkel ("tangerudbakken") med full søskennøkkel ("tangerudbakken-borettslag") eller felles IMDb-ID
+        all_skeys = sorted(key_to_titles.keys(), key=len)
+        key_remap: dict[str, str] = {}
+        imdb_to_skey: dict[str, str] = {}
+        for ep in series_eps:
+            sk = str(ep["series_key"])
+            tt = str(ep.get("imdb_id") or "").strip()
+            if tt:
+                if tt in imdb_to_skey and imdb_to_skey[tt] != sk:
+                    key_remap[sk] = imdb_to_skey[tt]
+                else:
+                    imdb_to_skey[tt] = sk
+        for idx_k, short_k in enumerate(all_skeys):
+            if "-" in short_k or len(short_k) < 6 or short_k in key_remap:
                 continue
-            by_uid[uid] = m
-            if m.get("is_series") and m.get("series_key"):
-                skey = str(m["series_key"])
-                grp = series_groups.setdefault(
-                    skey,
-                    {
-                        "series_key": skey,
-                        "title": str(m.get("series_title") or m.get("clean_name") or "Serie"),
-                        "year": m.get("year"),
-                        "poster_uid": uid,
-                        "episodes": [],
-                    },
-                )
-                if m.get("has_poster") and not by_uid.get(grp["poster_uid"], {}).get("has_poster"):
-                    grp["poster_uid"] = uid
-                grp["episodes"].append(
-                    {
-                        "uid": uid,
-                        "source_kind": m.get("source_kind"),
-                        "size_bytes": m.get("size_bytes"),
-                        "title": m.get("title"),
-                        "episode_title": m.get("episode_title"),
-                        "season_num": m.get("season_num"),
-                        "episode_num": m.get("episode_num"),
-                        "duration_sec": m.get("duration_sec"),
-                        "format_badge": m.get("format_badge"),
-                        "quality_badge": m.get("quality_badge"),
-                    }
-                )
+            matches_longer = [lk for lk in all_skeys[idx_k + 1 :] if lk.startswith(short_k + "-")]
+            if len(matches_longer) == 1:
+                key_remap[short_k] = matches_longer[0]
 
+        def _pick_best_series_display_title(cands: list[str], official: str = "") -> str:
+            if official and not official.lower().startswith("untitled "):
+                return official
+            best = cands[0] if cands else "Serie"
+            best_score = -1
+            for c in cands:
+                alpha = [ch for ch in c if ch.isalpha()]
+                mixed = 2 if (alpha and not all(ch.isupper() for ch in alpha) and not all(ch.islower() for ch in alpha)) else 1
+                sc = mixed * 100 + len(c)
+                if sc > best_score:
+                    best_score = sc
+                    best = c
+            return _smart_display_case(best)
+
+        for ep in series_eps:
+            sk = str(ep["series_key"])
+            while sk in key_remap and key_remap[sk] != sk:
+                sk = key_remap[sk]
+            ep["series_key"] = sk
+
+        grouped_eps_by_skey: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for ep in series_eps:
+            grouped_eps_by_skey[str(ep["series_key"])].append(ep)
+
+        final_series_eps: list[dict[str, Any]] = []
+        series_groups: dict[str, dict[str, Any]] = {}
+        for skey, eps_in_grp in grouped_eps_by_skey.items():
+            s_rec = self._lookup_cached_meta_record(eps_in_grp[0]) or {}
+            off_s_title = str(s_rec.get("official_title") or "").strip()
+            disp_s_title = _pick_best_series_display_title(
+                [str(e.get("series_title") or "") for e in eps_in_grp if e.get("series_title")],
+                official=off_s_title,
+            )
+            eps_in_grp.sort(
+                key=lambda e: (
+                    int(e.get("season_num") or 1),
+                    int(e.get("episode_num") or 1),
+                    -int(e.get("height") or 0),
+                    -int(e.get("size_bytes") or 0),
+                )
+            )
+            poster_uid = str(eps_in_grp[0]["uid"])
+            for e in eps_in_grp:
+                e["series_title"] = disp_s_title
+                e["clean_name"] = disp_s_title
+                if s_rec:
+                    for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                        if s_rec.get(mf) and not e.get(mf):
+                            e[mf] = s_rec[mf]
+                    if not e.get("year") and str(s_rec.get("year") or "").isdigit():
+                        e["year"] = int(s_rec["year"])
+                if e.get("has_poster") and not by_uid.get(poster_uid, {}).get("has_poster"):
+                    poster_uid = str(e["uid"])
+                final_series_eps.append(e)
+
+            s_yr = next((e.get("year") for e in eps_in_grp if e.get("year")), s_rec.get("year"))
+            series_groups[skey] = {
+                "series_key": skey,
+                "title": disp_s_title,
+                "official_title": off_s_title or disp_s_title,
+                "year": s_yr,
+                "imdb_id": str(s_rec.get("imdb_id") or eps_in_grp[0].get("imdb_id") or ""),
+                "description": str(s_rec.get("description") or eps_in_grp[0].get("description") or ""),
+                "genre": str(s_rec.get("genre") or eps_in_grp[0].get("genre") or ""),
+                "starring": str(s_rec.get("starring") or eps_in_grp[0].get("starring") or ""),
+                "director": str(s_rec.get("director") or eps_in_grp[0].get("director") or ""),
+                "poster_uid": poster_uid,
+                "episodes": [
+                    {
+                        "uid": str(e["uid"]),
+                        "source_kind": e.get("source_kind"),
+                        "size_bytes": e.get("size_bytes"),
+                        "title": e.get("title"),
+                        "episode_title": e.get("episode_title"),
+                        "season_num": e.get("season_num"),
+                        "episode_num": e.get("episode_num"),
+                        "duration_sec": e.get("duration_sec"),
+                        "format_badge": e.get("format_badge"),
+                        "quality_badge": e.get("quality_badge"),
+                    }
+                    for e in eps_in_grp
+                ],
+            }
+
+        # --- PASS C: Slå sammen flerdelte filmer (CD1+CD2 / CD01+CD02 / Disc 1+Disc 2 / d1+d2) til ÉN film ---
+        # C0. Filtrer bort åpenbare Finder-duplikatkopier i samme mappe ("everything is illuminated.CD01 2.avi")
+        stems_by_dir: dict[str, set[str]] = defaultdict(set)
+        for m in standalone_raw:
+            phys_p, _ = self._extract_specific_folder_info(m)
+            stem_l = Path(str(m.get("rel_path") or m.get("path") or "")).stem.strip().lower()
+            stems_by_dir[phys_p].add(stem_l)
+
+        deduped_standalone: list[dict[str, Any]] = []
+        for m in standalone_raw:
+            phys_p, _ = self._extract_specific_folder_info(m)
+            stem_raw = Path(str(m.get("rel_path") or m.get("path") or "")).stem.strip()
+            m_copy = _DUP_MOVIE_COPY_RE.match(stem_raw)
+            if m_copy:
+                orig_cand = (m_copy.group(1) or m_copy.group(2) or "").strip().lower()
+                if orig_cand and orig_cand in stems_by_dir[phys_p]:
+                    continue
+            deduped_standalone.append(m)
+
+        part_buckets: dict[tuple[str, str, int], list[tuple[int, dict[str, Any], str]]] = defaultdict(list)
+        unparted_movies: list[dict[str, Any]] = []
+        for m in deduped_standalone:
+            phys_p, _ = self._extract_specific_folder_info(m)
+            stem_raw = _sanitize_cifs_label(Path(str(m.get("rel_path") or m.get("path") or "")).stem)
+            m_disc = _TRAILING_DISC_PART_RE.search(stem_raw)
+            m_dshort = None if m_disc else _TRAILING_D_NUM_RE.match(stem_raw)
+            if m_disc or m_dshort:
+                p_num = int(m_disc.group(2)) if m_disc else int(m_dshort.group(2))  # type: ignore[union-attr]
+                base_clean = _normalize_movie_lookup_title(str(m.get("clean_name") or m.get("title") or ""))
+                base_fold = _fold_title_for_matching(base_clean)
+                yr_key = int(m["year"]) if str(m.get("year") or "").isdigit() else 0
+                if base_fold:
+                    part_buckets[(phys_p, base_fold, yr_key)].append((p_num, m, base_clean))
+                    continue
+            unparted_movies.append(m)
+
+        merged_standalone: list[dict[str, Any]] = list(unparted_movies)
+        for (_phys_p, _bfold, _yrk), p_list in part_buckets.items():
+            distinct_pnums = {pn for pn, _, _ in p_list}
+            if len(distinct_pnums) >= 2:
+                p_list.sort(key=lambda item: (item[0], -int(item[1].get("size_bytes") or 0)))
+                # Behold én fil per delnummer (CD1, CD2, ...)
+                ordered_parts: list[tuple[int, dict[str, Any], str]] = []
+                seen_pn: set[int] = set()
+                for pn, pm, bclean in p_list:
+                    if pn not in seen_pn:
+                        seen_pn.add(pn)
+                        ordered_parts.append((pn, pm, bclean))
+                primary = dict(ordered_parts[0][1])
+                base_disp = _smart_display_case(ordered_parts[0][2]) or primary["clean_name"]
+                primary["title"] = base_disp
+                primary["clean_name"] = base_disp
+                primary["duration_sec"] = sum(int(pm.get("duration_sec") or 0) for _, pm, _ in ordered_parts)
+                primary["size_bytes"] = sum(int(pm.get("size_bytes") or 0) for _, pm, _ in ordered_parts)
+                primary["part_count"] = len(ordered_parts)
+                primary["part_paths"] = [str(pm.get("path") or "") for _, pm, _ in ordered_parts if pm.get("path")]
+                primary["parts"] = [
+                    {
+                        "part_num": pn,
+                        "uid": str(pm["uid"]),
+                        "title": f"Del {pn}",
+                        "duration_sec": int(pm.get("duration_sec") or 0),
+                        "format_badge": str(pm.get("format_badge") or ""),
+                    }
+                    for pn, pm, _ in ordered_parts
+                ]
+                if not primary.get("has_poster"):
+                    for _, pm, _ in ordered_parts[1:]:
+                        if pm.get("has_poster"):
+                            primary["has_poster"] = True
+                            break
+                self._apply_cached_metadata_to_entry(primary)
+                by_uid[str(primary["uid"])] = primary
+                merged_standalone.append(primary)
+            else:
+                for _, pm, _ in p_list:
+                    merged_standalone.append(pm)
+
+        # --- PASS D: Slå sammen identiske filmfiler i ulike formater i samme mappe (f.eks. Evil Dead 2.mp4 + .avi) ---
+        def _movie_quality_rank(m: dict[str, Any]) -> tuple[int, int, int, int, int]:
+            fmt = str(m.get("format_badge") or "").upper()
+            fmt_score = 4 if fmt in {"MKV", "MP4"} else (3 if fmt.startswith("DVD") else 2)
+            return (
+                1 if m.get("imdb_id") else 0,
+                1 if m.get("browser_direct_ok") else 0,
+                int(m.get("height") or 0),
+                fmt_score,
+                int(m.get("size_bytes") or 0),
+            )
+
+        dup_buckets: dict[tuple[str, str, int], list[dict[str, Any]]] = defaultdict(list)
+        for m in merged_standalone:
+            phys_p, _ = self._extract_specific_folder_info(m)
+            t_fold = _fold_title_for_matching(str(m.get("clean_name") or m.get("title") or ""))
+            yr_k = int(m["year"]) if str(m.get("year") or "").isdigit() else 0
+            dup_buckets[(phys_p, t_fold, yr_k)].append(m)
+
+        unique_standalone: list[dict[str, Any]] = []
+        for (_phys_p, t_fold, _yrk), grp_m in dup_buckets.items():
+            if not t_fold or len(grp_m) == 1:
+                unique_standalone.extend(grp_m)
+                continue
+            grp_m.sort(key=_movie_quality_rank, reverse=True)
+            best_m = dict(grp_m[0])
+            for alt_m in grp_m[1:]:
+                for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre", "year"):
+                    if not best_m.get(mf) and alt_m.get(mf):
+                        best_m[mf] = alt_m[mf]
+                if not best_m.get("has_poster") and alt_m.get("has_poster"):
+                    best_m["has_poster"] = True
+            if len(grp_m) > 1:
+                best_m["versions"] = [
+                    {
+                        "uid": str(vm["uid"]),
+                        "format_badge": str(vm.get("format_badge") or "VIDEO"),
+                        "quality_badge": str(vm.get("quality_badge") or ""),
+                        "size_bytes": int(vm.get("size_bytes") or 0),
+                    }
+                    for vm in grp_m
+                ]
+            by_uid[str(best_m["uid"])] = best_m
+            unique_standalone.append(best_m)
+
+        # --- PASS E: Bygg Filmsamlinger / Filmserier (Olsenbanden, Rocky, Ringenes Herre, Beverly Hills Cop, Back to the Future...) ---
+        collections_map: dict[str, dict[str, Any]] = {}
+        assigned_uids: set[str] = set()
+
+        def _register_collection(col_title: str, members: list[dict[str, Any]]) -> None:
+            if len(members) < 2:
+                return
+            c_fold = _fold_title_for_matching(col_title, fold_roman=False)
+            c_key = "col-" + (re.sub(r"[^a-z0-9æøå]+", "-", c_fold).strip("-") or "samling")
+            grp = collections_map.get(c_key)
+            if grp is None:
+                grp = {
+                    "collection_key": c_key,
+                    "title": _smart_display_case(col_title) or col_title,
+                    "poster_uid": str(members[0]["uid"]),
+                    "_members": [],
+                }
+                collections_map[c_key] = grp
+            existing_ids = {str(x["uid"]) for x in grp["_members"]}
+            for mem in members:
+                muid = str(mem["uid"])
+                assigned_uids.add(muid)
+                mem["collection_key"] = c_key
+                mem["collection_title"] = grp["title"]
+                if muid not in existing_ids:
+                    grp["_members"].append(mem)
+                    existing_ids.add(muid)
+
+        # E1. Mappe-definerte samlinger (>=2 frittstående filmer i en dedikert samlings-/filmseriemappe)
+        folder_mov_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for m in unique_standalone:
+            phys_p, spec_name = self._extract_specific_folder_info(m)
+            col_h = str(m.get("collection_hint") or "").strip()
+            if col_h:
+                folder_mov_groups[("hint::" + _fold_title_for_matching(col_h), col_h)].append(m)
+            elif spec_name:
+                clean_col, _ = _canonicalize_series_title(spec_name)
+                if clean_col:
+                    folder_mov_groups[(phys_p, clean_col)].append(m)
+
+        for (_gk, col_name), m_list in folder_mov_groups.items():
+            if len(m_list) >= 2:
+                _register_collection(col_name, m_list)
+
+        # E2. Tittel-/Franchise-baserte filmserier på tvers av mapper (Beverly Hills Cop I/II/III, Back to the Future, Bad Boys, Ghostbusters...)
+        stem_groups: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        _sequel_tail_re = re.compile(
+            r"(?:"
+            r"\s*[:–—-]\s+.+"
+            r"|\s+(?:part|del|vol\.?|volume|chapter)\s*(?:\d+|[ivx]+).*$"
+            r"|\s+(?:[2-9]|i|ii|iii|iv|v|vi|vii|viii)\b.*$"
+            r")$",
+            re.IGNORECASE,
+        )
+        for m in unique_standalone:
+            if str(m["uid"]) in assigned_uids:
+                continue
+            raw_t = str(m.get("official_title") or m.get("clean_name") or m.get("title") or "").strip()
+            base_stem = _sequel_tail_re.sub("", raw_t).strip(" -–—:.")
+            # Unngå altfor generiske 1-ords korte stammer ("The", "A", "Big", "Man", "Fast") med mindre >=4 tegn og ikke stoppord
+            s_fold = _fold_title_for_matching(base_stem, fold_roman=False)
+            if len(s_fold) < 3 or s_fold in {"the", "man", "girl", "boy", "house", "night", "day", "dead", "good", "bad", "last", "american"}:
+                continue
+            stem_groups[s_fold].append((base_stem, m))
+
+        for _sfold, pairs in stem_groups.items():
+            if len(pairs) < 2:
+                continue
+            members = [m for _, m in pairs]
+            # Krev at minst én film i gruppen faktisk hadde oppfølgertall/undertittel (ikke bare to helt urelaterte filmer med samme ord)
+            distinct_folded_full = {_fold_title_for_matching(str(m.get("clean_name") or m.get("title") or "")) for m in members}
+            if len(distinct_folded_full) >= 2:
+                best_col_title = min((bs for bs, _ in pairs if bs), key=len, default=pairs[0][0])
+                _register_collection(best_col_title, members)
+
+        collections_list: list[dict[str, Any]] = []
+        for c_key, grp in collections_map.items():
+            mems: list[dict[str, Any]] = grp.pop("_members", [])
+            mems.sort(key=lambda x: (int(x["year"]) if str(x.get("year") or "").isdigit() else 9999, str(x.get("title") or "").lower()))
+            poster_uid = str(mems[0]["uid"])
+            for mem in mems:
+                if mem.get("has_poster"):
+                    poster_uid = str(mem["uid"])
+                    break
+            years = [int(x["year"]) for x in mems if str(x.get("year") or "").isdigit()]
+            year_span = f"{min(years)}–{max(years)}" if len(years) >= 2 and min(years) != max(years) else (str(years[0]) if years else "")
+            genres_seen: list[str] = []
+            for mem in mems:
+                for g_tok in str(mem.get("genre") or "").split(","):
+                    gt = g_tok.strip()
+                    if gt and gt.lower() not in {x.lower() for x in genres_seen}:
+                        genres_seen.append(gt)
+            collections_list.append(
+                {
+                    "collection_key": c_key,
+                    "title": grp["title"],
+                    "year_span": year_span,
+                    "year_min": min(years) if years else None,
+                    "year_max": max(years) if years else None,
+                    "genre": ", ".join(genres_seen[:3]),
+                    "poster_uid": poster_uid,
+                    "movie_count": len(mems),
+                    "movies": [
+                        {
+                            "uid": str(x["uid"]),
+                            "title": str(x.get("official_title") or x.get("title") or "Film"),
+                            "local_title": str(x.get("title") or ""),
+                            "year": x.get("year"),
+                            "duration_sec": x.get("duration_sec"),
+                            "imdb_id": x.get("imdb_id", ""),
+                            "format_badge": x.get("format_badge", ""),
+                            "quality_badge": x.get("quality_badge", ""),
+                            "source_kind": x.get("source_kind", "local"),
+                            "has_poster": bool(x.get("has_poster")),
+                        }
+                        for x in mems
+                    ],
+                }
+            )
+        collections_list.sort(key=lambda c: str(c["title"]).lower())
+
+        catalog_out = [*unique_standalone, *final_series_eps]
+        catalog_out.sort(
+            key=lambda m: (
+                str(m.get("series_title") or m.get("title") or "").lower(),
+                int(m.get("season_num") or 0),
+                int(m.get("episode_num") or 0),
+                int(m.get("year") or 0),
+            )
+        )
         series_list = sorted(series_groups.values(), key=lambda g: str(g["title"]).lower())
+        return catalog_out, by_uid, series_list, collections_list
+
+    def _apply_scanned_movies(self, movies: list[dict[str, Any]], *, last_scan_ts: float) -> None:
+        raw_snapshot = [dict(m) for m in movies if isinstance(m, dict) and m.get("uid")]
+        catalog_out, by_uid, series_list, collections_list = self._group_and_normalize_entries(raw_snapshot)
         with self._lock:
+            self._raw_scanned_movies = raw_snapshot
             self._movies_by_uid = by_uid
-            self._catalog_list = movies
+            self._catalog_list = catalog_out
             self._series_list = series_list
+            self._collections_list = collections_list
             if last_scan_ts > 0:
                 self._last_scan_ts = last_scan_ts
 
@@ -3245,7 +4418,7 @@ class MovieEngine:
                 item = {
                     k: v
                     for k, v in m.items()
-                    if k != "path"
+                    if k not in {"path", "part_paths"}
                 }
                 # Fjern interne filstier på eksterne undertekster i API-svaret
                 item["subtitle_tracks"] = [
@@ -3268,6 +4441,7 @@ class MovieEngine:
                 "last_scan_ts": int(self._last_scan_ts),
                 "movies": public_movies,
                 "series": list(self._series_list),
+                "collections": list(self._collections_list),
                 "continue_watching": continue_watching[:20],
                 "dvd": self.get_dvd_status(),
                 "dvd_rip": self.get_dvd_rip_status(),

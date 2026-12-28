@@ -5102,6 +5102,7 @@ class MidioStateEngine:
         start_sec = max(0, int(float(req.get("start_sec") or 0)))
 
         dvd_device = ""
+        extra_targets: list[str] = []
         mpv_aid: int | None = audio_idx + 1
         mpv_sid: int | str | None = "no"
         ext_sub_path = ""
@@ -5145,7 +5146,13 @@ class MidioStateEngine:
             if not mov or not self.movies.is_safe_media_path(Path(mov["path"])):
                 return {"ok": False, "error": "Fant ikke valgt film i biblioteket."}
             src_path = Path(mov["path"])
-            title = str(mov.get("title") or "Film")
+            part_paths_raw = [
+                str(pp)
+                for pp in (mov.get("part_paths") or [])
+                if pp and self.movies.is_safe_media_path(Path(str(pp)))
+            ]
+            parts_meta = list(mov.get("parts") or [])
+            title = str(mov.get("official_title") or mov.get("title") or "Film")
             yr = mov.get("year")
             fmt = str(mov.get("format_badge") or "VIDEO")
             subtitle = f"{fmt}{f' • {yr}' if yr else ''} • HDMI Kino"
@@ -5158,6 +5165,24 @@ class MidioStateEngine:
                 dvd_device = str(src_path)
                 main_t = int(mov.get("dvd_main_title") or 0)
                 target = f"dvd://{main_t - 1}" if main_t > 1 else "dvd://"
+            elif len(part_paths_raw) > 1:
+                # Flerdelt film (CD1 + CD2): finn riktig startfil ved gjenopptak og kø resten sømløst i mpv
+                chosen_idx = 0
+                rem_seek = start_sec
+                if rem_seek > 0 and len(parts_meta) == len(part_paths_raw):
+                    acc = 0
+                    for p_i, pm in enumerate(parts_meta):
+                        p_dur = max(0, int(pm.get("duration_sec") or 0))
+                        if p_dur > 0 and rem_seek >= acc + p_dur and p_i + 1 < len(part_paths_raw):
+                            acc += p_dur
+                            chosen_idx = p_i + 1
+                        else:
+                            rem_seek = max(0, rem_seek - acc)
+                            chosen_idx = p_i
+                            break
+                target = part_paths_raw[chosen_idx]
+                extra_targets = part_paths_raw[chosen_idx + 1 :]
+                start_sec = rem_seek
             else:
                 target = str(src_path)
 
@@ -5266,6 +5291,7 @@ class MidioStateEngine:
         try:
             ok = self.video.play_movie_target(
                 target,
+                extra_targets=extra_targets,
                 dvd_device=dvd_device,
                 start_sec=start_sec,
                 mpv_aid=mpv_aid,

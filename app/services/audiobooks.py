@@ -205,8 +205,9 @@ def match_progress_for_book(
     progress_rows: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     b_uid = str(book.get("book_uid") or "")
+    alt_uids = {str(u) for u in (book.get("alternate_uids") or []) if u}
     for row in progress_rows:
-        if row.get("book_uid") == b_uid:
+        if row.get("book_uid") == b_uid or (alt_uids and row.get("book_uid") in alt_uids):
             return row
     # Fallback på (tittel, forfatter) slik at posisjon synkronisert fra annen Midio-boks eller flyttet mellom lokal/NAS treffer direkte
     b_t = (book.get("title") or "").strip().lower()

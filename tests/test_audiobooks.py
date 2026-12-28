@@ -804,6 +804,79 @@ async function idbGet(_db, store, key) {{ return fakeStores[store].get(key); }}
             chk = subprocess.run([node_bin, "--check", str(app_js_path)], capture_output=True, text=True, check=False)
             self.assertEqual(chk.returncode, 0, chk.stderr)
 
+    def test_sibling_cd_subfolder_merge_mojibake_repair_and_cross_slot_deduplication(self) -> None:
+        """Verifiserer at 'Tittel CD 01..03'-undermapper slås sammen til 1 bok, mojibake/plassholder-tags renses og duplikater på nas_1/nas_2 dedupliseres."""
+
+        def make_mp3(path: Path, meta: list[str] | None = None) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "anullsrc=r=22050:cl=mono",
+                "-t", "0.25",
+            ]
+            for m in meta or []:
+                cmd.extend(["-metadata", m])
+            cmd.extend(["-c:a", "libmp3lame", "-q:a", "9", str(path)])
+            subprocess.run(cmd, check=True, timeout=15)
+
+        # 1. Søskenmapper "JAN GUILLOU - Riket ved veiens ende CD 01..03" -> skal bli ÉN samlet lydbok!
+        jg_root = self.nas_ab_dir / "nas_1" / "JAN GUILLOU - Riket ved veiens ende"
+        for cd_num in (1, 2, 3):
+            cd_dir = jg_root / f"JAN GUILLOU - Riket ved veiens ende CD {cd_num:02d}"
+            make_mp3(cd_dir / "01 Spor 1.mp3", meta=["artist=JAN GUILLOU", f"album=Riket ved veiens ende CD {cd_num:02d}"])
+            make_mp3(cd_dir / "02 Spor 2.mp3", meta=["artist=JAN GUILLOU", f"album=Riket ved veiens ende CD {cd_num:02d}"])
+
+        # 2. Mojibake i tag ("Emil fra LÃ¸nneberget") + "#3" i forfatternavn -> reparert UTF-8 og ren forfatter
+        make_mp3(
+            self.nas_ab_dir / "nas_1" / "Astrid Lindgren" / "Emil" / "01 Emil.mp3",
+            meta=["title=Emil fra LÃ¸nneberget", "album=Emil fra LÃ¸nneberget", "artist=Astrid Lindgren #3"],
+        )
+
+        # 3. Plassholder-tags ("title" / "artist") skal forkastes til fordel for mappenavnet
+        make_mp3(
+            self.nas_ab_dir / "nas_1" / "Arthur Conan Doyle - Sherlock Holmes" / "01 Track01.mp3",
+            meta=["title=title", "album=title", "artist=artist"],
+        )
+
+        # 4. Identisk duplikatbok på både nas_1 og nas_2 -> skal dedupliseres til 1 bok med alternate_uids
+        for slot in ("nas_1", "nas_2"):
+            make_mp3(
+                self.nas_ab_dir / slot / "Alex Rider - Stormbreaker (1)" / "01 Stormbreaker.mp3",
+                meta=["album=Alex Rider - Stormbreaker (1)", "artist=Anthony Horowitz"],
+            )
+
+        engine = AudiobookEngine(
+            run_dir=self.run_dir,
+            state_dir=self.state_dir,
+            local_root=self.local_ab_dir,
+            nas_root=self.nas_ab_dir,
+            is_simulator=True,
+        )
+        books = engine.list_books(force_rescan=True)
+        by_title = {b["title"]: b for b in books}
+
+        self.assertIn("Riket ved veiens ende", by_title)
+        riket = engine.get_book(by_title["Riket ved veiens ende"]["book_uid"])
+        assert riket is not None
+        self.assertEqual(riket["author"], "Jan Guillou")
+        self.assertEqual(riket["file_count"], 6)
+
+        self.assertIn("Emil fra Lønneberget", by_title)
+        self.assertEqual(by_title["Emil fra Lønneberget"]["author"], "Astrid Lindgren")
+
+        self.assertIn("Sherlock Holmes", by_title)
+        self.assertEqual(by_title["Sherlock Holmes"]["author"], "Arthur Conan Doyle")
+
+        storm_hits = [b for b in books if "stormbreaker" in b["title"].lower()]
+        self.assertEqual(len(storm_hits), 1)
+        self.assertEqual(storm_hits[0]["series"], "Alex Rider")
+        self.assertEqual(storm_hits[0]["series_part"], "1")
+
+        # Diakritikk-tolerant backend-søk ("lonneberget" treffer "Lønneberget")
+        q_hits = engine.list_books(query="lonneberget")
+        self.assertEqual(len(q_hits), 1)
+        self.assertEqual(q_hits[0]["title"], "Emil fra Lønneberget")
+
 
 if __name__ == "__main__":
     unittest.main()

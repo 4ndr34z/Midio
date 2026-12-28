@@ -2286,6 +2286,7 @@ class VideoController:
         self,
         target: str,
         *,
+        extra_targets: list[str] | None = None,
         dvd_device: str = "",
         start_sec: int = 0,
         mpv_aid: int | None = None,
@@ -2358,6 +2359,10 @@ class VideoController:
                 res = self._ipc_cmd(["loadfile", target, "replace"])
         else:
             res = self._ipc_cmd(["loadfile", target, "replace"])
+            for extra_p in (extra_targets or []):
+                clean_ext = str(extra_p or "").strip()
+                if clean_ext and not clean_ext.startswith("-"):
+                    self._ipc_cmd(["loadfile", clean_ext, "append"])
         self._ipc_cmd(["set_property", "volume", max(0, min(100, int(volume)))])
         self._ipc_cmd(["set_property", "mute", bool(muted)])
         self._ipc_cmd(["set_property", "audio-delay", eff_mpv_delay])

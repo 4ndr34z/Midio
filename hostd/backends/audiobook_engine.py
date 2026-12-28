@@ -147,6 +147,17 @@ _NOISE_EXACT_VALUES = {
     "null",
     "other",
     "diverse",
+    "title",
+    "artist",
+    "album",
+    "author",
+    "writer",
+    "narrator",
+    "va",
+    "v.a.",
+    "v.a",
+    "track",
+    "spor",
 }
 _PURE_TRACK_OR_CODE_RE = re.compile(
     r"^(?:"
@@ -179,7 +190,8 @@ _DUP_COPY_SUFFIX_RE = re.compile(
 )
 _LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]")
 _EDITION_TAG_NOISE_RE = re.compile(
-    r"\s*[\[(]\s*(?:unabridged|abridged|lydbok|audiobook|norsk\s+lydbok|complete|komplett|mp3|m4b|m4a|flac|ogg|opus|\d{2,3}\s*kbps|vbr|cbr)\s*[\])]",
+    r"(?:\s*[\[(]\s*(?:unabridged|abridged|lydbok|audiobook|norsk\s+lydbok|complete|komplett|mp3|m4b|m4a|flac|ogg|opus|\d{2,3}\s*kbps|vbr|cbr)\s*[\])]"
+    r"|\s*[-–—]+\s*(?:norsk\s+lydbok|svensk\s+ljudbok|dansk\s+lydbog|unabridged\s+audiobook|lydbok|audiobook)\s*$)",
     re.IGNORECASE,
 )
 _ENCODER_COMMENT_NOISE_RE = re.compile(
@@ -195,6 +207,23 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _UNSAFE_FS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _COVER_ID_RE = re.compile(r"^ab_[a-f0-9]{20}$")
 _NAS_SLOT_DIR_RE = re.compile(r"^nas_[a-z0-9]{1,16}$")
+_AB_INDEX_SCHEMA_VERSION = 2
+_TRAILING_DISC_SUBDIR_RE = re.compile(
+    r"^(.+?)[\s\-–—._(\[]+\b(?:cd|disc|disk|plate|del|part|pt)\.?\s*0*(\d{1,3})(?:\s*(?:av|of|/|-)\s*\d{1,3})?\s*[\])]?$",
+    re.IGNORECASE,
+)
+_BOOK_SERIES_COLON_RE = re.compile(
+    r"^(.{3,}?)\s*[:–—]\s*(.{2,}?),\s*(?:book|bok|del|part|vol\.?|volume|#)\s*0*(\d{1,3}(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
+)
+_BOOK_SERIES_DASH_PAREN_RE = re.compile(
+    r"^(.{3,}?)\s+[-–—]\s+(.{2,}?)\s*[\[(]\s*(?:(?:book|bok|del|#)\s*)?0*(\d{1,2})\s*[\])]\s*$",
+    re.IGNORECASE,
+)
+_BOOK_HASH_OR_BOK_NUM_RE = re.compile(
+    r"(?:\s+#0*(\d{1,3})\b|\s*[\[(]\s*(?:bok|book|#)\s*0*(\d{1,3})\s*[\])]|^\s*(?:bok|book)\s*0*(\d{1,3})\s*[-–—:.]+\s*)",
+    re.IGNORECASE,
+)
 
 
 def _is_nas_virtual_root(d: Path, root: Path) -> bool:
@@ -202,7 +231,37 @@ def _is_nas_virtual_root(d: Path, root: Path) -> bool:
 
 
 def _nfc(text: str) -> str:
-    return unicodedata.normalize("NFC", text or "")
+    raw = text or ""
+    if "Ã" in raw or "Â" in raw:
+        try:
+            repaired = raw.encode("latin-1").decode("utf-8")
+            if "Ã" not in repaired and "\ufffd" not in repaired:
+                raw = repaired
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return unicodedata.normalize("NFC", raw)
+
+
+def _fold_ab_search_key(text: str) -> str:
+    s = unicodedata.normalize("NFKD", _nfc(text).lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.replace("ø", "o").replace("æ", "a").replace("ß", "ss").replace("&", " og ")
+    s = re.sub(r"aa", "a", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(s.split())
+
+
+def _is_disc_or_part_subdir(dir_name: str, parent_name: str = "") -> bool:
+    clean_d = _nfc(dir_name).strip()
+    if _DISC_DIR_RE.match(clean_d):
+        return True
+    m_tr = _TRAILING_DISC_SUBDIR_RE.match(clean_d)
+    if m_tr and parent_name:
+        pre_f = _fold_ab_search_key(m_tr.group(1))
+        par_f = _fold_ab_search_key(parent_name)
+        if pre_f and par_f and (pre_f == par_f or pre_f.endswith(" " + par_f) or par_f.endswith(" " + pre_f)):
+            return True
+    return False
 
 
 def _natural_key(text: str) -> list[Any]:
@@ -410,8 +469,9 @@ def _clean_person_name(raw: str) -> str:
     s = re.sub(r"\s+", " ", _nfc(raw).strip()).strip(" -–—,:;|/")
     if not s:
         return ""
-    # Fjern rolle-etiketter i parentes som "(forfatter)", "(author)", "(narrator)"
+    # Fjern rolle-etiketter og serienummerstøy som "(forfatter)", "#3", "Bok 6"
     s = re.sub(r"\s*[\[(]\s*(?:author|forfatter|narrator|innleser|reader|oppleser)\s*[\])]", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"\s+(?:#\d{1,3}|\b(?:bok|book|del)\s*\d{1,3})\s*$", "", s, flags=re.IGNORECASE).strip(" -–—,:;|/")
     if _is_noise_or_raw_filename(s):
         return ""
     # Konverter "Etternavn, Fornavn" (kun ett komma, ingen &/og/and) til "Fornavn Etternavn"
@@ -419,7 +479,15 @@ def _clean_person_name(raw: str) -> str:
         last, first = [p.strip() for p in s.split(",", 1)]
         if first and last and len(first.split()) <= 3 and len(last.split()) <= 2:
             s = f"{first} {last}"
-    # Rett opp tilfeldig småbokstav i etternavn ("Robert jordan" -> "Robert Jordan") uten å røre partikler
+    # Normaliser initialer uten avsluttende punktum ("C.S Lewis" -> "C.S. Lewis")
+    s = re.sub(r"\b([A-ZÆØÅ])\.([A-ZÆØÅ])(?=\s+[A-ZÆØÅa-zæøå])", r"\1.\2.", s)
+    # Rett opp ALL CAPS ("JAN GUILLOU" -> "Jan Guillou") og tilfeldig småbokstav i etternavn ("Robert jordan" -> "Robert Jordan")
+    alpha_chars = [ch for ch in s if ch.isalpha()]
+    if len(alpha_chars) >= 4 and all(ch.isupper() for ch in alpha_chars):
+        s = " ".join(
+            (w.lower() if (idx > 0 and w.lower() in _LOWERCASE_NAME_PARTICLES) else "-".join(p[:1].upper() + p[1:].lower() for p in w.split("-")))
+            for idx, w in enumerate(s.split(" "))
+        )
     words = s.split(" ")
     if len(words) >= 2:
         fixed_words: list[str] = []
@@ -489,25 +557,47 @@ def _clean_book_title_candidate(raw: str, author_hint: str = "", raw_stems: set[
     return s[:240]
 
 
-def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str, str]:
-    """Utleder (title, author, series) intelligent fra mappehierarki (ALDRI fra lydfilnavn) når tags mangler."""
-    if book_dir == root or not book_dir.is_relative_to(root):
+def _extract_embedded_series_from_title(raw_title: str) -> tuple[str, str, str]:
+    """Utleder (ren_tittel, serie, boknummer) fra strukturerte boktitler ('Title: Series, Book 5', 'Series - Title (1)', 'Title #3')."""
+    s = re.sub(r"\s+", " ", _nfc(raw_title)).strip()
+    if not s:
         return "", "", ""
+    m_col = _BOOK_SERIES_COLON_RE.match(s)
+    if m_col:
+        return m_col.group(1).strip(" -–—:"), m_col.group(2).strip(" -–—:"), m_col.group(3).strip()
+    m_dp = _BOOK_SERIES_DASH_PAREN_RE.match(s)
+    if m_dp:
+        # Behold full, utvetydig boktittel ("Gone - Pesten (4)", "Alex Rider - Stormbreaker (1)"),
+        # men populér samtidig series og series_part slik at seriegruppering og søk fungerer sømløst.
+        return s, m_dp.group(1).strip(" -–—:"), m_dp.group(3).strip()
+    part_num = ""
+    m_hn = _BOOK_HASH_OR_BOK_NUM_RE.search(s)
+    if m_hn:
+        part_num = (m_hn.group(1) or m_hn.group(2) or m_hn.group(3) or "").strip()
+        s = (_BOOK_HASH_OR_BOK_NUM_RE.sub(" ", s)).strip(" -–—:,")
+        s = re.sub(r"\s+", " ", s).strip()
+    return s, "", part_num
+
+
+def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str, str, str]:
+    """Utleder (title, author, series, series_part) intelligent fra mappehierarki når tags mangler eller er ufullstendige."""
+    if book_dir == root or not book_dir.is_relative_to(root):
+        return "", "", "", ""
 
     rel_parts = [p for p in book_dir.relative_to(root).parts if p]
     if rel_parts and _NAS_SLOT_DIR_RE.match(rel_parts[0]):
         rel_parts.pop(0)
-    # Skrell bort tekniske undermapper nederst (CD1, MP3, Audio osv.) og generiske kategorimapper øverst (Lydbøker, Norsk, Krim)
-    while rel_parts and _DISC_DIR_RE.match(rel_parts[-1]):
+    # Skrell bort tekniske undermapper nederst (CD1, "... CD 01", MP3, Audio osv.) og generiske kategorimapper øverst
+    while rel_parts and _is_disc_or_part_subdir(rel_parts[-1], rel_parts[-2] if len(rel_parts) >= 2 else ""):
         rel_parts.pop()
     while len(rel_parts) > 1 and rel_parts[0].strip().lower() in _GENERIC_CONTAINER_DIRS:
         rel_parts.pop(0)
 
     if not rel_parts:
-        return "", "", ""
+        return "", "", "", ""
 
     def _clean_dir_label(seg: str) -> str:
-        txt = seg.replace("_", " ").strip()
+        txt = _nfc(seg).replace("_", " ").strip()
         txt = _EDITION_TAG_NOISE_RE.sub("", txt)
         txt = re.sub(r"\s*[\[(]\s*(?:19|20)\d{2}\s*[\])]\s*", " ", txt)
         txt = _TRAILING_DISC_OR_PART_RE.sub("", txt)
@@ -517,6 +607,7 @@ def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str,
     leaf_raw = _clean_dir_label(rel_parts[-1])
     author_cand = ""
     series_cand = ""
+    series_part_cand = ""
     title_cand = leaf_raw
 
     if len(rel_parts) >= 3:
@@ -527,8 +618,26 @@ def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str,
         if p0.lower() not in _GENERIC_CONTAINER_DIRS:
             author_cand = _clean_person_name(p0)
 
-    # Sjekk om selve bokmappen er navngitt "Forfatter - Boktittel"
-    if " - " in title_cand or " – " in title_cand:
+    # Sjekk 3-leddet bokmappe: "Forfatter - Serie (eller Bok N) - Boktittel #N"
+    dash_segs = [p.strip() for p in re.split(r"\s+[-–—]\s+", title_cand) if p.strip()]
+    if len(dash_segs) >= 3:
+        first_seg = dash_segs[0]
+        mid_seg = dash_segs[1]
+        rest_title = " – ".join(dash_segs[2:])
+        is_first_author = bool(
+            (author_cand and first_seg.lower() == author_cand.lower())
+            or (not author_cand and len(first_seg.split()) in (2, 3, 4) and not re.search(r"\d", first_seg))
+        )
+        if is_first_author:
+            if not author_cand:
+                author_cand = _clean_person_name(first_seg)
+            m_bok_only = re.match(r"^(?:bok|book|del|part|bind)\s*0*(\d{1,3})$", mid_seg, re.IGNORECASE)
+            if m_bok_only:
+                series_part_cand = m_bok_only.group(1)
+            elif not series_cand:
+                series_cand = mid_seg[:140]
+            title_cand = rest_title
+    elif " - " in title_cand or " – " in title_cand:
         parts_split = re.split(r"\s+[-–—]\s+", title_cand, maxsplit=1)
         if len(parts_split) == 2:
             left_p, right_p = parts_split[0].strip(), parts_split[1].strip()
@@ -538,9 +647,17 @@ def _humanize_directory_structure(book_dir: Path, root: Path) -> tuple[str, str,
                 author_cand = _clean_person_name(left_p)
                 title_cand = right_p
 
+    t_extracted, s_extracted, sp_extracted = _extract_embedded_series_from_title(title_cand)
+    if t_extracted:
+        title_cand = t_extracted
+    if s_extracted and not series_cand:
+        series_cand = s_extracted
+    if sp_extracted and not series_part_cand:
+        series_part_cand = sp_extracted
+
     if _is_noise_or_raw_filename(title_cand):
         title_cand = ""
-    return title_cand[:240], author_cand[:180], series_cand[:140]
+    return title_cand[:240], author_cand[:180], series_cand[:140], series_part_cand[:24]
 
 
 def _parse_index_number(raw: str | None) -> int | None:
@@ -775,6 +892,7 @@ class AudiobookEngine:
         self._scan_run_lock = threading.Lock()
         self._pending_rescan = False
         self._books_by_uid: dict[str, dict[str, Any]] = {}
+        self._alt_uid_to_primary: dict[str, str] = {}
         self._file_probe_cache: dict[str, dict[str, Any]] = {}
         self._last_scan_ts = 0.0
         self._scan_status: dict[str, Any] = {
@@ -817,13 +935,20 @@ class AudiobookEngine:
             if isinstance(raw, dict):
                 if isinstance(raw.get("probes"), dict):
                     self._file_probe_cache = raw["probes"]
-                if isinstance(raw.get("books"), list):
+                schema_ver = int(raw.get("schema_version") or 1)
+                if schema_ver >= _AB_INDEX_SCHEMA_VERSION and isinstance(raw.get("books"), list):
                     loaded_books: dict[str, dict[str, Any]] = {}
+                    alt_map: dict[str, str] = {}
                     for b in raw["books"]:
                         if isinstance(b, dict) and b.get("book_uid"):
-                            loaded_books[str(b["book_uid"])] = b
+                            buid = str(b["book_uid"])
+                            loaded_books[buid] = b
+                            for auid in (b.get("alternate_uids") or []):
+                                if auid:
+                                    alt_map[str(auid)] = buid
                     if loaded_books:
                         self._books_by_uid = loaded_books
+                        self._alt_uid_to_primary = alt_map
                         saved_ts = float(raw.get("last_scan_ts") or raw.get("saved_at") or 0.0)
                         self._last_scan_ts = saved_ts
                         self._scan_status["books_count"] = len(loaded_books)
@@ -844,6 +969,7 @@ class AudiobookEngine:
                 probes_copy = dict(self._file_probe_cache)
                 last_ts = self._last_scan_ts
             payload = {
+                "schema_version": _AB_INDEX_SCHEMA_VERSION,
                 "saved_at": time.time(),
                 "last_scan_ts": last_ts,
                 "probes": probes_copy,
@@ -1687,12 +1813,16 @@ class AudiobookEngine:
                 with self._lock:
                     self._scan_status["processed"] = int(self._scan_status.get("processed") or 0) + 1
 
-        # 1. Rekursiv sammenslåing av tekniske undermapper (CD1, Disc 1 of 6, Del 1, Kapittel 1-10, 01, MP3, Audio...)
+        # 1. Rekursiv sammenslåing av tekniske undermapper (CD1, "... CD 01", Disc 1 of 6, Del 1, Kapittel 1-10, 01, MP3...)
         #    eller når en overordnet bokmappe (!= root) har en bokdefinerende sidecar (.opf / metadata.json / .cue / .nfo)
         grouped_dirs: dict[Path, list[Path]] = {}
         for folder, files in sorted(dir_audio_map.items(), key=lambda kv: _natural_key(str(kv[0]))):
             target_dir = folder
-            while not _is_nas_virtual_root(target_dir, root) and not _is_nas_virtual_root(target_dir.parent, root) and _DISC_DIR_RE.match(target_dir.name):
+            while (
+                not _is_nas_virtual_root(target_dir, root)
+                and not _is_nas_virtual_root(target_dir.parent, root)
+                and _is_disc_or_part_subdir(target_dir.name, target_dir.parent.name)
+            ):
                 target_dir = target_dir.parent
             # Sjekk om en forfedremappe (!= root / slot-root) har bok-sidecar (.opf / metadata.json) som samler alle undermapper til én bok
             anc = target_dir.parent
@@ -1703,8 +1833,8 @@ class AudiobookEngine:
                 anc = anc.parent
             grouped_dirs.setdefault(target_dir, []).extend(files)
 
-        # 2. Metadata-basert sammenslåing av søsken-undermapper som deler samme kanoniske boktittel i samme overmappe
-        #    (f.eks. Bok/Del 1 - Høst/ og Bok/Del 2 - Vinter/ der begge har album="Snømannen")
+        # 2. Metadata- og navnestamme-basert sammenslåing av søsken-undermapper som deler samme kanoniske boktittel i samme overmappe
+        #    (f.eks. Bok/Del 1 - Høst/ + Bok/Del 2 - Vinter/, eller Forfatter/Bok CD 01/ + Forfatter/Bok CD 02/)
         by_parent: dict[Path, list[Path]] = {}
         for bdir in list(grouped_dirs.keys()):
             if not _is_nas_virtual_root(bdir, root) and not _is_nas_virtual_root(bdir.parent, root):
@@ -1712,7 +1842,35 @@ class AudiobookEngine:
         for parent_dir, child_dirs in by_parent.items():
             if len(child_dirs) < 2:
                 continue
-            # Sjekk kanonisk album/boktittel for hver undermappe
+            # 2A. Gruppér evt. delsett av søskenmapper som slutter med "... CD 01", "... CD 02" med identisk bokstamme
+            cd_stem_clusters: dict[str, list[Path]] = {}
+            for cd in child_dirs:
+                m_tr = _TRAILING_DISC_SUBDIR_RE.match(_nfc(cd.name).strip())
+                if m_tr:
+                    stem_k = _fold_ab_search_key(m_tr.group(1))
+                    if stem_k:
+                        cd_stem_clusters.setdefault(stem_k, []).append(cd)
+            if len(cd_stem_clusters) == 1 and len(next(iter(cd_stem_clusters.values()))) == len(child_dirs) and not _is_nas_virtual_root(parent_dir, root):
+                p_fold = _fold_ab_search_key(parent_dir.name)
+                only_stem_k = next(iter(cd_stem_clusters.keys()))
+                if p_fold and (only_stem_k == p_fold or only_stem_k.endswith(" " + p_fold)):
+                    merged_files_cd: list[Path] = []
+                    for cd in sorted(child_dirs, key=lambda p: _natural_key(str(p))):
+                        merged_files_cd.extend(grouped_dirs.pop(cd, []))
+                    grouped_dirs.setdefault(parent_dir, []).extend(merged_files_cd)
+                    continue
+            for _stem_k, stem_dirs in cd_stem_clusters.items():
+                if len(stem_dirs) >= 2:
+                    ordered_sd = sorted(stem_dirs, key=lambda p: _natural_key(str(p)))
+                    anchor_dir = ordered_sd[0]
+                    for extra_sd in ordered_sd[1:]:
+                        grouped_dirs[anchor_dir].extend(grouped_dirs.pop(extra_sd, []))
+                    if anchor_dir in child_dirs:
+                        child_dirs = [d for d in child_dirs if d not in ordered_sd[1:]]
+
+            if len(child_dirs) < 2:
+                continue
+            # 2B. Sjekk kanonisk album/boktittel for hver undermappe
             child_titles: dict[Path, str] = {}
             for cd in child_dirs:
                 t_cands = [
@@ -1722,8 +1880,7 @@ class AudiobookEngine:
                 cons = _pick_consensus_value(t_cands)
                 if cons:
                     child_titles[cd] = cons
-            if len(child_titles) == len(child_dirs) and len({v.lower() for v in child_titles.values()}) == 1:
-                # Hvis foreldremappen ikke er en forfattermappe med ulike bøker, men alle undermappene er SAMME bok -> slå sammen!
+            if len(child_titles) == len(child_dirs) and len({_fold_ab_search_key(v) for v in child_titles.values()}) == 1:
                 merged_files: list[Path] = []
                 for cd in sorted(child_dirs, key=lambda p: _natural_key(str(p))):
                     merged_files.extend(grouped_dirs.pop(cd, []))
@@ -2137,7 +2294,7 @@ class AudiobookEngine:
                     sidecar.setdefault(k, v)
 
         override = self._load_override_meta(book_uid)
-        dir_title, dir_author, dir_series = _humanize_directory_structure(book_dir, root)
+        dir_title, dir_author, dir_series, dir_series_part = _humanize_directory_structure(book_dir, root)
         if book_dir_is_container and not _is_nas_virtual_root(book_dir, root):
             # Mappen er en forfatter-/seriemappe som også har undermapper med andre bøker:
             # bruk mappenavnet som forfatter-hint, ikke som boktittel!
@@ -2183,6 +2340,8 @@ class AudiobookEngine:
             or dir_author
             or ""
         ).strip()[:180]
+        if "\ufffd" in author and dir_author and "\ufffd" not in dir_author:
+            author = dir_author[:180]
 
         # --- 2. Utled BOKTITTEL via konsensus i metadata + sidecars (ALDRI stol på rått filnavn!) ---
         book_tag_votes: list[str] = []
@@ -2234,6 +2393,11 @@ class AudiobookEngine:
                 if cand_auth:
                     author = cand_auth
                     title = sp_parts[1]
+        if "\ufffd" in title and dir_title and "\ufffd" not in dir_title:
+            title = dir_title[:240]
+        emb_clean_t, emb_series, emb_part = _extract_embedded_series_from_title(title)
+        if emb_clean_t and not override.get("title"):
+            title = emb_clean_t
         if not title:
             title = "Ukjent lydbok"
 
@@ -2303,10 +2467,23 @@ class AudiobookEngine:
             if spv:
                 series_part_votes.append(spv[:24])
 
-        series = str(sidecar.get("series") or _pick_consensus_value(series_votes) or dir_series or "").strip()[:140]
+        series = str(sidecar.get("series") or _pick_consensus_value(series_votes) or dir_series or emb_series or "").strip()[:140]
         if series.lower() in {title.lower(), author.lower()}:
             series = ""
-        series_part = str(sidecar.get("series_part") or _pick_consensus_value(series_part_votes) or "").strip()[:24]
+        # Sjekk også om enkeltfils filnavn bærer eksplisitt boknummer ("01 1. Drømmen om Narnia.m4b" -> bok 1)
+        fn_book_num = ""
+        if len(files) == 1:
+            m_fnb = re.match(r"^(?:0+\d{1,2}\s+)?0*([1-9]\d?)\.\s+[A-ZÆØÅÄÖ]", _nfc(files[0].stem).strip())
+            if m_fnb:
+                fn_book_num = m_fnb.group(1)
+        series_part = str(
+            sidecar.get("series_part")
+            or _pick_consensus_value(series_part_votes)
+            or dir_series_part
+            or emb_part
+            or fn_book_num
+            or ""
+        ).strip()[:24]
 
         # --- 6. Bygg samlet kapittel-tidslinje (100 % fri for rå filnavn!) ---
         chapters: list[dict[str, Any]] = []
@@ -2527,6 +2704,100 @@ class AudiobookEngine:
         threading.Thread(target=_worker, name="midio-ab-scan", daemon=True).start()
         return self.get_scan_status()
 
+    @staticmethod
+    def _deduplicate_books_list(raw_books: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """Slår sammen dupliserte lydbøker på tvers av monterte SMB-shares (f.eks. nas_1 + nas_2) og velger beste utgave."""
+        if len(raw_books) <= 1:
+            return raw_books, {}
+
+        def _book_quality_score(b: dict[str, Any]) -> tuple[int, int, int, int, int]:
+            files = b.get("files") or []
+            is_m4b = 1 if (files and all(str(fe.get("ext") or "").lower() == ".m4b" for fe in files)) else 0
+            clean_unicode = 1 if ("\ufffd" not in (b.get("title") or "") and "\ufffd" not in (b.get("author") or "")) else 0
+            has_meta = (
+                (2 if b.get("has_cover") else 0)
+                + (2 if b.get("description") else 0)
+                + (1 if b.get("series") else 0)
+                + (1 if b.get("narrator") else 0)
+            )
+            chap_cnt = int(b.get("chapter_count") or len(b.get("chapters") or []))
+            return (clean_unicode, is_m4b, has_meta, chap_cnt, -len(files))
+
+        # 1. Primær gruppering på (source_kind, fold(title), fold(author))
+        by_exact_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        authorless: list[dict[str, Any]] = []
+        for b in raw_books:
+            sk = str(b.get("source_kind") or "local")
+            tf = _fold_ab_search_key(b.get("title") or "")
+            af = _fold_ab_search_key(b.get("author") or "")
+            if not tf:
+                by_exact_key[(sk, str(b.get("book_uid")), "")] = [b]
+            elif not af:
+                authorless.append(b)
+            else:
+                by_exact_key.setdefault((sk, tf, af), []).append(b)
+
+        # Knytt duplikater med manglende forfatter ("Arven etter Arn" av "Va"/"") til matchende tittel+varighet
+        title_index: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+        for k_tup in by_exact_key:
+            title_index.setdefault((k_tup[0], k_tup[1]), []).append(k_tup)
+        for ab in authorless:
+            sk = str(ab.get("source_kind") or "local")
+            tf = _fold_ab_search_key(ab.get("title") or "")
+            cands = title_index.get((sk, tf)) or []
+            ab_dur = float(ab.get("duration_sec") or 0.0)
+            matched_k = None
+            for ck in cands:
+                ref_b = by_exact_key[ck][0]
+                ref_dur = float(ref_b.get("duration_sec") or 0.0)
+                if ab_dur <= 0 or ref_dur <= 0 or abs(ab_dur - ref_dur) / max(ab_dur, ref_dur) <= 0.08:
+                    matched_k = ck
+                    break
+            if matched_k is not None:
+                by_exact_key[matched_k].append(ab)
+            else:
+                by_exact_key.setdefault((sk, tf, ""), []).append(ab)
+
+        merged_out: list[dict[str, Any]] = []
+        alt_map: dict[str, str] = {}
+        for _k, grp in by_exact_key.items():
+            if len(grp) == 1:
+                merged_out.append(grp[0])
+                continue
+            grp.sort(key=_book_quality_score, reverse=True)
+            best = dict(grp[0])
+            alt_uids: list[str] = list(best.get("alternate_uids") or [])
+            for other in grp[1:]:
+                ouid = str(other.get("book_uid") or "")
+                if ouid and ouid != best["book_uid"] and ouid not in alt_uids:
+                    alt_uids.append(ouid)
+                    alt_map[ouid] = str(best["book_uid"])
+                for fld in ("author", "narrator", "description", "series", "series_part", "cover_id"):
+                    if not best.get(fld) and other.get(fld):
+                        best[fld] = other[fld]
+                if not best.get("has_cover") and other.get("has_cover"):
+                    best["has_cover"] = True
+            if alt_uids:
+                best["alternate_uids"] = alt_uids
+            merged_out.append(best)
+
+        # 2. Foren små stavevariasjoner i samme forfatters navn på tvers av bøker (f.eks. "Alistair Maclean" -> "Alistair MacLean")
+        auth_variants: dict[str, list[str]] = {}
+        for b in merged_out:
+            a = str(b.get("author") or "").strip()
+            if a:
+                auth_variants.setdefault(_fold_ab_search_key(a), []).append(a)
+        canon_authors: dict[str, str] = {}
+        for af, alist in auth_variants.items():
+            # Foretrekk variant med flest store bokstaver inni etternavn ("MacLean") eller rikest tegnsetting ("C.S. Lewis")
+            canon_authors[af] = max(alist, key=lambda x: (sum(1 for c in x if c.isupper()), x.count("."), Counter(alist)[x]))
+        for b in merged_out:
+            a = str(b.get("author") or "").strip()
+            if a:
+                b["author"] = canon_authors.get(_fold_ab_search_key(a), a)
+
+        return merged_out, alt_map
+
     def scan_library(self, force: bool = False, reason: str = "auto") -> list[dict[str, Any]]:
         now = time.time()
         with self._lock:
@@ -2552,10 +2823,12 @@ class AudiobookEngine:
                         self._scan_status["phase"] = "indexing_nas"
                     books_list.extend(self._collect_book_units_in_root(self.nas_root, "nas"))
 
+                books_list, alt_map = self._deduplicate_books_list(books_list)
                 books_list.sort(
                     key=lambda b: (
                         _natural_key(b["author"]),
                         _natural_key(b["series"] or ""),
+                        _natural_key(b.get("series_part") or ""),
                         _natural_key(b["title"]),
                     )
                 )
@@ -2563,6 +2836,7 @@ class AudiobookEngine:
                 done_ts = time.time()
                 with self._lock:
                     self._books_by_uid = by_uid
+                    self._alt_uid_to_primary = alt_map
                     self._last_scan_ts = done_ts
                     self._scan_status["books_count"] = len(by_uid)
                     self._scan_status["last_scan_ts"] = int(done_ts)
@@ -2600,23 +2874,24 @@ class AudiobookEngine:
                     key=lambda b: (
                         _natural_key(b.get("author") or ""),
                         _natural_key(b.get("series") or ""),
+                        _natural_key(b.get("series_part") or ""),
                         _natural_key(b.get("title") or ""),
                     ),
                 )
                 items = [self._summary_view(b) for b in sorted_books]
 
-        q = (query or "").strip().lower()
-        if not q:
+        q_fold = _fold_ab_search_key(query or "")
+        if not q_fold:
             return items
-        return [
-            b
-            for b in items
-            if q in b["title"].lower()
-            or q in b["author"].lower()
-            or q in (b.get("narrator") or "").lower()
-            or q in (b.get("series") or "").lower()
-            or q in (b.get("description") or "").lower()
-        ]
+        q_tokens = q_fold.split()
+        matched: list[dict[str, Any]] = []
+        for b in items:
+            hay = _fold_ab_search_key(
+                f"{b.get('title') or ''} {b.get('author') or ''} {b.get('narrator') or ''} {b.get('series') or ''} {b.get('description') or ''}"
+            )
+            if all(tok in hay for tok in q_tokens) or q_fold.replace(" ", "") in hay.replace(" ", ""):
+                matched.append(b)
+        return matched
 
     def _heal_book_slot_file_paths(self, book: dict[str, Any]) -> None:
         """Selvheler filstier dersom en NAS-mappe er migrert fra direkte rotmontering til nas_1..nas_12-spor før ny skanning er ferdig."""
@@ -2658,14 +2933,20 @@ class AudiobookEngine:
                 except (OSError, ValueError):
                     continue
 
+    def _lookup_book_locked(self, book_uid: str) -> dict[str, Any] | None:
+        b = self._books_by_uid.get(book_uid)
+        if b is None and book_uid in self._alt_uid_to_primary:
+            b = self._books_by_uid.get(self._alt_uid_to_primary[book_uid])
+        return b
+
     def get_book(self, book_uid: str) -> dict[str, Any] | None:
         with self._lock:
-            b = self._books_by_uid.get(book_uid)
+            b = self._lookup_book_locked(book_uid)
         if b is None:
             if self.is_simulator:
                 self.scan_library(force=True)
                 with self._lock:
-                    b = self._books_by_uid.get(book_uid)
+                    b = self._lookup_book_locked(book_uid)
             else:
                 self.start_background_scan(force=True, reason="lookup")
         if b is None:
@@ -2680,7 +2961,7 @@ class AudiobookEngine:
     def ensure_aac_compat_file(self, book_uid: str, file_index: int) -> dict[str, Any]:
         """Konverterer .opus/.ogg lydbokfil til kapittelbevarende AAC .m4a i /run/midio/ab_aac_cache for eldre iOS-enheter."""
         with self._lock:
-            raw_b = self._books_by_uid.get(book_uid)
+            raw_b = self._lookup_book_locked(book_uid)
         if not raw_b:
             return {"ok": False, "error": "Fant ikke lydboken."}
         self._heal_book_slot_file_paths(raw_b)
@@ -2744,11 +3025,11 @@ class AudiobookEngine:
     def resolve_playback_target(self, book_uid: str, book_position_sec: int = 0) -> dict[str, Any] | None:
         """Oversetter ønsket bok-posisjon (sekunder i hele boka) til riktig kapittelfil, lokal offset og aktivt kapittel."""
         with self._lock:
-            b = self._books_by_uid.get(book_uid)
+            b = self._lookup_book_locked(book_uid)
         if b is None:
             self.scan_library(force=True)
             with self._lock:
-                b = self._books_by_uid.get(book_uid)
+                b = self._lookup_book_locked(book_uid)
         if b is None:
             return None
         self._heal_book_slot_file_paths(b)

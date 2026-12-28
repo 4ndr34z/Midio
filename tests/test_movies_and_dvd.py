@@ -1282,6 +1282,126 @@ class MovieEngineMultiFormatAndStreamingTests(unittest.TestCase):
         self.assertEqual(ff_mode, "transcode")
         self.assertIn("dvdvideo", ff_cmd)
 
+    def test_advanced_series_recognition_imdb_scoring_multipart_merge_and_collections(self) -> None:
+        """Verifiserer limt SxxExx, norsk Sesong/Episode, 3/4-sifret scene-kode, nummererte seriemapper vs. filmsamlinger, CD1+CD2-sammenslåing og IMDb-rangering."""
+        from hostd.backends.movie_engine import MovieEngine, parse_movie_filename
+        _score_imdb_candidate = MovieEngine._score_imdb_candidate
+
+        root = self.nas_dir
+
+        # 1. Limt SxxExx + gjentatt mappenavn ("FAMILY GUY FAMILY GUY/FAMILY_GUYS3E5mkv.mkv")
+        p_fg1 = parse_movie_filename(root / "Serier/Family Guy/Family Guy S01/Family GuyS01E01.mkv", root)
+        p_fg2 = parse_movie_filename(root / "Serier/FAMILY GUY/FAMILY_GUYS3E5mkv.mkv", root)
+        self.assertTrue(p_fg1["is_series"])
+        self.assertTrue(p_fg2["is_series"])
+        self.assertEqual(p_fg1["series_key"], p_fg2["series_key"])
+        self.assertEqual(p_fg2["season_num"], 3)
+        self.assertEqual(p_fg2["episode_num"], 5)
+
+        # 2. Norsk "Sesong X Episode Y" + 3-sifret scene-kode ("tangerudbakken.301") skal samles i samme serie
+        p_tb1 = parse_movie_filename(root / "Serier/Tangerudbakken/Tangerudbakken Borettslag Sesong 1 Episode 7.avi", root)
+        p_tb2 = parse_movie_filename(root / "Serier/Tangerudbakken/Sesong 3/tangerudbakken.301-hjemmekino.avi", root)
+        self.assertTrue(p_tb1["is_series"])
+        self.assertTrue(p_tb2["is_series"])
+        self.assertEqual((p_tb1["season_num"], p_tb1["episode_num"]), (1, 7))
+        self.assertEqual((p_tb2["season_num"], p_tb2["episode_num"]), (3, 1))
+
+        # 3. 3-sifret ("heroes.207") og 4-sifret ("true.blood.0201") + CIFS PUA-tegn (\uf026) i mappenavn
+        p_h1 = parse_movie_filename(root / "Serier/Heroes/Heroes S02\uf026Heroes/heroes.207.hdtv-lol.avi", root)
+        p_h2 = parse_movie_filename(root / "Serier/Heroes/Heroes.S01E01.avi", root)
+        self.assertTrue(p_h1["is_series"])
+        self.assertEqual((p_h1["season_num"], p_h1["episode_num"]), (2, 7))
+        self.assertEqual(p_h1["series_key"], p_h2["series_key"])
+
+        p_tb_4d = parse_movie_filename(root / "Serier/True Blood/True Blood S02/true.blood.0201.hdtv.xvid.avi", root)
+        self.assertTrue(p_tb_4d["is_series"])
+        self.assertEqual((p_tb_4d["season_num"], p_tb_4d["episode_num"]), (2, 1))
+
+        # 4. IMDb-kandidatrangering: "A Knights Tale" -> "A Knight's Tale" (tt0183790) foran "Little Knights Tale",
+        #    og avvis "Untitled ..." samt feil oppfølgernummer ("Big Mommas 3" != "Big Momma's House")
+        s_right = _score_imdb_candidate(
+            {"id": "tt0183790", "l": "A Knight's Tale", "y": 2001, "qid": "movie", "rank": 2200, "i": {"imageUrl": "https://m.media-amazon.com/x.jpg"}},
+            query_title="A Knights Tale",
+            year=None,
+            want_series=False,
+        )
+        s_wrong = _score_imdb_candidate(
+            {"id": "tt9999991", "l": "Little Knights Tale", "y": 2018, "qid": "movie", "rank": 180000},
+            query_title="A Knights Tale",
+            year=None,
+            want_series=False,
+        )
+        self.assertGreater(s_right, s_wrong + 25.0)
+
+        s_untitled = _score_imdb_candidate(
+            {"id": "tt9999992", "l": "Untitled Alfa & Omega Project", "qid": "movie"},
+            query_title="Alfa And Omega",
+            year=None,
+            want_series=False,
+        )
+        self.assertLess(s_untitled, 0.0)
+
+        s_seq_mismatch = _score_imdb_candidate(
+            {"id": "tt0208003", "l": "Big Momma's House", "y": 2000, "qid": "movie", "rank": 5000},
+            query_title="Big Mommas 3",
+            year=None,
+            want_series=False,
+        )
+        s_seq_match = _score_imdb_candidate(
+            {"id": "tt1464174", "l": "Big Mommas: Like Father, Like Son", "y": 2011, "qid": "movie", "rank": 12000},
+            query_title="Big Mommas 3",
+            year=2011,
+            want_series=False,
+        )
+        self.assertGreater(s_seq_match, s_seq_mismatch)
+
+        # 5. Katalog-gruppering:
+        #    - Nummerert mappe uten kinoår ("Ben 10/1. Darkstar Rising.avi".."4. Kevin 11.avi") -> gjenkjent som TV-serie!
+        #    - "Julekalender, The/The_Julekalender.1..4.avi" -> TV-serie "The Julekalender"!
+        #    - Multi-CD film ("Robocop 2 CD01.avi" + "Robocop 2 CD02.avi") -> 1 samlet film med part_count=2!
+        #    - Filmsamling ("Rocky/Rocky 1976.mp4", "Rocky II 1979.mp4", "Rocky III 1982.mp4") -> 3 filmer + 1 samling "Rocky"!
+        ben_dir = root / "Tegneserier" / "Ben 10"
+        ben_dir.mkdir(parents=True, exist_ok=True)
+        for idx, ep_name in enumerate(["Darkstar Rising", "Alone Together", "Good Copy Bad Copy", "Grounded"], start=1):
+            shutil.copyfile(self.mkv_path, ben_dir / f"{idx}. {ep_name}.mkv")
+
+        jk_dir = root / "Serier" / "Julekalender, The"
+        jk_dir.mkdir(parents=True, exist_ok=True)
+        for idx in range(1, 5):
+            shutil.copyfile(self.mkv_path, jk_dir / f"The_Julekalender.{idx}.mkv")
+
+        robo_dir = root / "Action" / "Robocop.2.1990.DVDRip"
+        robo_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.mkv_path, robo_dir / "Robocop.2.1990.DVDRip.CD01.mkv")
+        shutil.copyfile(self.mkv_path, robo_dir / "Robocop.2.1990.DVDRip.CD02.mkv")
+
+        rocky_dir = root / "Action" / "Rocky"
+        rocky_dir.mkdir(parents=True, exist_ok=True)
+        for fn in ("Rocky.1976.mkv", "Rocky.II.1979.mkv", "Rocky.III.1982.mkv"):
+            shutil.copyfile(self.mkv_path, rocky_dir / fn)
+
+        self.engine.scan_now(reason="grouping_verification", blocking=True)
+        snap = self.engine.get_catalog_snapshot(profile_slug="felles")
+
+        series_by_title = {s["title"]: s for s in snap["series"]}
+        self.assertIn("Ben 10", series_by_title)
+        self.assertEqual(len(series_by_title["Ben 10"]["episodes"]), 4)
+        self.assertIn("The Julekalender", series_by_title)
+        self.assertEqual(len(series_by_title["The Julekalender"]["episodes"]), 4)
+
+        robo_hits = [m for m in snap["movies"] if "robocop" in m["title"].lower()]
+        self.assertEqual(len(robo_hits), 1)
+        self.assertEqual(robo_hits[0]["title"], "Robocop 2")
+        self.assertEqual(robo_hits[0]["part_count"], 2)
+        self.assertEqual(len(robo_hits[0]["parts"]), 2)
+        self.assertNotIn("part_paths", robo_hits[0])  # Eksponerer aldri interne filstier i public API
+
+        cols_by_title = {c["title"]: c for c in snap.get("collections", [])}
+        self.assertIn("Rocky", cols_by_title)
+        self.assertEqual(cols_by_title["Rocky"]["movie_count"], 3)
+        self.assertEqual(cols_by_title["Rocky"]["year_min"], 1976)
+        self.assertEqual(cols_by_title["Rocky"]["year_max"], 1982)
+
 
 if __name__ == "__main__":
     unittest.main()

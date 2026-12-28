@@ -69,46 +69,148 @@
   let fsKioskActive = false;
   let fsWakeLock = null;
 
-  // 100 % case-insensitive, Unicode- og tegnsettings-tolerant søkemotor (finner f.eks. "kill bill", "Kill Bill: Vol. 1", "Kill.Bill.Vol.2", "kill bill 2" og "killbill")
+  // 100 % case-insensitive, diakritikk-, romertall-, nordisk- og skrivefeil-tolerant søkemotor
+  const _ROMAN_SEARCH_MAP = {
+    ii: "2",
+    iii: "3",
+    iv: "4",
+    vi: "6",
+    vii: "7",
+    viii: "8",
+    ix: "9",
+  };
+
   function normalizeSearchText(val) {
     const raw = String(val || "");
     const folded = typeof raw.normalize === "function" ? raw.normalize("NFKC").toLowerCase() : raw.toLowerCase();
     return folded
-      .replace(/[._:,\-–—/\\()[\]'"!?+]+/g, " ")
+      .replace(/['’`´]/g, "")
+      .replace(/&/g, " and ")
+      .replace(/[._:,\-–—/\\()[\]"!?+#]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
   }
 
-  function matchesSmartSearch(haystack, rawQuery) {
+  function foldSearchText(val) {
+    let s = normalizeSearchText(val);
+    if (!s) return "";
+    s = s
+      .replace(/[øö]/g, "o")
+      .replace(/æ|ä/g, "a")
+      .replace(/å/g, "a")
+      .replace(/ß/g, "ss")
+      .replace(/ð/g, "d")
+      .replace(/þ/g, "th");
+    if (typeof s.normalize === "function") {
+      s = s.normalize("NFD").replace(/[\u0300-\u036f]+/g, "");
+    }
+    s = s
+      .replace(/\baa/g, "a")
+      .replace(/\bae/g, "a")
+      .replace(/\boe/g, "o");
+    const rawTokens = s.split(" ").filter(Boolean);
+    const out = [];
+    for (let i = 0; i < rawTokens.length; i += 1) {
+      let tok = rawTokens[i];
+      if (i > 0 && _ROMAN_SEARCH_MAP[tok]) {
+        tok = _ROMAN_SEARCH_MAP[tok];
+      }
+      if ((tok === "and" || tok === "og") && rawTokens.length >= 3) {
+        continue;
+      }
+      out.push(tok);
+    }
+    return out.join(" ");
+  }
+
+  function _isOneEditClose(a, b) {
+    const la = a.length;
+    const lb = b.length;
+    if (la < 5 || lb < 5 || Math.abs(la - lb) > 1) return false;
+    if (a[0] !== b[0]) return false;
+    let i = 0;
+    let j = 0;
+    let edits = 0;
+    while (i < la && j < lb) {
+      if (a[i] === b[j]) {
+        i += 1;
+        j += 1;
+      } else {
+        edits += 1;
+        if (edits > 1) return false;
+        if (la > lb) i += 1;
+        else if (lb > la) j += 1;
+        else {
+          i += 1;
+          j += 1;
+        }
+      }
+    }
+    if (i < la || j < lb) edits += 1;
+    return edits <= 1;
+  }
+
+  function _matchesSearchCore(haystack, rawQuery) {
     const normQ = normalizeSearchText(rawQuery);
-    if (!normQ) return true;
+    if (!normQ) return 1;
     const normHay = normalizeSearchText(haystack);
-    if (!normHay) return false;
+    if (!normHay) return 0;
+
     const tokens = normQ.split(" ").filter(Boolean);
     if (tokens.length > 0 && tokens.every((tok) => normHay.includes(tok))) {
-      return true;
+      return 1;
     }
     const compQ = normQ.replace(/\s+/g, "");
     if (compQ.length >= 2 && normHay.replace(/\s+/g, "").includes(compQ)) {
-      return true;
+      return 1;
     }
-    return false;
+
+    const foldQ = foldSearchText(rawQuery);
+    const foldHay = foldSearchText(haystack);
+    if (!foldQ || !foldHay) return 0;
+    const fTokens = foldQ.split(" ").filter(Boolean);
+    if (fTokens.length > 0 && fTokens.every((tok) => foldHay.includes(tok))) {
+      return 1;
+    }
+    const fCompQ = foldQ.replace(/\s+/g, "");
+    if (fCompQ.length >= 2 && foldHay.replace(/\s+/g, "").includes(fCompQ)) {
+      return 1;
+    }
+
+    // Lett 1-tegns skrivefeil-/dobbeltkonsonant-toleranse på lengre ord (>= 5 tegn), f.eks. "forrest"/"forest", "guilou"/"guillou"
+    const hayWords = foldHay.split(" ").filter((w) => w.length >= 4);
+    if (
+      fTokens.length > 0 &&
+      hayWords.length > 0 &&
+      fTokens.every((tok) => foldHay.includes(tok) || (tok.length >= 5 && hayWords.some((hw) => _isOneEditClose(tok, hw))))
+    ) {
+      return 2;
+    }
+    return 0;
+  }
+
+  function matchesSmartSearch(haystack, rawQuery) {
+    return _matchesSearchCore(haystack, rawQuery) > 0;
   }
 
   function scoreSmartSearch(titleStr, secondaryStr, extraStr, rawQuery) {
     const normQ = normalizeSearchText(rawQuery);
     if (!normQ) return 50;
     const fullHay = `${titleStr || ""} ${secondaryStr || ""} ${extraStr || ""}`;
-    if (!matchesSmartSearch(fullHay, normQ)) return -1;
-    const normT = normalizeSearchText(titleStr);
-    const compT = normT.replace(/\s+/g, "");
-    const compQ = normQ.replace(/\s+/g, "");
-    if (normT === normQ || (compQ.length >= 2 && compT === compQ)) return 0;
-    if (normT.startsWith(normQ) || (compQ.length >= 2 && compT.startsWith(compQ))) return 5;
-    if (normT.includes(normQ) || (compQ.length >= 2 && compT.includes(compQ))) return 12;
-    if (matchesSmartSearch(titleStr, normQ)) return 20;
-    if (matchesSmartSearch(secondaryStr, normQ)) return 35;
-    return 50;
+    const matchKind = _matchesSearchCore(fullHay, rawQuery);
+    if (!matchKind) return -1;
+    const foldQ = foldSearchText(rawQuery) || normQ;
+    const foldT = foldSearchText(titleStr);
+    const compT = foldT.replace(/\s+/g, "");
+    const compQ = foldQ.replace(/\s+/g, "");
+    if (foldT === foldQ || (compQ.length >= 2 && compT === compQ)) return 0;
+    if (foldT.startsWith(foldQ) || (compQ.length >= 2 && compT.startsWith(compQ))) return 5;
+    if (foldT.includes(foldQ) || (compQ.length >= 2 && compT.includes(compQ))) return 12;
+    const titleKind = _matchesSearchCore(titleStr, rawQuery);
+    if (titleKind === 1) return 20;
+    if (titleKind === 2) return 28;
+    if (_matchesSearchCore(secondaryStr, rawQuery) > 0) return 35;
+    return matchKind === 2 ? 54 : 48;
   }
 
   const COUNTRY_LABELS = {
@@ -15272,17 +15374,31 @@
           }
         }
 
+        const queryTargetsSpecificEpisode = Boolean(
+          q && /\b(?:s0*\d{1,2}\s*e0*\d{1,3}|0*\d{1,2}x0*\d{1,3}|ep(?:isode)?\s*0*\d{1,3}|sesong\s*\d+|season\s*\d+)\b/i.test(q)
+        );
+        const matchedSeriesKeys = new Set();
         const seriesList = Array.isArray(movieState.series) ? movieState.series : [];
         seriesList.forEach((sr) => {
           const eps = Array.isArray(sr.episodes) ? sr.episodes : [];
-          const srRank = scoreSmartSearch(sr.title || "", "serie tv-serie", "", q);
+          const srRank = scoreSmartSearch(
+            `${sr.title || ""} ${sr.official_title || ""}`,
+            `${sr.starring || ""} ${sr.year || ""} serie tv-serie`,
+            `${sr.genre || ""} ${sr.description || ""} ${sr.imdb_id || ""}`,
+            q
+          );
           if (!q || srRank >= 0) {
+            if (q && srRank >= 0) matchedSeriesKeys.add(sr.series_key);
+            const srSubParts = [];
+            if (sr.year) srSubParts.push(String(sr.year));
+            srSubParts.push(`${eps.length} ${tx("episoder", "episodes")}`);
+            if (sr.genre) srSubParts.push(String(sr.genre).split(",")[0].trim());
             hits.push({
-              rank: srRank,
+              rank: Math.max(0, srRank - 1),
               badge: tx("SERIE", "SERIES"),
               badgeCls: "bg-sky-500/20 text-sky-200 border-sky-400/35",
               title: sr.title || "TV-serie",
-              sub: `${eps.length} ${tx("episoder", "episodes")}`,
+              sub: srSubParts.filter(Boolean).join(" • "),
               thumbUrl: sr.poster_uid ? `/api/player/movies/${encodeURIComponent(sr.poster_uid)}/poster` : "",
               onPick: () => {
                 closeGlobalSearch();
@@ -15294,19 +15410,64 @@
           }
         });
 
+        const collectionsList = Array.isArray(movieState.collections) ? movieState.collections : [];
+        collectionsList.forEach((col) => {
+          const colMovies = Array.isArray(col.movies) ? col.movies : [];
+          if (colMovies.length < 2) return;
+          const colRank = scoreSmartSearch(
+            col.title || "",
+            "samling filmsamling kolleksjon trilogi",
+            colMovies.map((cm) => cm.title || "").join(" "),
+            q
+          );
+          if (!q || colRank >= 0) {
+            const yrSpan =
+              col.year_min && col.year_max
+                ? col.year_min === col.year_max
+                  ? String(col.year_min)
+                  : `${col.year_min}–${col.year_max}`
+                : "";
+            hits.push({
+              rank: Math.max(0, colRank - 1),
+              badge: tx("SAMLING", "COLLECTION"),
+              badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
+              title: col.title || "Filmsamling",
+              sub: [`${colMovies.length} ${tx("filmer", "movies")}`, yrSpan].filter(Boolean).join(" • "),
+              thumbUrl: col.poster_uid ? `/api/player/movies/${encodeURIComponent(col.poster_uid)}/poster` : "",
+              onPick: () => {
+                closeGlobalSearch();
+                switchMainView("tv");
+                switchTvSubtab("movies");
+                openCollectionDrawer(col.collection_key);
+              },
+            });
+          }
+        });
+
         const moviesList = Array.isArray(movieState.movies) ? movieState.movies : [];
         moviesList.forEach((mov) => {
           if (!q && mov.is_series) return;
-          const titleHay = `${mov.title || ""} ${mov.official_title || ""} ${mov.clean_name || ""} ${mov.series_title || ""}`;
+          if (q && mov.is_series && mov.series_key && matchedSeriesKeys.has(mov.series_key) && !queryTargetsSpecificEpisode) {
+            // Unngå å oversvømme søkeresultatet med 80 enkelt-episoder når selve TV-serien allerede traff,
+            // med mindre søket spesifikt treffer en distinkt episodetittel!
+            const epOnlyTitle = String(mov.episode_title || "").trim();
+            const epSpecificMatch =
+              epOnlyTitle &&
+              foldSearchText(epOnlyTitle) !== foldSearchText(mov.series_title || "") &&
+              matchesSmartSearch(epOnlyTitle, q) &&
+              !matchesSmartSearch(mov.series_title || "", q);
+            if (!epSpecificMatch) return;
+          }
+          const titleHay = `${mov.title || ""} ${mov.official_title || ""} ${mov.clean_name || ""} ${mov.series_title || ""} ${mov.collection_title || ""}`;
           const castHay = `${mov.starring || ""} ${mov.director || ""} ${mov.year || ""}`;
           const extraHay = `${mov.rel_path || ""} ${mov.genre || ""} ${mov.description || ""} ${mov.imdb_id || ""}`;
           const movRank = scoreSmartSearch(titleHay, castHay, extraHay, q);
           if (!q || movRank >= 0) {
-            const pos = Number(mov.progress?.position_sec || 0);
             const dur = Math.max(Number(mov.duration_sec || 0), Number(mov.progress?.duration_sec || 0));
             const subParts = [];
             if (mov.year) subParts.push(String(mov.year));
             if (dur >= 60) subParts.push(`${Math.round(dur / 60)} min`);
+            if (Number(mov.part_count || 1) > 1) subParts.push(`${mov.part_count} ${tx("deler", "parts")}`);
             if (mov.genre) {
               const shortG = String(mov.genre).split(",").slice(0, 2).map((g) => g.trim()).filter(Boolean).join(", ");
               if (shortG) subParts.push(shortG);
@@ -15338,8 +15499,9 @@
 
       if (wantAudiobooks) {
         cachedAudiobooksForSearch.forEach((ab) => {
+          const seriesLabel = ab.series ? (ab.series_part ? `${ab.series} #${ab.series_part}` : ab.series) : "";
           const abRank = scoreSmartSearch(
-            `${ab.title || ""} ${ab.series || ""}`,
+            `${ab.title || ""} ${ab.series || ""} ${seriesLabel}`,
             `${ab.author || ""} ${ab.narrator || ""}`,
             ab.description || "",
             q
@@ -15350,7 +15512,7 @@
               badge: tx("LYDBOK", "AUDIOBOOK"),
               badgeCls: "bg-amber-500/20 text-amber-200 border-amber-400/35",
               title: ab.title || "Lydbok",
-              sub: [ab.author, ab.narrator ? `${tx("Lest av", "Read by")} ${ab.narrator}` : ""].filter(Boolean).join(" • "),
+              sub: [ab.author, seriesLabel, ab.narrator ? `${tx("Lest av", "Read by")} ${ab.narrator}` : ""].filter(Boolean).join(" • "),
               thumbUrl: ab.has_cover && ab.book_uid ? `/api/player/audiobooks/${encodeURIComponent(ab.book_uid)}/cover` : "",
               onPick: () => {
                 closeGlobalSearch();
@@ -18853,6 +19015,20 @@
     info.appendChild(el("p", "mt-1 truncate text-[11px] font-medium text-zinc-400", metaParts.join(" • ")));
 
     const statusRow = el("div", "mt-1.5 flex flex-wrap items-center gap-1.5");
+    if (book.series || book.series_part) {
+      const sBadgeTxt = book.series
+        ? book.series_part
+          ? `${book.series} #${book.series_part}`
+          : book.series
+        : `${tx("Bok", "Book")} ${book.series_part}`;
+      statusRow.appendChild(
+        el(
+          "span",
+          "max-w-[13rem] truncate rounded-full border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-bold text-amber-200",
+          sBadgeTxt
+        )
+      );
+    }
     if (book.is_downloaded) {
       statusRow.appendChild(
         el(
@@ -19022,6 +19198,19 @@
 
     const q = abState.query.trim();
     const mergedBooks = abState.books.map((b) => mergeOfflineOverlayIntoBook(b));
+    const authorBookCounts = new Map();
+    const seriesBookCounts = new Map();
+    mergedBooks.forEach((b) => {
+      const ak = foldSearchText(b.author || "");
+      if (ak && ak !== "ukjent forfatter") {
+        authorBookCounts.set(ak, (authorBookCounts.get(ak) || 0) + 1);
+      }
+      const sk = foldSearchText(b.series || "");
+      if (sk) {
+        seriesBookCounts.set(sk, (seriesBookCounts.get(sk) || 0) + 1);
+      }
+    });
+
     const filtered = mergedBooks.filter((b) => {
       const pr = b.progress || null;
       if (abState.filter === "offline" && !b.is_downloaded && b.offline_state !== "downloading" && b.offline_state !== "paused") return false;
@@ -19029,12 +19218,61 @@
       if (abState.filter === "local" && b.source_kind !== "local") return false;
       if (abState.filter === "nas" && b.source_kind !== "nas") return false;
       if (abState.filter === "completed" && (!pr || !pr.completed)) return false;
+      if (abState.filter === "series") {
+        const sk = foldSearchText(b.series || "");
+        const ak = foldSearchText(b.author || "");
+        const inSeries = Boolean(sk) || Boolean(b.series_part) || (ak && (authorBookCounts.get(ak) || 0) >= 2);
+        if (!inSeries) return false;
+      }
       if (q) {
-        const hay = `${b.title || ""} ${b.author || ""} ${b.narrator || ""} ${b.description || ""} ${b.series || ""}`;
+        const sPartHay = b.series ? `${b.series} ${b.series_part || ""} bok ${b.series_part || ""}` : "";
+        const hay = `${b.title || ""} ${b.author || ""} ${b.narrator || ""} ${b.description || ""} ${sPartHay}`;
         if (!matchesSmartSearch(hay, q)) return false;
       }
       return true;
     });
+
+    const parseSeriesPartNum = (val) => {
+      const n = parseFloat(String(val || "").replace(",", "."));
+      return Number.isFinite(n) ? n : 9999;
+    };
+
+    if (q) {
+      filtered.sort((a, b) => {
+        const rkA = scoreSmartSearch(`${a.title || ""} ${a.series || ""}`, `${a.author || ""} ${a.narrator || ""}`, a.description || "", q);
+        const rkB = scoreSmartSearch(`${b.title || ""} ${b.series || ""}`, `${b.author || ""} ${b.narrator || ""}`, b.description || "", q);
+        if (rkA !== rkB) return rkA - rkB;
+        const grpA = foldSearchText(a.series || a.author || "");
+        const grpB = foldSearchText(b.series || b.author || "");
+        if (grpA && grpA === grpB) {
+          const pDiff = parseSeriesPartNum(a.series_part) - parseSeriesPartNum(b.series_part);
+          if (pDiff !== 0) return pDiff;
+        }
+        return String(a.title || "").localeCompare(String(b.title || ""), "nb");
+      });
+    } else if (abState.filter === "series" || abState.filter === "all") {
+      filtered.sort((a, b) => {
+        if (abState.filter === "series") {
+          const grpA = String(a.series || a.author || a.title || "");
+          const grpB = String(b.series || b.author || b.title || "");
+          const gCmp = grpA.localeCompare(grpB, "nb");
+          if (gCmp !== 0) return gCmp;
+          const pDiff = parseSeriesPartNum(a.series_part) - parseSeriesPartNum(b.series_part);
+          if (pDiff !== 0) return pDiff;
+          return String(a.title || "").localeCompare(String(b.title || ""), "nb");
+        }
+        // I «Alle»-visningen: grupper bøker i samme bokserie sammen i leserekkefølge (Bok 1, 2, 3...)
+        const skA = foldSearchText(a.series || "");
+        const skB = foldSearchText(b.series || "");
+        const sortKeyA = skA && (seriesBookCounts.get(skA) || 0) >= 2 ? String(a.series) : String(a.title || "");
+        const sortKeyB = skB && (seriesBookCounts.get(skB) || 0) >= 2 ? String(b.series) : String(b.title || "");
+        const sCmp = sortKeyA.localeCompare(sortKeyB, "nb");
+        if (sCmp !== 0) return sCmp;
+        const pDiff = parseSeriesPartNum(a.series_part) - parseSeriesPartNum(b.series_part);
+        if (pDiff !== 0) return pDiff;
+        return String(a.title || "").localeCompare(String(b.title || ""), "nb");
+      });
+    }
 
     const cntBadge = document.getElementById("ab-count-badge");
     if (cntBadge) cntBadge.textContent = String(mergedBooks.length);
@@ -20955,12 +21193,13 @@
   // ===========================================================================
   const movieState = {
     subtab: "movies", // "movies" | "cast"
-    filter: "all", // "all" | "continue" | "movies" | "series"
+    filter: "all", // "all" | "continue" | "movies" | "collections" | "series" | "local" | "nas"
     searchQuery: "",
     profileSlug: localStorage.getItem("midio_ab_profile") || "felles",
     profiles: [],
     movies: [],
     series: [],
+    collections: [],
     continueWatching: [],
     scanning: false,
     scanPollTimer: null,
@@ -20980,6 +21219,8 @@
     nasFormTouched: false,
     openSeriesKey: "",
     openSeriesSeason: null,
+    openCollectionKey: "",
+    openDrawerKind: "",
     tvSeekDragging: false,
     // Nettleser-kinospiller
     modalOpen: false,
@@ -21116,6 +21357,7 @@
 
       movieState.movies = Array.isArray(data.movies) ? data.movies : [];
       movieState.series = Array.isArray(data.series) ? data.series : [];
+      movieState.collections = Array.isArray(data.collections) ? data.collections : [];
       movieState.continueWatching = Array.isArray(data.continue_watching) ? data.continue_watching : [];
       movieState.profiles = Array.isArray(data.profiles) ? data.profiles : [];
       if (data.active_profile?.slug) {
@@ -22047,7 +22289,12 @@
   function updateMoviesSpotlight(item, itemKind = "movie") {
     const bar = document.getElementById("movies-spotlight-bar");
     if (!bar || !item) return;
-    const key = itemKind === "series" ? `s:${item.series_key}` : `m:${item.uid}`;
+    const key =
+      itemKind === "series"
+        ? `s:${item.series_key}`
+        : itemKind === "collection"
+          ? `c:${item.collection_key}`
+          : `m:${item.uid}`;
     if (key === lastSpotlightKey && !bar.classList.contains("hidden")) return;
     lastSpotlightKey = key;
 
@@ -22060,17 +22307,62 @@
     const hintTxtEl = document.getElementById("movies-spotlight-hint-text");
     const isKiosk = document.documentElement.classList.contains("tv-kiosk-mode");
 
+    if (itemKind === "collection") {
+      const colMovies = Array.isArray(item.movies) ? item.movies : [];
+      if (titleEl) titleEl.textContent = item.title || "Filmsamling";
+      imdbEl?.classList.add("hidden");
+      if (kickerEl) kickerEl.textContent = tx("FILMSAMLING", "COLLECTION");
+      if (metaEl) {
+        const mParts = [`${colMovies.length} ${tx("filmer", "movies")}`];
+        if (item.year_min && item.year_max) {
+          mParts.push(item.year_min === item.year_max ? String(item.year_min) : `${item.year_min}–${item.year_max}`);
+        }
+        metaEl.textContent = mParts.join(" • ");
+      }
+      castEl?.classList.add("hidden");
+      if (descEl) {
+        const previewTitles = colMovies.slice(0, 5).map((cm) => cm.title || "").filter(Boolean).join(" · ");
+        descEl.textContent = previewTitles;
+        descEl.classList.toggle("hidden", !previewTitles);
+      }
+      if (hintTxtEl) {
+        hintTxtEl.textContent = isKiosk
+          ? tx("Trykk OK for å åpne filmsamlingen", "Press OK to open collection")
+          : tx("Velg samling for å bla i filmene", "Select collection to browse movies");
+      }
+      bar.classList.remove("hidden");
+      return;
+    }
+
     if (itemKind === "series") {
       const eps = Array.isArray(item.episodes) ? item.episodes : [];
       const seasons = new Set(eps.map((e) => e.season_num || 1));
       if (titleEl) titleEl.textContent = item.title || "TV-Serie";
-      imdbEl?.classList.add("hidden");
+      if (imdbEl) {
+        imdbEl.classList.toggle("hidden", !item.imdb_id);
+        imdbEl.title = item.imdb_id || "";
+      }
       if (kickerEl) kickerEl.textContent = "TV-SERIE";
       if (metaEl) {
-        metaEl.textContent = `${seasons.size} ${seasons.size === 1 ? tx("sesong", "season") : tx("sesonger", "seasons")} • ${eps.length} ${tx("episoder", "episodes")}`;
+        const sParts = [];
+        if (item.year) sParts.push(String(item.year));
+        sParts.push(`${seasons.size} ${seasons.size === 1 ? tx("sesong", "season") : tx("sesonger", "seasons")} • ${eps.length} ${tx("episoder", "episodes")}`);
+        if (item.genre) {
+          const g = String(item.genre).split(",").slice(0, 3).map((s) => s.trim()).filter(Boolean).join(", ");
+          if (g) sParts.push(g);
+        }
+        metaEl.textContent = sParts.join(" • ");
       }
-      castEl?.classList.add("hidden");
-      descEl?.classList.add("hidden");
+      if (castEl) {
+        const cast = String(item.starring || "").trim();
+        castEl.textContent = cast ? `${tx("Med", "Cast")}: ${cast}` : "";
+        castEl.classList.toggle("hidden", !cast);
+      }
+      if (descEl) {
+        const desc = String(item.description || "").trim();
+        descEl.textContent = desc;
+        descEl.classList.toggle("hidden", !desc);
+      }
       if (hintTxtEl) hintTxtEl.textContent = tx("Trykk OK for å velge episode", "Press OK to choose episode");
       bar.classList.remove("hidden");
       return;
@@ -22088,6 +22380,7 @@
       const kParts = [];
       if (item.quality_badge) kParts.push(item.quality_badge);
       if (item.format_badge) kParts.push(item.format_badge);
+      if (Number(item.part_count || 1) > 1) kParts.push(`${item.part_count} ${tx("DELER", "PARTS")}`);
       kParts.push(item.source_kind === "nas" ? "NAS" : tx("Lokal", "Local"));
       kickerEl.textContent = kParts.join(" • ");
     }
@@ -22197,6 +22490,24 @@
         imdb.title = mov.imdb_id;
         badgesEl.appendChild(imdb);
       }
+      if (Number(mov.part_count || 1) > 1) {
+        badgesEl.appendChild(
+          el(
+            "span",
+            "rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200",
+            `${mov.part_count} ${tx("DELER SAMLET", "PARTS MERGED")}`
+          )
+        );
+      }
+      if (mov.collection_title) {
+        badgesEl.appendChild(
+          el(
+            "span",
+            "rounded-md border border-purple-400/35 bg-purple-500/15 px-2 py-0.5 text-[10px] font-extrabold text-purple-200",
+            mov.collection_title
+          )
+        );
+      }
       if (pct > 0) {
         badgesEl.appendChild(
           el("span", "rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200", `${pct} % ${tx("sett", "watched")}`)
@@ -22294,6 +22605,52 @@
         sSel.value = preferredSub;
       } else {
         sSel.value = "";
+      }
+    }
+
+    const partsRowEl = document.getElementById("movie-detail-parts-row");
+    if (partsRowEl) {
+      clearChildren(partsRowEl);
+      const partsList = Array.isArray(mov.parts) ? mov.parts : [];
+      if (partsList.length > 1) {
+        partsRowEl.appendChild(
+          el(
+            "p",
+            "text-[11px] font-bold text-amber-200",
+            tx(
+              `Sammenslått film (${partsList.length} filer / plater) – spilles automatisk sammenhengende på HDMI-TV:`,
+              `Merged multi-part movie (${partsList.length} files / discs) — plays seamlessly back-to-back on HDMI TV:`
+            )
+          )
+        );
+        const btnWrap = el("div", "mt-2 flex flex-wrap gap-2");
+        let cumulativeSec = 0;
+        partsList.forEach((pt, idx) => {
+          const partStartSec = Math.floor(cumulativeSec);
+          const pDur = Number(pt.duration_sec || 0);
+          cumulativeSec += pDur > 0 ? pDur : 0;
+          const lbl = pt.label || `${tx("Del", "Part")} ${pt.part_num || idx + 1}`;
+          const durTxt = pDur >= 60 ? ` · ${Math.round(pDur / 60)} min` : "";
+          const pBtn = el(
+            "button",
+            "obsidian-remote-btn rounded-xl border border-amber-400/35 bg-black/40 px-3 py-1.5 text-xs font-extrabold text-amber-100 transition hover:bg-amber-500/20",
+            `▶ ${lbl}${durTxt}`
+          );
+          pBtn.type = "button";
+          pBtn.addEventListener("click", () => {
+            const aEl = document.getElementById("movie-detail-audio-select");
+            const sEl = document.getElementById("movie-detail-sub-select");
+            const audioIdx = aEl && aEl.value !== "" ? Number(aEl.value) : null;
+            const subKey = sEl ? String(sEl.value || "") : null;
+            closeMovieDetailModal();
+            playMovieOrDvdOnTv({ kind: "movie", movie: mov, startSec: partStartSec, audioIdx, subKey });
+          });
+          btnWrap.appendChild(pBtn);
+        });
+        partsRowEl.appendChild(btnWrap);
+        partsRowEl.classList.remove("hidden");
+      } else {
+        partsRowEl.classList.add("hidden");
       }
     }
 
@@ -22414,6 +22771,15 @@
         el("span", "pointer-events-none absolute right-2 top-2 rounded-md bg-emerald-500/90 px-1.5 py-0.5 text-[10px] font-extrabold text-zinc-950", tx("Sett", "Watched"))
       );
     }
+    if (Number(mov.part_count || 1) > 1) {
+      posterWrap.appendChild(
+        el(
+          "span",
+          "pointer-events-none absolute left-2 top-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200",
+          `${mov.part_count} DELER`
+        )
+      );
+    }
 
     if (pct > 0) {
       const pWrap = el("div", "pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/80");
@@ -22467,10 +22833,16 @@
     } finally {
       mediaMutationInFlight = false;
       await loadMoviesOverview(false);
-      if (movieState.openSeriesKey && !document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
-        const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
-        if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
-        else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+      if (!document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
+        if (movieState.openDrawerKind === "collection" && movieState.openCollectionKey) {
+          const stillCol = (movieState.collections || []).some((c) => c.collection_key === movieState.openCollectionKey);
+          if (stillCol) openCollectionDrawer(movieState.openCollectionKey);
+          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+        } else if (movieState.openSeriesKey) {
+          const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
+          if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
+          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+        }
       }
     }
   }
@@ -22500,10 +22872,16 @@
     } finally {
       mediaMutationInFlight = false;
       await loadMoviesOverview(false);
-      if (movieState.openSeriesKey && !document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
-        const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
-        if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
-        else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+      if (!document.getElementById("movies-series-drawer")?.classList.contains("hidden")) {
+        if (movieState.openDrawerKind === "collection" && movieState.openCollectionKey) {
+          const stillCol = (movieState.collections || []).some((c) => c.collection_key === movieState.openCollectionKey);
+          if (stillCol) openCollectionDrawer(movieState.openCollectionKey);
+          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+        } else if (movieState.openSeriesKey) {
+          const stillExists = movieState.series.some((s) => s.series_key === movieState.openSeriesKey);
+          if (stillExists) openSeriesDrawer(movieState.openSeriesKey);
+          else document.getElementById("movies-series-drawer")?.classList.add("hidden");
+        }
       }
     }
   }
@@ -22535,17 +22913,171 @@
         `SERIE · ${eps.length}`
       )
     );
+    if (seriesGrp.imdb_id) {
+      posterWrap.appendChild(
+        el(
+          "span",
+          "pointer-events-none absolute right-2 top-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[10px] font-black text-amber-300",
+          "IMDb"
+        )
+      );
+    }
 
     const body = el("div", "px-2.5 py-2");
     const titleEl = el("h4", "truncate text-xs font-extrabold text-zinc-100 sm:text-[13px]", seriesGrp.title || "Serie");
+    const metaParts = [];
+    if (seriesGrp.year) metaParts.push(String(seriesGrp.year));
+    metaParts.push(`${seasons.size} ${seasons.size === 1 ? "sesong" : "sesonger"} • ${eps.length} ep.`);
     const metaEl = el(
       "p",
       "mt-0.5 truncate text-[11px] font-medium text-sky-200/80",
-      `${seasons.size} ${seasons.size === 1 ? "sesong" : "sesonger"} • ${eps.length} episoder`
+      metaParts.join(" • ")
     );
     body.append(titleEl, metaEl);
     card.append(posterWrap, body);
     return card;
+  }
+
+  function createCollectionCardElement(colGrp) {
+    const colMovies = Array.isArray(colGrp.movies) ? colGrp.movies : [];
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className =
+      "tv-media-card group flex w-full flex-col overflow-hidden rounded-2xl border border-amber-400/25 bg-[#141218] text-left transition hover:border-amber-400/65 focus:outline-none";
+    card.setAttribute("data-collection-key", colGrp.collection_key);
+
+    const posterWrap = el("div", "relative aspect-[2/3] w-full overflow-hidden bg-zinc-900");
+    const img = document.createElement("img");
+    img.className = "h-full w-full object-cover";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.width = 300;
+    img.height = 450;
+    img.src = `/api/player/movies/${encodeURIComponent(colGrp.poster_uid)}/poster`;
+    img.alt = colGrp.title || "Samling";
+    posterWrap.appendChild(img);
+
+    posterWrap.appendChild(
+      el(
+        "span",
+        "pointer-events-none absolute left-2 top-2 rounded-md bg-amber-400/95 px-1.5 py-0.5 font-mono text-[10px] font-black text-zinc-950",
+        `${tx("SAMLING", "COLLECTION")} · ${colMovies.length}`
+      )
+    );
+
+    const body = el("div", "px-2.5 py-2");
+    const titleEl = el("h4", "truncate text-xs font-extrabold text-zinc-100 sm:text-[13px]", colGrp.title || "Filmsamling");
+    const yrSpan =
+      colGrp.year_min && colGrp.year_max
+        ? colGrp.year_min === colGrp.year_max
+          ? String(colGrp.year_min)
+          : `${colGrp.year_min}–${colGrp.year_max}`
+        : "";
+    const metaEl = el(
+      "p",
+      "mt-0.5 truncate text-[11px] font-medium text-amber-200/85",
+      [`${colMovies.length} ${tx("filmer", "movies")}`, yrSpan].filter(Boolean).join(" • ")
+    );
+    body.append(titleEl, metaEl);
+    card.append(posterWrap, body);
+    return card;
+  }
+
+  function openCollectionDrawer(collectionKey) {
+    const col = (movieState.collections || []).find((c) => c.collection_key === collectionKey);
+    const drawer = document.getElementById("movies-series-drawer");
+    if (!col || !drawer) return;
+
+    movieState.openDrawerKind = "collection";
+    movieState.openCollectionKey = collectionKey;
+    movieState.openSeriesKey = "";
+
+    const kickerEl = document.getElementById("movies-series-drawer-kicker");
+    if (kickerEl) kickerEl.textContent = tx("Filmsamling", "Movie Collection");
+
+    const titleEl = document.getElementById("movies-series-drawer-title");
+    if (titleEl) titleEl.textContent = col.title || "Filmsamling";
+
+    const colMovies = Array.isArray(col.movies) ? col.movies : [];
+    const yrSpan =
+      col.year_min && col.year_max
+        ? col.year_min === col.year_max
+          ? String(col.year_min)
+          : `${col.year_min}–${col.year_max}`
+        : "";
+    const metaEl = document.getElementById("movies-series-drawer-meta");
+    if (metaEl) {
+      const mTxt = [`${colMovies.length} ${tx("filmer samlet", "movies grouped")}`, yrSpan].filter(Boolean).join("  •  ");
+      metaEl.textContent = mTxt;
+      metaEl.classList.toggle("hidden", !mTxt);
+    }
+    const descEl = document.getElementById("movies-series-drawer-desc");
+    if (descEl) {
+      descEl.textContent = "";
+      descEl.classList.add("hidden");
+    }
+
+    const sBar = document.getElementById("movies-series-seasons-bar");
+    if (sBar) {
+      clearChildren(sBar);
+      sBar.classList.add("hidden");
+    }
+
+    const epList = document.getElementById("movies-series-episodes-list");
+    if (epList) {
+      clearChildren(epList);
+      const fullByUid = new Map(movieState.movies.map((m) => [m.uid, m]));
+      colMovies.forEach((cm) => {
+        const fullMov = fullByUid.get(cm.uid) || cm;
+        const pos = Number(fullMov.progress?.position_sec || 0);
+        const dur = Math.max(Number(fullMov.duration_sec || 0), Number(fullMov.progress?.duration_sec || 0));
+        const row = el(
+          "div",
+          "flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/40 p-2.5 transition hover:border-amber-400/45"
+        );
+        const leftBtn = document.createElement("button");
+        leftBtn.type = "button";
+        leftBtn.className = "flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none";
+        const thumb = el("img", "h-14 w-10 shrink-0 rounded-lg bg-zinc-900 object-cover");
+        thumb.loading = "lazy";
+        thumb.decoding = "async";
+        thumb.src = `/api/player/movies/${encodeURIComponent(fullMov.uid)}/poster`;
+        thumb.alt = fullMov.title || "Film";
+        const leftTxt = el("div", "min-w-0 flex-1");
+        const subItems = [];
+        if (fullMov.year) subItems.push(String(fullMov.year));
+        if (dur >= 60) subItems.push(`${Math.round(dur / 60)} min`);
+        if (Number(fullMov.part_count || 1) > 1) subItems.push(`${fullMov.part_count} ${tx("deler", "parts")}`);
+        if (fullMov.imdb_id) subItems.push("IMDb");
+        if (pos > 15) subItems.push(`${tx("Fortsett", "Resume")} ${fmtMovieClock(pos)}`);
+        leftTxt.append(
+          el("p", "truncate text-xs font-extrabold text-white", fullMov.title || "Film"),
+          el("p", "mt-0.5 truncate text-[11px] text-zinc-400", subItems.join(" • ") || (fullMov.format_badge || "FILM"))
+        );
+        leftBtn.append(thumb, leftTxt);
+        leftBtn.addEventListener("click", () => openMovieDetailModal(fullMov));
+
+        const btns = el("div", "flex shrink-0 items-center gap-1.5");
+        const infoB = el(
+          "button",
+          "rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/15",
+          tx("Info", "Info")
+        );
+        infoB.type = "button";
+        infoB.addEventListener("click", () => openMovieDetailModal(fullMov));
+        const tB = el(
+          "button",
+          "rounded-lg border border-amber-400/45 bg-amber-500/20 px-3 py-1.5 text-[11px] font-extrabold text-amber-100 hover:bg-amber-500/30",
+          tx("Spill på TV", "Play on TV")
+        );
+        tB.type = "button";
+        tB.addEventListener("click", () => playMovieOrDvdOnTv({ kind: "movie", movie: fullMov, startSec: pos > 15 ? pos : 0 }));
+        btns.append(infoB, tB);
+        row.append(leftBtn, btns);
+        epList.appendChild(row);
+      });
+    }
+    drawer.classList.remove("hidden");
   }
 
   function openSeriesDrawer(seriesKey) {
@@ -22553,19 +23085,44 @@
     const drawer = document.getElementById("movies-series-drawer");
     if (!grp || !drawer) return;
 
+    movieState.openDrawerKind = "series";
     movieState.openSeriesKey = seriesKey;
+    movieState.openCollectionKey = "";
     const eps = Array.isArray(grp.episodes) ? grp.episodes : [];
     const seasons = [...new Set(eps.map((e) => Number(e.season_num || 1)))].sort((a, b) => a - b);
     if (!seasons.includes(movieState.openSeriesSeason)) {
       movieState.openSeriesSeason = seasons[0] || 1;
     }
 
+    const kickerEl = document.getElementById("movies-series-drawer-kicker");
+    if (kickerEl) kickerEl.textContent = grp.imdb_id ? `TV-Serie · IMDb` : "TV-Serie";
+
     const titleEl = document.getElementById("movies-series-drawer-title");
     if (titleEl) titleEl.textContent = grp.title || "TV-Serie";
+
+    const metaEl = document.getElementById("movies-series-drawer-meta");
+    if (metaEl) {
+      const mParts = [];
+      if (grp.year) mParts.push(String(grp.year));
+      mParts.push(`${seasons.length} ${seasons.length === 1 ? tx("sesong", "season") : tx("sesonger", "seasons")} • ${eps.length} ${tx("episoder", "episodes")}`);
+      if (grp.genre) mParts.push(String(grp.genre));
+      if (grp.starring) mParts.push(`${tx("Med", "Cast")}: ${grp.starring}`);
+      const mTxt = mParts.join("  •  ");
+      metaEl.textContent = mTxt;
+      metaEl.classList.toggle("hidden", !mTxt);
+    }
+
+    const descEl = document.getElementById("movies-series-drawer-desc");
+    if (descEl) {
+      const dTxt = String(grp.description || "").trim();
+      descEl.textContent = dTxt;
+      descEl.classList.toggle("hidden", !dTxt);
+    }
 
     const sBar = document.getElementById("movies-series-seasons-bar");
     if (sBar) {
       clearChildren(sBar);
+      sBar.classList.remove("hidden");
       seasons.forEach((sNum) => {
         const act = sNum === movieState.openSeriesSeason;
         const b = el(
@@ -22597,7 +23154,9 @@
             "div",
             "flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/40 p-3 hover:border-amber-400/40"
           );
-          const left = el("div", "min-w-0");
+          const left = document.createElement("button");
+          left.type = "button";
+          left.className = "min-w-0 flex-1 text-left focus:outline-none";
           const code = `S${String(ep.season_num || 1).padStart(2, "0")}E${String(ep.episode_num || 1).padStart(2, "0")}`;
           left.append(
             el("p", "truncate text-xs font-extrabold text-white", `${code} · ${ep.episode_title || ep.title}`),
@@ -22607,6 +23166,7 @@
               `${ep.format_badge || "VIDEO"}${ep.duration_sec ? ` • ${Math.max(1, Math.round(ep.duration_sec / 60))} min` : ""}${pos > 15 ? ` • Fortsett ${fmtMovieClock(pos)}` : ""}`
             )
           );
+          left.addEventListener("click", () => openMovieDetailModal(fullMov));
           const btns = el("div", "flex shrink-0 flex-wrap items-center gap-1.5");
           const epKind = fullMov.source_kind || ep.source_kind || "local";
           btns.appendChild(
@@ -22675,6 +23235,7 @@
       q,
       movieState.movies.length,
       movieState.series.length,
+      (movieState.collections || []).length,
       progCount,
       firstM ? firstM.uid : "",
       lastM ? lastM.uid : "",
@@ -22690,7 +23251,7 @@
 
     const computeRank = (m) =>
       scoreSmartSearch(
-        `${m.title || ""} ${m.official_title || ""} ${m.clean_name || ""} ${m.series_title || ""}`,
+        `${m.title || ""} ${m.official_title || ""} ${m.clean_name || ""} ${m.series_title || ""} ${m.collection_title || ""}`,
         `${m.starring || ""} ${m.director || ""} ${m.year || ""}`,
         `${m.rel_path || ""} ${m.genre || ""} ${m.description || ""} ${m.imdb_id || ""} ${m.format_badge || ""} ${m.quality_badge || ""}`,
         q
@@ -22710,7 +23271,15 @@
       }
     }
 
-    const entries = []; // { kind: "movie" | "series", data }
+    const entries = []; // { kind: "movie" | "series" | "collection", data }
+    const collections = Array.isArray(movieState.collections) ? movieState.collections.filter((c) => (c.movies?.length || 0) >= 2) : [];
+    const collectionMemberUids = new Set();
+    collections.forEach((c) => {
+      (c.movies || []).forEach((cm) => {
+        if (cm?.uid) collectionMemberUids.add(cm.uid);
+      });
+    });
+
     const filterAndSortMovies = (list) => {
       if (!q) {
         for (let i = 0; i < list.length; i += 1) {
@@ -22723,7 +23292,7 @@
         const rk = computeRank(list[i]);
         if (rk >= 0) scored.push({ m: list[i], rk });
       }
-      scored.sort((a, b) => a.rk - b.rk);
+      scored.sort((a, b) => a.rk - b.rk || (Number(a.m.year) || 9999) - (Number(b.m.year) || 9999));
       for (let i = 0; i < scored.length; i += 1) {
         entries.push({ kind: "movie", data: scored[i].m });
       }
@@ -22731,26 +23300,125 @@
 
     if (movieState.filter === "continue") {
       filterAndSortMovies(movieState.continueWatching);
+    } else if (movieState.filter === "collections") {
+      const matchedCols = [];
+      collections.forEach((c) => {
+        if (!q) {
+          matchedCols.push({ c, rk: 0 });
+        } else {
+          const rk = scoreSmartSearch(
+            c.title || "",
+            "samling filmsamling trilogi",
+            (c.movies || []).map((cm) => `${cm.title || ""} ${cm.year || ""}`).join(" "),
+            q
+          );
+          if (rk >= 0) matchedCols.push({ c, rk });
+        }
+      });
+      matchedCols.sort((a, b) => a.rk - b.rk || String(a.c.title || "").localeCompare(String(b.c.title || ""), "nb"));
+      matchedCols.forEach((x) => entries.push({ kind: "collection", data: x.c }));
     } else if (movieState.filter === "series") {
-      movieState.series
-        .filter((s) => !q || matchesSmartSearch(s.title || "", q))
-        .forEach((s) => entries.push({ kind: "series", data: s }));
+      const matchedSer = [];
+      movieState.series.forEach((s) => {
+        if (!q) {
+          matchedSer.push({ s, rk: 0 });
+        } else {
+          const rk = scoreSmartSearch(
+            `${s.title || ""} ${s.official_title || ""}`,
+            `${s.starring || ""} ${s.year || ""} serie`,
+            `${s.genre || ""} ${s.description || ""} ${s.imdb_id || ""}`,
+            q
+          );
+          if (rk >= 0) matchedSer.push({ s, rk });
+        }
+      });
+      matchedSer.sort((a, b) => a.rk - b.rk || String(a.s.title || "").localeCompare(String(b.s.title || ""), "nb"));
+      matchedSer.forEach((x) => entries.push({ kind: "series", data: x.s }));
     } else if (movieState.filter === "movies") {
       filterAndSortMovies(movieState.movies.filter((m) => !m.is_series));
     } else if (movieState.filter === "local" || movieState.filter === "nas") {
-      filterAndSortMovies(movieState.movies.filter((m) => m.source_kind === movieState.filter));
+      filterAndSortMovies(movieState.movies.filter((m) => !m.is_series && m.source_kind === movieState.filter));
     } else if (q) {
-      filterAndSortMovies(movieState.movies);
+      // Gruppert smartsøk: vis matchende Serier og Samlinger som egne samlekort, og unngå flom av 80 enkelt-episoder!
+      const queryTargetsSpecificEpisode = /\b(?:s0*\d{1,2}\s*e0*\d{1,3}|0*\d{1,2}x0*\d{1,3}|ep(?:isode)?\s*0*\d{1,3}|sesong\s*\d+|season\s*\d+)\b/i.test(q);
+      const scoredMixed = [];
+      const matchedSeriesKeys = new Set();
+
+      movieState.series.forEach((s) => {
+        const rk = scoreSmartSearch(
+          `${s.title || ""} ${s.official_title || ""}`,
+          `${s.starring || ""} ${s.year || ""} serie tv-serie`,
+          `${s.genre || ""} ${s.description || ""} ${s.imdb_id || ""}`,
+          q
+        );
+        if (rk >= 0) {
+          matchedSeriesKeys.add(s.series_key);
+          scoredMixed.push({ kind: "series", data: s, rk: Math.max(0, rk - 1), sortTitle: s.title || "" });
+        }
+      });
+
+      collections.forEach((c) => {
+        const rk = scoreSmartSearch(
+          c.title || "",
+          "samling filmsamling trilogi",
+          (c.movies || []).map((cm) => `${cm.title || ""} ${cm.year || ""}`).join(" "),
+          q
+        );
+        if (rk >= 0) {
+          scoredMixed.push({ kind: "collection", data: c, rk: Math.max(0, rk - 1), sortTitle: c.title || "" });
+        }
+      });
+
+      movieState.movies.forEach((m) => {
+        if (m.is_series && m.series_key && matchedSeriesKeys.has(m.series_key) && !queryTargetsSpecificEpisode) {
+          const epOnlyTitle = String(m.episode_title || "").trim();
+          const epSpecificMatch =
+            epOnlyTitle &&
+            foldSearchText(epOnlyTitle) !== foldSearchText(m.series_title || "") &&
+            matchesSmartSearch(epOnlyTitle, q) &&
+            !matchesSmartSearch(m.series_title || "", q);
+          if (!epSpecificMatch) return;
+        }
+        const rk = computeRank(m);
+        if (rk >= 0) {
+          scoredMixed.push({ kind: "movie", data: m, rk, sortTitle: m.title || "" });
+        }
+      });
+
+      scoredMixed.sort(
+        (a, b) =>
+          a.rk - b.rk ||
+          (Number(a.data.year || a.data.year_min) || 9999) - (Number(b.data.year || b.data.year_min) || 9999) ||
+          String(a.sortTitle).localeCompare(String(b.sortTitle), "nb")
+      );
+      scoredMixed.forEach((item) => entries.push({ kind: item.kind, data: item.data }));
     } else {
+      // «Alle»-oversikt: grupper samlinger (Olsenbanden, Rocky, Ringenes Herre osv.) og TV-serier som samlekort,
+      // mens enkeltstående filmer vises direkte — sortert alfabetisk slik at beslektede objekter står ryddig samlet!
+      const combined = [];
       for (let i = 0; i < movieState.movies.length; i += 1) {
-        if (!movieState.movies[i].is_series) {
-          entries.push({ kind: "movie", data: movieState.movies[i] });
+        const m = movieState.movies[i];
+        if (!m.is_series && !collectionMemberUids.has(m.uid)) {
+          combined.push({ kind: "movie", data: m, sortTitle: m.title || "" });
         }
       }
+      for (let i = 0; i < collections.length; i += 1) {
+        combined.push({ kind: "collection", data: collections[i], sortTitle: collections[i].title || "" });
+      }
       for (let i = 0; i < movieState.series.length; i += 1) {
-        entries.push({ kind: "series", data: movieState.series[i] });
+        combined.push({ kind: "series", data: movieState.series[i], sortTitle: movieState.series[i].title || "" });
+      }
+      combined.sort((a, b) => String(a.sortTitle).localeCompare(String(b.sortTitle), "nb"));
+      for (let i = 0; i < combined.length; i += 1) {
+        entries.push({ kind: combined[i].kind, data: combined[i].data });
       }
     }
+
+    const createCatalogEntryCard = (ent) => {
+      if (ent.kind === "series") return createSeriesCardElement(ent.data);
+      if (ent.kind === "collection") return createCollectionCardElement(ent.data);
+      return createMovieCardElement(ent.data);
+    };
 
     clearChildren(grid);
     const count = entries.length;
@@ -22761,8 +23429,7 @@
       const initialLimit = Math.min(count, 36);
       const frag0 = document.createDocumentFragment();
       for (let i = 0; i < initialLimit; i += 1) {
-        const ent = entries[i];
-        frag0.appendChild(ent.kind === "series" ? createSeriesCardElement(ent.data) : createMovieCardElement(ent.data));
+        frag0.appendChild(createCatalogEntryCard(entries[i]));
       }
       grid.appendChild(frag0);
 
@@ -22776,8 +23443,7 @@
           const end = Math.min(count, cursor + 72);
           const frag = document.createDocumentFragment();
           for (let i = cursor; i < end; i += 1) {
-            const ent = entries[i];
-            frag.appendChild(ent.kind === "series" ? createSeriesCardElement(ent.data) : createMovieCardElement(ent.data));
+            frag.appendChild(createCatalogEntryCard(entries[i]));
           }
           grid.appendChild(frag);
           cursor = end;
@@ -23754,6 +24420,12 @@
           if (grp) updateMoviesSpotlight(grp, "series");
           return;
         }
+        const cKey = card.getAttribute("data-collection-key");
+        if (cKey) {
+          const col = (movieState.collections || []).find((c) => c.collection_key === cKey);
+          if (col) updateMoviesSpotlight(col, "collection");
+          return;
+        }
         const uid = card.getAttribute("data-movie-uid");
         if (uid) {
           const mov = movieState.movies.find((m) => m.uid === uid) || movieState.continueWatching.find((m) => m.uid === uid);
@@ -23768,6 +24440,12 @@
         const sKey = card.getAttribute("data-series-key");
         if (sKey) {
           openSeriesDrawer(sKey);
+          document.getElementById("movies-series-drawer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          return;
+        }
+        const cKey = card.getAttribute("data-collection-key");
+        if (cKey) {
+          openCollectionDrawer(cKey);
           document.getElementById("movies-series-drawer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
           return;
         }
