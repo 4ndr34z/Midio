@@ -16406,8 +16406,9 @@
     const activeSpkList = Array.isArray(status.airplay_speakers)
       ? status.airplay_speakers.filter((s) => s.selected)
       : [];
-    const activeRoomSummary =
-      activeSpkList.length > 1
+    const activeRoomSummary = status.local_device_playback
+      ? `${tx("Denne enheten", "This device")} • ${Number(status.volume ?? 85)}%`
+      : activeSpkList.length > 1
         ? `${trB(activeSpkList[0].name || "Rom")} +${activeSpkList.length - 1}`
         : activeSpkList.length === 1
           ? `${trB(activeSpkList[0].name || "Rom")} • ${activeSpkList[0].volume ?? 45}%`
@@ -16424,7 +16425,8 @@
     };
     const pctVal = hasTimeline ? Math.min(100, Math.max(0, (posSec / durSec) * 100)) : (anyAudio ? 100 : 0);
 
-    // 0A. Spatial Glass Flytende Mini-spiller rett over dokken (som i theme-spatial.jpg)
+    // 0A. Spatial Glass Flytende Mini-spiller rett over dokken (kun synlig når noe faktisk spiller)
+    const miniPlayerEl = document.getElementById("spatial-floating-miniplayer");
     const miniTitle = document.getElementById("spatial-mini-title");
     const miniRooms = document.getElementById("spatial-mini-rooms-label");
     if (miniTitle) {
@@ -16437,7 +16439,11 @@
     }
     document.getElementById("spatial-mini-play-icon")?.classList.toggle("hidden", anyAudio);
     document.getElementById("spatial-mini-pause-icon")?.classList.toggle("hidden", !anyAudio);
-    document.getElementById("spatial-floating-miniplayer")?.classList.toggle("is-idle-miniplayer", !anyAudio);
+    if (miniPlayerEl) {
+      miniPlayerEl.classList.toggle("is-idle-miniplayer", !anyAudio);
+      miniPlayerEl.setAttribute("aria-hidden", anyAudio ? "false" : "true");
+    }
+    document.documentElement.classList.toggle("has-active-playback", anyAudio);
 
     // 0. Spatial Glass valgfri «Spiller nå & Volum/Rom»-cockpit
     const spTitle = document.getElementById("spatial-hero-title");

@@ -4309,9 +4309,10 @@
 
 <!-- BUNNNAVIGASJON + FLYTENDE SPATIAL MINI-SPILLER + NORDIC VENSTRESKINNE -->
 <div id="spatial-bottom-chrome" class="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-2 pt-1.5 sm:px-6">
-  <!-- Spatial Glass Flytende Mini-Spiller rett over dokken (som på iPhone/iPad i theme-spatial.jpg) -->
+  <!-- Spatial Glass Flytende Mini-Spiller rett over dokken (kun synlig ved aktiv avspilling) -->
   <div
     id="spatial-floating-miniplayer"
+    aria-hidden="true"
     class="only-theme-spatial is-idle-miniplayer spatial-player-pill pointer-events-auto mx-auto mb-2 max-w-xl items-center justify-between gap-2.5 rounded-2xl px-2.5 py-2"
   >
     <div class="flex min-w-0 flex-1 items-center gap-2.5">

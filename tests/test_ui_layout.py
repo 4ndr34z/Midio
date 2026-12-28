@@ -156,6 +156,12 @@ class StaticUiIntegrityAndParityTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{required_id}"', html)
 
+        # Flytende «Spiller nå»-linje over bunnverktøylinjen skal være skjult når ingenting spiller
+        css = (REPO_ROOT / "app" / "static" / "src" / "input.css").read_text(encoding="utf-8")
+        self.assertIn("#spatial-floating-miniplayer.is-idle-miniplayer", css)
+        self.assertIn('class="only-theme-spatial is-idle-miniplayer', html)
+        self.assertIn('miniPlayerEl.classList.toggle("is-idle-miniplayer", !anyAudio)', app_js)
+
     def test_obsidian_tv_streaming_remote_has_clean_svg_ui_and_drawers(self) -> None:
         html = (REPO_ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
         css = (REPO_ROOT / "app" / "static" / "src" / "input.css").read_text(encoding="utf-8")

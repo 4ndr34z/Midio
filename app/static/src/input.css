@@ -2206,6 +2206,13 @@ html:not([data-theme]) .only-theme-spatial {
   display: flex !important;
 }
 
+/* Skjul flytende «Spiller nå»-linje over bunnverktøylinjen helt når ingenting spiller */
+#spatial-floating-miniplayer.is-idle-miniplayer,
+html[data-theme="spatial"] #spatial-floating-miniplayer.is-idle-miniplayer,
+html:not([data-theme]) #spatial-floating-miniplayer.is-idle-miniplayer {
+  display: none !important;
+}
+
 html[data-theme="hifi"] .only-theme-hifi {
   display: inline-flex !important;
 }
@@ -2230,6 +2237,11 @@ html[data-theme="bento"] .only-theme-bento {
 /* --- TEMA 2: SPATIAL GLASS & COVER GLOW (Apple Music / Sonos) --- */
 html[data-theme="spatial"] #midio-page-shell,
 html:not([data-theme]) #midio-page-shell {
+  padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+html.has-active-playback[data-theme="spatial"] #midio-page-shell,
+html.has-active-playback:not([data-theme]) #midio-page-shell {
   padding-bottom: calc(11.25rem + env(safe-area-inset-bottom, 0px));
 }
 
