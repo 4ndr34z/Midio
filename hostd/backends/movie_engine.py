@@ -354,7 +354,7 @@ def is_optical_disc_image(p: Path) -> bool:
         return False
 
 
-_INDEX_SCHEMA_VERSION = 3
+_INDEX_SCHEMA_VERSION = 4
 _META_SCHEMA_VERSION = 2
 
 _SERIES_SXXEYY_RE = re.compile(
@@ -1904,16 +1904,13 @@ class MovieEngine:
             "collection_hint",
         ):
             updated[k_up] = parsed[k_up]
-        if parsed.get("year"):
-            updated["year"] = parsed["year"]
+        updated["year"] = parsed.get("year")
         # Dersom elementet ble omklassifisert til serie eller fikk ny grunntittel, fjern gammel feilaktig film-IMDb
         if (parsed["is_series"] and not was_series) or (
             _fold_title_for_matching(old_clean) != _fold_title_for_matching(parsed["clean_name"])
         ):
             for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
                 updated[mf] = ""
-            if not parsed.get("year"):
-                updated["year"] = None
         return updated
 
     def _load_index_cache(self) -> None:
@@ -1931,16 +1928,30 @@ class MovieEngine:
                         if not isinstance(m, dict):
                             continue
                         cur_m = self._reparse_legacy_cached_item(m) if schema_ver < _INDEX_SCHEMA_VERSION else dict(m)
-                        # Fjern evt. utdatert IMDb-metadata som ble forkastet ved v2-cachevalidering
-                        if schema_ver < _INDEX_SCHEMA_VERSION and cur_m.get("imdb_id"):
-                            if self._lookup_cached_meta_record(cur_m) is None:
-                                for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
-                                    cur_m[mf] = ""
+                        # Fjern evt. utdatert IMDb-metadata (og feilaktig lånt år) som ble forkastet ved v2-cachevalidering
+                        rec_v2 = self._lookup_cached_meta_record(cur_m)
+                        if schema_ver < _INDEX_SCHEMA_VERSION and rec_v2 is None:
+                            for mf in ("imdb_id", "official_title", "description", "starring", "director", "genre"):
+                                cur_m[mf] = ""
+                        elif rec_v2 and not cur_m.get("year") and str(rec_v2.get("year") or "").isdigit():
+                            cur_m["year"] = int(rec_v2["year"])
                         self._apply_cached_metadata_to_entry(cur_m)
                         upgraded_items.append(cur_m)
                     self._apply_scanned_movies(upgraded_items, last_scan_ts=float(raw.get("scanned_at") or 0.0))
                     if schema_ver < _INDEX_SCHEMA_VERSION:
                         self._save_index_cache()
+                    if not self.is_simulator and self._raw_scanned_movies:
+                        needs_enrich = any(
+                            not x.get("imdb_id") or not x.get("has_poster")
+                            for x in self._catalog_list
+                        ) or any(not s.get("imdb_id") for s in self._series_list)
+                        if needs_enrich:
+                            threading.Thread(
+                                target=self._enrich_metadata_and_posters_worker,
+                                args=(list(self._raw_scanned_movies),),
+                                name="movie-boot-enrich",
+                                daemon=True,
+                            ).start()
         except (OSError, ValueError):
             pass
 
@@ -3998,6 +4009,33 @@ class MovieEngine:
             matches_longer = [lk for lk in all_skeys[idx_k + 1 :] if lk.startswith(short_k + "-")]
             if len(matches_longer) == 1:
                 key_remap[short_k] = matches_longer[0]
+
+        # B3. Foren serieepisoder som ligger i eksakt samme dedikerte seriemappe (f.eks. "De7Dodssynder/de.syv.dodssyndene.s01.forfengelighet...")
+        eps_by_phys_dir: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for ep in series_eps:
+            phys_p, spec_name = self._extract_specific_folder_info(ep)
+            if spec_name:
+                eps_by_phys_dir[phys_p].append(ep)
+        for _phys_p, dir_eps in eps_by_phys_dir.items():
+            dir_skeys = sorted({str(e["series_key"]) for e in dir_eps}, key=len)
+            if len(dir_skeys) <= 1:
+                continue
+            anchor_k = dir_skeys[0]
+            # Sjekk at alle nøkler i den dedikerte mappen deler felles førsteord/stamme (>= 5 tegn)
+            anchor_head = anchor_k.split("-")[0]
+            if len(anchor_k) >= 5 and all(
+                k.startswith(anchor_k[: max(5, len(anchor_k) - 3)]) or k.split("-")[0] == anchor_head
+                for k in dir_skeys[1:]
+            ):
+                for ep in dir_eps:
+                    cur_k = str(ep["series_key"])
+                    if cur_k != anchor_k:
+                        if cur_k.startswith(anchor_k + "-"):
+                            tail_words = cur_k[len(anchor_k) + 1 :].replace("-", " ").strip()
+                            cur_ep_t = str(ep.get("episode_title") or "").strip()
+                            if tail_words and (not cur_ep_t or re.match(r"^episode\s+\d+$", cur_ep_t, re.IGNORECASE)):
+                                ep["episode_title"] = _smart_display_case(tail_words)
+                        key_remap[cur_k] = anchor_k
 
         def _pick_best_series_display_title(cands: list[str], official: str = "") -> str:
             if official and not official.lower().startswith("untitled "):
