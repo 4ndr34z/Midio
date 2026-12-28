@@ -2986,15 +2986,102 @@ class MovieEngine:
             updated_any = False
             series_meta_updated = False
 
-            # Steg 1: Hent IMDb-forslag i rolige bolker (både spillefilmer og unike TV-serier, uten 120-tak!)
+            # Steg 1 + inkrementell Steg 2: Hent IMDb-forslag, plakater og Wikidata/Wikipedia-omtaler fortløpende i bolker á 15
+            # (slik at IMDb-treff vises og lagres umiddelbart underveis uten å vente på 500+ FFmpeg SMB-bilder, og TV-serier deler serieplakaten)
             pending_wiki: list[tuple[dict[str, Any], dict[str, Any]]] = []
             lookup_memo: dict[tuple[str, int | None, bool], dict[str, Any] | None] = {}
+            series_poster_bytes: dict[str, bytes] = {}
+            deferred_ffmpeg_posters: list[tuple[dict[str, Any], Path]] = []
 
-            for idx_e, entry in enumerate(entries):
+            def _flush_pending_wiki_batch(chunk: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+                nonlocal updated_any, series_meta_updated
+                if not chunk:
+                    return
+                tt_ids = [
+                    str(hit.get("imdb_id") or "")
+                    for _, hit in chunk
+                    if _IMDB_ID_RE.match(str(hit.get("imdb_id") or ""))
+                ]
+                wiki_by_tt = self._batch_fetch_wikidata_wikipedia_metadata(tt_ids) if tt_ids else {}
+                batch_changed = False
+                now_int = int(time.time())
+                for ent_item, hit in chunk:
+                    e_uid = str(ent_item.get("uid") or "")
+                    e_ser = bool(ent_item.get("is_series"))
+                    e_skey = str(ent_item.get("series_key") or "").strip() if e_ser else ""
+                    tt = str(hit.get("imdb_id") or "").strip()
+                    w_info = wiki_by_tt.get(tt) or {}
+                    rec = {
+                        "schema_ver": _META_SCHEMA_VERSION,
+                        "imdb_id": tt,
+                        "official_title": str(hit.get("title") or "").strip()[:160],
+                        "year": hit.get("year"),
+                        "starring": str(hit.get("starring") or "").strip()[:140],
+                        "director": str(w_info.get("director") or hit.get("director") or "").strip()[:100],
+                        "genre": str(w_info.get("genre") or hit.get("genre") or "").strip()[:90],
+                        "description": str(w_info.get("description") or hit.get("description") or "").strip()[:600],
+                        "desc_lang": str(w_info.get("desc_lang") or ""),
+                        "checked_at": now_int,
+                    }
+                    base_title = str(
+                        (ent_item.get("series_title") if e_ser else None)
+                        or ent_item.get("clean_name")
+                        or ent_item.get("title")
+                        or ""
+                    ).strip()
+                    yr_val = ent_item.get("year") or rec.get("year")
+                    yr_int = int(yr_val) if isinstance(yr_val, int) or str(yr_val or "").isdigit() else None
+                    with self._lock:
+                        if e_ser and e_skey:
+                            self._meta_cache[f"series::{e_skey}"] = rec
+                            if base_title:
+                                self._meta_cache[f"series::{_fold_title_for_matching(base_title)}"] = rec
+                            for raw_m in self._raw_scanned_movies:
+                                if raw_m.get("is_series") and str(raw_m.get("series_key") or "") == e_skey:
+                                    if self._apply_cached_metadata_to_entry(raw_m):
+                                        batch_changed = True
+                                        series_meta_updated = True
+                        else:
+                            self._meta_cache[_movie_meta_cache_key(base_title, yr_int)] = rec
+                            self._meta_cache[_movie_meta_cache_key(base_title, None)] = rec
+                            live_mov = self._movies_by_uid.get(e_uid)
+                            if live_mov is not None:
+                                if self._apply_cached_metadata_to_entry(live_mov):
+                                    batch_changed = True
+                            for raw_m in self._raw_scanned_movies:
+                                if str(raw_m.get("uid") or "") == e_uid:
+                                    self._apply_cached_metadata_to_entry(raw_m)
+                                    if not raw_m.get("year") and str(rec.get("year") or "").isdigit():
+                                        raw_m["year"] = int(rec["year"])
+                self._save_meta_cache()
+                if batch_changed:
+                    updated_any = True
+                    if series_meta_updated and self._raw_scanned_movies:
+                        self._apply_scanned_movies(list(self._raw_scanned_movies), last_scan_ts=self._last_scan_ts)
+                        series_meta_updated = False
+                    self._save_index_cache()
+                    self._notify_state_changed()
+
+            # Prioriter unike TV-serier (1 oppslag per serie) + frittstående filmer først
+            seen_series_for_order: set[str] = set()
+            prioritized_entries: list[dict[str, Any]] = []
+            secondary_series_eps: list[dict[str, Any]] = []
+            for e_raw in entries:
+                if e_raw.get("is_series"):
+                    sk_ord = str(e_raw.get("series_key") or "")
+                    if sk_ord and sk_ord not in seen_series_for_order:
+                        seen_series_for_order.add(sk_ord)
+                        prioritized_entries.append(e_raw)
+                    else:
+                        secondary_series_eps.append(e_raw)
+                else:
+                    prioritized_entries.append(e_raw)
+
+            for idx_e, entry in enumerate([*prioritized_entries, *secondary_series_eps]):
                 if self._wait_if_playback_busy():
                     break
                 if idx_e > 0 and idx_e % 25 == 0 and not self.is_simulator:
-                    if self._stop_ev.wait(0.25):
+                    if self._stop_ev.wait(0.2):
                         break
                 uid = str(entry.get("uid") or "")
                 if not uid:
@@ -3008,6 +3095,16 @@ class MovieEngine:
                 poster_file = self.posters_dir / f"{uid}.jpg"
                 need_poster = not poster_file.is_file()
                 need_meta = online_ok and (not cur_desc or not cur_imdb)
+                if is_ser and need_poster and s_key and s_key in series_poster_bytes:
+                    try:
+                        tmp = poster_file.with_suffix(".dl.tmp")
+                        tmp.write_bytes(series_poster_bytes[s_key])
+                        tmp.replace(poster_file)
+                        self._mark_poster_ready(uid)
+                        need_poster = False
+                        updated_any = True
+                    except OSError:
+                        pass
                 if is_ser and online_ok:
                     s_cached = self._lookup_cached_meta_record(entry)
                     if s_cached and (s_cached.get("imdb_id") or s_cached.get("description")):
@@ -3028,7 +3125,7 @@ class MovieEngine:
                     year_val = entry.get("year")
                     yr_int = int(year_val) if isinstance(year_val, int) or str(year_val or "").isdigit() else None
                     memo_key = (_normalize_movie_lookup_title(title).lower(), yr_int, is_ser)
-                    if memo_key in lookup_memo and not need_poster:
+                    if memo_key in lookup_memo and (not need_poster or (lookup_memo[memo_key] or {}).get("image_bytes") is not None):
                         imdb_hit = lookup_memo[memo_key]
                     else:
                         if is_ser:
@@ -3059,10 +3156,13 @@ class MovieEngine:
                                 )
                         lookup_memo[memo_key] = imdb_hit
                     if imdb_hit:
-                        if need_poster and imdb_hit.get("image_bytes"):
+                        img_b = imdb_hit.get("image_bytes") or b""
+                        if is_ser and s_key and img_b:
+                            series_poster_bytes[s_key] = img_b
+                        if need_poster and img_b:
                             try:
                                 tmp = poster_file.with_suffix(".dl.tmp")
-                                tmp.write_bytes(imdb_hit["image_bytes"])
+                                tmp.write_bytes(img_b)
                                 tmp.replace(poster_file)
                                 self._mark_poster_ready(uid)
                                 need_poster = False
@@ -3071,7 +3171,11 @@ class MovieEngine:
                                     series_meta_updated = True
                             except OSError:
                                 pass
-                        pending_wiki.append((entry, imdb_hit))
+                        if need_meta:
+                            pending_wiki.append((entry, imdb_hit))
+                            if len(pending_wiki) >= 15:
+                                _flush_pending_wiki_batch(pending_wiki)
+                                pending_wiki = []
                     elif need_meta:
                         neg_rec = {"checked_at": int(time.time()), "schema_ver": _META_SCHEMA_VERSION}
                         with self._lock:
@@ -3080,140 +3184,78 @@ class MovieEngine:
                             else:
                                 self._meta_cache[_movie_meta_cache_key(title, yr_int)] = neg_rec
 
-                # FFmpeg-bildeutsnitt (~15 % inn i filmen) dersom vi fortsatt mangler plakat
-                if need_poster and ffmpeg_bin:
-                    if self._wait_if_playback_busy():
-                        break
-                    dur = int(entry.get("duration_sec") or 0)
-                    seek_t = min(max(2, int(dur * 0.15)), 180) if dur > 12 else 0
-                    src = str(entry.get("path") or "")
-                    is_dvd_src = bool(
-                        entry.get("is_dvd_folder")
-                        or entry.get("is_dvd_image")
-                        or src.lower().endswith((".iso", ".img"))
-                    )
-                    if src:
-                        tmp_jpg = poster_file.with_suffix(".tmp.jpg")
-                        cmd = [
-                            ffmpeg_bin,
-                            "-nostdin",
-                            "-hide_banner",
-                            "-loglevel",
-                            "error",
-                        ]
-                        if is_dvd_src:
-                            cmd.extend(
-                                [
-                                    "-f",
-                                    "dvdvideo",
-                                    "-title",
-                                    str(max(1, int(entry.get("dvd_main_title") or 1))),
-                                ]
-                            )
-                        if seek_t > 0:
-                            cmd.extend(["-ss", str(seek_t)])
-                        vf_scale = (
-                            "yadif=0:-1:0,scale='min(480,iw)':-2"
-                            if is_dvd_src
-                            else "scale='min(480,iw)':-2"
-                        )
-                        cmd.extend(
-                            [
-                                "-i",
-                                src,
-                                "-frames:v",
-                                "1",
-                                "-vf",
-                                vf_scale,
-                                "-q:v",
-                                "4",
-                                "-y",
-                                str(tmp_jpg),
-                            ]
-                        )
-                        try:
-                            preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
-                            with throttled_media_probe_slot(is_simulator=self.is_simulator):
-                                subprocess.run(cmd, capture_output=True, timeout=10.0, check=False, preexec_fn=preexec)
-                            if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
-                                tmp_jpg.replace(poster_file)
-                                self._mark_poster_ready(uid)
-                                updated_any = True
-                            else:
-                                tmp_jpg.unlink(missing_ok=True)
-                        except (OSError, subprocess.SubprocessError):
-                            tmp_jpg.unlink(missing_ok=True)
+                if need_poster and ffmpeg_bin and not is_ser:
+                    deferred_ffmpeg_posters.append((entry, poster_file))
 
-            # Steg 2: Hent film-/seriebeskrivelse (norsk først, engelsk fallback), sjanger og regissør i batcher á 15
-            batch_size = 15
-            for b_start in range(0, len(pending_wiki), batch_size):
+            if pending_wiki:
+                _flush_pending_wiki_batch(pending_wiki)
+                pending_wiki = []
+
+            # Steg 3: FFmpeg-bildeutsnitt (~15 % inn i filmen) til slutt kun for filmer som ikke fantes på IMDb/iTunes
+            for entry, poster_file in deferred_ffmpeg_posters:
+                if poster_file.is_file():
+                    continue
                 if self._wait_if_playback_busy():
                     break
-                chunk = pending_wiki[b_start : b_start + batch_size]
-                tt_ids = [
-                    str(hit.get("imdb_id") or "")
-                    for _, hit in chunk
-                    if _IMDB_ID_RE.match(str(hit.get("imdb_id") or ""))
-                ]
-                wiki_by_tt = self._batch_fetch_wikidata_wikipedia_metadata(tt_ids) if tt_ids else {}
-
-                batch_changed = False
-                now_int = int(time.time())
-                for entry, hit in chunk:
-                    uid = str(entry.get("uid") or "")
-                    is_ser = bool(entry.get("is_series"))
-                    s_key = str(entry.get("series_key") or "").strip() if is_ser else ""
-                    tt = str(hit.get("imdb_id") or "").strip()
-                    w_info = wiki_by_tt.get(tt) or {}
-                    rec = {
-                        "schema_ver": _META_SCHEMA_VERSION,
-                        "imdb_id": tt,
-                        "official_title": str(hit.get("title") or "").strip()[:160],
-                        "year": hit.get("year"),
-                        "starring": str(hit.get("starring") or "").strip()[:140],
-                        "director": str(w_info.get("director") or hit.get("director") or "").strip()[:100],
-                        "genre": str(w_info.get("genre") or hit.get("genre") or "").strip()[:90],
-                        "description": str(w_info.get("description") or hit.get("description") or "").strip()[:600],
-                        "desc_lang": str(w_info.get("desc_lang") or ""),
-                        "checked_at": now_int,
-                    }
-                    base_title = str(
-                        (entry.get("series_title") if is_ser else None)
-                        or entry.get("clean_name")
-                        or entry.get("title")
-                        or ""
-                    ).strip()
-                    yr_val = entry.get("year") or rec.get("year")
-                    yr_int = int(yr_val) if isinstance(yr_val, int) or str(yr_val or "").isdigit() else None
-                    with self._lock:
-                        if is_ser and s_key:
-                            self._meta_cache[f"series::{s_key}"] = rec
-                            if base_title:
-                                self._meta_cache[f"series::{_fold_title_for_matching(base_title)}"] = rec
-                            for raw_m in self._raw_scanned_movies:
-                                if raw_m.get("is_series") and str(raw_m.get("series_key") or "") == s_key:
-                                    if self._apply_cached_metadata_to_entry(raw_m):
-                                        batch_changed = True
-                                        series_meta_updated = True
+                dur = int(entry.get("duration_sec") or 0)
+                seek_t = min(max(2, int(dur * 0.15)), 180) if dur > 12 else 0
+                src = str(entry.get("path") or "")
+                is_dvd_src = bool(
+                    entry.get("is_dvd_folder")
+                    or entry.get("is_dvd_image")
+                    or src.lower().endswith((".iso", ".img"))
+                )
+                if src:
+                    tmp_jpg = poster_file.with_suffix(".tmp.jpg")
+                    cmd = [
+                        ffmpeg_bin,
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                    ]
+                    if is_dvd_src:
+                        cmd.extend(
+                            [
+                                "-f",
+                                "dvdvideo",
+                                "-title",
+                                str(max(1, int(entry.get("dvd_main_title") or 1))),
+                            ]
+                        )
+                    if seek_t > 0:
+                        cmd.extend(["-ss", str(seek_t)])
+                    vf_scale = (
+                        "yadif=0:-1:0,scale='min(480,iw)':-2"
+                        if is_dvd_src
+                        else "scale='min(480,iw)':-2"
+                    )
+                    cmd.extend(
+                        [
+                            "-i",
+                            src,
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            vf_scale,
+                            "-q:v",
+                            "4",
+                            "-y",
+                            str(tmp_jpg),
+                        ]
+                    )
+                    try:
+                        preexec = None if (self.is_simulator or os.name != "posix") else low_priority_subprocess_preexec
+                        with throttled_media_probe_slot(is_simulator=self.is_simulator):
+                            subprocess.run(cmd, capture_output=True, timeout=10.0, check=False, preexec_fn=preexec)
+                        if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 400:
+                            tmp_jpg.replace(poster_file)
+                            self._mark_poster_ready(str(entry.get("uid") or ""))
+                            updated_any = True
                         else:
-                            self._meta_cache[_movie_meta_cache_key(base_title, yr_int)] = rec
-                            self._meta_cache[_movie_meta_cache_key(base_title, None)] = rec
-                            live_mov = self._movies_by_uid.get(uid)
-                            if live_mov is not None:
-                                if self._apply_cached_metadata_to_entry(live_mov):
-                                    batch_changed = True
-                            for raw_m in self._raw_scanned_movies:
-                                if str(raw_m.get("uid") or "") == uid:
-                                    self._apply_cached_metadata_to_entry(raw_m)
-
-                self._save_meta_cache()
-                if batch_changed:
-                    updated_any = True
-                    if series_meta_updated and self._raw_scanned_movies:
-                        self._apply_scanned_movies(list(self._raw_scanned_movies), last_scan_ts=self._last_scan_ts)
-                        series_meta_updated = False
-                    self._save_index_cache()
-                    self._notify_state_changed()
+                            tmp_jpg.unlink(missing_ok=True)
+                    except (OSError, subprocess.SubprocessError):
+                        tmp_jpg.unlink(missing_ok=True)
 
             if updated_any:
                 if self._raw_scanned_movies:
